@@ -671,7 +671,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         .ConfigureAwait(false);
             }
 
-            savedHere = saved.Snapshot;
+            // §6.1: a record of an ended token is released, and nobody handles what it stored.
+            if (
+                new ZLinkLocationOwnerToken(
+                    saved.Snapshot.OwnerId,
+                    saved.Snapshot.OwnerLeaseGeneration
+                ) == owner()
+            )
+                savedHere = saved.Snapshot;
         }
 
         // One-way activation deadline applies only to recovery and reservation
@@ -721,12 +728,16 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         CancellationToken cancellationToken
     )
     {
-        if (
-            savedHere is not null
-            && await ReadSavedMessageAsync(key, savedHere, cancellationToken).ConfigureAwait(false)
-                is { } savedRoot
-        )
+        if (savedHere is not null && StoredMessageReference(savedHere) is { } reference)
         {
+            var root = await relocationStore
+                .GetRelocationAsync(reference, cancellationToken)
+                .ConfigureAwait(false);
+            if (root is not ZLinkRelocationReadResult.Found savedRoot)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DataLost,
+                    "Stored Instance activation is missing."
+                );
             Pb.InstanceActivationRecoveryV2 prior;
             try
             {
@@ -773,6 +784,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         );
         // The stored message is not deleted when the answer is lost: a reservation that was made
         // points at it (§7.1). One that nothing points at ends with its retention.
+        var reserving = false;
         ZLinkObjectReserveResult reserve;
         try
         {
@@ -802,6 +814,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     )
                     {
                         ActivationRecovery = new(stored.Reference, envelopeHash, envelope.Length),
+                        OnReserving = () => reserving = true,
                     },
                     cancellationToken
                 )
@@ -809,6 +822,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
         catch
         {
+            if (!reserving)
+            {
+                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
+                throw;
+            }
             // §10: the Store is read again instead of guessing. The reference is this call's own,
             // so an authority that carries it is the reservation of this call.
             if (
@@ -1010,30 +1028,6 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         await authorityStore.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false)
             is not ZLinkAuthorityReadResult.Found { Snapshot: var current }
         || current.ObjectGeneration != incarnation.ObjectGeneration;
-
-    // Null when no message is stored. A release may delete it after the authority was read.
-    private async ValueTask<ZLinkRelocationReadResult.Found?> ReadSavedMessageAsync(
-        ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot saved,
-        CancellationToken cancellationToken
-    )
-    {
-        if (StoredMessageReference(saved) is not { } reference)
-            return null;
-        if (
-            await relocationStore
-                .GetRelocationAsync(reference, cancellationToken)
-                .ConfigureAwait(false)
-            is ZLinkRelocationReadResult.Found found
-        )
-            return found;
-        return await HasEndedAsync(key, saved, cancellationToken).ConfigureAwait(false)
-            ? null
-            : throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DataLost,
-                "Stored Instance activation is missing."
-            );
-    }
 
     private async ValueTask<ZLinkObjectReservation?> FindReservationAsync(
         ZLinkAuthorityKey key,

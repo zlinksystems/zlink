@@ -295,7 +295,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("disabled")]
     [InlineData("recreate")]
     [InlineData("unregistered")]
-    public async Task EndedInstanceIntentUsesStoredTypeMeshAndTargetPolicy(string policy)
+    public async Task EndedInstanceIntentReleasesTheRecordUnderEveryPolicy(string policy)
     {
         ReclaimedColdSpot.Initializations = 0;
         var node = new JoinedActivationNode();
@@ -427,7 +427,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 .Snapshot;
             await store.ReleaseOwnerLeaseAsync(oldOwner);
-            var address = new InstanceSpotIntentAddress("wrong-mesh", "wrong-type", spotId);
+            // The record names the mesh, and the type as well when the caller did not.
+            var address = new InstanceSpotIntentAddress("wrong-mesh", string.Empty, spotId);
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await runtime.ResolveSpotHandleAsync(spotId, CancellationToken.None)
             );
@@ -445,6 +446,18 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal("entry", canonical.MeshName);
             Assert.Equal("Tests.InstanceSpot", canonical.InstanceSpotType);
             Assert.Null(resolution.Handle);
+            var named = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.ResolveInstanceSpotAsync(
+                    address with
+                    {
+                        InstanceSpotType = "other-type",
+                    },
+                    CancellationToken.None,
+                    runtime.Registration.TimeProvider.GetElapsedTime(0)
+                        + runtime.Registration.DefaultRequestTimeout
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.TypeMismatch, named.Kind);
             var registration = runtime.Registration.SpotNodes["entry"];
             var target = new ZLinkInstanceSpotActivationTarget(
                 store,
@@ -494,7 +507,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
             time.Advance(TimeSpan.FromSeconds(15));
-            if (policy == "disabled")
+            if (policy != "unregistered")
             {
                 var results = await Task.WhenAll(
                     target
@@ -521,13 +534,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                     await target.ActivateAsync(Operation(1), null, payload, CancellationToken.None)
                 );
+                // §6.1: this node cannot take the type, but the record is released all the same.
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
                 Assert.Equal(0, ReclaimedColdSpot.Initializations);
-                Assert.Equal(
-                    before.StoreVersion,
-                    Assert
-                        .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
-                        .Snapshot.StoreVersion
+                Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                    await store.ReadAuthorityAsync(key)
                 );
             }
         }

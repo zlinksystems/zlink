@@ -779,6 +779,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             objectCounter.Issue(conditions, mutations);
             authorityCounter.Issue(conditions, mutations);
             AddCapacityMutations(mutations, allocation, pending: 1);
+            request.OnReserving?.Invoke();
             var result = await _provider
                 .WriteAsync(new ZLinkStoreWriteRequest(conditions, mutations), cancellationToken)
                 .ConfigureAwait(false);

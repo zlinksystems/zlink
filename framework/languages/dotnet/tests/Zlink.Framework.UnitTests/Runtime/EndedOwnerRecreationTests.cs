@@ -135,6 +135,83 @@ public sealed class EndedOwnerRecreationTests
         Assert.Equal(1, world.Created(kind));
     }
 
+    /// <summary>§6.1: the type is compared before anything is released.</summary>
+    [Fact]
+    public async Task An_intent_for_another_type_leaves_the_record_as_it_is()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        var killed = await world.StartAsync();
+        await killed.CreateAsync("instance");
+        var left = await world.ReadAsync("instance");
+        await AssertTypeMismatchAsync(killed);
+        await killed.KillAsync();
+        var next = await world.StartAsync();
+        await world.AdvanceAsync(next.Options.OwnerLeaseTtl);
+        await next.AssertUnavailableAsync("instance");
+        await world.AdvanceAsync(next.Options.OwnerLeaseFencingMargin * 3);
+
+        await AssertTypeMismatchAsync(next);
+        // Only an ID without a record looks for a node that serves the type.
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            await next.IntentFailureAsync("another-id", TypeOfNoNode)
+        );
+        Assert.Equal(left.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(0, world.Created("other-instance"));
+        Assert.Equal(1, world.Created("instance"));
+
+        // Without a type, the record says which one it is.
+        await next.IntentAsync(EndedOwnerHost.Id, null);
+        Assert.True((await world.ReadAsync("instance")).ObjectGeneration > left.ObjectGeneration);
+        Assert.Equal(2, world.Created("instance"));
+        Assert.Equal(0, world.Created("other-instance"));
+    }
+
+    private const string TypeOfNoNode = "a-type-of-no-node";
+
+    private static async Task AssertTypeMismatchAsync(EndedOwnerHost host)
+    {
+        foreach (var type in new[] { EndedOwnerHost.OtherDeskType, TypeOfNoNode })
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.TypeMismatch,
+                await host.IntentFailureAsync(EndedOwnerHost.Id, type)
+            );
+    }
+
+    /// <summary>
+    /// The ended Spot still takes up the only place of the node that has to release it.
+    /// </summary>
+    [Fact]
+    public async Task A_full_node_that_comes_back_creates_its_ended_spot_again()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        var killed = await world.StartAsync(fixedRid: "full-node", spotLimit: 1);
+        await world.AdvanceUntilServingAsync(killed);
+        await killed.CreateAsync("instance");
+        var left = await world.ReadAsync("instance");
+        await killed.KillAsync();
+        world.Clock.Advance(killed.Options.OwnerLeaseTtl);
+        var next = await world.StartAsync(fixedRid: "full-node", spotLimit: 1);
+        await world.AdvanceUntilServingAsync(next);
+
+        await next.AssertUnavailableAsync("instance");
+        await world.AdvanceAsync(next.Options.OwnerLeaseFencingMargin * 3);
+        // The place comes back for this ID only.
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            await next.IntentFailureAsync("another-id", EndedOwnerHost.DeskType)
+        );
+        await next.CreateAsync("instance");
+
+        Assert.True((await world.ReadAsync("instance")).ObjectGeneration > left.ObjectGeneration);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            await next.IntentFailureAsync("another-id", EndedOwnerHost.DeskType)
+        );
+        Assert.Equal(1, await world.ActiveSpaceAsync());
+        Assert.Equal(2, world.Created("instance"));
+    }
+
     /// <summary>§6.1: an ordinary message does not start a release.</summary>
     [Fact]
     public async Task An_ordinary_message_leaves_the_record_as_it_is()
@@ -181,12 +258,18 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
     internal TaskCompletionSource<ZLinkActorJoinCompletion> Joined { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal async Task<EndedOwnerHost> StartAsync(bool clientOnly = false)
+    internal async Task<EndedOwnerHost> StartAsync(
+        bool clientOnly = false,
+        string? fixedRid = null,
+        int spotLimit = 100
+    )
     {
         var host = await EndedOwnerHost.StartAsync(
             this,
             new FirstMessageStore(_storage),
-            clientOnly
+            clientOnly,
+            fixedRid,
+            spotLimit
         );
         _hosts.Add(host);
         return host;
@@ -242,6 +325,18 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
         return total;
     }
 
+    /// <summary>A node with a fixed RID first waits for the lease of an earlier run.</summary>
+    internal async Task AdvanceUntilServingAsync(EndedOwnerHost host)
+    {
+        using var hang = new CancellationTokenSource(TestTimeouts.Hang);
+        while (host.State != ZLinkFrameworkRuntimeState.Serving)
+        {
+            hang.Token.ThrowIfCancellationRequested();
+            await AdvanceAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(TimeSpan.FromMilliseconds(50), hang.Token);
+        }
+    }
+
     /// <summary>Moves the clock in steps that the lease renewals of the live hosts can follow.</summary>
     internal async Task AdvanceAsync(TimeSpan duration)
     {
@@ -273,7 +368,8 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
     private const string MeshName = "ended-owner";
     private const string RoomType = "room";
     private const string PlayerType = "player";
-    private const string DeskType = "desk";
+    internal const string DeskType = "desk";
+    internal const string OtherDeskType = "other-desk";
     internal static readonly TimeSpan Timeout = TimeSpan.FromMinutes(5);
 
     internal bool Killed { get; private set; }
@@ -281,6 +377,9 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
     internal ZLinkLocationRuntime Locations => provider.GetRequiredService<ZLinkLocationRuntime>();
 
     internal ZLinkLocationOptions Options => provider.GetRequiredService<ZLinkLocationOptions>();
+
+    internal ZLinkFrameworkRuntimeState State =>
+        provider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State;
 
     private IHostedService Hosted =>
         provider
@@ -290,7 +389,9 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
     internal static async Task<EndedOwnerHost> StartAsync(
         EndedOwnerWorld world,
         FirstMessageStore store,
-        bool clientOnly
+        bool clientOnly,
+        string? fixedRid,
+        int spotLimit
     )
     {
         var services = new ServiceCollection();
@@ -305,11 +406,11 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
             // Timers run in real time; leases and waits follow the clock of the test.
             locations.PollingInterval = TimeSpan.FromMilliseconds(20);
             locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20);
-            var mesh = options
-                .AddRouteMesh(MeshName)
-                .Listen("tcp://127.0.0.1:0")
-                .SetRoutingIdPrefix("ended-owner")
-                .Objects();
+            var node = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
+            node = fixedRid is null
+                ? node.SetRoutingIdPrefix("ended-owner")
+                : node.SetRoutingId(RoutingId.From(fixedRid));
+            var mesh = node.SetSpotLimit(spotLimit).Objects();
             if (clientOnly)
                 mesh.Client();
             else
@@ -356,6 +457,10 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
                     else
                         factory.RecreateOnRelocation();
                 }
+            )
+            .AddInstanceSpotFactory<EndedOwnerOtherDesk>(
+                OtherDeskType,
+                static factory => factory.RecreateOnRelocation()
             );
 
     /// <summary>GetOrCreate, or the message with an Instance intent for an Instance Spot.</summary>
@@ -377,17 +482,27 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
                 .Timeout(Timeout)
                 .Async()
                 .AsTask(),
-            _ => provider
-                .GetRequiredService<IZLinkSpotClient>()
-                .RequestToSpot(Id, new EndedOwnerAsk())
-                .InstanceSpot(DeskType)
-                .InMesh(MeshName)
-                .Timeout(Timeout)
-                .Async<EndedOwnerAnswer>()
-                .AsTask(),
+            _ => IntentAsync(Id, DeskType),
         };
         await created.WaitAsync(TestTimeouts.Hang);
     }
+
+    internal async Task IntentAsync(string spotId, string? type)
+    {
+        var request = provider
+            .GetRequiredService<IZLinkSpotClient>()
+            .RequestToSpot(spotId, new EndedOwnerAsk());
+        request = type is null ? request.InstanceSpot() : request.InstanceSpot(type);
+        await request
+            .InMesh(MeshName)
+            .Timeout(Timeout)
+            .Async<EndedOwnerAnswer>()
+            .AsTask()
+            .WaitAsync(TestTimeouts.Hang);
+    }
+
+    internal async Task<ZLinkFrameworkErrorKind> IntentFailureAsync(string spotId, string type) =>
+        (await Assert.ThrowsAsync<ZLinkFrameworkException>(() => IntentAsync(spotId, type))).Kind;
 
     internal async Task AssertUnavailableAsync(string kind) =>
         Assert.Equal(
@@ -592,6 +707,17 @@ internal sealed class EndedOwnerDeskHandler
         EndedOwnerAsk request,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(new EndedOwnerAnswer());
+}
+
+internal sealed class EndedOwnerOtherDesk : IZLinkInstanceSpot
+{
+    public EndedOwnerOtherDesk(IZLinkInstanceSpotContext context, EndedOwnerWorld world)
+    {
+        Context = context;
+        world.RecordCreated("other-instance");
+    }
+
+    public IZLinkInstanceSpotContext Context { get; }
 }
 
 internal sealed class EndedOwnerActorAdapter : IZLinkActorRelocationAdapter<EndedOwnerActor>

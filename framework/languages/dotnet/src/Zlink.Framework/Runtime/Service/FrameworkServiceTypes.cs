@@ -414,7 +414,9 @@ internal readonly record struct InstanceSpotIntentAddress(
     string MeshName,
     string InstanceSpotType,
     string SpotId,
-    ZLinkMeshNodeDescriptor? PendingCreationTarget = null
+    ZLinkMeshNodeDescriptor? PendingCreationTarget = null,
+    // The space that an ended record of this ID still takes up (Location runtime §6.1).
+    ZLinkPlacementAllocation? EndedAllocation = null
 );
 
 internal readonly record struct InstanceSpotActivationOperation(

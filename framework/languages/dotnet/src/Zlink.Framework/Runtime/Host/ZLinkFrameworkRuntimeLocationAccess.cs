@@ -43,33 +43,44 @@ internal sealed partial class ZLinkFrameworkRuntime
             Services.GetService(typeof(ZLinkStoreLocationResolvers)) as ZLinkStoreLocationResolvers;
         if (rows is null)
             return (address, null);
-        return await rows.ResolveSpotRowAsync(
-                new ZLinkSpotLocationKey(address.SpotId),
-                (
-                    Runtime: this,
-                    Rows: rows,
-                    Address: address,
-                    Cancellation: cancellationToken,
-                    Deadline: deadlineAt
-                ),
+        var key = new ZLinkSpotLocationKey(address.SpotId);
+        // A cached route can be older than the record, so it does not refuse a named type.
+        var cached = await rows.ResolveSpotRowAsync<
+            (
+                ZLinkFrameworkRuntime Runtime,
+                ZLinkStoreLocationResolvers Rows,
+                InstanceSpotIntentAddress Address
+            ),
+            (InstanceSpotIntentAddress, ZLinkResolvedSpotHandle?)?
+        >(
+                key,
+                (this, rows, address),
                 static (row, state) =>
-                    state.Runtime.CompleteInstanceSpotResolution(
-                        state.Rows,
-                        state.Address,
-                        row,
-                        ZLinkLocationResolutionKind.Ready,
+                    row.SpotKind == ZLinkSpotKind.Instance
+                    && NamesAnotherType(state.Address, row.SpotType)
+                        ? null
+                        : state.Runtime.CompleteInstanceSpotResolution(
+                            state.Rows,
+                            state.Address,
+                            row,
+                            ZLinkLocationResolutionKind.Ready,
+                            null
+                        ),
+                static (_, _) =>
+                    ValueTask.FromResult<(InstanceSpotIntentAddress, ZLinkResolvedSpotHandle?)?>(
                         null
-                    ),
-                static (key, state) =>
-                    state.Runtime.ResolveInstanceSpotFromStoreAsync(
-                        state.Rows,
-                        key,
-                        state.Address,
-                        state.Cancellation,
-                        state.Deadline
                     )
             )
             .ConfigureAwait(false);
+        return cached
+            ?? await ResolveInstanceSpotFromStoreAsync(
+                    rows,
+                    key,
+                    address,
+                    cancellationToken,
+                    deadlineAt
+                )
+                .ConfigureAwait(false);
     }
 
     private async ValueTask<(
@@ -105,18 +116,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 && GetCreatingInstanceSpot(authority) is { } creating
             )
             {
-                if (
-                    !string.IsNullOrEmpty(address.InstanceSpotType)
-                    && !string.Equals(
-                        creating.StableType,
-                        address.InstanceSpotType,
-                        StringComparison.Ordinal
-                    )
-                )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.TypeMismatch,
-                        $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
-                    );
+                RequireStoredType(address, creating.StableType);
 
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
@@ -199,14 +199,18 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 && existing.State == ZLinkInstanceSpotAuthorityState.Ready
             )
+            {
+                RequireStoredType(address, existing.StableType);
                 return (
                     address with
                     {
                         MeshName = existing.MeshName,
                         InstanceSpotType = existing.StableType,
+                        EndedAllocation = authority.Allocation,
                     },
                     null
                 );
+            }
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Instance Spot '{address.SpotId}' is currently unavailable."
@@ -223,15 +227,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                     source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
             };
         }
-        if (
-            row is null
-            || row.SpotKind != ZLinkSpotKind.Instance
-            || (
-                !string.IsNullOrEmpty(address.InstanceSpotType)
-                && !string.Equals(row.SpotType, address.InstanceSpotType, StringComparison.Ordinal)
-            )
-        )
+        if (row is null || row.SpotKind != ZLinkSpotKind.Instance)
             return (address, null);
+        RequireStoredType(address, row.SpotType);
         return (
             address,
             new ZLinkResolvedSpotHandle(
@@ -252,6 +250,23 @@ internal sealed partial class ZLinkFrameworkRuntime
                 () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
             )
         );
+    }
+
+    private static bool NamesAnotherType(InstanceSpotIntentAddress address, string storedType) =>
+        !string.IsNullOrEmpty(address.InstanceSpotType)
+        && !string.Equals(storedType, address.InstanceSpotType, StringComparison.Ordinal);
+
+    /// <summary>
+    /// A record decides the type before any candidate is looked for
+    /// (spec 03-spot-actor/06-spot-address-messaging §4.1).
+    /// </summary>
+    private static void RequireStoredType(InstanceSpotIntentAddress address, string storedType)
+    {
+        if (NamesAnotherType(address, storedType))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.TypeMismatch,
+                $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
+            );
     }
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
@@ -359,7 +374,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         address = address with { InstanceSpotType = stableType };
         var eligible = serving
-            .Where(candidate => IsEligibleInstanceCandidate(candidate, stableType))
+            .Where(candidate =>
+                IsEligibleInstanceCandidate(candidate, stableType, address.EndedAllocation)
+            )
             .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
             .ToArray();
         var selected =
@@ -505,21 +522,33 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     private static bool IsEligibleInstanceCandidate(
         ZLinkMeshNodeDescriptor candidate,
-        string stableType
-    ) =>
-        candidate.PlacementWeight > 0
-        && (
-            candidate.Capacity.Spots.Limit == 0
-            || candidate.Capacity.Spots.Active + (long)candidate.Capacity.Spots.Reserved
-                < candidate.Capacity.Spots.Limit
-        )
-        && candidate.ObjectCapabilities.Any(capability =>
-            capability.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-            && string.Equals(capability.StableType, stableType, StringComparison.Ordinal)
-        )
-        && candidate.Capacity.SpotTypes.Any(capacity =>
-            capacity.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-            && string.Equals(capacity.StableType, stableType, StringComparison.Ordinal)
-            && (capacity.Limit == 0 || capacity.Active + (long)capacity.Reserved < capacity.Limit)
-        );
+        string stableType,
+        ZLinkPlacementAllocation? ended
+    )
+    {
+        // The target releases the ended record before it reserves, so on its own node the space of
+        // that record comes back.
+        var returned =
+            ended?.Descriptor == new ZLinkMeshNodeDescriptorKey(candidate.MeshName, candidate.Rid)
+                ? ended.Capacity
+                : null;
+        return candidate.PlacementWeight > 0
+            && HasSpace(candidate.Capacity.Spots, returned?.Spots ?? 0)
+            && candidate.ObjectCapabilities.Any(capability =>
+                capability.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                && string.Equals(capability.StableType, stableType, StringComparison.Ordinal)
+            )
+            && candidate.Capacity.SpotTypes.Any(capacity =>
+                capacity.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                && string.Equals(capacity.StableType, stableType, StringComparison.Ordinal)
+                && HasSpace(
+                    new(capacity.Active, capacity.Reserved, capacity.Limit),
+                    returned?.SpotType is { } type && type.StableType == stableType ? type.Count : 0
+                )
+            );
+
+        static bool HasSpace(ZLinkPopulationCapacity capacity, int returned) =>
+            capacity.Limit == 0
+            || capacity.Active + (long)capacity.Reserved - returned < capacity.Limit;
+    }
 }

@@ -34,7 +34,16 @@ public sealed class UnfinishedFirstMessageTests
 
         await using var next = await world.StartAsync();
         // This request goes to the killed host, which never answers.
-        await next.AssertRefusedAsync("while-leased", TimeSpan.FromSeconds(2));
+        var whileLeased = await next.RefusalAsync("while-leased", TimeSpan.FromSeconds(2));
+        Assert.Contains(
+            whileLeased,
+            new[]
+            {
+                ZLinkFrameworkErrorKind.Unavailable,
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                ZLinkFrameworkErrorKind.NotFound,
+            }
+        );
         Assert.Equal(left.StoreVersion, (await world.ReadAuthorityAsync()).StoreVersion);
         await next.AdvanceAsync(next.Options.OwnerLeaseTtl);
         await next.AssertRefusedAsync("before-the-wait");
@@ -172,7 +181,9 @@ public sealed class UnfinishedFirstMessageTests
         await next.AssertRefusedAsync("unknown");
         await next.WaitForDiscardedCleanupAsync();
 
+        // The Store did apply the release; only its answer was lost.
         Assert.Equal(1, Volatile.Read(ref lost));
+        await world.WaitForMissingAuthorityAsync();
         await world.WaitForStoredMessagesAsync(1);
         Assert.Equal(kept, Assert.Single(world.StoredReferences));
         next.Store.AfterAuthorityDelete = null;
@@ -181,36 +192,33 @@ public sealed class UnfinishedFirstMessageTests
     }
 
     /// <summary>
-    /// The message read the ended authority, and the cleanup released it before the message looked
-    /// at what it stored. That is not lost data.
+    /// The host lost its lease and claimed another one, and the message that the ended record
+    /// points at has reached the end of its retention. Nobody would handle that message, so it is
+    /// not lost data.
     /// </summary>
     [Fact]
-    public async Task A_release_between_the_two_reads_of_a_message_is_not_lost_data()
+    public async Task An_ended_record_is_released_after_its_stored_message_expired()
     {
         var world = new FirstMessageWorld();
         await using var host = await world.StartAsync();
         var left = await host.LoseLeaseInTheFirstHandlerAsync();
-        var stored = Assert.Single(world.StoredReferences);
-        var released = 0;
-        world.Relocations.OnRead = async reference =>
-        {
-            if (reference != stored || Interlocked.Exchange(ref released, 1) != 0)
-                return;
-            await host.AdvanceAsync(host.ReleaseWait);
-            await FirstMessageWorld.WaitUntilAsync(() =>
-                Task.FromResult(!world.StoredReferences.Contains(stored))
-            );
-        };
+        await world.Relocations.DeleteAsync(
+            new ZLinkBlobReference(Assert.Single(world.StoredReferences))
+        );
+        await host.AssertRefusedAsync("before-the-wait");
+        // The cleanup runs with a renewal; without one it is the message that starts the release.
+        host.Store.HoldLeaseWrites();
+        world.Clock.Advance(host.ReleaseWait);
 
         var reply = await host.AskAsync("next");
 
-        Assert.Equal(1, Volatile.Read(ref released));
+        host.Store.ReleaseLeaseWrites();
         Assert.True(reply.ObjectGeneration > left.ObjectGeneration);
         await world.WaitForStoredMessagesAsync(0);
+        Assert.Equal(1, world.Probe.StartedCount("first"));
     }
 }
 
-/// <summary>Scenarios that a Store which is opened exclusively has to pass as well.</summary>
 internal static class FirstMessageScenarios
 {
     internal static async Task CleanupFreesTheIdAsync(FirstMessageWorld world)
@@ -428,21 +436,19 @@ internal sealed class FirstMessageHost(ServiceProvider provider, FirstMessageSto
     /// <summary>
     /// A deadline that ended first would leave the activation running behind the refusal.
     /// </summary>
-    internal async Task AssertRefusedAsync(string marker, TimeSpan? timeout = null)
+    internal async Task AssertRefusedAsync(string marker) =>
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            await RefusalAsync(marker, TimeSpan.FromMinutes(10))
+        );
+
+    internal async Task<ZLinkFrameworkErrorKind> RefusalAsync(string marker, TimeSpan timeout)
     {
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            AskAsync(marker, timeout ?? TimeSpan.FromMinutes(10)).WaitAsync(TestTimeouts.Hang)
-        );
-        Assert.Contains(
-            failure.Kind,
-            new[]
-            {
-                ZLinkFrameworkErrorKind.Unavailable,
-                ZLinkFrameworkErrorKind.DeadlineExceeded,
-                ZLinkFrameworkErrorKind.NotFound,
-            }
+            AskAsync(marker, timeout).WaitAsync(TestTimeouts.Hang)
         );
         Assert.Equal(0, _world.Probe.StartedCount(marker));
+        return failure.Kind;
     }
 
     internal async Task<Task<FirstMessageReply>> HoldAsync(string marker)
@@ -621,7 +627,8 @@ internal class FirstMessageStore(IZLinkLocationStore storage) : IZLinkLocationSt
             await held.Task.WaitAsync(cancellationToken);
         var result = await storage.WriteAsync(request, cancellationToken);
         if (
-            request.Mutations.Any(static mutation =>
+            result is ZLinkStoreWriteResult.Applied
+            && request.Mutations.Any(static mutation =>
                 mutation is ZLinkStoreMutation.Delete delete && IsAuthority(delete.Key)
             )
         )
@@ -654,8 +661,6 @@ internal sealed class FirstMessageRelocationStore : IZLinkRelocationStore
 
     internal Func<string, Task>? OnDelete { get; set; }
 
-    internal Func<string, Task>? OnRead { get; set; }
-
     internal string[] References
     {
         get
@@ -676,17 +681,13 @@ internal sealed class FirstMessageRelocationStore : IZLinkRelocationStore
             return _storage.PutAsync(reference, payload, retention, cancellationToken);
     }
 
-    public async ValueTask<ZLinkBlobReadResult> ReadAsync(
+    public ValueTask<ZLinkBlobReadResult> ReadAsync(
         ZLinkBlobReference reference,
         CancellationToken cancellationToken = default
     )
     {
-        if (OnRead is { } onRead)
-            await onRead(reference.Value);
-        ValueTask<ZLinkBlobReadResult> read;
         lock (_storage)
-            read = _storage.ReadAsync(reference, cancellationToken);
-        return await read;
+            return _storage.ReadAsync(reference, cancellationToken);
     }
 
     public ValueTask<ZLinkBlobRenewResult> RenewAsync(

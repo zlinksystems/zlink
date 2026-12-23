@@ -553,9 +553,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GetOrCreate_retains_expired_Ready_and_releases_ended_Creating_without_target(
-        bool ready
-    )
+    public async Task GetOrCreate_releases_an_ended_record_without_a_target(bool ready)
     {
         var time = new ManualTimeProvider();
         var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore(time));
@@ -681,6 +679,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, rejected.Kind);
         if (ready)
         {
+            // Location runtime §6.1: the release wait of the ended lease has only begun.
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key));
             time.Advance(TimeSpan.FromSeconds(15));
             var afterWait = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
@@ -696,17 +695,12 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         var expired = (
             await repository.ListMeshNodesAsync(SpotCloseHost.MeshName, default)
         ).Items.SingleOrDefault(item => item.Rid == expiredDescriptor.Rid);
+        // §6.1: the release does not need a target, and its space is returned.
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
         if (ready)
-        {
-            Assert.IsType<ZLinkAuthorityReadResult.Found>(authority);
-            Assert.NotNull(expired);
-            Assert.Equal(1, expired.Capacity.Spots.Active);
-        }
+            Assert.Equal(0, Assert.IsType<ZLinkMeshNodeDescriptor>(expired).Capacity.Spots.Active);
         else
-        {
-            Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
             Assert.Null(expired);
-        }
         Assert.Equal(1, host.State.FactoryCalls);
     }
 

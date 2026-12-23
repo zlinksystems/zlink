@@ -275,6 +275,12 @@ internal sealed record ZLinkObjectReservationRequest(
 {
     internal ZLinkInstanceSpotReservationRecovery? ActivationRecovery { get; init; }
 
+    /// <summary>
+    /// Runs before the reservation is written to a Store whose answer can be lost. A failure without
+    /// this call, such as a refused release, has reserved nothing.
+    /// </summary>
+    internal Action? OnReserving { get; init; }
+
     internal void ValidateCreationContent()
     {
         if (ObjectKind == ZLinkPlacementObjectKind.InstanceSpot)
