@@ -204,6 +204,8 @@ export class ZLinkActorRuntimeOptionsFactory {
           );
         },
         localEntryJoin: this.options.notifyEntrySpotActorJoined,
+        captureSourcePackets: (actor, spotId) =>
+          this.options.spotManager()?.captureSourceActorPacketPrefix(actor, spotId),
         reportSourceLeaveError: this.options.reportPostCommitError,
         localSourceLeave: async (actor, spotId, signal) => {
           if (spotId === undefined) return this.options.notifyEntrySpotActorLeft(actor, signal);

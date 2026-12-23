@@ -34,6 +34,7 @@ for (const failedStage of ['handoff', 'leave', 'both']) {
       },
       spotManager: () => ({
         async beginActorTransfer() {},
+        captureSourceActorPacketPrefix() {},
         async commitActorLeaveAfterTransfer() {
           events.push('leave');
           if (failedStage !== 'handoff') throw failure;

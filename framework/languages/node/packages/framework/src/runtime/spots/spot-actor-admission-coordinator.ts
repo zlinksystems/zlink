@@ -75,7 +75,17 @@ export class ZLinkSpotActorAdmissionCoordinator {
   ): Promise<unknown> {
     return dispatchActorPacketInMailbox<ZLinkSpotSerialTurnExecutor>(
       (operation) =>
-        activation.executeActor(delivery.actorId, operation, undefined, operation, preparation),
+        activation.executeActor(
+          delivery.actorId,
+          operation,
+          localSendWorkOptions(delivery),
+          () =>
+            this.actorPacketDispatch(activation).captureDelivery(
+              delivery,
+              this.options.actorHandoffRuntime
+            ),
+          preparation
+        ),
       (serial) =>
         this.actorPacketDispatch(activation).admitDelivery(
           serial,
@@ -268,6 +278,14 @@ function requireBackendValueFactory<T>(factory: (() => T) | undefined, valueName
     }
     return factory();
   };
+}
+
+/** Completes a local Session SEND when the queue that receives its delivery accepts it. */
+export function localSendWorkOptions(
+  delivery: ZLinkActorPacketDelivery
+): import('../execution/serial-execution-queue').ZLinkSerialWorkOptions | undefined {
+  const onAdmitted = delivery.onLocalSendAdmitted;
+  return onAdmitted === undefined ? undefined : { onAdmitted };
 }
 
 /** Releases the Actor FIFO before awaiting a transferred admission terminal. */

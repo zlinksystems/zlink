@@ -1233,15 +1233,13 @@ export class ZLinkSpotNodeRuntimeManager {
         messageFollowOrigin,
         onLocalSendAdmitted
       },
-      preparation,
-      onLocalSendAdmitted === undefined ? undefined : { onAdmitted: onLocalSendAdmitted }
+      preparation
     );
   }
 
   async dispatchEntryActorDelivery(
     delivery: ZLinkActorPacketDelivery,
-    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
-    workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<unknown> {
     let activation = this.primaryEntryActivation();
     if (activation === undefined) {
@@ -1273,7 +1271,7 @@ export class ZLinkSpotNodeRuntimeManager {
         'Entry Spot actor packet dispatch requires an Entry Spot.'
       );
     }
-    return await activation.dispatchActorPacket(delivery, preparation, workOptions);
+    return await activation.dispatchActorPacket(delivery, preparation);
   }
 
   async dispatchEntryActorJoin(

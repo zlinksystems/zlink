@@ -22,7 +22,11 @@ import type { ZLinkActorJoinRelocation } from './actor-join-relocation';
 
 export interface ZLinkActorNativeJoinCoordinatorOptions extends Pick<
   import('./actor-local-native-join').ZLinkLocalNativeActorJoinOptions,
-  'localSpotJoin' | 'localEntryJoin' | 'localSourceLeave' | 'reportSourceLeaveError'
+  | 'captureSourcePackets'
+  | 'localSpotJoin'
+  | 'localEntryJoin'
+  | 'localSourceLeave'
+  | 'reportSourceLeaveError'
 > {
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
@@ -67,6 +71,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         options.spotRouteResolver?.invalidateIfMatches?.(used),
       localSpotJoin: options.localSpotJoin,
       localEntryJoin: options.localEntryJoin,
+      captureSourcePackets: options.captureSourcePackets,
       localSourceLeave: options.localSourceLeave,
       reportSourceLeaveError: options.reportSourceLeaveError,
       postCommitBinder:

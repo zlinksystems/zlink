@@ -56,6 +56,28 @@ test('a callable scheduler context does not replace an Actor operation during pa
   assert.deepEqual(events, ['operation']);
 });
 
+test('packet capture takes only what a hold accepts and leaves the rest in its place', async () => {
+  const actor = new ZLinkActorSerialExecutor('actor-1', undefined);
+  const release = deferred();
+  const events = [];
+  const run = (value) => async () => void events.push(value);
+  const running = actor.execute(() => release.promise);
+  await new Promise(setImmediate);
+  // A restored request whose target check has not finished cannot move with the later packets.
+  const [restored] = actor.admitDurablePrefix([{ operation: run('restored') }]);
+  const kept = actor.execute(run('no hold'), undefined, () => undefined);
+  const moved = actor.execute(run('moved'), undefined, () => {
+    events.push('held');
+    return Promise.resolve();
+  });
+  actor.capturePacketPrefix();
+  assert.deepEqual(events, ['held']);
+  release.resolve();
+  await Promise.all([running, restored, kept, moved]);
+  await actor.close();
+  assert.deepEqual(events, ['held', 'restored', 'no hold']);
+});
+
 async function assertConsumerOwnership(injectIndependentConsumer = false) {
   const spot = new ZLinkSpotSerialTurnExecutor();
   const executor = new ZLinkSpotSerialExecutor(spot, ZLinkUserSpotExecutionMode.SpotWide, 'spot');

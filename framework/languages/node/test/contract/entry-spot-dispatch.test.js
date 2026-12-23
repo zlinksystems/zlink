@@ -78,6 +78,7 @@ test('Entry Spot native actor request dispatches to registered handler and repli
   class PlayerActor {
     constructor(actorId) {
       this.actorId = actorId;
+      this.context = { actorId };
     }
   }
 
@@ -192,6 +193,7 @@ test('Entry Spot ActorRequest replies for both Session and backend sources', asy
   class PlayerActor {
     constructor(actorId) {
       this.actorId = actorId;
+      this.context = { actorId };
     }
   }
 
@@ -289,6 +291,32 @@ test('Entry Spot ActorRequest replies for both Session and backend sources', asy
     payload.close();
     await activation.dispose();
   }
+});
+
+test('Entry Spot passes a prepared packet of a user Spot Actor to that Spot with its preparation', async () => {
+  class EntrySpot {}
+  const forwarded = [];
+  const activation = new spots.ZLinkEntrySpotActivation({
+    detachedTaskRunner,
+    entrySpotType: EntrySpot,
+    nativeSpot: { routingId: 'play-node', setDispatchHandler() {}, async dispose() {} },
+    nativeNode: { routingId: 'play-node' },
+    nodeRid: 'play-node',
+    spotNodeName: 'room',
+    entryActorRuntime: {
+      ...entryActorRuntime(() => undefined),
+      actorIngressMembership: {
+        resolveOwner: () => ({ nativeActorRef: {}, meshName: 'room', spotId: 'user-spot' }),
+        dispatchToOwner: async (...args) => void forwarded.push(args)
+      }
+    }
+  });
+  await activation.create();
+  const delivery = { actorId: 'player-1', parts: [] };
+  const preparation = { prepare: async () => {}, cancel() {} };
+  await activation.dispatchActorPacket(delivery, preparation);
+  await activation.dispose();
+  assert.deepEqual(forwarded, [['user-spot', delivery, preparation]]);
 });
 
 test('Entry Spot accepts routed admission for a remotely returning actor', async () => {

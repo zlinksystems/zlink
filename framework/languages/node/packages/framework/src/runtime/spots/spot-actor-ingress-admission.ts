@@ -48,7 +48,8 @@ export interface ZLinkActorIngressMembership {
   readonly resolveOwner?: (actorId: string) => ZLinkActorDispatchOwner;
   readonly dispatchToOwner?: (
     spotId: RoutingId | undefined,
-    delivery: ZLinkActorPacketDelivery
+    delivery: ZLinkActorPacketDelivery,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ) => Promise<unknown>;
 }
 
@@ -69,27 +70,14 @@ export function resolveActorIngress(
     readonly routeToActorJoinPrewarm?: ZLinkRouteToActorJoinPrewarm;
   }
 ): ZLinkActorIngressAdmission {
-  const handoff = options.handoffRuntime?.capture(
-    delivery.origin,
-    delivery.actorId,
-    delivery.parts,
-    delivery.returnResponse,
-    delivery.remoteBoundSessionTarget,
-    delivery.fallbackActorRef,
-    undefined,
-    delivery.messageFollowOrigin
-  );
+  const handoff = captureInHandoff(delivery, options.handoffRuntime);
   if (handoff !== undefined) return { kind: 'follow', terminal: handoff };
   const membership = options.membership;
   const owner = membership?.resolveOwner?.(delivery.actorId);
-  if (owner?.nativeActorRef !== undefined && !routingIdsEqual(owner.spotId, options.spotId)) {
-    if (membership?.dispatchToOwner === undefined) {
-      throw new Error('Actor ingress requires the current membership dispatch port.');
-    }
-    // Transfer the accepted delivery before releasing the source FIFO claim.
-    // Its terminal is awaited outside that claim by dispatchActorPacketInMailbox.
-    return { kind: 'follow', terminal: membership.dispatchToOwner(owner.spotId, delivery) };
-  }
+  // Transfer the accepted delivery before releasing the source FIFO claim.
+  // Its terminal is awaited outside that claim by dispatchActorPacketInMailbox.
+  const moved = dispatchToOwnerElsewhere(delivery, membership, owner, options.spotId);
+  if (moved !== undefined) return { kind: 'follow', terminal: moved };
   const actor =
     membership?.resolveOwner === undefined || owner?.nativeActorRef !== undefined
       ? options.resolveActor(delivery.actorId)
@@ -122,6 +110,39 @@ export function resolveActorIngress(
       `SPOT actor is not registered locally: ${delivery.actorId}`
     )
   };
+}
+
+/** Gives the delivery to its Actor's move or Message Follow; undefined when neither owns it. */
+export function captureInHandoff(
+  delivery: ZLinkActorPacketDelivery,
+  handoffRuntime: ZLinkSpotActorHandoffRuntime | undefined
+): Promise<unknown> | undefined {
+  return handoffRuntime?.capture(
+    delivery.origin,
+    delivery.actorId,
+    delivery.parts,
+    delivery.returnResponse,
+    delivery.remoteBoundSessionTarget,
+    delivery.fallbackActorRef,
+    undefined,
+    delivery.messageFollowOrigin
+  );
+}
+
+/** Enqueues the delivery in its Actor's current queue when a Spot other than `spotId` owns it. */
+export function dispatchToOwnerElsewhere(
+  delivery: ZLinkActorPacketDelivery,
+  membership: ZLinkActorIngressMembership | undefined,
+  owner: ZLinkActorDispatchOwner | undefined,
+  spotId: RoutingId | undefined,
+  preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
+): Promise<unknown> | undefined {
+  if (owner?.nativeActorRef === undefined || routingIdsEqual(owner.spotId, spotId))
+    return undefined;
+  if (membership?.dispatchToOwner === undefined) {
+    throw new Error('Actor ingress requires the current membership dispatch port.');
+  }
+  return membership.dispatchToOwner(owner.spotId, delivery, preparation);
 }
 
 function parkForActorJoinPrewarm(

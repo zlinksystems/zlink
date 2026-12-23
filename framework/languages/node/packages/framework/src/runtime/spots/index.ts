@@ -436,7 +436,8 @@ export class DefaultZLinkSpotManager {
     });
     this.actorIngressMembership = {
       resolveOwner: options.actorDispatchOwnerResolver,
-      dispatchToOwner: (spotId, delivery) => this.dispatchActorPacketToOwner(spotId, delivery)
+      dispatchToOwner: (spotId, delivery, preparation) =>
+        this.dispatchActorPacketToOwner(spotId, delivery, preparation)
     };
     this.activationLifecycle = new ZLinkSpotActivationLifecycle({
       timerClock,
@@ -1825,19 +1826,20 @@ export class DefaultZLinkSpotManager {
 
   private dispatchActorPacketToOwner(
     spotId: RoutingId | undefined,
-    delivery: ZLinkActorPacketDelivery
+    delivery: ZLinkActorPacketDelivery,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<unknown> {
     if (spotId !== undefined) {
       const activation = this.activations.resolveUnique(spotId);
       if (activation === undefined) {
         throw new ZLinkConfigurationException(`Spot '${spotId}' is not active.`);
       }
-      return this.activationLifecycle.dispatchActorDelivery(activation, delivery);
+      return this.activationLifecycle.dispatchActorDelivery(activation, delivery, preparation);
     }
     if (this.options.dispatchEntryActorDelivery === undefined) {
       throw new ZLinkConfigurationException('Actor ingress requires an Entry FIFO port.');
     }
-    return this.options.dispatchEntryActorDelivery(delivery);
+    return this.options.dispatchEntryActorDelivery(delivery, preparation);
   }
 
   /** @internal Replays a record already owned by the Actor handoff queue. */
@@ -1878,12 +1880,14 @@ export class DefaultZLinkSpotManager {
     return this.activationLifecycle.admitActorPacketPrefix(activation, actorId, records);
   }
 
-  /** Transfers accepted source packets into the handoff before target ingress opens. */
-  captureSourceActorPacketPrefix(actor: ZLinkActor): void {
-    const spotId = actor.context.spotId;
-    if (spotId === undefined) return;
-    const activation = this.activations.resolve(actor.context.meshName, spotId);
-    activation?.serialExecutor.actorExecutors.get(actor.context.actorId)?.capturePacketPrefix();
+  /** Gives the packets waiting in the source Spot's Actor queue to the hold of the Actor's move. */
+  captureSourceActorPacketPrefix(actor: ZLinkActor, spotId: RoutingId | undefined): void {
+    const { actorId, meshName } = actor.context;
+    const executor =
+      spotId === undefined
+        ? this.options.entryActorSerialExecutor?.(meshName)
+        : this.activations.resolve(meshName, spotId)?.serialExecutor;
+    executor?.actorExecutors.get(actorId)?.capturePacketPrefix();
   }
 
   /** Resolves the current Actor FIFO owner for both Entry and User membership. */

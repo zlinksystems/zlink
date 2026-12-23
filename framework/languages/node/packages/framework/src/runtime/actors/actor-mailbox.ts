@@ -30,7 +30,7 @@ export class ZLinkActorSerialExecutor {
   execute<T>(
     operation: () => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions,
-    capture?: () => Promise<T> | T,
+    capture?: () => Promise<T> | undefined,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
     const initial = currentApplicationJobPermit();
@@ -78,12 +78,14 @@ export class ZLinkActorSerialExecutor {
     );
   }
 
-  /** Moves accepted packet admissions into the active handoff in source FIFO order. */
+  /**
+   * Moves the waiting packets into the active handoff in source FIFO order. A record that no hold
+   * takes keeps its place, such as a restored request whose target check has not finished.
+   */
   capturePacketPrefix(): void {
-    while (this.scheduler.application.records.length > 0) {
-      const record = this.scheduler.application.records[0]!;
-      if (record.packetAdmission === undefined) break;
-      const admission = record.packetAdmission();
+    for (const record of [...this.scheduler.application.records]) {
+      const admission = record.packetAdmission?.();
+      if (admission === undefined) continue;
       record.preparationController?.abort(new Error('Packet transferred to the Actor handoff.'));
       record.preparation?.cancel();
       this.scheduler.takeSelected(record);

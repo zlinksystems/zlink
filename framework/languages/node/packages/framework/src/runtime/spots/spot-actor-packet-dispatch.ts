@@ -1,4 +1,5 @@
 import {
+  captureInHandoff,
   resolveActorIngress,
   type ZLinkRouteToActorJoinPrewarm,
   type ZLinkActorIngressMembership
@@ -87,7 +88,7 @@ export interface ZLinkActorPacketDelivery {
   readonly messageFollowOrigin?: ZLinkMessageFollowOrigin;
   readonly sourceSessionRid?: RoutingId;
   /**
-   * Set only for a local Session SEND relay: the Entry FIFO calls it at admission, which
+   * Set only for a local Session SEND relay: the Actor FIFO calls it at admission, which
    * completes the caller (Submit and completion §4). Its presence also marks the delivery
    * as one whose accepted-handler failure is reported as a dispatch error only (§15).
    */
@@ -163,6 +164,32 @@ export class ZLinkSpotActorPacketDispatch {
   ): Promise<unknown> {
     const result = await this.admitDelivery(serial, delivery);
     return 'terminal' in result ? await result.terminal : result.response;
+  }
+
+  /**
+   * Gives a waiting delivery to the hold of its moving Actor. Without a hold it returns undefined and
+   * the delivery keeps its place, so no handler ever starts outside its queue turn.
+   */
+  captureDelivery(
+    delivery: ZLinkActorPacketDelivery,
+    handoffRuntime: ZLinkSpotActorHandoffRuntime | undefined
+  ): Promise<ZLinkActorPacketExecution> | undefined {
+    const terminal = captureInHandoff(delivery, handoffRuntime);
+    if (terminal === undefined) return undefined;
+    return Promise.resolve({
+      terminal: terminal.catch((error: unknown) => {
+        const header = decodeStreamHeader(messageToBytes(delivery.parts[0]));
+        const request = header.kind === ZLinkStreamMessageKind.Request;
+        this.reportDispatchFailure(
+          delivery.actorId,
+          header,
+          request ? ZLinkDispatchMessageKind.ActorRequest : ZLinkDispatchMessageKind.ActorSend,
+          request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
+          error
+        );
+        throw error;
+      })
+    });
   }
 
   async admitDelivery(

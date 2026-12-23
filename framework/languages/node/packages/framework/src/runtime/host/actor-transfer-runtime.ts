@@ -216,7 +216,7 @@ export class ZLinkActorTransferRuntime {
       actorId,
       requireSourceObjectGeneration(actorId, state)
     );
-    this.options.spotManager()?.captureSourceActorPacketPrefix(actor);
+    this.options.spotManager()?.captureSourceActorPacketPrefix(actor, actor.context.spotId);
   }
 
   beginRelocationTargetIngress(
@@ -654,11 +654,19 @@ export class ZLinkActorTransferRuntime {
       const handoffBacklog = this.options.actorHandoff.snapshot(actor.context.actorId);
       let terminal: 'prepared' | 'committed' | 'rolledBack' = 'prepared';
       let replayResults: readonly import('../actors').ZLinkActorHandoffResult[] = [];
+      // Packets accepted while the Actor moves wait in its source queue. The hold takes them before
+      // each boundary, because a Session packet carries no route for a later Message Follow.
+      const captureWaiting = (): void => {
+        if (manageMembership)
+          this.options.spotManager()?.captureSourceActorPacketPrefix(actor, state.spotId);
+      };
       return {
         target: sealedSession,
         handoffBacklog,
-        takeRelocationRelay: () =>
-          this.options.actorHandoff.takeRelocationRelay(actor.context.actorId),
+        takeRelocationRelay: () => {
+          captureWaiting();
+          return this.options.actorHandoff.takeRelocationRelay(actor.context.actorId);
+        },
         setReplayResults: (results) => {
           if (terminal === 'prepared') replayResults = [...results];
         },
@@ -667,6 +675,7 @@ export class ZLinkActorTransferRuntime {
           terminal = 'committed';
           const failures: unknown[] = [];
           try {
+            captureWaiting();
             this.options.actorHandoff.complete(
               actor.context.actorId,
               target,

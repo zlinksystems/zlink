@@ -244,7 +244,7 @@ export class ZLinkSpotActivation {
     actorId: string,
     operation: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
     workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions,
-    capture?: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
+    capture?: () => Promise<T> | undefined,
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<T> {
     return this.serialExecutor.executeActor(actorId, operation, workOptions, capture, preparation);

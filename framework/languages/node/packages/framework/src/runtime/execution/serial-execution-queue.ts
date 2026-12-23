@@ -46,7 +46,7 @@ export interface ZLinkSerialWorkRecord<T> {
   readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
   operation: () => Promise<T> | T;
   readonly context?: unknown;
-  readonly packetAdmission?: () => Promise<T> | T;
+  readonly packetAdmission?: () => Promise<T> | undefined;
   resolve(value: T): void;
   reject(reason: unknown): void;
   /** Releases this owner's reservation exactly once after the real terminal. */
@@ -135,7 +135,7 @@ export class ZLinkSerialExecutionQueue {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    packetAdmission?: () => Promise<T> | T,
+    packetAdmission?: () => Promise<T> | undefined,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
     try {
@@ -176,7 +176,7 @@ export class ZLinkSerialExecutionQueue {
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
     preparation?: ZLinkSerialWorkPreparation,
-    packetAdmission?: () => Promise<T> | T
+    packetAdmission?: () => Promise<T> | undefined
   ): Promise<T> {
     return this.admit(
       operation,
@@ -196,7 +196,7 @@ export class ZLinkSerialExecutionQueue {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    packetAdmission?: () => Promise<T> | T,
+    packetAdmission?: () => Promise<T> | undefined,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
     return this.admit(
@@ -328,7 +328,7 @@ export class ZLinkSerialExecutionQueue {
     context?: unknown,
     preparation?: ZLinkSerialWorkPreparation,
     operationEnvelope = false,
-    packetAdmission?: () => Promise<T> | T,
+    packetAdmission?: () => Promise<T> | undefined,
     applicationAdmission?: ApplicationJobPermitPort,
     terminal = false
   ): Promise<T> {
@@ -788,7 +788,7 @@ if (isStructuralGuardEnabled()) {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    packetAdmission?: () => Promise<T> | T
+    packetAdmission?: () => Promise<T> | undefined
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(
@@ -805,7 +805,7 @@ if (isStructuralGuardEnabled()) {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    packetAdmission?: () => Promise<T> | T
+    packetAdmission?: () => Promise<T> | undefined
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(
@@ -838,7 +838,7 @@ if (isStructuralGuardEnabled()) {
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
     preparation?: ZLinkSerialWorkPreparation,
-    packetAdmission?: () => Promise<T> | T
+    packetAdmission?: () => Promise<T> | undefined
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(

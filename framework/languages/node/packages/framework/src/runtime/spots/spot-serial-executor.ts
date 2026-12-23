@@ -153,14 +153,14 @@ export class ZLinkSpotSerialExecutor {
     actorId: string,
     operation: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions,
-    capture?: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
+    capture?: () => Promise<T> | undefined,
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<T> {
     const serial = this.actorSerial(actorId);
     return this.actorExecutor(actorId).execute(
       () => operation(serial),
       workOptions,
-      capture === undefined ? undefined : () => capture(serial),
+      capture,
       preparation
     );
   }

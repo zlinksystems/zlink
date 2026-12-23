@@ -360,6 +360,7 @@ export class ZLinkSpotRuntimeOptionsFactory {
 
   private meshNodeRoutingId(meshName: string): string | undefined {
     const node = this.options.spotNodeRuntime()?.meshNode(meshName);
-    return node === undefined ? undefined : node.status().routingId;
+    // Every Actor packet asks this; status() also lists the peers.
+    return node?.routingId ?? node?.status().routingId;
   }
 }

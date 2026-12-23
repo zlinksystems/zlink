@@ -59,6 +59,7 @@ export interface ZLinkLocalNativeActorJoinOptions {
     contentType?: string
   ) => Promise<ZLinkSpotActorJoinResult>;
   readonly localEntryJoin?: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
+  readonly captureSourcePackets?: (actor: ZLinkActor, spotId: RoutingId | undefined) => void;
   readonly localSourceLeave?: (
     actor: ZLinkActor,
     spotId: RoutingId | undefined,
@@ -245,6 +246,8 @@ export class ZLinkLocalNativeActorJoin {
       state.setRemoteActorPacketTarget(
         target.spotKind === ZLinkSpotKind.Entry ? undefined : target
       );
+      // Same turn as the owner change: a later packet enters the new queue behind these.
+      this.options.captureSourcePackets?.(actor, previousSpotId);
     };
     const leaveSource = async (): Promise<void> => {
       void this.options.localSourceLeave?.(actor, previousSpotId, signal).catch((error) => {

@@ -1,5 +1,9 @@
 import { creationPreparationError } from '../creation-preparation-error';
-import { dispatchActorPacketInMailbox } from './spot-actor-admission-coordinator';
+import {
+  dispatchActorPacketInMailbox,
+  localSendWorkOptions
+} from './spot-actor-admission-coordinator';
+import { dispatchToOwnerElsewhere } from './spot-actor-ingress-admission';
 import { currentApplicationJobOrigin } from '../application-jobs/application-job-queue-scope';
 import type {
   ActorRef,
@@ -496,16 +500,21 @@ export class ZLinkEntrySpotActivation {
 
   async dispatchActorPacket(
     delivery: ZLinkActorPacketDelivery,
-    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
-    workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<unknown> {
+    // Actor model §9: the packet of an Actor in a user Spot enters that Actor's own queue directly.
+    const membership = this.options.entryActorRuntime?.actorIngressMembership;
+    const owner = membership?.resolveOwner?.(delivery.actorId);
+    const direct = dispatchToOwnerElsewhere(delivery, membership, owner, undefined, preparation);
+    if (direct !== undefined) return direct;
     return dispatchActorPacketInMailbox(
       (operation) =>
         this.spotSerialExecutor.executeActor(
           delivery.actorId,
           operation,
-          workOptions,
-          undefined,
+          localSendWorkOptions(delivery),
+          () =>
+            this.actorPacketDispatch.captureDelivery(delivery, this.options.actorHandoffRuntime),
           preparation
         ),
       () =>

@@ -105,10 +105,10 @@ export function currentApplicationJobOrigin(): ApplicationJobOrigin {
 }
 
 /** Re-enters the captured permit scope when a serial executor runs later. */
-export function bindApplicationJobPermit<TResult, TArgument>(
-  callback: (argument?: TArgument) => Promise<TResult> | TResult,
+export function bindApplicationJobPermit<TReturn, TArgument>(
+  callback: (argument?: TArgument) => TReturn,
   current?: () => ApplicationJobPermitPort | undefined
-): (argument?: TArgument) => Promise<TResult> | TResult {
+): (argument?: TArgument) => TReturn {
   if (current !== undefined) {
     return (argument?: TArgument) => applicationJobPermitScope.run(current(), callback, argument);
   }

@@ -485,6 +485,18 @@ export class ZLinkActorPacketRelay {
         return this.submitLocalActorSend(runtime, actor, header, body);
       }
       let responseSubmission: Promise<boolean> | undefined;
+      const sendResponse = (response: unknown): void => {
+        // Register egress before dispatch exposes its terminal. Observe transport outside the turn.
+        responseSubmission = this.sendCapturedOrCurrentBoundSessionResponse(
+          responseTarget,
+          actor.actorId,
+          frameHeader.name,
+          frameHeader.requestSeq!,
+          response,
+          streamMetadataMap(frameHeader.metadata)
+        );
+        void responseSubmission.catch(() => undefined);
+      };
       const dispatch = runtime.dispatchEntryActorPacket(
         'local',
         actor.actorId,
@@ -492,25 +504,14 @@ export class ZLinkActorPacketRelay {
         returnResponse,
         undefined,
         actor.ref,
-        returnResponse
-          ? (response) => {
-              // Register egress before dispatch exposes its terminal. Observe transport outside the turn.
-              responseSubmission = this.sendCapturedOrCurrentBoundSessionResponse(
-                responseTarget,
-                actor.actorId,
-                frameHeader.name,
-                frameHeader.requestSeq!,
-                response,
-                streamMetadataMap(frameHeader.metadata)
-              );
-              void responseSubmission.catch(() => undefined);
-            }
-          : undefined
+        returnResponse ? sendResponse : undefined
       );
 
       this.options.detachedTaskRunner.runDetached('local actor packet relay', async () => {
         try {
-          await dispatch;
+          const response = await dispatch;
+          // A request that moved with its Actor returns its response here instead of the callback.
+          if (returnResponse && responseSubmission === undefined) sendResponse(response);
           if (responseSubmission !== undefined && !(await responseSubmission)) {
             throw new Error(
               `Actor '${actor.actorId}' local bound session response route is not ready.`
