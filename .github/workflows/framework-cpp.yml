@@ -314,7 +314,6 @@ jobs:
       # install/<package>/<version> roots, and every translation unit that includes their
       # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
       # 20/20 misses after a version-only move, 20/20 hits with these base directories).
-      # The server reads them when it starts, so this runs before the first compile.
       - name: Strip versioned package roots and the checkout root from sccache keys
         if: ${{ !inputs.skip_tests }}
         shell: bash
@@ -331,7 +330,7 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       - name: Verify this runner's sccache server
         if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
@@ -342,8 +341,8 @@ jobs:
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
 
       - name: Configure and build Framework C++ tests
         continue-on-error: ${{ inputs.warm_cache == true }}
@@ -625,17 +624,26 @@ jobs:
           .\scripts\local-package\cpp\build-windows.ps1 `
             -CorePrefix "${{ steps.core.outputs.prefix }}"
 
+      # sccache puts the headers' absolute paths into the key of an MSVC compile. The package roots
+      # carry a version, so without this a version bump would miss every file (as on Linux, #6699).
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        shell: pwsh
+        run: |
+          $roots = @($env:GITHUB_WORKSPACE, $env:ZLINK_CORE_PACKAGE_PREFIX) +
+            @(Get-ChildItem -Directory "$env:ZLINK_LOCAL_PACKAGE_ROOT/install/*/*" | ForEach-Object FullName)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_BASEDIRS=$($roots -join ';')"
+
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       - name: Cache Framework C++ compiler outputs
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-
           save: 'false'
 
       # build-windows.ps1 owns the Visual Studio configuration. Its generator
@@ -671,7 +679,7 @@ jobs:
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Framework C++ tests are registered
         continue-on-error: ${{ inputs.warm_cache == true }}
@@ -783,5 +791,5 @@ jobs:
         run: >-
           python3 scripts/ci/actions-cache-prune.py
           --repo "$GITHUB_REPOSITORY" --ref refs/heads/main
-          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-
-          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-
+          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-
+          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache022-v1-
