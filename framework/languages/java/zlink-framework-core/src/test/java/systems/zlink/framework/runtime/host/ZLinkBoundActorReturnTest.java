@@ -228,8 +228,7 @@ final class ZLinkBoundActorReturnTest {
         var relocations = new InMemoryRelocationStore();
         var firstLeft = new CompletableFuture<Void>();
         var secondLeft = new CompletableFuture<Void>();
-        var dropped = new java.util.concurrent.atomic.AtomicInteger();
-        var backend = droppingActorLeftBackend(dropped, firstLeft, secondLeft);
+        var backend = droppingActorLeftBackend(firstLeft, secondLeft);
         try (var sourceHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
@@ -285,9 +284,7 @@ final class ZLinkBoundActorReturnTest {
 
     private static systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider
             droppingActorLeftBackend(
-                    java.util.concurrent.atomic.AtomicInteger dropped,
-                    CompletableFuture<Void> firstLeft,
-                    CompletableFuture<Void> secondLeft) {
+                    CompletableFuture<Void> firstLeft, CompletableFuture<Void> secondLeft) {
         var delegate = new systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory();
         return (systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider)
                 java.lang.reflect.Proxy.newProxyInstance(
@@ -317,16 +314,18 @@ final class ZLinkBoundActorReturnTest {
                                                             (meshProxy,
                                                                     meshMethod,
                                                                     meshArguments) -> {
+                                                                // The last move keeps its
+                                                                // ActorLeft: the source settles
+                                                                // it after the target closed.
                                                                 if (meshMethod
-                                                                        .getName()
-                                                                        .equals("sendActorLeft")) {
-                                                                    int count =
-                                                                            dropped
-                                                                                    .incrementAndGet();
-                                                                    if (count == 1)
-                                                                        firstLeft.complete(null);
-                                                                    if (count == 2)
-                                                                        secondLeft.complete(null);
+                                                                                .getName()
+                                                                                .equals(
+                                                                                        "sendActorLeft")
+                                                                        && !secondLeft.isDone()) {
+                                                                    (firstLeft.isDone()
+                                                                                    ? secondLeft
+                                                                                    : firstLeft)
+                                                                            .complete(null);
                                                                     return CompletableFuture
                                                                             .completedFuture(null);
                                                                 }
@@ -587,10 +586,12 @@ final class ZLinkBoundActorReturnTest {
 
         @Override
         public void close() throws Exception {
-            runtime.shutdown(WAIT)
-                    .toCompletableFuture()
-                    .get(2 * WAIT.toSeconds(), TimeUnit.SECONDS);
+            var stopped =
+                    runtime.shutdown(WAIT)
+                            .toCompletableFuture()
+                            .get(2 * WAIT.toSeconds(), TimeUnit.SECONDS);
             runtime.close();
+            assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, stopped.outcome());
         }
     }
 
