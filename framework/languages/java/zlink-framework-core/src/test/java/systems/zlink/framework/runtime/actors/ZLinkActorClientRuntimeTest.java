@@ -904,11 +904,11 @@ final class ZLinkActorClientRuntimeTest {
                                             storeWithActor("actor-1")),
                                     new ZLinkLocationOptions()),
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofMillis(250),
+                            Duration.ofMillis(1),
                             runtimeReady);
             var pending =
                     client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture();
-            Thread.sleep(3100);
+            Thread.sleep(50);
             assertFalse(pending.isDone());
             if (cancelCaller) assertTrue(pending.cancel(false));
             runtimeReady.complete(null);

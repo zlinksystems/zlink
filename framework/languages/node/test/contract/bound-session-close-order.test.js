@@ -25,6 +25,7 @@ if (process.env.ZLINK_BOUND_CLOSE_FLOW_FILE) {
 }
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
@@ -49,6 +50,8 @@ const {
   decodeStreamHeader
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 
+const repetitions = repeatCount(40);
+
 function deferred() {
   let resolve;
   const promise = new Promise((done) => {
@@ -59,7 +62,7 @@ function deferred() {
 
 for (const scenario of ['reply', 'push']) {
   test(
-    `${scenario} precedes ${scenario === 'reply' ? 'next-turn close' : 'close'} on the same node (40 repetitions)`,
+    `${scenario} precedes ${scenario === 'reply' ? 'next-turn close' : 'close'} on the same node (${repetitions} repetitions)`,
     { timeout: 120000 },
     async (t) => {
       const apps = [];
@@ -218,7 +221,7 @@ for (const scenario of ['reply', 'push']) {
       actorRef = await actors.find('ordered-player');
       const failures = [];
       let receivedBeforeClose = 0;
-      for (let iteration = 0; iteration < 40; iteration++) {
+      for (let iteration = 0; iteration < repetitions; iteration++) {
         returned = deferred();
         release = deferred();
         closed = deferred();
@@ -289,7 +292,7 @@ for (const scenario of ['reply', 'push']) {
           failures.push(`iteration ${iteration}: ${error.message}`);
         }
       }
-      t.diagnostic(`${scenario}: ${receivedBeforeClose}/40 client deliveries before EOF`);
+      t.diagnostic(`${scenario}: ${receivedBeforeClose}/${repetitions} client deliveries before EOF`);
       assert.deepEqual(failures, []);
     }
   );

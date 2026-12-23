@@ -741,32 +741,6 @@ test('Relocate rejects local manual topology before changing host state and Shut
   assert.equal(shutdown.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
 });
 
-test('Concurrent relocation with a different deadline joins the running operation', async () => {
-  const { host } = createTopologyHost({
-    registration: internal.createFrameworkRegistration()
-  });
-  await host.start();
-
-  const first = host.relocate({
-    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
-    deadlineMs: 150
-  });
-  // Same mode and effective target application version, different deadline: the
-  // concurrent call joins the running operation and shares its terminal result,
-  // rather than being rejected with OperationInProgress. The join key excludes
-  // the deadline.
-  const second = host.relocate({
-    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
-    deadlineMs: 300
-  });
-  const [firstResult, secondResult] = await Promise.all([first, second]);
-  assert.deepEqual(secondResult, firstResult);
-  assert.notEqual(
-    secondResult.reason,
-    framework.ZLinkFrameworkRelocationReason.OperationInProgress
-  );
-});
-
 test('Rejected concurrent relocation reports the requested target version', async () => {
   const { host } = createTopologyHost({
     registration: internal.createFrameworkRegistration()

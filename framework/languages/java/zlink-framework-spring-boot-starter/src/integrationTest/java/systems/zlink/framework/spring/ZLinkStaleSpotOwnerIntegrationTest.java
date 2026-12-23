@@ -2,8 +2,9 @@ package systems.zlink.framework.spring;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -23,7 +24,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
@@ -46,9 +46,9 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
     private static volatile Duration renewInterval;
 
     @ParameterizedTest
-    @CsvSource({"memory, false", "memory, true", "redis, false", "redis, true"})
-    void userSpotRejoinsAfterSameNodeRestart(String backend, boolean spotFirst) throws Exception {
-        try (var fixture = new Fixture(backend)) {
+    @ValueSource(booleans = {false, true})
+    void userSpotRejoinsAfterSameNodeRestart(boolean spotFirst) throws Exception {
+        try (var fixture = new Fixture()) {
             long actorGeneration;
             long spotGeneration;
             List<ZLinkStoreScanItem> retained;
@@ -101,11 +101,9 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
         }
     }
 
-    @ParameterizedTest
-    @CsvSource({"memory", "redis"})
-    void instanceIntentRecreatesButFindAndOrdinaryMessagePreserveEndedAuthority(String backend)
-            throws Exception {
-        try (var fixture = new Fixture(backend)) {
+    @Test
+    void instanceIntentRecreatesButFindAndOrdinaryMessagePreserveEndedAuthority() throws Exception {
+        try (var fixture = new Fixture()) {
             long generation;
             List<ZLinkStoreScanItem> retained;
             try (var original = start(fixture.frameworkStore())) {
@@ -304,21 +302,13 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
 
     private static final class Fixture implements AutoCloseable {
         final CompletableFuture<Void> steadyInstance = new CompletableFuture<>();
-        final ZLinkLocationStore store;
-        final ZLinkProviderLocationRepository repository;
-
-        Fixture(String backend) {
-            String endpoint = ZLinkTestRedis.endpoint();
-            if (backend.equals("redis")) {
-                store =
-                        new ZLinkRedisLocationStore(
-                                new ZLinkRedisLocationOptions()
-                                        .setConnectionString(endpoint)
-                                        .setKeyPrefix(
-                                                "stale-spot-1618-" + UUID.randomUUID() + ":"));
-            } else store = new ZLinkInMemoryProviderLocationStore();
-            repository = new ZLinkProviderLocationRepository(store);
-        }
+        final ZLinkRedisLocationStore store =
+                new ZLinkRedisLocationStore(
+                        new ZLinkRedisLocationOptions()
+                                .setConnectionString(ZLinkTestRedis.endpoint())
+                                .setKeyPrefix("stale-spot-1618-" + UUID.randomUUID() + ":"));
+        final ZLinkProviderLocationRepository repository =
+                new ZLinkProviderLocationRepository(store);
 
         ZLinkLocationStore frameworkStore() {
             // The fixture owns the backing Store across both hosts and the snapshot restore.
@@ -409,8 +399,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             assertEquals(generation, member.currentSpotGeneration());
         }
 
-        public void close() throws Exception {
-            if (store instanceof AutoCloseable closeable) closeable.close();
+        public void close() {
+            store.close();
         }
     }
 

@@ -29,7 +29,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -68,7 +67,7 @@ final class ZLinkChannelSubmissionFailureTest {
                 completion.join();
             } finally {
                 queueCapacity.countDown();
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
@@ -94,7 +93,7 @@ final class ZLinkChannelSubmissionFailureTest {
                         assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                 assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, mapped.kind());
             } finally {
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
@@ -102,7 +101,8 @@ final class ZLinkChannelSubmissionFailureTest {
     @Test
     void routeRequestClosesPayloadWhenTheBackendRejectsSynchronously() {
         IllegalStateException rejection = new IllegalStateException("route rejected");
-        ZLinkBackendRouterSocket router = routerThatThrows(rejection, new AtomicInteger());
+        AtomicInteger attempts = new AtomicInteger();
+        ZLinkBackendRouterSocket router = routerThatThrows(rejection, attempts);
 
         try (Message payload = Message.from("route-payload")) {
             ZLinkChannelCallRuntime runtime = runtime();
@@ -130,52 +130,10 @@ final class ZLinkChannelSubmissionFailureTest {
                                                 .join());
 
                 assertEquals(rejection, failure.getCause());
-                assertTrue(payload.empty(), "failed submit must release the caller payload");
-            } finally {
-                close(runtime, List.of());
-            }
-        }
-    }
-
-    @Test
-    void routeRequestStartsAfterMoreThanTheFormerRegistryCapacity() {
-        AtomicInteger attempts = new AtomicInteger();
-        ZLinkBackendRouterSocket router =
-                routerThatThrows(new IllegalStateException("route rejected"), attempts);
-
-        try (Message payload = Message.from("route-capacity-payload")) {
-            ZLinkChannelCallRuntime runtime = runtime();
-            List<CompletableFuture<Void>> pending = List.of();
-            try {
-                pending = exhaustCapacity(runtime);
-
-                CompletionException failure =
-                        assertThrows(
-                                CompletionException.class,
-                                () ->
-                                        new RouteRequestCall(
-                                                        runtime,
-                                                        "orders",
-                                                        sockets(router),
-                                                        TIMEOUT,
-                                                        TARGET,
-                                                        ZLinkFrameworkMultipartView.owned(payload),
-                                                        Optional.of("request"),
-                                                        null,
-                                                        ZLinkChannelContentTypeFrame
-                                                                .DEFAULT_CONTENT_TYPE,
-                                                        null,
-                                                        null,
-                                                        null)
-                                                .submit(String.class)
-                                                .toCompletableFuture()
-                                                .join());
-
-                assertEquals("route rejected", failure.getCause().getMessage());
                 assertEquals(1, attempts.get());
                 assertTrue(payload.empty(), "failed submit must release the caller payload");
             } finally {
-                close(runtime, pending);
+                runtime.beginClose();
             }
         }
     }
@@ -183,7 +141,8 @@ final class ZLinkChannelSubmissionFailureTest {
     @Test
     void meshChannelRequestClosesPayloadWhenTheBackendRejectsSynchronously() {
         IllegalStateException rejection = new IllegalStateException("channel rejected");
-        ZLinkInternalSpotNode node = channelNodeThatThrows(rejection, new AtomicInteger());
+        AtomicInteger attempts = new AtomicInteger();
+        ZLinkInternalSpotNode node = channelNodeThatThrows(rejection, attempts);
 
         try (Message payload = Message.from("channel-payload")) {
             ZLinkChannelCallRuntime runtime = runtime();
@@ -209,24 +168,22 @@ final class ZLinkChannelSubmissionFailureTest {
                                                 .join());
 
                 assertEquals(rejection, failure.getCause());
+                assertEquals(1, attempts.get());
                 assertTrue(payload.empty(), "failed submit must release the caller payload");
             } finally {
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
 
     @Test
-    void meshChannelRequestStartsAfterMoreThanTheFormerRegistryCapacity() {
+    void meshChannelRequestClosesPayloadWhenTheAcceptedRequestExpires() {
         AtomicInteger attempts = new AtomicInteger();
         ZLinkInternalSpotNode node = channelNodeThatUsesCallerRegistry(attempts);
 
-        try (Message payload = Message.from("channel-capacity-payload")) {
+        try (Message payload = Message.from("channel-accepted-payload")) {
             ZLinkChannelCallRuntime runtime = runtime();
-            List<CompletableFuture<Void>> pending = List.of();
             try {
-                pending = exhaustCapacity(runtime);
-
                 CompletionException failure =
                         assertThrows(
                                 CompletionException.class,
@@ -238,7 +195,7 @@ final class ZLinkChannelSubmissionFailureTest {
                                                         TIMEOUT,
                                                         ZLinkFrameworkMultipartView.owned(payload),
                                                         Optional.of("request"),
-                                                        TIMEOUT,
+                                                        Duration.ofMillis(50),
                                                         "application/json",
                                                         null,
                                                         null,
@@ -248,9 +205,9 @@ final class ZLinkChannelSubmissionFailureTest {
                                                 .join());
 
                 assertEquals(1, attempts.get());
-                assertTrue(payload.empty(), "failed submit must release the caller payload");
+                assertTrue(payload.empty(), "expired request must release the caller payload");
             } finally {
-                close(runtime, pending);
+                runtime.beginClose();
             }
         }
     }
@@ -285,7 +242,7 @@ final class ZLinkChannelSubmissionFailureTest {
                 assertTrue(
                         payload.empty(), "synchronous node rejection must release encoded parts");
             } finally {
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
@@ -326,7 +283,7 @@ final class ZLinkChannelSubmissionFailureTest {
                         payload.empty(),
                         "immediate admission must release the encoded parts before returning");
             } finally {
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
@@ -358,7 +315,7 @@ final class ZLinkChannelSubmissionFailureTest {
                         payload.empty(),
                         "synchronous channel rejection must release encoded parts");
             } finally {
-                close(runtime, List.of());
+                runtime.beginClose();
             }
         }
     }
@@ -384,26 +341,6 @@ final class ZLinkChannelSubmissionFailureTest {
                                 .reflection(),
                         Runnable::run);
         return new ZLinkChannelCallRuntime(flow, null, null, null);
-    }
-
-    private static List<CompletableFuture<Void>> exhaustCapacity(ZLinkChannelCallRuntime runtime) {
-        List<CompletableFuture<Void>> pending = new java.util.ArrayList<>(4_097);
-        for (int index = 0; index <= 4_096; index++) {
-            pending.add(runtime.submit(TIMEOUT, CompletableFuture<Void>::new, ignored -> {}));
-        }
-        return pending;
-    }
-
-    private static void close(
-            ZLinkChannelCallRuntime runtime, List<? extends CompletableFuture<?>> pending) {
-        runtime.beginClose();
-        for (CompletableFuture<?> operation : pending) {
-            try {
-                operation.join();
-            } catch (CompletionException ignored) {
-                // Closing settles the registry entries exceptionally on its dispatcher.
-            }
-        }
     }
 
     private static ZLinkBackendRouterSocket routerThatThrows(

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +67,7 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                     ZLinkJavaRawMeshNodeTesting.prepareHandler(
                             (sender, sequence, command) -> {
                                 assertEquals(sourceRid, sender);
+                                assertNotNull(sequence);
                                 assertEquals(prepare, command);
                                 controlDispatches.incrementAndGet();
                                 return CompletableFuture.completedFuture(ready);

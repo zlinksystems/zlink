@@ -2,6 +2,7 @@
 
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
 
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
@@ -106,7 +107,8 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
         provider = std::make_unique<in_memory_location_store_t> ();
     }
 
-    std::ifstream fixture (ZLINK_LOCATION_CONTENTION_FIXTURE_PATH);
+    std::ifstream fixture (
+      zlink::framework::test::runtime_fixture ("conformance/location-contention-v1.json"));
     ASSERT_TRUE (fixture.is_open ());
     const auto contract = nlohmann::json::parse (fixture).at ("distinctActorCreations");
     const auto expected = contract.at ("expected");
