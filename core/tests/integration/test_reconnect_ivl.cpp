@@ -34,28 +34,26 @@ void configure_socket_family_for_endpoint (void *socket_, const char *endpoint_)
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (socket_, ZLINK_OPT_IPV6, &ipv6, sizeof (ipv6)));
 }
 
-void run_reconnect_ivl_case (const char *bind_endpoint_, const char *connect_endpoint_)
+//  server_ is bound to endpoint_.
+void run_reconnect_ivl_case (void *server_, const char *endpoint_)
 {
-    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
-    configure_socket_family_for_endpoint (server, bind_endpoint_);
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, bind_endpoint_));
-
     void *client = test_context_socket (ZLINK_SOCKET_PAIR);
-    configure_socket_family_for_endpoint (client, connect_endpoint_);
+    configure_socket_family_for_endpoint (client, endpoint_);
     test_monitor_probe_t probe;
     void *monitor = open_test_monitor_probe (client, ZLINK_EVENT_ALL, &probe);
 
     int interval = 100;
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_set_option (client, ZLINK_OPT_RECONNECT_IVL, &interval, sizeof (interval)));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, connect_endpoint_));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint_));
 
     const uint64_t initial_events[] = {ZLINK_EVENT_CONNECT_DELAYED, ZLINK_EVENT_CONNECTED,
                                        ZLINK_EVENT_CONNECTION_READY};
     expect_monitor_sequence (&probe, initial_events,
                              sizeof (initial_events) / sizeof (initial_events[0]), 3000);
 
-    test_context_socket_close_zero_linger (server);
+    test_context_socket_close_zero_linger (server_);
+    const fd_t held_port = hold_tcp_port (endpoint_);
 
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (&probe, ZLINK_EVENT_DISCONNECTED, 3,
@@ -74,9 +72,10 @@ void run_reconnect_ivl_case (const char *bind_endpoint_, const char *connect_end
     }
     TEST_ASSERT_TRUE (saw_ready_reset);
 
-    server = test_context_socket (ZLINK_SOCKET_PAIR);
-    configure_socket_family_for_endpoint (server, connect_endpoint_);
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, connect_endpoint_));
+    void *replacement = test_context_socket (ZLINK_SOCKET_PAIR);
+    configure_socket_family_for_endpoint (replacement, endpoint_);
+    close (held_port);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (replacement, endpoint_));
 
     int reconnect_delayed_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
@@ -94,7 +93,7 @@ void run_reconnect_ivl_case (const char *bind_endpoint_, const char *connect_end
 
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close_zero_linger (client);
-    test_context_socket_close_zero_linger (server);
+    test_context_socket_close_zero_linger (replacement);
 }
 }
 
@@ -105,7 +104,9 @@ void test_reconnect_ivl_ipc (void)
 {
     char my_endpoint[256];
     make_random_ipc_endpoint (my_endpoint);
-    run_reconnect_ivl_case (my_endpoint, my_endpoint);
+    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, my_endpoint));
+    run_reconnect_ivl_case (server, my_endpoint);
 }
 #endif
 
@@ -114,8 +115,7 @@ void test_reconnect_ivl_tcp_ipv4 ()
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
     bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
-    test_context_socket_close_zero_linger (server);
-    run_reconnect_ivl_case (endpoint, endpoint);
+    run_reconnect_ivl_case (server, endpoint);
 }
 
 void test_reconnect_ivl_tcp_ipv6 ()
@@ -126,8 +126,7 @@ void test_reconnect_ivl_tcp_ipv6 ()
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
     bind_loopback_ipv6 (server, endpoint, sizeof (endpoint));
-    test_context_socket_close_zero_linger (server);
-    run_reconnect_ivl_case (endpoint, endpoint);
+    run_reconnect_ivl_case (server, endpoint);
 }
 
 int main (void)

@@ -421,6 +421,30 @@ fd_t bind_socket_resolve_port (
     return s_pre;
 }
 
+fd_t hold_tcp_port (const char *endpoint_)
+{
+#if defined ZLINK_HAVE_WINDOWS
+    LIBZLINK_UNUSED (endpoint_);
+    return retired_fd;
+#else
+    const std::string endpoint (endpoint_);
+    if (endpoint.find ("ipc://") == 0 || endpoint.find ("inproc://") == 0)
+        return retired_fd;
+
+    const size_t host = endpoint.find ("://") + 3;
+    const std::string authority = endpoint.substr (host, endpoint.find ('/', host) - host);
+    const size_t colon = authority.rfind (':');
+    std::string address = authority.substr (0, colon);
+    const bool ipv6 = address[0] == '[';
+    if (ipv6)
+        address = address.substr (1, address.size () - 2);
+
+    char held_endpoint[MAX_SOCKET_STRING];
+    return bind_socket_resolve_port (address.c_str (), authority.substr (colon + 1).c_str (),
+                                     held_endpoint, ipv6 ? AF_INET6 : AF_INET, IPPROTO_TCP, false);
+#endif
+}
+
 bool streq (const char *lhs_, const char *rhs_)
 {
     return strcmp (lhs_, rhs_) == 0;

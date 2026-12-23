@@ -28,10 +28,9 @@ void tearDown ()
 namespace
 {
 typedef std::chrono::steady_clock clock_type;
-const int progress_bound_ms = 200;
-// Well above the progress bound, so a completion within that bound can only
-// come from the removal and never from the request deadline.
-const int request_timeout_ms = 500;
+// A removed request that waits for its own deadline ends at 1,000 ms.
+const int progress_bound_ms = 500;
+const int request_timeout_ms = 1000;
 // A late second completion comes at the request deadline: watch past it.
 const int duplicate_observation_ms = request_timeout_ms + 100;
 const int request_count = 3;

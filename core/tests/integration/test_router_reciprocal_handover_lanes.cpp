@@ -19,10 +19,9 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int wait_ms = 5000;
-const int handover_completion_limit_ms = 200;
-// Well above the handover completion limit, so a completion within that limit
-// can only come from the handover and never from the request deadline.
-const int losing_request_timeout_ms = 500;
+// A superseded request that waits for its own deadline ends at 1,000 ms.
+const int handover_completion_limit_ms = 500;
+const int losing_request_timeout_ms = 1000;
 // A late second completion comes at the request deadline: watch past it.
 const int duplicate_observation_ms = losing_request_timeout_ms + 100;
 

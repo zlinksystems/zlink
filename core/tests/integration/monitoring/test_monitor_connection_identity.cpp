@@ -201,6 +201,7 @@ void run_connected_lifecycle (const std::string &endpoint_,
         assert_same_identity_and_lane (initial_attempt, first_ready);
 
     test_context_socket_close_zero_linger (initial_server_);
+    const fd_t held_port = hold_tcp_port (rebind_endpoint.c_str ());
     const zlink_monitor_event_t first_disconnected =
       await_event (monitor, ZLINK_EVENT_DISCONNECTED, false, !network_transport_, expected_remote);
     assert_same_physical_attempt (first_ready, first_disconnected);
@@ -219,6 +220,7 @@ void run_connected_lifecycle (const std::string &endpoint_,
           await_event (monitor, ZLINK_EVENT_CLOSED, false, false, expected_remote);
         assert_same_physical_attempt (delayed, closed);
     }
+    close (held_port);
     bind_server (replacement, rebind_endpoint);
     const zlink_monitor_event_t reconnect_ready = await_event (
       monitor, ZLINK_EVENT_CONNECTION_READY, true, !network_transport_, expected_remote);
@@ -242,6 +244,7 @@ void run_connected_lifecycle (const std::string &endpoint_,
 
 void run_failed_connect_attempt (const std::string &endpoint_)
 {
+    const fd_t held_port = hold_tcp_port (endpoint_.c_str ());
     void *client = test_context_socket (ZLINK_SOCKET_DEALER);
     set_common_options (client);
     if (endpoint_.find ("tls://") == 0)
@@ -269,6 +272,7 @@ void run_failed_connect_attempt (const std::string &endpoint_)
     TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (client, endpoint_.c_str ()));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
     test_context_socket_close_zero_linger (client);
+    close (held_port);
 }
 
 void run_explicit_disconnect (const std::string &endpoint_, void *server_,

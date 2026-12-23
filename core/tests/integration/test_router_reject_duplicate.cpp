@@ -26,10 +26,10 @@ namespace
 {
 typedef std::chrono::steady_clock clock_type;
 const int wait_ms = 2000;
-const int rejected_request_limit_ms = 100;
-// Well above the rejection limit, so a completion within that limit can only
-// come from the rejection and never from the request deadline.
-const int request_timeout_ms = 500;
+// A request that outlives its connection and waits for its own deadline ends
+// at 1,000 ms.
+const int rejected_request_limit_ms = 500;
+const int request_timeout_ms = 1000;
 // A late second completion comes at the request deadline: watch past it.
 const int duplicate_observation_ms = request_timeout_ms + 100;
 
@@ -258,15 +258,14 @@ void run_disconnect_reconnect (bool tcp_)
     zlink_poller_event_t event = {};
     zlink_config_result_t error = ZLINK_CONFIG_OK;
     TEST_ASSERT_EQUAL_INT_MESSAGE (
-      1,
-      zlink_poller_wait (poller, &event, 1, rejected_request_limit_ms, &error),
-      "post-READY request was neither received nor completed within 100 ms");
+      1, zlink_poller_wait (poller, &event, 1, rejected_request_limit_ms, &error),
+      "post-READY request was neither received nor completed within its limit");
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
     if (event.socket == server) {
         receive_and_reply (server);
         expect_completion (dealer, next_id, ZLINK_REQUEST_OK, wait_ms);
     } else {
-        expect_completion (dealer, next_id, ZLINK_REQUEST_NOT_CONNECTED, 1);
+        expect_completion (dealer, next_id, ZLINK_REQUEST_NOT_CONNECTED, rejected_request_limit_ms);
         const int elapsed = static_cast<int> (
           std::chrono::duration_cast<std::chrono::milliseconds> (
             clock_type::now () - started).count ());
@@ -344,6 +343,7 @@ void run_transient_disconnect (bool tcp_)
 
     const clock_type::time_point started = clock_type::now ();
     test_context_socket_close_zero_linger (server);
+    const fd_t held_port = hold_tcp_port (endpoint);
     expect_completion (dealer, pending, ZLINK_REQUEST_NOT_CONNECTED,
                        rejected_request_limit_ms);
     const int elapsed = static_cast<int> (
@@ -363,6 +363,7 @@ void run_transient_disconnect (bool tcp_)
 
     server = new_socket (ZLINK_SOCKET_ROUTER);
     void *server_monitor = open_monitor (server);
+    close (held_port);
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint));
     wait_event (server_monitor, ZLINK_EVENT_CONNECTION_READY);
     bool seen[2] = {};

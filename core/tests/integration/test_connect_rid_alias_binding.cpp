@@ -97,7 +97,9 @@ void alias_survives_reconnect_directed_route ()
 
     //  Force the transport down and stand a fresh peer up on the same endpoint.
     test_context_socket_close_zero_linger (server);
+    const fd_t held_port = hold_tcp_port (endpoint);
     msleep (SETTLE_TIME * 2);
+    close (held_port);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server_rebind, endpoint));
 
     //  After reconnect the same alias must still drive the directed route.
