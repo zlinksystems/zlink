@@ -4,7 +4,8 @@
   core-ctest.py [--os linux|macos|windows] [--exclusions FILE] <ctest arguments>
 
 The ctest arguments go to ctest as they are, for example --test-dir, -C, -L, --parallel, --timeout.
-Fails when ctest fails, when a named test does not exist, and when a test of kind "fails" passes.
+Fails when ctest fails, when no test ran, when a named test does not exist, and when a test of
+kind "fails" passes or does not run.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ SYSTEMS = {"linux": "linux", "darwin": "macos", "win32": "windows"}
 # ctest takes only the last -R and -E, so a caller's own would replace the ones set here.
 OWN_OPTIONS = ("-R", "--tests-regex", "-E", "--exclude-regex")
 SUMMARY = re.compile(rb"\d+% tests passed.* out of (\d+)")
+# From the lists after the summary. ctest counts a skipped test as passed and leaves out a disabled one.
+NOT_RUN = re.compile(r"\s+\d+ - (\S+) \((Skipped|Disabled|Not Run)\)")
 
 
 class Exclusion(NamedTuple):
@@ -41,7 +44,7 @@ def read_exclusions(path: Path) -> list[Exclusion]:
         fields = line.split(maxsplit=4)
         entry = Exclusion(*fields) if len(fields) == 5 else None
         if (entry is None or entry.system not in SYSTEMS.values() or entry.kind not in ("fails", "flaky")
-                or not re.fullmatch(r"\w+", entry.test) or not re.fullmatch(r"#\d+", entry.issue)):
+                or not re.fullmatch(r"[\w.]+", entry.test) or not re.fullmatch(r"#\d+", entry.issue)):
             sys.exit(f"ERROR: {path}:{number}: expected <os> <test> #<issue> fails|flaky <reason>")
         if any(entry[:2] == other[:2] for other in entries):
             sys.exit(f"ERROR: {path}:{number}: {entry.test} is named twice for {entry.system}")
@@ -58,17 +61,21 @@ def list_tests(arguments: list[str]) -> set[str]:
     return {test["name"] for test in json.loads(text[text.index("{"):])["tests"]}
 
 
-def run_tests(arguments: list[str]) -> tuple[int, int]:
-    """Passes the output on as it comes. Returns the exit code and how many tests ran."""
-    count = 0
+def run_tests(arguments: list[str]) -> tuple[int, int, list[str]]:
+    """Passes the output on as it comes. Returns the exit code, how many tests ran and which did not."""
+    ran, skipped = 0, []
     with subprocess.Popen([*CTEST, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         for line in process.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
             summary = SUMMARY.search(line)
             if summary:
-                count = int(summary[1])
-    return process.returncode, count
+                ran, skipped = int(summary[1]), []
+            name = NOT_RUN.match(line.decode("utf-8", errors="replace"))
+            if name:
+                skipped.append(f"{name[1]} ({name[2]})")
+                ran -= name[2] != "Disabled"
+    return process.returncode, ran, skipped
 
 
 def main(argv: list[str]) -> int:
@@ -97,24 +104,33 @@ def main(argv: list[str]) -> int:
     excluded = [entry for entry in excluded if entry.test in selected]
 
     # First, so that ctest's result files are those of the main run.
-    passing = []
+    errors = []
     for entry in excluded:
         if entry.kind == "fails":
             print(f"\n=== {entry.test} on its own, expected to fail ({entry.issue})", flush=True)
-            if run_tests([*arguments, "-R", f"^{entry.test}$"])[0] == 0:
-                passing.append(entry)
+            code, ran, _ = run_tests([*arguments, "-R", f"^{re.escape(entry.test)}$"])
+            if ran == 0:
+                errors.append(f"{entry.test} did not run, so nothing shows whether it still fails ({entry.issue}).")
+            elif code == 0:
+                errors.append(f"{entry.test} passes now. Delete its line from {options.exclusions}, "
+                              f"or change it to flaky if it only passes now and then ({entry.issue}).")
 
     print(f"\n=== Core tests on {options.os}", flush=True)
-    names = "|".join(entry.test for entry in excluded)
-    code, count = run_tests([*arguments, *(["-E", f"^({names})$"] if names else [])])
+    names = "|".join(re.escape(entry.test) for entry in excluded)
+    code, ran, skipped = run_tests([*arguments, *(["-E", f"^({names})$"] if names else [])])
 
-    print(f"\n{count} tests ran on {options.os}, {len(excluded)} left out")
+    if ran <= 0:
+        errors.append("no test ran.")
+
+    print(f"\nCore tests on {options.os}: {ran} ran, {len(skipped)} skipped, {len(excluded)} left out")
+    for name in skipped:
+        print(f"  skipped: {name}")
     for entry in excluded:
-        print(f"  {entry.test} ({entry.issue}, {entry.kind}): {entry.reason}")
-    for entry in passing:
-        print(f"ERROR: {entry.test} passes now. Delete its line from {options.exclusions} ({entry.issue}).")
+        print(f"  left out: {entry.test} ({entry.issue}, {entry.kind}): {entry.reason}")
+    for error in errors:
+        print(f"ERROR: {error}")
     sys.stdout.flush()
-    return code or (1 if passing else 0)
+    return code or (1 if errors else 0)
 
 
 if __name__ == "__main__":

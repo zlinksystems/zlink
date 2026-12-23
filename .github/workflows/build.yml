@@ -104,8 +104,9 @@ jobs:
           echo "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
           Write-Host "OpenSSL installed at $opensslRoot"
 
-      # Builds the tests in the same tree, so libzlink is compiled once and the tests run against the
-      # zlink.dll that is packaged. A compile error in any test fails the job.
+      # Builds the tests in the same tree, so libzlink is compiled once and the integration tests run
+      # against the zlink.dll that is packaged. The unit tests and test_stream_udp_faults link the
+      # test-core library instead. A compile error in any test fails the job.
       - name: Build libzlink and its tests
         shell: pwsh
         run: |
@@ -811,6 +812,18 @@ jobs:
           for platform in ios-arm64 android-arm64; do
             test -s "artifacts/zlink-udp-client-${platform}/include/zlink_udp_client.h"
           done
+
+      # The install prefix comes from a tree that also builds the tests.
+      - name: Verify that no test library is packaged
+        run: |
+          set -euo pipefail
+          found="$(find artifacts \( -name '*.dll' -o -name '*.so' -o -name '*.so.*' -o -name '*.dylib' \
+            -o -name '*.a' -o -name '*.lib' \) -iname '*test*')"
+          if [ -n "$found" ]; then
+            echo "test library in a release archive:" >&2
+            echo "$found" >&2
+            exit 1
+          fi
 
       # Every archive must carry a complete `make install` prefix, not just
       # the flat runtime + headers: bindings/cpp/CMakeLists.txt requires

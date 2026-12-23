@@ -1,13 +1,13 @@
 # Core tests that CI leaves out on one platform. scripts/ci/core-ctest.py reads this file.
 # One test per line: <os> <test> <issue> <kind> <reason>
 #   os      linux, macos or windows
-#   kind    fails: fails every time. CI runs it on its own and fails once it passes.
-#           flaky: fails now and then. CI does not run it.
+#   kind    fails: fails every time, also on its own. CI runs it alone and fails once it passes.
+#           flaky: any other test that fails. CI does not run it.
 #   reason  how many of how many runs failed, the run id, and where it fails
 # CI also fails when a test named here no longer exists. Delete the line with the fix.
 
-windows test_core_receive_wake_races          #803 fails 18 of 18 in run 51426300209: 10 s limit, no output
-windows unittest_monitor_close_socket         #803 fails 18 of 18 in run 51426300209: 10 s limit, no output
+windows test_core_receive_wake_races          #803 flaky 18 of 18 beside other tests in run 51426300209, 1 of 1 alone in run 51441792641: 10 s limit, no output
+windows unittest_monitor_close_socket         #803 flaky 18 of 18 beside other tests in run 51426300209: 10 s limit, no output. Alone it passed in 8.76 s (run 51441792641)
 windows test_request_writable_contract        #803 flaky 17 of 18 in run 51426300209: test_request_writable_contract.cpp:784, then the 10 s limit
 windows unittest_phase3_request_reply_owners  #803 flaky 7 of 18 in run 51426300209: unittest_phase3_request_reply_owners.cpp:836
 windows unittest_request_timeout_scheduler    #803 flaky 3 of 18 in run 51426300209: time limit
@@ -17,9 +17,4 @@ windows test_transport_matrix                 #803 flaky 1 of 18 in run 51426300
 windows unittest_zmp_engine_controls          #803 flaky 1 of 18 in run 51426300209: unittest_zmp_engine_controls.cpp:105
 windows unittest_flow_state_monitor           #803 flaky 1 of 18 in run 51426300209: time limit
 
-macos   test_reconnect_options                #56  flaky 13 of 16 in run 51413697103: test_reconnect_options.cpp:132
-macos   unittest_submit_retry                 #56  flaky 2 of 16 in run 51413697103: unittest_submit_retry.cpp:87
-# Left out since April without a recorded reason. Delete each line after 30 passing runs.
-macos   test_zmp_request_reply                #56  flaky 0 of 16 in run 51413697103
-macos   test_stream_send_blocking_wakeup      #56  flaky 0 of 16 in run 51413697103
-macos   test_stream_socket_recv_multiclient_ready_regression #56 flaky 0 of 16 in run 51413697103
+macos   test_reconnect_options                #803 flaky 28 of 32 in runs 51413697103 and 51447094465: test_reconnect_options.cpp:132

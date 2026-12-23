@@ -29,3 +29,6 @@ elseif(ANDROID)
 endif()
 
 target_link_libraries(device_probe PRIVATE zlink_udp_client)
+
+install(TARGETS zlink_udp_client RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
+install(FILES "${UDP_DIR}/client/include/zlink_udp_client.h" DESTINATION include)

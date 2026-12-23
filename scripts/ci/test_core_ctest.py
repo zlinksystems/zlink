@@ -35,6 +35,9 @@ tests = {name: test for name, test in tests.items()
          if re.search(value("-R") or "", name) and not (value("-E") and re.search(value("-E"), name))}
 failed = [name for name, test in tests.items() if not test["passes"]]
 print(f"{100 if not failed else 50}% tests passed, {len(failed)} tests failed out of {len(tests)}")
+for name, test in tests.items():
+    if test.get("skipped"):
+        print(f"\\t  1 - {name} (Skipped)")
 sys.exit(8 if failed else 0)
 '''
 EXCLUSIONS = '''# comment
@@ -72,7 +75,7 @@ class CoreCtestTests(unittest.TestCase):
         self.assertEqual(0, code, output)
         self.assertEqual([[*ARGUMENTS, "-R", "^test_broken$"],
                           [*ARGUMENTS, "-E", "^(test_broken|test_flaky)$"]], calls)
-        self.assertIn("2 tests ran on windows, 2 left out", output)
+        self.assertIn("Core tests on windows: 2 ran, 0 skipped, 2 left out", output)
         self.assertIn("test_broken (#1, fails): broken reason", output)
         self.assertIn("test_flaky (#2, flaky): flaky reason", output)
 
@@ -90,12 +93,41 @@ class CoreCtestTests(unittest.TestCase):
         self.tests["test_broken"]["passes"] = True
         code, output, calls = self.run_script(*ARGUMENTS)
         self.assertEqual((1, 2), (code, len(calls)))
-        self.assertIn("test_broken passes now. Delete its line", output)
+        self.assertRegex(output, "test_broken passes now. Delete its line .* or change it to flaky")
+
+    def test_skipped_test_of_kind_fails_is_an_error(self):
+        self.tests["test_broken"].update(passes=True, skipped=True)
+        code, output, _ = self.run_script(*ARGUMENTS)
+        self.assertEqual(1, code)
+        self.assertIn("test_broken did not run", output)
+        self.assertNotIn("passes now", output)
+
+    def test_skipped_tests_are_counted_and_named(self):
+        self.tests["test_a"]["skipped"] = True
+        code, output, _ = self.run_script(*ARGUMENTS)
+        self.assertEqual(0, code, output)
+        self.assertIn("Core tests on windows: 1 ran, 1 skipped, 2 left out", output)
+        self.assertIn("skipped: test_a (Skipped)", output)
+
+    def test_run_that_only_skips_is_an_error(self):
+        for name in ("test_a", "test_a_flaky"):
+            self.tests[name]["skipped"] = True
+        code, output, _ = self.run_script(*ARGUMENTS)
+        self.assertEqual(1, code)
+        self.assertIn("no test ran", output)
+
+    def test_dot_in_a_name_stands_for_itself(self):
+        (self.folder / "exclusions.txt").write_text("windows test.case #1 fails reason\n")
+        self.tests = {"test.case": {"passes": False, "label": "serial"}, "test_case": {"passes": True, "label": "serial"}}
+        code, output, calls = self.run_script(*ARGUMENTS)
+        self.assertEqual(0, code, output)
+        self.assertEqual([["-R", "^test\\.case$"], ["-E", "^(test\\.case)$"]], [call[-2:] for call in calls])
+        self.assertIn("1 ran, 0 skipped, 1 left out", output)
 
     def test_label_filter_applies_to_the_named_tests_too(self):
         code, output, calls = self.run_script(*ARGUMENTS, "-L", "parallel-safe")
         self.assertEqual((0, 1), (code, len(calls)), output)
-        self.assertIn("2 tests ran on windows, 1 left out", output)
+        self.assertIn("Core tests on windows: 2 ran, 0 skipped, 1 left out", output)
 
     def test_name_filters_of_the_caller_are_refused(self):
         self.assertEqual((2, []), self.run_script(*ARGUMENTS, "-E", "test_a")[::2])
