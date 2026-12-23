@@ -100,7 +100,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     final ZLinkStateLane stateLane;
     private ScheduledFuture<?> heartbeatTask;
     private boolean storeOutageRetention;
-    private Long lastSuccessfulLeaseRequestStartedNanos;
+    // Also names that lease: an outage compares it with the lease that confirmed an object.
+    private volatile Long lastSuccessfulLeaseRequestStartedNanos;
     private volatile StoreOutage outage;
     // Lane-published fast path; deadlines remain owned by the lease/outage policy below.
     private volatile boolean executionOpen;
@@ -487,8 +488,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public boolean paused() {
             if (!started || discarded()) return false;
             StoreOutage episode = outage;
-            return retainedIn(episode)
-                    ? closedForRecoveryCore(episode)
+            Preservation record = episode == null ? null : episode.records.get(this);
+            return record != null
+                    ? closedForRecoveryCore(episode, record)
                     : !canStartOnOpenLease() && !isOwnerAdmissionOpenCore();
         }
 
@@ -738,10 +740,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private static final class Preservation {
         final Execution execution;
+        // The request start of the last lease under which the gate of this object was open. A later
+        // lease has to confirm the object.
+        final long leaseNanos;
         final CompletableFuture<Void> resumed = new CompletableFuture<>();
 
-        Preservation(Execution execution) {
+        Preservation(Execution execution, long leaseNanos) {
             this.execution = execution;
+            this.leaseNanos = leaseNanos;
         }
     }
 
@@ -750,50 +756,90 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         final long observedAtNanos;
         // T of §5.1. A successful renewal of the same token measures it again.
         volatile long cutoffNanos;
-        // The admission deadline passed during this outage; recovery confirms behind a closed gate.
-        volatile boolean admissionExpired;
+        // The last lease whose admission deadline passed (§5.1). A later lease confirms the objects
+        // that no lease after this one left open behind a closed gate.
+        volatile Long expiredLeaseNanos;
         volatile boolean discarded;
         // This owner index is the sole retention/recovery decision record read by each gate.
-        final java.util.Map<Execution, Preservation> records;
+        final java.util.Map<Execution, Preservation> records = new ConcurrentHashMap<>();
         // Retained objects that need no more confirmation of this token. When the token is replaced
         // during this outage, recovery has to rebind them as well.
         final Set<Execution> resolved = new java.util.HashSet<>();
-        volatile CompletionStage<Void> publication;
+        // A lease succeeded after the failure that began this outage.
+        boolean leaseReturned;
         CompletableFuture<Void> recovery;
         final Map<ZLinkMeshNodeDescriptorKey, DescriptorPublication> descriptors =
                 new ConcurrentHashMap<>();
 
-        StoreOutage(
-                ZLinkLocationOwnerToken token,
-                long observedAtNanos,
-                long cutoffNanos,
-                java.util.Map<Execution, Preservation> records) {
+        StoreOutage(ZLinkLocationOwnerToken token, long observedAtNanos, long cutoffNanos) {
             this.token = token;
             this.observedAtNanos = observedAtNanos;
             this.cutoffNanos = cutoffNanos;
-            this.records = records;
         }
     }
 
     private void observeStoreCommunicationFailureCore(Throwable failure) {
         if (unwrap(failure) instanceof CancellationException) return;
         setExecutionOpenCore(false);
-        if (!started
-                || (outage != null && !outage.discarded)
-                || lastSuccessfulLeaseRequestStartedNanos == null) return;
+        if (!started || lastSuccessfulLeaseRequestStartedNanos == null) return;
+        StoreOutage previous = outage;
+        boolean unfinished = previous != null && !previous.discarded;
+        // §5.1: a failure is a new outage once the token of the previous one was renewed. A new
+        // token keeps the outage, and with it the original T, until every object is confirmed.
+        if (unfinished && !(previous.leaseReturned && Objects.equals(previous.token, ownerToken)))
+            return;
         StoreOutage episode =
-                new StoreOutage(
-                        ownerToken,
-                        monotonicNow.getAsLong(),
-                        retentionCutoffCore(),
-                        new ConcurrentHashMap<>());
+                new StoreOutage(ownerToken, monotonicNow.getAsLong(), retentionCutoffCore());
+        if (unfinished) carryUnconfirmedCore(previous, episode);
         for (Execution execution : executions.values()) {
-            if (!execution.discarded() && execution.steady.getAsBoolean())
-                episode.records.put(execution, new Preservation(execution));
+            if (!execution.discarded()
+                    && !execution.retainedIn(episode)
+                    && execution.steady.getAsBoolean())
+                episode.records.put(
+                        execution,
+                        new Preservation(execution, lastSuccessfulLeaseRequestStartedNanos));
         }
         outage = episode;
+        // The attempts of the previous outage settle no object of this one.
+        if (unfinished)
+            for (Preservation record : previous.records.values()) record.resumed.cancel(false);
         latchOutageCore(episode);
         scheduleOwnerDeadlinesCore();
+    }
+
+    /**
+     * §5.1: an object that the previous outage did not confirm still needs that confirmation. An
+     * open gate stays open until T of the new outage; a closed one waits for the confirmation.
+     */
+    private void carryUnconfirmedCore(StoreOutage previous, StoreOutage episode) {
+        for (Preservation record : previous.records.values()) {
+            episode.records.put(
+                    record.execution,
+                    new Preservation(
+                            record.execution,
+                            closedForRecoveryCore(previous, record)
+                                    ? record.leaseNanos
+                                    : lastSuccessfulLeaseRequestStartedNanos));
+            // An attempt from before this failure must not hold back the next one.
+            record.execution.operation = null;
+        }
+        episode.expiredLeaseNanos = previous.expiredLeaseNanos;
+    }
+
+    /**
+     * §5.1: an object that was moving when the outage began is not retained. Once it settled on
+     * this host, the next renewal of the same token confirms it like the retained ones.
+     */
+    private void confirmSettledCore(StoreOutage episode, long previousLeaseNanos) {
+        for (Execution execution : executions.values()) {
+            // Without a recorded authority the object is still being created.
+            if (execution.confirmed != null
+                    && !execution.discarded()
+                    && !execution.retainedIn(episode)
+                    && !episode.resolved.contains(execution)
+                    && execution.settled())
+                episode.records.put(execution, new Preservation(execution, previousLeaseNanos));
+        }
     }
 
     /** T of §5.1, measured from the start of the last successful renewal or claim request. */
@@ -821,7 +867,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 ownerAdmissionDeadlineNanos != 0L
                         && (executionOpen
                                 || lastNotifiedOwnerAdmissionOpen
-                                || cutoff && !episode.admissionExpired);
+                                || cutoff
+                                        && !lastSuccessfulLeaseRequestStartedNanos.equals(
+                                                episode.expiredLeaseNanos));
         if (!admission && !cutoff) return;
         long now = monotonicNow.getAsLong();
         long delay = admission ? ownerAdmissionDeadlineNanos - now : Long.MAX_VALUE;
@@ -843,7 +891,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (episode != null) latchOutageCore(episode);
         // The deadline only closes admission; reopening belongs to a successful lease.
         if (!ownerLeaseWithinDeadlineCore()) {
-            if (episode != null) episode.admissionExpired = true;
+            if (episode != null) episode.expiredLeaseNanos = lastSuccessfulLeaseRequestStartedNanos;
             setExecutionOpenCore(false);
         }
         scheduleOwnerDeadlinesCore();
@@ -1119,18 +1167,22 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     public void ensureOwnerAdmissionOpen() {
         ensureOwnerAdmissionOpenCore();
-        if (closedForRecoveryCore(outage)) throw ownerLeaseAdmissionClosed();
+        StoreOutage episode = outage;
+        if (episode == null || episode.expiredLeaseNanos == null) return;
+        for (Preservation record : episode.records.values())
+            if (closedForRecoveryCore(episode, record)) throw ownerLeaseAdmissionClosed();
     }
 
     /**
-     * §5.1: unfinished recovery closes the gate only when the admission deadline passed during the
-     * outage or the Store refused the token. Until then no other host can own these objects.
+     * §5.1: an object that awaits confirmation by a later lease is closed only when the admission
+     * deadline of the last lease that left it open, or of a later one, passed, or the Store refused
+     * the token. Until then no other host can own it.
      */
-    private boolean closedForRecoveryCore(StoreOutage episode) {
-        return episode != null
-                && !episode.discarded
-                && (episode.admissionExpired || ownerAdmissionRevoked)
-                && (episode.publication != null || !Objects.equals(episode.token, ownerToken));
+    private boolean closedForRecoveryCore(StoreOutage episode, Preservation record) {
+        Long expired = episode.expiredLeaseNanos;
+        return !episode.discarded
+                && record.leaseNanos != lastSuccessfulLeaseRequestStartedNanos
+                && (ownerAdmissionRevoked || expired != null && expired - record.leaseNanos >= 0L);
     }
 
     public String lastError() {
@@ -1548,7 +1600,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (!episode.discarded) {
             for (Execution execution : episode.resolved)
                 if (execution.key != null)
-                    episode.records.put(execution, new Preservation(execution));
+                    episode.records.putIfAbsent(
+                            execution,
+                            new Preservation(execution, lastSuccessfulLeaseRequestStartedNanos));
             episode.resolved.clear();
             // An attempt of the ended token decides nothing and must not hold back the next one.
             episode.recovery = null;
@@ -1675,14 +1729,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
         var completion = new CompletableFuture<Void>();
         episode.recovery = completion;
-        // Mark the confirmation as started before leaving the lane that installed the lease.
-        episode.publication = CompletableFuture.completedFuture(null);
+        episode.leaseReturned = true;
         var pending = List.copyOf(episode.records.values());
         ZLinkLocationOwnerToken owner = ownerToken;
         boolean sameToken = owner.equals(episode.token);
         return () -> {
             var publication = new CompletableFuture<Void>();
-            episode.publication = publication;
             republishAfterOwnerLeaseRecovery(
                             () -> lifecycle,
                             sameToken && admissionWasOpen,
@@ -1874,8 +1926,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      */
     private boolean staysPreservedCore(
             StoreOutage episode, Preservation record, ZLinkLocationOwnerToken owner, boolean lost) {
-        if (episode.records.get(record.execution) != record || !owner.equals(ownerToken))
-            return false;
+        if (outage != episode
+                || episode.records.get(record.execution) != record
+                || !owner.equals(ownerToken)) return false;
         if (!lost && !cutoffReached(episode)) return true;
         record.execution.discardCore();
         return false;
@@ -1911,18 +1964,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         Execution execution = record.execution;
         String parentKey = execution.parent.get();
         Execution parent = parentKey == null ? null : executions.get(parentKey);
-        // §5.1: an object that began to close or relocate during the outage follows its own
-        // lifecycle, like one that had begun before it. Recovery neither discards nor confirms it.
-        // Under the same token a relocating Actor stays unconfirmed until its relocation settles.
+        // The Store gave no answer, or its relocation is undecided: the object stays unconfirmed in
+        // this outage, whatever its own lifecycle does meanwhile.
+        boolean unconfirmed = failure != null && unconfirmedRecovery(failure);
+        // §5.1: the Store answered with another content than an unchanged Ready while the object
+        // closes or moves. Its own lifecycle settles that; recovery neither discards nor confirms
+        // it.
         boolean unchangedReady = failure == null && snapshot != null && snapshot.steadyReady();
-        boolean ownLifecycle =
-                !unchangedReady
-                        && !(owner.equals(episode.token)
-                                ? execution.steady.getAsBoolean()
-                                : execution.settled());
+        boolean ownLifecycle = !unconfirmed && !unchangedReady && !execution.settled();
         boolean lost =
                 failure != null
-                        ? !unconfirmedRecovery(failure)
+                        ? !unconfirmed
                         : execution.key != null && snapshot == null
                                 || parentKey != null && (parent == null || parent.discarded());
         Supplier<CompletionStage<Void>> work;
@@ -1985,7 +2037,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                             if (!staysPreservedCore(episode, record, owner, false))
                                                 return () -> {};
                                             episode.records.remove(execution, record);
-                                            episode.resolved.add(execution);
+                                            if (confirmed) episode.resolved.add(execution);
                                             if (!executionOpen && ownerAdmissionRevoked) {
                                                 setExecutionOpenCore(
                                                         ownerLeaseWithinDeadlineCore());
@@ -2006,7 +2058,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private void finishRecoveryCore(StoreOutage episode) {
         if (outage != episode
                 || episode.discarded
-                || episode.publication == null
+                || !episode.leaseReturned
                 || !episode.records.isEmpty()) return;
         outage = null;
         setExecutionOpenCore(ownerLeaseWithinDeadlineCore());
@@ -2621,6 +2673,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return republishAfterOwnerLeaseRecovery(this::startupCompletion, false, () -> {});
     }
 
+    /** Objects outside the outage, such as an Entry Spot, held work until this token admits. */
+    private void resumeHeldWorkCore() {
+        var held = List.copyOf(executions.values());
+        ownerAdmissionNotificationLane.runAsync(
+                () -> {
+                    held.forEach(Execution::resumeCore);
+                    return null;
+                });
+    }
+
     private CompletionStage<Void> republishAfterOwnerLeaseRecovery(
             Supplier<CompletableFuture<Void>> lifecycleSource, boolean admissionWasOpen) {
         return republishAfterOwnerLeaseRecovery(lifecycleSource, admissionWasOpen, () -> {});
@@ -2720,6 +2782,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                                     if (ownerAdmissionRevoked) {
                                                                                         ownerAdmissionRevoked =
                                                                                                 false;
+                                                                                        resumeHeldWorkCore();
                                                                                         if (outage
                                                                                                         == null
                                                                                                 || outage.discarded) {
@@ -3069,8 +3132,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         StoreOutage episode = outage;
         if (episode != null && !episode.discarded) {
             if (cutoffReached(episode)) discardOutageCore(episode);
-            else if (!isOwnerAdmissionOpenCore()) episode.admissionExpired = true;
+            else if (!isOwnerAdmissionOpenCore())
+                episode.expiredLeaseNanos = lastSuccessfulLeaseRequestStartedNanos;
         }
+        Long previousLeaseNanos = lastSuccessfulLeaseRequestStartedNanos;
         if (lastSuccessfulLeaseRequestStartedNanos == null
                 || operationStartedNanos - lastSuccessfulLeaseRequestStartedNanos >= 0L) {
             lastSuccessfulLeaseRequestStartedNanos = operationStartedNanos;
@@ -3081,8 +3146,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (renewal
                 && episode != null
                 && !episode.discarded
-                && Objects.equals(episode.token, ownerToken))
+                && Objects.equals(episode.token, ownerToken)) {
             episode.cutoffNanos = retentionCutoffCore();
+            confirmSettledCore(episode, previousLeaseNanos);
+        }
         if (ownerLeaseRecoveryListener == null) ownerAdmissionRevoked = false;
         publishOwnerAdmissionStateCore();
         ownerLeaseRenewedAt = storeNow;

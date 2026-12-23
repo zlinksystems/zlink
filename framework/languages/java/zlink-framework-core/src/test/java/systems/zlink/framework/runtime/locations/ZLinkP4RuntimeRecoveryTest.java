@@ -623,6 +623,33 @@ final class ZLinkP4RuntimeRecoveryTest {
             return execution;
         }
 
+        /** An object whose Join or relocation runs while {@code settled} is false. */
+        ZLinkLocationRuntime.Execution bindMoving(
+                String id, AtomicBoolean settled, AtomicInteger disposed, AtomicInteger applied) {
+            f.spot(id);
+            var execution =
+                    runtime.execution(
+                            ZLinkAuthorityKeyCodec.spot(id),
+                            settled::get,
+                            snapshot -> {
+                                applied.incrementAndGet();
+                                return CompletableFuture.completedFuture(null);
+                            },
+                            () -> null,
+                            disposed::incrementAndGet);
+            await(execution.ready());
+            return execution;
+        }
+
+        /** Every read of {@code key} ends without an answer until {@link #heldReads} is cleared. */
+        void loseReads(String key) {
+            holdReads(key).completeExceptionally(new TimeoutException("read lost"));
+        }
+
+        Long outageObservedAt() {
+            return runtime.ownerLeaseSnapshot().outageObservedAtNanos();
+        }
+
         /** Holds the next authority reads of {@code key} until the returned read completes. */
         CompletableFuture<ZLinkAuthorityReadResult> holdReads(String key) {
             var held = new CompletableFuture<ZLinkAuthorityReadResult>();
@@ -2510,6 +2537,300 @@ final class ZLinkP4RuntimeRecoveryTest {
                     assertEquals(
                             f.runtime.currentOwnerToken().leaseGeneration(),
                             f.f.read(ZLinkAuthorityKeyCodec.spot(id)).ownerLeaseGeneration());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void secondOutageKeepsEveryOpenObjectUntilT() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var applied = new AtomicInteger();
+                var confirmed = f.bind("confirmed", disposed, applied);
+                var unconfirmed = f.bind("unconfirmed", disposed, applied);
+                f.outage();
+                f.loseReads(ZLinkAuthorityKeyCodec.spot("unconfirmed"));
+                f.at(5, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                assertEquals(1, applied.get());
+
+                f.at(10, 0);
+                f.outage();
+                assertEquals(f.f.nanos.get(), f.outageObservedAt(), "the second failure begins it");
+                assertEquals(
+                        Duration.ofSeconds(45).toNanos(),
+                        f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+                f.assertOpen(confirmed);
+                f.assertOpen(unconfirmed);
+                for (int second : new int[] {30, 44}) {
+                    f.at(second, 0);
+                    f.ownerDeadline();
+                    // The first outage closed neither gate.
+                    for (var object : List.of(confirmed, unconfirmed)) {
+                        assertFalse(object.paused(), "retained until T, second " + second);
+                        object.check(true);
+                    }
+                }
+                assertEquals(0, disposed.get());
+                f.at(45, 0);
+                f.ownerDeadline();
+                assertEquals(2, disposed.get());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void secondOutageRetainsAnObjectCreatedBetweenTheOutages() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var applied = new AtomicInteger();
+                var createdApplied = new AtomicInteger();
+                f.bind("unconfirmed", disposed, applied);
+                f.outage();
+                f.loseReads(ZLinkAuthorityKeyCodec.spot("unconfirmed"));
+                f.at(5, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                var created = f.bind("created", disposed, createdApplied);
+                f.at(10, 0);
+                f.outage();
+                f.at(30, 0);
+                f.ownerDeadline();
+                assertFalse(created.paused());
+                created.check(true);
+
+                // The last renewal started at 5 s, so its token can be replaced at 40 s.
+                f.heldReads.clear();
+                f.at(40, 0);
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                f.assertOpen(created);
+                assertEquals(1, createdApplied.get());
+                assertEquals(0, disposed.get());
+                assertEquals(
+                        f.runtime.currentOwnerToken().leaseGeneration(),
+                        f.f.read(ZLinkAuthorityKeyCodec.spot("created")).ownerLeaseGeneration());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void secondOutageClosesAConfirmedObjectOnlyForItsOwnDeadline() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var applied = new AtomicInteger();
+                var confirmed = f.bind("confirmed", disposed, applied);
+                var unconfirmed = f.bind("unconfirmed", disposed, new AtomicInteger());
+                var key = ZLinkAuthorityKeyCodec.spot("confirmed");
+                f.outage();
+                // The first outage passes its admission deadline.
+                f.at(26, 0);
+                f.loseReads(ZLinkAuthorityKeyCodec.spot("unconfirmed"));
+                await(f.runtime.renewOwnerLeaseOnce());
+                assertEquals(1, applied.get());
+
+                // The second one recovers before its own deadline.
+                f.at(30, 0);
+                f.outage();
+                f.at(31, 0);
+                var held = f.holdReads(key);
+                int reads = f.reads;
+                var recovery = f.runtime.renewOwnerLeaseOnce();
+                f.awaitReads(reads + 1);
+                assertFalse(confirmed.paused(), "confirmed after the deadline that passed");
+                confirmed.check(true);
+                f.assertClosed(unconfirmed);
+                held.complete(f.f.read(key));
+                await(recovery);
+                assertEquals(2, applied.get());
+
+                // The third one passes its deadline, so its recovery confirms behind a closed gate.
+                f.at(35, 0);
+                f.outage();
+                f.at(57, 0);
+                f.ownerDeadline();
+                assertFalse(confirmed.paused());
+                held = f.holdReads(key);
+                reads = f.reads;
+                recovery = f.runtime.renewOwnerLeaseOnce();
+                f.awaitReads(reads + 1);
+                f.assertClosed(confirmed);
+                held.complete(f.f.read(key));
+                await(recovery);
+                assertEquals(3, applied.get());
+                assertFalse(confirmed.paused());
+                f.assertClosed(unconfirmed);
+                assertEquals(0, disposed.get());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void anUnansweredConfirmationKeepsAMovingObjectInTheOutage() {
+        for (boolean provider : new boolean[] {false, true}) {
+            for (boolean expired : new boolean[] {false, true}) {
+                try (var f = new RuntimeFixture(provider)) {
+                    var disposed = new AtomicInteger();
+                    var applied = new AtomicInteger();
+                    var settled = new AtomicBoolean(true);
+                    var execution = f.bindMoving("a", settled, disposed, applied);
+                    f.outage();
+                    if (expired) f.at(26, 0);
+                    settled.set(false);
+                    f.loseReads(ZLinkAuthorityKeyCodec.spot("a"));
+                    await(f.runtime.renewOwnerLeaseOnce());
+                    settled.set(true);
+                    assertNotNull(f.outageObservedAt(), "the Join ended without a confirmation");
+                    if (expired) f.assertClosed(execution);
+                    else f.assertOpen(execution);
+                    assertEquals(0, applied.get());
+
+                    f.heldReads.clear();
+                    f.f.nanos.incrementAndGet();
+                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                    assertNull(f.outageObservedAt());
+                    f.assertOpen(execution);
+                    assertEquals(1, applied.get());
+                    assertEquals(0, disposed.get());
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void anObjectWhoseMoveWasCancelledIsConfirmedByTheNextRenewal() {
+        for (boolean provider : new boolean[] {false, true}) {
+            for (boolean expired : new boolean[] {false, true}) {
+                try (var f = new RuntimeFixture(provider)) {
+                    var disposed = new AtomicInteger();
+                    var applied = new AtomicInteger();
+                    var settled = new AtomicBoolean(false);
+                    var execution = f.bindMoving("a", settled, disposed, applied);
+                    var key = ZLinkAuthorityKeyCodec.spot("a");
+                    f.outage();
+                    if (expired) f.at(26, 0);
+                    settled.set(true);
+                    var held = f.holdReads(key);
+                    int reads = f.reads;
+                    var recovery = f.runtime.renewOwnerLeaseOnce();
+                    f.awaitReads(reads + 1);
+                    assertNotNull(f.outageObservedAt(), "the returned object was not confirmed");
+                    if (expired) f.assertClosed(execution);
+                    else f.assertOpen(execution);
+                    held.complete(f.f.read(key));
+                    assertTrue(await(recovery));
+                    assertNull(f.outageObservedAt());
+                    f.assertOpen(execution);
+                    assertEquals(1, applied.get());
+                    assertEquals(0, disposed.get());
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void anObjectThatMovedThroughTheSecondOutageIsConfirmedAgain() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var applied = new AtomicInteger();
+                var settled = new AtomicBoolean(true);
+                var moving = f.bindMoving("moving", settled, disposed, applied);
+                f.bind("unconfirmed", disposed, new AtomicInteger());
+                f.outage();
+                f.loseReads(ZLinkAuthorityKeyCodec.spot("unconfirmed"));
+                f.at(5, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                assertEquals(1, applied.get());
+
+                settled.set(false);
+                f.at(10, 0);
+                f.outage();
+                f.at(15, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                assertEquals(1, applied.get());
+                settled.set(true);
+                f.at(20, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                assertEquals(2, applied.get(), "its confirmation is from the first outage");
+                f.assertOpen(moving);
+                assertEquals(0, disposed.get());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void aFailureAfterANewClaimKeepsTheOriginalRetentionLimit() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var applied = new AtomicInteger();
+                var execution = f.bind("a", disposed, applied);
+                var key = ZLinkAuthorityKeyCodec.spot("a");
+                f.outage();
+                var first = f.outageObservedAt();
+                for (int second : new int[] {35, 36}) {
+                    // The claim, then a renewal of the new token; neither replaces the record.
+                    f.failWrites.add(key);
+                    f.at(second, 0);
+                    await(f.runtime.renewOwnerLeaseOnce());
+                }
+                f.at(37, 0);
+                f.outage();
+                assertEquals(first, f.outageObservedAt());
+                assertEquals(
+                        Duration.ofSeconds(40).toNanos(),
+                        f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+                assertTrue(execution.paused());
+                f.at(40, 0);
+                f.ownerDeadline();
+                assertEquals(1, disposed.get());
+                assertEquals(0, applied.get());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void anOutageDoesNotEndWithItsLastObjectWhileTheStoreFails() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var execution = f.bind("a", new AtomicInteger(), new AtomicInteger());
+                f.outage();
+                f.loseReads(ZLinkAuthorityKeyCodec.spot("a"));
+                f.at(5, 0);
+                await(f.runtime.renewOwnerLeaseOnce());
+                f.at(10, 0);
+                f.outage();
+                execution.close();
+                assertNotNull(f.outageObservedAt(), "no lease succeeded after the second failure");
+                f.at(11, 0);
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertNull(f.outageObservedAt());
+            }
+        }
+    }
+
+    /** An Entry Spot is never retained, so only the host admission reopens it. */
+    @org.junit.jupiter.api.Test
+    void workHeldByAnUnretainedObjectResumesWhenANewTokenAdmits() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var entry = f.runtime.execution(() -> false, () -> {});
+                await(entry.ready());
+                var resumed = new AtomicInteger();
+                entry.onResume(resumed::incrementAndGet);
+                f.outage();
+                f.at(35, 0);
+                f.publication = new CompletableFuture<>();
+                var recovery = f.runtime.renewOwnerLeaseOnce();
+                f.awaitPublications(1);
+                assertTrue(entry.paused());
+                resumed.set(0);
+                f.publication.complete(null);
+                await(recovery);
+                f.awaitCondition(
+                        "the held work to resume", () -> resumed.get() > 0 && !entry.paused());
             }
         }
     }
