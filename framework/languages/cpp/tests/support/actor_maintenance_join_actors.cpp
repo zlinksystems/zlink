@@ -274,6 +274,8 @@ void room_t::move (actor_t &actor, fw::message_context_t &, const move_t &reques
         if (observations->join_timeout)
             join.timeout (*observations->join_timeout);
         join.defer ();
+        if (observations->after_move_deferred)
+            observations->after_move_deferred ();
         return;
     }
     if (!observations->joined_sender || request.target != current_spot) {

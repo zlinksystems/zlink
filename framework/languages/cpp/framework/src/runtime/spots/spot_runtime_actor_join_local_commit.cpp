@@ -245,6 +245,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
         const auto authority_key = runtime::actor_authority_key (committed.actor_id ().value ());
         auto current = co_await repository.read_authority (authority_key);
         std::optional<framework_error_kind_t> commit_failure;
+        std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
         for (;;) {
             const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
             auto member = snapshot
@@ -260,8 +261,6 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 || member->state == runtime::actor_authority_state_t::closing)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership is sealed");
-            if (commit_failure)
-                throw framework_exception_t (*commit_failure, "Actor membership commit conflicted");
             const auto kind = target_state.is_entry_spot ()
                                 ? runtime::actor_authority_spot_kind_t::entry
                                 : runtime::actor_authority_spot_kind_t::user;
@@ -273,10 +272,12 @@ spot_node_runtime_t::commit_accepted_actor_join (
             if (member->current_spot_id != std::string (target_state.spot_id)
                 || member->current_spot_generation != generation
                 || member->current_spot_kind != kind) {
+                if (commit_failure)
+                    throw framework_exception_t (*commit_failure,
+                                                 "Actor membership commit conflicted");
                 member->current_spot_id = std::string (target_state.spot_id);
                 member->current_spot_generation = generation;
                 member->current_spot_kind = kind;
-                std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
                 if (plan.native_node)
                     confirm = co_await plan.native_node->prepare_store_ready (
                       {runtime::stateful::object_kind_t::actor,
@@ -298,6 +299,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 }
                 if (const auto *ready = std::get_if<authority_stored_t> (&stored); ready && confirm)
                     co_await confirm (ready->snapshot);
+            } else if (confirm) {
+                // The conflicting record already names the target: this commit was applied and
+                // its reply was lost.
+                co_await confirm (*snapshot);
             }
             break;
         }

@@ -3,7 +3,10 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/stateful_object_lane_test_access.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -37,6 +40,7 @@ namespace
 constexpr auto settle_budget = 15s;
 constexpr auto distant_deadline = 10min;
 constexpr auto short_deadline = 5s;
+constexpr auto handler_deadline = 100ms;
 constexpr auto forced_stop_deadline = 2s;
 
 enum class path_t
@@ -206,6 +210,35 @@ struct local_join_fixture_t
         });
     }
 
+    // Counts every later membership write and applies it.
+    void count_membership_writes ()
+    {
+        before_membership_write ([this] (fw::store_write_request_t) -> fw::task_t<void> {
+            ++membership_writes;
+            count_membership_writes ();
+            co_return;
+        });
+    }
+
+    // This host's record of the Actor authority is the stored one.
+    void expect_confirmed_authority ()
+    {
+        const auto read = services->get_required<fw::location_repository_t> ()
+                            .read_authority (fw::runtime::actor_authority_key (actor_id))
+                            .result ();
+        ASSERT_TRUE (read);
+        const auto *stored = std::get_if<fw::authority_snapshot_t> (&read.value ());
+        ASSERT_NE (stored, nullptr);
+        const auto object =
+          native->objects ().find (fw::runtime::stateful::object_kind_t::actor, actor_id);
+        ASSERT_TRUE (object);
+        const auto confirmed =
+          fw::runtime::stateful::stateful_object_runtime_test_access_t::confirmed_version (
+            native->objects (), *object);
+        ASSERT_TRUE (confirmed);
+        EXPECT_EQ (*confirmed, stored->store_version);
+    }
+
     // One expiry visit has a time budget, so visit until no registered operation is left.
     std::size_t expire_deadlines ()
     {
@@ -289,6 +322,7 @@ struct local_join_fixture_t
       std::make_shared<observed_location_store_t> ();
     std::shared_ptr<join_gate_t> gate = std::make_shared<join_gate_t> ();
     std::atomic_bool fail_membership_writes{true};
+    std::atomic_int membership_writes{0};
     const std::string authority_row = std::string ("authority\0actor\0", 16) + actor_id;
     const std::string move_key = std::string (actor_type) + ":" + actor_id;
     host_t host;
@@ -447,6 +481,134 @@ TEST_P (LocalJoinCommit, LostReplyOfAnAppliedWriteIsAccepted)
     join.expect_actor_continues (true);
     join.expect_stopped ();
     join.expect_one_completion (std::nullopt);
+}
+
+// The reply is lost and the Join deadline passes before the outcome is read.
+TEST_P (LocalJoinCommit, LostReplyPastTheDeadlineOfAnAppliedWriteIsAccepted)
+{
+    local_join_fixture_t join (GetParam (), short_deadline);
+    ASSERT_TRUE (join.started);
+    join.before_membership_write ([&join] (fw::store_write_request_t request) -> fw::task_t<void> {
+        (void) co_await join.store->write (std::move (request));
+        join.enter_gate ();
+        co_await join.gate->release.task ();
+        throw std::runtime_error ("Store connection was lost");
+    });
+    join.send_move (join.target ());
+    ASSERT_TRUE (join.gate->reached ());
+    // The Join deadline was fixed before this point, so it has passed at this instant.
+    std::this_thread::sleep_until (std::chrono::steady_clock::now () + short_deadline);
+    join.gate->open ();
+    join.expect_one_completion (std::nullopt);
+    if (HasFatalFailure ())
+        return;
+    join.expect_actor_continues (true);
+    join.expect_confirmed_authority ();
+    join.expect_stopped ();
+    join.expect_one_completion (std::nullopt);
+}
+
+TEST_P (LocalJoinCommit, LostReplyPastTheDeadlineOfAnUnappliedWriteFails)
+{
+    local_join_fixture_t join (GetParam (), short_deadline);
+    ASSERT_TRUE (join.started);
+    join.before_membership_write ([&join] (fw::store_write_request_t) -> fw::task_t<void> {
+        join.enter_gate ();
+        co_await join.gate->release.task ();
+        join.count_membership_writes ();
+        throw std::runtime_error ("Store connection was lost");
+    });
+    join.send_move (join.target ());
+    ASSERT_TRUE (join.gate->reached ());
+    // The Join deadline was fixed before this point, so it has passed at this instant.
+    std::this_thread::sleep_until (std::chrono::steady_clock::now () + short_deadline);
+    join.gate->open ();
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+    if (HasFatalFailure ())
+        return;
+    EXPECT_EQ (join.membership_writes.load (), 0) << "an expired Join wrote again";
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+}
+
+// The first read of the outcome fails too, so the resubmitted write meets its own first write.
+TEST_P (LocalJoinCommit, ConflictWithItsOwnAppliedWriteIsAccepted)
+{
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    const char *next = join.path == path_t::user_spot ? current_spot : local_spot;
+    ASSERT_TRUE (join.services->get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (next), room_type)
+                   .async ()
+                   .result ());
+    std::atomic_int failed_reads{0};
+    join.before_membership_write (
+      [&join, &failed_reads] (fw::store_write_request_t request) -> fw::task_t<void> {
+          (void) co_await join.store->write (std::move (request));
+          join.store->after_next_read (join.authority_row, [&failed_reads] {
+              ++failed_reads;
+              return fw::task_t<void> (fw::result_t<void>::failure (
+                fw::framework_error_kind_t::unavailable, "Store connection was lost"));
+          });
+          join.count_membership_writes ();
+          throw std::runtime_error ("Store connection was lost");
+      });
+    join.send_move (join.target ());
+    join.expect_one_completion (std::nullopt);
+    if (HasFatalFailure ())
+        return;
+    EXPECT_EQ (failed_reads.load (), 1);
+    EXPECT_EQ (join.membership_writes.load (), 1) << "the write was not resubmitted once";
+    join.expect_actor_continues (true);
+    join.expect_confirmed_authority ();
+    if (HasFatalFailure ())
+        return;
+
+    join.membership_writes = 0;
+    ++join.earlier_completions;
+    join.send_move (next);
+    join.expect_one_completion (std::nullopt);
+    if (HasFatalFailure ())
+        return;
+    ASSERT_TRUE (eventually ([&] { return join.move_closed (); }));
+    EXPECT_EQ (join.membership_writes.load (), 1);
+    join.expect_confirmed_authority ();
+    join.expect_stopped ();
+    join.expect_one_completion (std::nullopt);
+}
+
+// The handler keeps its turn until the deadline of the Join it deferred has passed.
+TEST_P (LocalJoinCommit, DeadlineBeforeActivationReportsFailure)
+{
+    local_join_fixture_t join (GetParam (), handler_deadline);
+    ASSERT_TRUE (join.started);
+    join.count_membership_writes ();
+    join.evidence->after_move_deferred = [] {
+        std::this_thread::sleep_until (std::chrono::steady_clock::now () + handler_deadline);
+    };
+    join.send_move (join.target ());
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+    if (HasFatalFailure ())
+        return;
+    EXPECT_EQ (join.membership_writes.load (), 0);
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+}
+
+TEST (ActorMaintenanceJoin, EntryReturnWithoutATargetNodeReportsFailure)
+{
+    local_join_fixture_t join (path_t::entry_return, distant_deadline);
+    ASSERT_TRUE (join.started);
+    ASSERT_TRUE (set_published_placement_weight (*join.services, 0));
+    join.send_move (join.target ());
+    join.expect_one_completion (fw::framework_error_kind_t::unavailable);
+    if (HasFatalFailure ())
+        return;
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+    join.expect_one_completion (fw::framework_error_kind_t::unavailable);
 }
 
 TEST_P (LocalJoinCommit, WriteThatWasNeverAppliedFails)

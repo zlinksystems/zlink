@@ -358,9 +358,10 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
+    // A failed target selection ends here too, with the Join completion callback.
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
       actor_ref_t actor,
-      mesh_node_descriptor_t target,
+      result_t<mesh_node_descriptor_t> target,
       zlink::message_t request,
       std::chrono::milliseconds timeout,
       bool completion_requested,
