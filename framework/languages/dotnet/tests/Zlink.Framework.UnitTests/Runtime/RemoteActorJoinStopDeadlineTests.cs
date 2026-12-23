@@ -11,6 +11,8 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class RemoteActorJoinStopDeadlineTests
 {
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromMilliseconds(400);
+
     [Fact]
     public async Task Source_shutdown_cancels_deferred_join_waiting_for_target_admission()
     {
@@ -21,6 +23,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var joinTimeout = TimeSpan.FromSeconds(5);
+        // The source clock moves only when the test expires the stop deadline.
+        var sourceTimers = new SourceJoinTimerProvider();
         var actorId = $"admission-stop-actor-{Guid.NewGuid():N}";
         var spotId = $"admission-stop-spot-{Guid.NewGuid():N}";
         var admissionEntered = new TaskCompletionSource(
@@ -62,6 +66,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             store,
             roots,
             registerTargetSpot: false,
+            timeProvider: sourceTimers,
             canonicalTransportProbe: transport,
             autoConnectGate: autoConnectGate.Task
         );
@@ -121,7 +126,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
         {
-            var joinStarted = Stopwatch.GetTimestamp();
             var ack = await source
                 .Services.GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(actorId, new BeginBehaviorJoin(spotId, joinTimeout))
@@ -136,15 +140,22 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.Empty(trace.JoinCompletions);
             var writesBeforeStop = targetStore.Writes;
 
+            var beforeStop = await ReadNodeAsync(store, source.LocalNodeRid);
             shutdown = source
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                .ShutdownAsync(TimeSpan.FromMilliseconds(400))
+                .ShutdownAsync(StopTimeout)
                 .AsTask();
+            await WaitForDrainPublicationAsync(store, beforeStop, shutdown);
+            Assert.Empty(trace.JoinCompletions);
+            await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                source.Runtime.Registration.Locations,
+                () => sourceTimers.FireStopDeadlineAsync(StopTimeout)
+            );
             var stopped = await shutdown.WaitAsync(TestTimeouts.Hang);
             trace.Record("sourceShutdownReturned");
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
+            AssertNoStoreCallHandedOff(source);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
-            Assert.True(Stopwatch.GetElapsedTime(joinStarted) < joinTimeout);
             var completion = Assert.Single(trace.JoinCompletions);
             Assert.Equal("source", completion.Node);
             var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion);
@@ -183,7 +194,12 @@ public sealed class RemoteActorJoinStopDeadlineTests
             transport.ReleasePrepareCall.TrySetResult();
             transport.ReleaseCutoverSend.TrySetResult();
             if (shutdown is not null)
+            {
+                // After a failed wait, only the test can still expire the deadline.
+                if (!shutdown.IsCompleted)
+                    sourceTimers.AdvanceStopDeadline(StopTimeout);
                 await shutdown.WaitAsync(joinTimeout);
+            }
         }
     }
 
@@ -423,17 +439,22 @@ public sealed class RemoteActorJoinStopDeadlineTests
 
             // Count only reads and writes of this Actor's authority metadata key.
             var callsBeforeStop = sourceStore.Calls;
-            using var releasePreserve = store.SourceAbortWriteCancellation.Register(() =>
-                store.ReleaseSourceAbortWrite.TrySetResult()
-            );
+            // The public stop holds the write until the deadline has handed it off: a write that
+            // its own cancellation releases can end before the hand-off is decided.
+            using var releasePreserve = usePublicShutdown
+                ? default
+                : store.SourceAbortWriteCancellation.Register(() =>
+                    store.ReleaseSourceAbortWrite.TrySetResult()
+                );
             if (usePublicShutdown)
             {
-                var stopTimeout = TimeSpan.FromMilliseconds(400);
                 shutdown = source
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                    .ShutdownAsync(stopTimeout)
+                    .ShutdownAsync(StopTimeout)
                     .AsTask();
-                sourceTimers.AdvanceStopDeadline(stopTimeout);
+                sourceTimers.AdvanceStopDeadline(StopTimeout);
+                Assert.True(source.Runtime.Registration.Locations.HandedOffStoreCalls);
+                store.ReleaseSourceAbortWrite.TrySetResult();
                 var stopped = await shutdown.WaitAsync(timeout);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
                 Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, stopped.Reason);
@@ -620,6 +641,13 @@ public sealed class RemoteActorJoinStopDeadlineTests
             AdvanceTimers(elapsed);
         }
 
+        // Fires only the stop deadline, so no other timer callback starts a Store call with it.
+        internal Task FireStopDeadlineAsync(TimeSpan timeout)
+        {
+            Interlocked.Add(ref _utcOffsetTicks, timeout.Ticks);
+            return _timers.AdvanceMonotonicAndFireTimerAsync(timeout, timeout);
+        }
+
         internal void AdvanceTimers(TimeSpan elapsed) => _timers.AdvanceMonotonic(elapsed);
 
         public override ITimer CreateTimer(
@@ -628,6 +656,49 @@ public sealed class RemoteActorJoinStopDeadlineTests
             TimeSpan dueTime,
             TimeSpan period
         ) => _timers.CreateTimer(callback, state, dueTime, period);
+    }
+
+    private static void AssertNoStoreCallHandedOff(RelocationBehaviorHost host) =>
+        Assert.False(
+            host.Runtime.Registration.Locations.HandedOffStoreCalls,
+            "A Store call was pending when the stop deadline expired."
+        );
+
+    private static async Task<ZLinkMeshNodeDescriptor?> ReadNodeAsync(
+        IZLinkLocationStore store,
+        RoutingId nodeRid
+    )
+    {
+        var nodes = await new ZLinkProviderLocationRepository(store).ListMeshNodesAsync(
+            RelocationBehaviorHost.MeshName,
+            default
+        );
+        return nodes.Items.SingleOrDefault(node => node.Rid == nodeRid);
+    }
+
+    // Shutdown publishes the Draining state and then the serving weight, one descriptor revision
+    // each, before it waits for accepted work. A failed publication ends the stop early.
+    private static async Task WaitForDrainPublicationAsync(
+        IZLinkLocationStore store,
+        ZLinkMeshNodeDescriptor? beforeStop,
+        Task<ZLinkFrameworkTerminationResult> shutdown
+    )
+    {
+        Assert.NotNull(beforeStop);
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TestTimeouts.Hang)
+        {
+            if (shutdown.IsCompleted)
+                Assert.Fail($"The stop ended before its deadline expired: {await shutdown}.");
+            var node = await ReadNodeAsync(store, beforeStop.Rid);
+            if (
+                node?.State == ZLinkFrameworkRuntimeState.Draining
+                && node.DescriptorRevision >= beforeStop.DescriptorRevision + 2
+            )
+                return;
+            await Task.Delay(1);
+        }
+        Assert.Fail("The stopping node did not publish its Draining state and serving weight.");
     }
 
     private static async Task WaitForJoinPhaseAsync(
@@ -653,27 +724,35 @@ public sealed class RemoteActorJoinStopDeadlineTests
         bool expiresBeforeDrain
     )
     {
+        var timers = new SourceJoinTimerProvider();
+        var store = new ZLinkInMemoryProviderLocationStore();
         await using var host = await RelocationBehaviorHost.StartAsync(
             "source",
             new RelocationBehaviorTrace(),
-            new ZLinkInMemoryProviderLocationStore(),
+            store,
             new SynchronizedRelocationStore(),
-            registerTargetSpot: false
+            registerTargetSpot: false,
+            timeProvider: timers
         );
         Assert.True(host.Runtime.DrainAdmission.TryEnterActorAdmission(out var admission));
         using (admission)
         {
             // The admitted work stays pending whether the deadline expires before or during drain.
-            var deadline = expiresBeforeDrain
-                ? TimeSpan.FromTicks(1)
-                : TimeSpan.FromMilliseconds(100);
-            var result = await host
+            var beforeStop = await ReadNodeAsync(store, host.LocalNodeRid);
+            var shutdown = host
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                .ShutdownAsync(deadline)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .ShutdownAsync(StopTimeout)
+                .AsTask();
+            if (!expiresBeforeDrain)
+                await WaitForDrainPublicationAsync(store, beforeStop, shutdown);
+            await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                host.Runtime.Registration.Locations,
+                () => timers.FireStopDeadlineAsync(StopTimeout)
+            );
+            var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+            AssertNoStoreCallHandedOff(host);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, result.Reason);
         }
     }
