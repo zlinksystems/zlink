@@ -54,6 +54,11 @@ public final class ZLinkSpotRuntimeTestAccess {
         ((DefaultSpotContext) spot.context()).execution.discard();
     }
 
+    public static boolean hasLocalSpot(ZLinkSpotRuntime runtime, String spotId) {
+        return runtime.activeUserSpotIds().contains(spotId)
+                || runtime.instanceSpotActivations.containsKey(spotId);
+    }
+
     public static ThreadPoolExecutor multicastExecutor(ZLinkSpotRuntime runtime) {
         return runtime.publishers.multicastExecutor;
     }

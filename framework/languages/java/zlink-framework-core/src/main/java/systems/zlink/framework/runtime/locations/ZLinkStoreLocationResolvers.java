@@ -1072,7 +1072,8 @@ public final class ZLinkStoreLocationResolvers
                 });
     }
 
-    private void invalidateOwnerLease(String ownerId, long ownerLeaseGeneration) {
+    /** Routing §2: a cached route ends with the owner lease that it records. */
+    public void invalidateOwnerLease(String ownerId, long ownerLeaseGeneration) {
         // An in-flight read may not yet have projected its owner; none may cache a
         // snapshot admitted before this owner lease invalidation.
         spotRouteReads

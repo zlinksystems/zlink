@@ -161,6 +161,10 @@ public final class ZLinkSerialExecutionQueue {
                         queue.requireExecution(application);
                     }
 
+                    public boolean relocating(ZLinkSerialExecutionQueue queue) {
+                        return queue.relocating();
+                    }
+
                     public boolean sealActorDestroyAdmission(
                             ZLinkSerialExecutionQueue queue, Object attempt) {
                         return queue.trySealClosingAdmission(attempt);
@@ -652,6 +656,14 @@ public final class ZLinkSerialExecutionQueue {
         trySealClosingAdmission(CLOSING_SEAL);
     }
 
+    /**
+     * The seal ends when the retained entries leave for the target, but the relocation does not:
+     * until it settles, an abort can still give them back to this queue.
+     */
+    private synchronized boolean relocating() {
+        return relocation != null || relocated;
+    }
+
     private synchronized boolean trySealClosingAdmission(Object seal) {
         if (relocation != null || relocated) {
             return false;
@@ -1119,9 +1131,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public synchronized boolean steady() {
-        return relocation == null
-                && closingAdmissionSeal == null
-                && lifecycleTransitionLocked() == null;
+        return !relocating() && closingAdmissionSeal == null && lifecycleTransitionLocked() == null;
     }
 
     private volatile ZLinkSpotCloseCallAccess.ExecutionPolicy executionPolicy;

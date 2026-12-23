@@ -6056,6 +6056,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             snapshot.storeVersion()));
     }
 
+    /** Keeps the recovery record of a tracked object current after this host's own write. */
+    CompletionStage<Void> recordAuthorityWrite(
+            String key, Supplier<ZLinkAuthoritySnapshot> written) {
+        return userSpotLocationRuntime == null
+                ? CompletableFuture.completedFuture(null)
+                : userSpotLocationRuntime.recordAuthorityWrite(key, written);
+    }
+
+    private CompletionStage<Void> recordInstanceClosing(
+            ZLinkInstanceSpotActivation activation, String key, ZLinkAuthoritySnapshot closing) {
+        activation.markSealedStoreVersion(closing.storeVersion());
+        return recordAuthorityWrite(key, () -> closing);
+    }
+
     @Override
     void ensureOwnerAdmissionOpen() {
         if (userSpotLocationRuntime != null) {
@@ -6437,8 +6451,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             if (authority.state()
                                     == systems.zlink.framework.runtime.locations
                                             .ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
-                                activation.markSealedStoreVersion(snapshot.storeVersion());
-                                return CompletableFuture.completedFuture(true);
+                                return recordInstanceClosing(activation, key, snapshot)
+                                        .thenApply(ignored -> true);
                             }
                             if (authority.state()
                                     != systems.zlink.framework.runtime.locations
@@ -6465,7 +6479,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             new systems.zlink.framework.runtime.internal.locations
                                                     .ZLinkAuthorityPut(closing),
                                             () -> false)
-                                    .thenApply(
+                                    .thenCompose(
                                             result -> {
                                                 if (result
                                                         instanceof
@@ -6473,11 +6487,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .locations
                                                                         .ZLinkAuthorityStored
                                                                 stored) {
-                                                    activation.markSealedStoreVersion(
-                                                            stored.storeVersion());
-                                                    return true;
+                                                    return recordInstanceClosing(
+                                                                    activation,
+                                                                    key,
+                                                                    stored.snapshot(key))
+                                                            .thenApply(ignored -> true);
                                                 }
-                                                return false;
+                                                return CompletableFuture.completedFuture(false);
                                             })
                                     .exceptionallyCompose(
                                             failure ->
@@ -6512,11 +6528,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                 committed
                                                                                                         .payload(),
                                                                                                 closing)) {
-                                                                            activation
-                                                                                    .markSealedStoreVersion(
-                                                                                            committed
-                                                                                                    .storeVersion());
-                                                                            markCommitted.run();
+                                                                            return recordInstanceClosing(
+                                                                                            activation,
+                                                                                            key,
+                                                                                            committed)
+                                                                                    .thenCompose(
+                                                                                            ignored -> {
+                                                                                                markCommitted
+                                                                                                        .run();
+                                                                                                return CompletableFuture
+                                                                                                        .failedFuture(
+                                                                                                                failure);
+                                                                                            });
                                                                         }
                                                                         return CompletableFuture
                                                                                 .failedFuture(

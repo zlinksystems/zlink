@@ -94,6 +94,8 @@ public final class ZLinkSpotCloseCallAccess {
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
 
+        boolean relocating(ZLinkSerialExecutionQueue queue);
+
         boolean sealActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
 
         void reopenActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
@@ -141,6 +143,11 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static void requireExecution(ZLinkSerialExecutionQueue queue, boolean application) {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
+    }
+
+    /** Whether a relocation holds the queue or took its entries; an abort returns both. */
+    public static boolean relocating(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().relocating(Objects.requireNonNull(queue, "queue"));
     }
 
     public static boolean sealActorDestroyAdmission(
