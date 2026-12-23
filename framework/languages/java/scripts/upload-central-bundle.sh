@@ -28,6 +28,9 @@ bundle_path="$work_dir/zlink-framework-java-$version-central-bundle.zip"
 # A keyring of its own: neither the key nor the agent outlives this script.
 export GNUPGHOME="$work_dir/gnupg"
 mkdir -m 700 "$GNUPGHOME"
+# The agent derives the key from the passphrase again for every signature. A high count protects
+# nothing here, where the passphrase is next to the key, and costs up to half a second per file.
+echo 's2k-count 65536' >"$GNUPGHOME/gpg-agent.conf"
 trap 'gpgconf --kill all || true; rm -rf -- "$work_dir"' EXIT
 
 artifact_ids=(
