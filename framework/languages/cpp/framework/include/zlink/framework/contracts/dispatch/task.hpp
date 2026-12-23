@@ -948,7 +948,7 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
                 // The scheduler ran the work and failed.
                 if (value == (wait | task_wait_registration_t::claimed))
                     std::terminate ();
-                // The owner stop already ended this wait.
+                // This wait already ended, by its owner stop or by running its work.
                 if (value != (wait | task_wait_registration_t::delivering))
                     return;
                 /* Cancellation §5.1: the owner ends this wait, even when its stop

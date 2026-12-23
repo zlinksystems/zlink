@@ -54,8 +54,7 @@ task_t<copy_constructible_t> observe_copy_constructible (task_t<copy_constructib
 
 using completion_slot_t = std::atomic<task_completion_source_t<void> *>;
 
-// Every other wait belongs to a wait owner that ends with it, as the wait owner
-// of a serial turn does.
+// Every other wait belongs to a wait owner that ends with it.
 task_t<void> await_repeatedly (completion_slot_t &slot, int waits)
 {
     for (int wait = 0; wait != waits; ++wait) {

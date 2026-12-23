@@ -4,6 +4,7 @@
 #include "../support/task_allocation_counter.hpp"
 
 #include <condition_variable>
+#include <exception>
 #include <barrier>
 #include <latch>
 #include <string_view>
@@ -486,16 +487,26 @@ void check_completion_and_stop_together ()
         }
     });
     unsigned stops = 0;
+    std::exception_ptr failure;
     for (unsigned index = 0; index != rounds; ++index) {
         wait = std::make_unique<reused_wait_t> ();
         wait->start ();
         round.arrive_and_wait ();
         round.arrive_and_wait ();
         stops += wait->first_stopped;
-        wait->finish (wait->first_stopped);
+        // Both threads need every round, so a failure is reported after they end.
+        try {
+            wait->finish (wait->first_stopped);
+        }
+        catch (...) {
+            if (!failure)
+                failure = std::current_exception ();
+        }
     }
     completing.join ();
     stopping.join ();
+    if (failure)
+        std::rethrow_exception (failure);
     std::cout << "completion and stop together: stops=" << stops << '/' << rounds << '\n';
 }
 
