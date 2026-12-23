@@ -19,6 +19,7 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const { ServiceWireFrameworkErrorCode: code } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
@@ -51,6 +52,7 @@ for (const kind of ['actor', 'user_spot']) {
     { timeout: 30_000 },
     async (t) => {
       await telemetry.observed();
+      const hostClock = fixedRidHostClock(t);
       const nonce = randomUUID();
       const mesh = `admission-${nonce}`;
       const sourceRid = `source-${nonce}`;
@@ -192,6 +194,7 @@ for (const kind of ['actor', 'user_spot']) {
           abortOnError: false
         });
         apps.push(app);
+        hostClock.passRidRelease(500);
         const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
         const node = host.spotNodeRuntime.meshNode(mesh);
         const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);

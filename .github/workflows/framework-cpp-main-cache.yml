@@ -12,6 +12,6 @@ jobs:
   warm-cache:
     uses: ./.github/workflows/framework-cpp.yml
     with:
-      # The caches are saved only by a successful job. A broken build or test on
+      # The Linux caches are saved only by a successful job. A broken build or test on
       # main must not leave them cold (every recent warm run failed that way).
       warm_cache: true

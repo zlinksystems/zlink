@@ -1,5 +1,6 @@
 name: Main-owned cache
-description: Restore on every ref and save successful jobs only on main.
+description: >-
+  Restore on every ref. On main, save when the whole job succeeds, unless save is false.
 inputs:
   path:
     description: Files or directories to cache
@@ -11,6 +12,12 @@ inputs:
     description: Ordered fallback key prefixes
     required: false
     default: ''
+  save:
+    description: >-
+      Set to false to never save here, when another job of the run saves the same key or the job
+      calls main-cache/save after the step that fills the path
+    required: false
+    default: 'true'
 outputs:
   cache-hit:
     description: Whether the primary key matched exactly
@@ -22,7 +29,7 @@ runs:
       id: policy
       shell: bash
       env:
-        SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+        SAVE_CACHE: ${{ github.ref == 'refs/heads/main' && inputs.save != 'false' }}
       run: echo "save=${SAVE_CACHE}" >> "${GITHUB_OUTPUT}"
     # The combined action saves in its successful-job post step, after consumers
     # have populated the directory. Other refs never register a save post step.

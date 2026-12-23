@@ -13,6 +13,7 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 function deferred() {
   let resolve;
@@ -156,6 +157,7 @@ for (const request of [false, true]) {
         packetName: 'Ask'
       })(AskHandler);
 
+      const hostClock = fixedRidHostClock(t);
       async function start(rid, peer) {
         const builder = nest
           .zlinkFramework()
@@ -199,6 +201,7 @@ for (const request of [false, true]) {
           abortOnError: false
         });
         t.after(() => app.close());
+        hostClock.passRidRelease(500);
         return app;
       }
 
