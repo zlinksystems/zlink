@@ -109,14 +109,9 @@ abstract class ZLinkSpotContextHost {
             Object entryContext, Supplier<CompletionStage<Void>> operation);
 
     abstract CompletionStage<Void> runActorTimerDispatch(
-            String actorId, Supplier<CompletionStage<Void>> operation);
-
-    CompletionStage<Void> runActorTimerDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            Supplier<CompletionStage<Void>> operation) {
-        return runActorTimerDispatch(actorId, operation);
-    }
+            Supplier<CompletionStage<Void>> operation);
 
     abstract CompletionStage<Void> enqueueActorDispatch(
             ZLinkActorDispatchTarget target,

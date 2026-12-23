@@ -24,6 +24,7 @@ import {
 } from '../../contracts/Configuration/RuntimeEndpointConnections';
 import type {
   ZLinkBackendContext,
+  ZLinkBackendConnectionAttempt,
   ZLinkBackendDealerSocket,
   ZLinkBackendPublisherSocket,
   ZLinkBackendReadablePoller,
@@ -87,7 +88,7 @@ export interface ZLinkFanoutConnectionCallbacks {
 interface ClientServerEndpointPeerState {
   routingId?: string;
   weight: number;
-  ready: boolean;
+  /** Connection that `routingId` was observed on, or a newer one that has closed. */
   connectionId?: bigint;
   closedConnectionId?: bigint;
   hasObservedWeight: boolean;
@@ -421,6 +422,10 @@ export class ZLinkChannelSocketRegistry {
     };
     this.clientServerIdentities.set(channelName, identity);
     router.setRoutingId(identity.serverRid);
+    // A Client that switches endpoints reconnects with the same RID before this ROUTER has
+    // closed the old connection. Without handover the ROUTER closes the new connection and
+    // the requests the Client already sent on it fail.
+    router.handover = true;
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
     router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
@@ -828,7 +833,6 @@ export class ZLinkChannelSocketRegistry {
       if (peer === undefined) {
         peer = {
           weight: ZLINK_DEFAULT_PUBLIC_WEIGHT,
-          ready: true,
           hasObservedWeight: false
         };
         clientChannel.peersByEndpoint.set(endpoint, peer);
@@ -845,18 +849,7 @@ export class ZLinkChannelSocketRegistry {
           peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
         }
       }
-      if (peer.routingId !== undefined && routingId !== undefined && peer.routingId !== routingId) {
-        const prev = clientChannel.peersByRid.get(peer.routingId);
-        if (prev?.endpoint === endpoint) clientChannel.peersByRid.delete(peer.routingId);
-      }
-      peer.ready = true;
-      if (event.connectionId !== undefined) {
-        peer.connectionId = event.connectionId;
-      }
-      if (routingId !== undefined && routingId.length > 0) {
-        peer.routingId = routingId;
-        clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
-      }
+      recordPeerIdentity(clientChannel, endpoint, peer, routingId, event.connectionId);
       if (!peer.hasObservedWeight) {
         peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
       }
@@ -866,32 +859,20 @@ export class ZLinkChannelSocketRegistry {
 
     if (event.nativeEvent === ZLinkSocketNativeEventType.PeerAdmissionChanged) {
       const weight = Number(event.value);
-      let peer = endpoint.length > 0 ? clientChannel.peersByEndpoint.get(endpoint) : undefined;
-      if (peer === undefined && routingId !== undefined) {
-        peer = clientChannel.peersByRid.get(routingId)?.state;
-      }
+      let peer = findEventPeer(clientChannel, endpoint, routingId);
       if (peer === undefined && endpoint.length > 0) {
-        peer = {
-          routingId,
-          weight,
-          ready: false,
-          connectionId: event.connectionId,
-          hasObservedWeight: true
-        };
+        peer = { weight, hasObservedWeight: true };
         clientChannel.peersByEndpoint.set(endpoint, peer);
-        if (routingId !== undefined) {
-          clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
-        }
-      } else if (peer !== undefined) {
+      }
+      if (peer !== undefined) {
         // Core DEALER xattach_pipe replays peer weight before ConnectionReady, so a
         // reconnected server emits PeerAdmissionChanged with a newer connectionId > old.
         // Fence strictly older or already-closed connectionIds, and accept newer ones.
         if (isStalePeerConnectionId(peer, event.connectionId)) {
           return;
         }
-        if (event.connectionId !== undefined) {
-          peer.connectionId = event.connectionId;
-        }
+        // The replayed weight carries the RID of the new connection, so both move together.
+        recordPeerIdentity(clientChannel, endpoint, peer, routingId, event.connectionId);
         peer.weight = weight;
         peer.hasObservedWeight = true;
       }
@@ -906,10 +887,7 @@ export class ZLinkChannelSocketRegistry {
       event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedProtocol ||
       event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedAuth
     ) {
-      let peer = endpoint.length > 0 ? clientChannel.peersByEndpoint.get(endpoint) : undefined;
-      if (peer === undefined && routingId !== undefined) {
-        peer = clientChannel.peersByRid.get(routingId)?.state;
-      }
+      const peer = findEventPeer(clientChannel, endpoint, routingId);
       if (peer !== undefined) {
         if (
           event.connectionId !== undefined &&
@@ -925,7 +903,6 @@ export class ZLinkChannelSocketRegistry {
           if (event.connectionId !== undefined) {
             peer.connectionId = event.connectionId;
           }
-          peer.ready = false;
           peer.hasObservedWeight = false;
           peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
           this.notifyClientServerTopology(clientChannel.channelName);
@@ -1026,9 +1003,16 @@ export class ZLinkChannelSocketRegistry {
     const clientChannel = this.clientServerClients.get(channelName);
     if (channel?.client !== undefined) {
       if (clientChannel === undefined) return [];
-      drainMonitor(clientChannel.monitor);
+      // The rows are read first: an event that Core queued before it connected again is then
+      // applied before its row is judged, and cannot leave the old RID on the new connection.
+      // An applied event notifies observers, who read newer rows here and clear Core's change
+      // signal. The rows are therefore read again, so an older result never follows theirs.
+      let attempts: readonly ZLinkBackendConnectionAttempt[];
+      do {
+        attempts = clientChannel.dealer.connectionAttemptsSnapshot();
+      } while (drainMonitor(clientChannel.monitor) > 0);
       const attemptStates = new Map<string, number>();
-      for (const attempt of clientChannel.dealer.connectionAttemptsSnapshot?.() ?? []) {
+      for (const attempt of attempts) {
         attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
       }
       const byRid = new Map<string, ClientServerTargetProjection>();
@@ -1046,6 +1030,15 @@ export class ZLinkChannelSocketRegistry {
         // whose RID has never been observed; never place an endpoint in nodeRid.
         if (rid === undefined || rid.length === 0) continue;
 
+        // Spec 05-transport-liveness.ko.md §5: ready means Core finished connecting this
+        // endpoint. Core keeps that answer per connect registration, so a late event of a
+        // removed endpoint cannot change it. The row has no RID: until an event of the
+        // current connection names the Server, the RID may be that of a stopped Server.
+        const attemptState = attemptStates.get(endpoint);
+        const ready =
+          attemptState === CONNECTION_ATTEMPT_STATE_CONNECTED &&
+          peer !== undefined &&
+          describesOpenConnection(peer);
         let state: ClientServerTargetProjection['state'];
         if (
           autoDesc !== undefined &&
@@ -1054,10 +1047,9 @@ export class ZLinkChannelSocketRegistry {
             autoDesc.state === ZLinkFrameworkRuntimeState.Relocated)
         ) {
           state = 'retiring';
-        } else if (peer?.ready === true) {
+        } else if (ready) {
           state = 'serving';
         } else {
-          const attemptState = attemptStates.get(endpoint);
           state =
             attemptState === CONNECTION_ATTEMPT_STATE_CONNECTING ||
             attemptState === CONNECTION_ATTEMPT_STATE_CONNECTED
@@ -1068,7 +1060,7 @@ export class ZLinkChannelSocketRegistry {
         const weight =
           peer?.hasObservedWeight === true
             ? peer.weight
-            : peer?.ready === true
+            : ready
               ? ZLINK_DEFAULT_PUBLIC_WEIGHT
               : (autoDesc?.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT);
 
@@ -1799,6 +1791,41 @@ function resolveConnectedMonitorEndpoint(
   return connectedEndpoints.has(localhostAlias) ? localhostAlias : undefined;
 }
 
+/** Finds the state an event belongs to; the RID identifies it only when Core gave no address. */
+function findEventPeer(
+  clientChannel: ClientServerClientChannel,
+  endpoint: string,
+  routingId: string | undefined
+): ClientServerEndpointPeerState | undefined {
+  if (endpoint.length > 0) return clientChannel.peersByEndpoint.get(endpoint);
+  return routingId === undefined ? undefined : clientChannel.peersByRid.get(routingId)?.state;
+}
+
+/** Records the RID together with the connection it was observed on. */
+function recordPeerIdentity(
+  clientChannel: ClientServerClientChannel,
+  endpoint: string,
+  peer: ClientServerEndpointPeerState,
+  routingId: string | undefined,
+  connectionId: bigint | undefined
+): void {
+  if (routingId === undefined) return;
+  if (connectionId !== undefined) peer.connectionId = connectionId;
+  if (
+    peer.routingId !== undefined &&
+    peer.routingId !== routingId &&
+    clientChannel.peersByRid.get(peer.routingId)?.endpoint === endpoint
+  ) {
+    clientChannel.peersByRid.delete(peer.routingId);
+  }
+  peer.routingId = routingId;
+  if (endpoint.length > 0) clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
+}
+
+function describesOpenConnection(peer: ClientServerEndpointPeerState): boolean {
+  return peer.connectionId !== undefined && peer.connectionId !== peer.closedConnectionId;
+}
+
 function isStalePeerConnectionId(
   peer: ClientServerEndpointPeerState,
   connectionId: bigint | undefined
@@ -1813,8 +1840,8 @@ function isClientChannelClosing(clientChannel: ClientServerClientChannel): boole
   return clientChannel.closing;
 }
 
-function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): void {
-  (monitor as { readonly drain?: () => number } | undefined)?.drain?.();
+function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): number {
+  return (monitor as { readonly drain?: () => number } | undefined)?.drain?.() ?? 0;
 }
 
 const CLIENT_SERVER_TCP_KEEPALIVE = 1;
