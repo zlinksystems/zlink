@@ -697,7 +697,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         meshName,
         call.instanceSpotType,
         node,
-        signal
+        signal,
+        current !== undefined && 'kind' in current ? current.allocation : undefined
       );
       if (placement.kind !== 'selected') {
         return placement.kind === 'unsupported' && current !== undefined

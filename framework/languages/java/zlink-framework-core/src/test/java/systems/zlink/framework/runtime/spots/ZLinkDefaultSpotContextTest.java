@@ -1290,7 +1290,9 @@ final class ZLinkDefaultSpotContextTest {
 
         @Override
         CompletionStage<Void> runActorTimerDispatch(
-                String actorId, Supplier<CompletionStage<Void>> operation) {
+                ZLinkActorDispatchTarget target,
+                String actorId,
+                Supplier<CompletionStage<Void>> operation) {
             return operation.get();
         }
 
