@@ -282,36 +282,46 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         {
             while (!stop.IsCancellationRequested)
             {
-                // A failed wait or resume ends this logical source.
+                // A failed wait ends this logical source.
                 var readiness = await poller
                     .WaitAsync(
                         _readerLiveness.WakeRequested ? TimeSpan.Zero : Timeout.InfiniteTimeSpan,
                         stop.Token
                     )
                     .ConfigureAwait(false);
-                if (!CanReceive(readiness))
-                {
-                    if (!_readerLiveness.WakeRequested)
-                        continue;
-
-                    // A wake can follow the native poll snapshot. Take a fresh snapshot before
-                    // treating a wake without readiness as an empty receive round.
+                // A wake can follow the native poll snapshot. Take a fresh snapshot before
+                // treating a wake without readiness as an empty receive round.
+                if (!CanReceive(readiness) && _readerLiveness.WakeRequested)
                     readiness = await poller
                         .WaitAsync(TimeSpan.Zero, stop.Token)
                         .ConfigureAwait(false);
-                }
-                var permitResumedAt = _readerLiveness.PermitResumedAt;
+                var readable = CanReceive(readiness);
+                var permitResumed = false;
                 if (
-                    CanReceive(readiness)
-                    && !await ReceivePacketsAsync(stop.Token, failureBackoff).ConfigureAwait(false)
+                    poller.TryTakeBudget(
+                        readable,
+                        _applicationJobQueue,
+                        ZLinkReceiveBatchBudget.MaximumRecords,
+                        stop.Token,
+                        out var budget
+                    )
                 )
-                    return;
+                {
+                    permitResumed = _readerLiveness.EndPermitWait();
+                    if (
+                        !await ReceivePacketsAsync(budget, stop.Token, failureBackoff)
+                            .ConfigureAwait(false)
+                    )
+                        return;
+                }
+                else if (readable)
+                    _readerLiveness.BeginPermitWait();
                 if (stop.IsCancellationRequested)
                     return;
-                if (permitResumedAt != _readerLiveness.PermitResumedAt)
+                if (permitResumed)
                     await RestartLivenessAsync().ConfigureAwait(false);
                 else if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: true).ConfigureAwait(false);
+                    await AdvanceDueLivenessAsync().ConfigureAwait(false);
             }
         }
         catch (Exception) when (stop.IsCancellationRequested) { }
@@ -331,7 +341,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             )
         ) != 0;
 
-    private async ValueTask AdvanceDueLivenessAsync(bool confirmExpiry)
+    private async ValueTask AdvanceDueLivenessAsync()
     {
         var count = await _sessions.TakeDueLivenessWakeAsync().ConfigureAwait(false);
         var timestamp = _timeProvider.GetTimestamp();
@@ -340,8 +350,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             var timer = await _sessions.DequeueDueLivenessAsync().ConfigureAwait(false);
             if (timer is null)
                 break; // The session table stopped while the reader was processing the wake.
-            await AdvanceLivenessAsync(timer.Session, timestamp, confirmExpiry, timer)
-                .ConfigureAwait(false);
+            await AdvanceLivenessAsync(timer.Session, timestamp, timer).ConfigureAwait(false);
         }
     }
 
@@ -350,22 +359,18 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         var sessions = await _sessions.RestartLivenessAsync().ConfigureAwait(false);
         var timestamp = _timeProvider.GetTimestamp();
         foreach (var session in sessions)
-            await AdvanceLivenessAsync(session, timestamp, confirmExpiry: true)
-                .ConfigureAwait(false);
+            await AdvanceLivenessAsync(session, timestamp).ConfigureAwait(false);
     }
 
     private async ValueTask AdvanceLivenessAsync(
         ZLinkStreamSessionRuntime session,
         long timestamp,
-        bool confirmExpiry,
         ZLinkStreamSessionRuntime.LivenessTimer? dueTimer = null
     )
     {
         try
         {
-            await session
-                .AdvanceLivenessAsync(timestamp, confirmExpiry, dueTimer)
-                .ConfigureAwait(false);
+            await session.AdvanceLivenessAsync(timestamp, dueTimer).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -376,176 +381,139 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         }
     }
 
-    private async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
-        ValueTask<ZLinkApplicationJobQueueLease> permit,
-        CancellationToken stopToken
-    )
-    {
-        var pending = _readerLiveness.WaitForPermitAsync(permit).AsTask();
-        var poller = _receivePoller!;
-        try
-        {
-            if (!pending.IsCompleted)
-                pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(poller.Wake);
-
-            while (!pending.IsCompleted && !stopToken.IsCancellationRequested)
-            {
-                if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: false).ConfigureAwait(false);
-                if (!pending.IsCompleted)
-                    await poller.WaitForWakeAsync(stopToken).ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-            ZLinkUnawaitedSubmit.Observe(
-                ReleasePendingPermitAsync(),
-                $"stream-permit:{NodeName}",
-                _runtime.ErrorSink
-            );
-            throw;
-        }
-
-        return await pending.ConfigureAwait(false);
-
-        async ValueTask ReleasePendingPermitAsync()
-        {
-            try
-            {
-                (await pending.ConfigureAwait(false)).Dispose();
-            }
-            catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { }
-        }
-    }
-
+    // Owns the budget: each received packet claims one permit, the rest return.
     private async ValueTask<bool> ReceivePacketsAsync(
+        ZLinkApplicationJobQueueReservation budget,
         CancellationToken stopToken,
         ZLinkPollingBackoff failureBackoff
     )
     {
-        var batchStartedAt = Stopwatch.GetTimestamp();
-        long batchBytes = 0;
-        for (
-            var receivedCount = 0;
-            receivedCount < ZLinkReceiveBatchBudget.MaximumRecords
-                && !stopToken.IsCancellationRequested;
-            receivedCount++
-        )
+        try
         {
-            if (ZLinkReceiveBatchBudget.IsExhausted(receivedCount, batchBytes, batchStartedAt))
-                break;
-            RoutingId? routingId = null;
-            ZLinkBackendStreamReceive? received = null;
-            var permit = _applicationJobQueue.AcquireAsync(
-                stopToken,
-                ZLinkApplicationJobOrigin.Remote
-            );
-            if (!permit.IsCompleted)
-                permit = WaitForPermitAsync(permit, stopToken);
-            ZLinkApplicationJobQueueLease? admission = await permit.ConfigureAwait(false);
-            try
+            var batchStartedAt = Stopwatch.GetTimestamp();
+            long batchBytes = 0;
+            for (
+                var receivedCount = 0;
+                budget.Count != 0 && !stopToken.IsCancellationRequested;
+                receivedCount++
+            )
             {
-                await _receivePoller!.ResumeAsync().ConfigureAwait(false);
+                if (ZLinkReceiveBatchBudget.IsExhausted(receivedCount, batchBytes, batchStartedAt))
+                    break;
+                RoutingId? routingId = null;
+                ZLinkBackendStreamReceive? received = null;
+                ZLinkApplicationJobQueueLease? admission = null;
                 try
                 {
+                    // Admitting the previous packet may have finished on another thread.
+                    await _receivePoller!.ResumeAsync().ConfigureAwait(false);
                     try
                     {
-                        if (!Socket.RecvPacket(out received, RecvFlags.DontWait))
+                        try
                         {
-                            admission.Dispose();
-                            admission = null;
-                            break;
-                        }
+                            if (!Socket.RecvPacket(out received, RecvFlags.DontWait))
+                                break;
+                            admission = budget.Claim()!;
 
-                        routingId = received?.SourceRoutingId;
-                        if (
-                            routingId is not { } sourceRoutingId
-                            || received is null
-                            || !received.HasPacket
-                        )
+                            routingId = received?.SourceRoutingId;
+                            if (
+                                routingId is not { } sourceRoutingId
+                                || received is null
+                                || !received.HasPacket
+                            )
+                            {
+                                received?.Dispose();
+                                received = null;
+                                admission.Dispose();
+                                admission = null;
+                                _runtime.ErrorSink.ReportRuntimeTaskException(
+                                    $"stream-recv:{NodeName}",
+                                    new InvalidDataException(
+                                        "STREAM packet did not provide a source routing id, header, and payload."
+                                    )
+                                );
+                                continue;
+                            }
+                            var receivedBytes = received.ByteLength;
+                            if (_maxMessageSize > 0 && receivedBytes > _maxMessageSize)
+                                throw new InvalidDataException(
+                                    "EMSGSIZE: STREAM packet exceeds MaxMessageSize."
+                                );
+                            var unreliable = received.Unreliable;
+                            var packet = received.TakePacket();
+                            received.Dispose();
+                            received = null;
+                            using var frame = new ZLinkStreamInboundFrame(
+                                packet.Header,
+                                packet.Payload,
+                                unreliable
+                            )
+                            {
+                                ApplicationJobAdmission = admission,
+                            };
+                            admission = null;
+                            if (
+                                !await TryAdmitFrameAsync(sourceRoutingId, frame)
+                                    .ConfigureAwait(false)
+                            )
+                                throw new ZLinkStreamPeerAdmissionException(
+                                    "STREAM packet could not enter the session queue."
+                                );
+                            batchBytes = checked(batchBytes + receivedBytes);
+                        }
+                        catch (Exception exception)
                         {
                             received?.Dispose();
                             received = null;
-                            admission.Dispose();
+                            admission?.Dispose();
                             admission = null;
-                            _runtime.ErrorSink.ReportRuntimeTaskException(
-                                $"stream-recv:{NodeName}",
-                                new InvalidDataException(
-                                    "STREAM packet did not provide a source routing id, header, and payload."
-                                )
-                            );
-                            continue;
+                            if (routingId is { } sourceRoutingId)
+                                HandlePeerReceiveFailure(sourceRoutingId, exception);
+                            else
+                                throw;
                         }
-                        var receivedBytes = received.ByteLength;
-                        if (_maxMessageSize > 0 && receivedBytes > _maxMessageSize)
-                            throw new InvalidDataException(
-                                "EMSGSIZE: STREAM packet exceeds MaxMessageSize."
-                            );
-                        var unreliable = received.Unreliable;
-                        var packet = received.TakePacket();
-                        received.Dispose();
-                        received = null;
-                        using var frame = new ZLinkStreamInboundFrame(
-                            packet.Header,
-                            packet.Payload,
-                            unreliable
+                    }
+                    catch (Exception) when (stopToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return false;
+                    }
+                    catch (ZlinkRecvException exception)
+                        when (exception.Result
+                                is ZlinkRecvException.ErrorCode.InternalError
+                                    or ZlinkRecvException.ErrorCode.InvalidHandle
                         )
-                        {
-                            ApplicationJobAdmission = admission,
-                        };
-                        admission = null;
-                        if (!await TryAdmitFrameAsync(sourceRoutingId, frame).ConfigureAwait(false))
-                            throw new ZLinkStreamPeerAdmissionException(
-                                "STREAM packet could not enter the session queue."
-                            );
-                        batchBytes = checked(batchBytes + receivedBytes);
+                    {
+                        return false;
                     }
                     catch (Exception exception)
                     {
-                        received?.Dispose();
-                        received = null;
-                        admission?.Dispose();
-                        admission = null;
-                        if (routingId is { } sourceRoutingId)
-                            HandlePeerReceiveFailure(sourceRoutingId, exception);
-                        else
-                            throw;
+                        _runtime.ErrorSink.ReportRuntimeTaskException(
+                            $"stream-recv:{NodeName}",
+                            exception
+                        );
+                        // The delay keeps no permit from the host.
+                        budget.Dispose();
+                        await failureBackoff.NoDataAsync(stopToken).ConfigureAwait(false);
+                        return true;
                     }
                 }
-                catch (Exception) when (stopToken.IsCancellationRequested)
+                finally
                 {
-                    throw;
-                }
-                catch (ObjectDisposedException)
-                {
-                    return false;
-                }
-                catch (ZlinkRecvException exception)
-                    when (exception.Result
-                            is ZlinkRecvException.ErrorCode.InternalError
-                                or ZlinkRecvException.ErrorCode.InvalidHandle
-                    )
-                {
-                    return false;
-                }
-                catch (Exception exception)
-                {
-                    _runtime.ErrorSink.ReportRuntimeTaskException(
-                        $"stream-recv:{NodeName}",
-                        exception
-                    );
-                    await failureBackoff.NoDataAsync(stopToken).ConfigureAwait(false);
-                    return true;
+                    received?.Dispose();
+                    admission?.Dispose();
                 }
             }
-            finally
-            {
-                received?.Dispose();
-                admission?.Dispose();
-            }
+            failureBackoff.Reset();
+            return true;
         }
-        failureBackoff.Reset();
-        return true;
+        finally
+        {
+            budget.Dispose();
+        }
     }
 
     private void HandlePeerReceiveFailure(RoutingId routingId, Exception exception)

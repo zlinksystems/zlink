@@ -116,7 +116,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
                     async _ =>
                     {
                         using var invocation = ZLinkApplicationJobQueueInvocation.Enter(prepared!);
-                        await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                         order.Add("last-prefix");
                         entered.SetResult();
                         await finish.Task;
@@ -135,7 +135,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         {
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(initial);
             using var turn = await mailbox.EnterAsync(default);
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             order.Add("ordinary");
         }
         var q = Ingress();
@@ -413,7 +413,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
                 async _ =>
                 {
                     using var invocation = ZLinkApplicationJobQueueInvocation.Enter(permit!);
-                    await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                    ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                     events.Enqueue(name);
                     if (name == "P1")
                     {
@@ -440,7 +440,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         {
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(initial);
             using var turn = await mailbox.EnterAsync(default);
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             events.Enqueue("Q");
         }
         var q = Ingress();

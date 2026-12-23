@@ -1172,7 +1172,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             await poller.FirstWait.Task.WaitAsync(CompletionBound);
             // The owner is held before entering native Wait. Use the existing
             // ingress seam to exhaust admission without modifying an active poller.
-            node.DrainRawSocket(stop);
+            node.DrainRawSocket(readable: true, stop);
             Assert.Equal(1UL, queue.GetStatus().CapacityWaiters);
             poller.AllowWait();
             await poller.SourcePaused.Task.WaitAsync(CompletionBound);
@@ -1182,14 +1182,31 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             // owner notification can resume it; the bound guards a stuck test.
             await poller.RearmObserved.Task.WaitAsync(CompletionBound);
             Assert.Equal(poller.OwnerThread, poller.ResumeThread);
-            Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
-            Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+            // The pool can restore data interest just before the resumed source
+            // returns the grant; only that same notification lets it return.
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () => queue.GetStatus() is { PermitsInUse: 0, CapacityWaiters: 0 },
+                    CompletionBound
+                )
+            );
         }
         finally
         {
-            var shutdown = node.DisposeAsync();
+            var shutdown = node.DisposeAsync().AsTask();
             poller.ReleaseWait();
-            await shutdown;
+            // The rearm belongs to the process receive role, whose failure ends
+            // every source and is reported by the source's disposal.
+            if (failRearm)
+            {
+                var failure = await Assert.ThrowsAnyAsync<Exception>(() => shutdown);
+                Assert.All(
+                    new AggregateException(failure).Flatten().InnerExceptions,
+                    error => Assert.Same(poller.RearmFailure, error)
+                );
+            }
+            else
+                await shutdown;
         }
     }
 
@@ -1224,9 +1241,9 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         try
         {
             await poller.FirstWait.Task.WaitAsync(CompletionBound);
-            var handoff = node.WaitForRawApplicationAdmissionAsync(queue, stop);
+            node.DrainRawSocket(readable: true, stop);
+            Assert.Equal(1UL, queue.GetStatus().CapacityWaiters);
             held.Dispose();
-            await handoff.WaitAsync(CompletionBound);
             Assert.Equal(1UL, queue.GetStatus().ReservedSupplyPermits);
 
             var stopping = new TaskCompletionSource(
@@ -1240,7 +1257,6 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             await shutdown.AsTask().WaitAsync(CompletionBound);
             Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
             Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
-            Assert.False(node.HasReservedRawApplicationAdmission);
         }
         finally
         {
@@ -1280,7 +1296,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             for (var index = 0; index < 128; index++)
             {
                 router.Remaining = 1;
-                do node.DrainRawSocket(CancellationToken.None);
+                do node.DrainRawSocket(readable: true, CancellationToken.None);
                 while (router.Remaining != 0);
             }
             const int iterations = 1000;
@@ -1294,7 +1310,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                     drains++;
                     var before = router.Calls;
                     router.Remaining = 1;
-                    do node.DrainRawSocket(CancellationToken.None);
+                    do node.DrainRawSocket(readable: true, CancellationToken.None);
                     while (router.Remaining != 0);
                     receiptsPerDrain[index] = router.Calls - before;
                 },
@@ -1857,6 +1873,9 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         internal int OwnerThread { get; private set; }
         internal int ResumeThread { get; private set; }
         internal bool FailRearm { get; init; }
+        internal readonly InvalidOperationException RearmFailure = new(
+            "Controlled receive rearm failure."
+        );
         internal bool RespectTimeoutAfterWake { get; init; }
         internal bool CaptureIdleWait { get; init; }
         internal Func<bool>? CanObserveIdleWait { get; set; }
@@ -1945,7 +1964,10 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             {
                 ResumeThread = Environment.CurrentManagedThreadId;
                 if (FailRearm)
-                    throw new InvalidOperationException("Controlled receive rearm failure.");
+                {
+                    RearmObserved.TrySetResult();
+                    throw RearmFailure;
+                }
             }
             _inner.Modify(NativeSocket(socket), events);
             AfterModify?.Invoke(events);

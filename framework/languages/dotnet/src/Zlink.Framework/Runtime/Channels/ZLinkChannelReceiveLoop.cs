@@ -11,7 +11,7 @@ internal sealed class ZLinkChannelReceiveLoop(
 )
 {
     // The bundle owns this logical source and closes its router after source removal.
-    // Readiness and post-admission resume both enter the process receive role.
+    // Readiness and a permit grant both resume it on the process receive role.
     public async ValueTask RunClientServerLoop(
         string channelName,
         IRouterSocket router,
@@ -72,19 +72,17 @@ internal sealed class ZLinkChannelReceiveLoop(
                     // newly connected peers already have their address recorded.
                     if (monitorReady || routerReady)
                         DrainServerMonitor(monitor, peerAddresses);
-                    if (!routerReady)
+                    if (
+                        !receivePoller.TryTakeBudget(
+                            routerReady,
+                            applicationJobQueue,
+                            cancellationToken,
+                            out var reservation
+                        )
+                    )
                         continue;
-                    var reservation = default(ZLinkApplicationJobQueueReservation);
                     try
                     {
-                        reservation = await applicationJobQueue
-                            .AcquireBatchAsync(
-                                ZLinkReceiveBatchBudget.MaximumRecords,
-                                cancellationToken,
-                                ZLinkApplicationJobOrigin.Remote
-                            )
-                            .ConfigureAwait(false);
-                        await receivePoller.ResumeAsync().ConfigureAwait(false);
                         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
                         var flowCaptureEnabled = clientServerDispatcher.FlowCaptureEnabled;
@@ -344,7 +342,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
-    private sealed class ClientServerReceivePoller : IZLinkBackendSocketPoller
+    private sealed class ClientServerReceivePoller : IAsyncDisposable
     {
         private const nuint RouterSlot = 1;
         private const nuint MonitorSlot = 2;
@@ -379,24 +377,19 @@ internal sealed class ZLinkChannelReceiveLoop(
             return (routerReady, monitorReady);
         }
 
-        public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
-            TimeSpan timeout,
-            CancellationToken cancellationToken
-        )
-        {
-            var (routerReady, _) = await WaitPairAsync(timeout, cancellationToken)
-                .ConfigureAwait(false);
-            return routerReady
-                ? ZLinkBackendSocketReadiness.Readable
-                : ZLinkBackendSocketReadiness.None;
-        }
-
-        public void Wake() => _source.Wake();
-
-        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-            _source.WaitForWakeAsync(cancellationToken);
-
-        public ValueTask ResumeAsync() => _source.ResumeAsync();
+        internal bool TryTakeBudget(
+            bool readable,
+            ZLinkApplicationJobQueue queue,
+            CancellationToken cancellationToken,
+            out ZLinkApplicationJobQueueReservation budget
+        ) =>
+            _source.TryTakeBudget(
+                readable,
+                queue,
+                ZLinkReceiveBatchBudget.MaximumRecords,
+                cancellationToken,
+                out budget
+            );
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }
@@ -577,22 +570,21 @@ internal sealed class ZLinkChannelReceiveLoop(
                 var reservation = default(ZLinkApplicationJobQueueReservation);
                 try
                 {
+                    var readable = IsReadable(
+                        await receivePoller
+                            .WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken)
+                            .ConfigureAwait(false)
+                    );
                     if (
-                        !IsReadable(
-                            await receivePoller
-                                .WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken)
-                                .ConfigureAwait(false)
+                        !receivePoller.TryTakeBudget(
+                            readable,
+                            applicationJobQueue,
+                            ZLinkReceiveBatchBudget.MaximumRecords,
+                            cancellationToken,
+                            out reservation
                         )
                     )
                         continue;
-                    reservation = await applicationJobQueue
-                        .AcquireBatchAsync(
-                            ZLinkReceiveBatchBudget.MaximumRecords,
-                            cancellationToken,
-                            ZLinkApplicationJobOrigin.Remote
-                        )
-                        .ConfigureAwait(false);
-                    await receivePoller.ResumeAsync().ConfigureAwait(false);
                     var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     long bytes = 0;
                     for (
@@ -603,7 +595,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                     {
                         if (ZLinkReceiveBatchBudget.IsExhausted(count, bytes, startedAt))
                             break;
-                        await receivePoller.ResumeAsync().ConfigureAwait(false);
                         ZLinkApplicationJobQueueLease? admission = null;
                         try
                         {

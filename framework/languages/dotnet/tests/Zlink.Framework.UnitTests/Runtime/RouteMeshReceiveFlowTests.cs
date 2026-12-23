@@ -106,7 +106,7 @@ public sealed class RouteMeshReceiveFlowTests
             ZLinkApplicationJobOrigin.Remote
         );
         Assert.Equal(2, context.Router.FlowCalls);
-        await serverLease.ReleaseForHandlerStartAsync();
+        serverLease.Dispose();
         Assert.Equal(3, context.Router.FlowCalls);
         Assert.Equal(0, context.Dealer!.FlowCalls);
     }
@@ -159,7 +159,7 @@ public sealed class RouteMeshReceiveFlowTests
             ZLinkApplicationJobOrigin.Remote
         );
         await ReceiveFlowMonitor.ReceiveAsync(monitor, MonitorEventType.SendFlowPaused);
-        await lease.ReleaseForHandlerStartAsync();
+        lease.Dispose();
         await ReceiveFlowMonitor.ReceiveAsync(monitor, MonitorEventType.SendFlowResumed);
 
         await node.DisposeAsync();
@@ -229,7 +229,7 @@ internal abstract class PressureSocket<T>(T inner)
     internal int FlowCalls { get; private set; }
     public CommonSocketOptions Options => inner.Options;
 
-    public void SetReceiveFlowState(ReceiveFlowState state)
+    public virtual void SetReceiveFlowState(ReceiveFlowState state)
     {
         FlowCalls++;
         inner.SetReceiveFlowState(state);

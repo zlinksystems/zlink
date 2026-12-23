@@ -449,7 +449,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         Assert.Equal(0UL, status.PermitsInUse);
         Assert.Equal(0UL, status.ReservedSupplyPermits);
         Assert.Equal(0UL, status.QueuedApplicationJobs);
-        // Before C10: 64 MarkQueued lane entries + 1 AcquireBatchAsync = >= 65.
+        // Before C10: 64 MarkQueued lane entries + 1 permit reservation = >= 65.
         // After C10: MarkQueuedBatch executes once per batch (<= 2 per batch).
         Assert.True(
             jobQueueLaneEntries < batchCount / 2,
@@ -507,11 +507,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         }
         Assert.NotNull(jobQueueLane);
 
-        var reservation = await jobQueue.AcquireBatchAsync(
-            count,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var reservation = jobQueue.Reserve(count);
         var leases = new List<ZLinkApplicationJobQueueLease>(count);
         while (reservation.Count != 0)
             leases.Add(reservation.Claim()!);
@@ -546,7 +542,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
 
         for (var i = 0; i < count; i++)
         {
-            await leases[i].ReleaseForHandlerStartAsync();
+            leases[i].Dispose();
             leases[i].Dispose();
         }
         var drained = jobQueue.GetStatus();

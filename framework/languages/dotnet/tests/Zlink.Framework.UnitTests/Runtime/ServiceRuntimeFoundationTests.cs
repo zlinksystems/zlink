@@ -3260,7 +3260,7 @@ public sealed class ServiceRuntimeFoundationTests
             Assert.False(dispatched.Task.IsCompleted);
             Assert.Equal(0, Volatile.Read(ref receivedRecords));
 
-            await occupied.ReleaseForHandlerStartAsync();
+            occupied.Dispose();
             await dispatched.Task.WaitAsync(completionBound);
             var drained = applicationJobQueue.GetStatus();
             await WaitUntilAsync(() =>
@@ -3354,13 +3354,7 @@ public sealed class ServiceRuntimeFoundationTests
         );
 
         Task batchReady;
-        using (
-            var reservation = await applicationJobQueue.AcquireBatchAsync(
-                capacity,
-                CancellationToken.None,
-                ZLinkApplicationJobOrigin.Remote
-            )
-        )
+        using (var reservation = applicationJobQueue.Reserve(capacity))
         {
             await pausedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var reserved = applicationJobQueue.GetStatus();
@@ -3547,7 +3541,7 @@ public sealed class ServiceRuntimeFoundationTests
         //  Closing removes the receive-flow target and its pre-receive waiter,
         //  if one is outstanding, before the external permit is returned.
         await requester.DisposeAsync();
-        await occupied.ReleaseForHandlerStartAsync();
+        occupied.Dispose();
         Assert.Equal(
             ZLinkApplicationJobQueuePressureState.Running,
             applicationJobQueue.GetStatus().PressureState
@@ -3783,14 +3777,14 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(1UL, firstStatus.PermitsInUse);
 
         Assert.NotNull(first.ApplicationJobAdmission);
-        await first.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
+        first.ApplicationJobAdmission!.Dispose();
 
         using var second = await secondDelivery.Task.WaitAsync(TimeSpan.FromSeconds(3));
         var secondStatus = applicationJobQueue.GetStatus();
         Assert.Equal(1UL, secondStatus.QueuedApplicationJobs);
         Assert.Equal(1UL, secondStatus.PermitsInUse);
         Assert.NotNull(second.ApplicationJobAdmission);
-        await second.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
+        second.ApplicationJobAdmission!.Dispose();
 
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         Assert.Equal(2, Volatile.Read(ref deliveries));
@@ -3998,7 +3992,7 @@ public sealed class ServiceRuntimeFoundationTests
 
         Assert.Equal(1UL, applicationJobQueue.GetStatus().PermitsInUse);
         if (first.ApplicationJobAdmission is { } admission)
-            await admission.ReleaseForHandlerStartAsync();
+            admission.Dispose();
         first.Dispose();
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
     }

@@ -84,6 +84,7 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
+        <Compile Include="Support/ApplicationJobQueueTestSupport.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
         <Compile Include="Support/FailureTimeline.cs"/>
         <Compile Include="Support/MessageTestAssertions.cs"/>
@@ -183,6 +184,9 @@
         <Compile Include="Runtime/ProtobufNativePayloadTests.cs"/>
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
+        <Compile Include="Runtime/PermitGrantReceiveRoleTests.cs"/>
+        <Compile Include="Runtime/ReceiveSourcePermitTests.cs"/>
+        <Compile Include="Runtime/HandlerStartReleaseTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
         <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
@@ -379,6 +383,7 @@
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.cs"/>
         <Compile Include="Runtime/StreamByteStreamUnreliableTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.PermitGrant.cs"/>
         <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueWireTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueFixtureTests.cs"/>

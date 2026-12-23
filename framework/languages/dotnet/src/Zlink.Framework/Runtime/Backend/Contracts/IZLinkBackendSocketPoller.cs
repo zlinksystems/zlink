@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Dispatch;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 [Flags]
@@ -21,6 +23,13 @@ internal interface IZLinkBackendSocketPoller : IAsyncDisposable
     );
     ValueTask ResumeAsync();
     void Wake() => throw new NotSupportedException();
-    ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-        throw new NotSupportedException();
+
+    // See ReceiveSource.TryTakeBudget. A granted permit completes WaitAsync.
+    bool TryTakeBudget(
+        bool readable,
+        ZLinkApplicationJobQueue queue,
+        int maximum,
+        CancellationToken cancellationToken,
+        out ZLinkApplicationJobQueueReservation budget
+    );
 }

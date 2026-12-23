@@ -229,7 +229,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     );
     private long _queuedMessages;
     private long _queuedBytes;
-    internal ZLinkApplicationJobQueueLease? _reservedRawApplicationAdmission;
     internal RawMulticastFanout? _pendingRawMulticast;
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
@@ -293,8 +292,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal int PendingOperationCount => _operations.Count;
     internal string MeshName => _meshName;
     internal CancellationToken ReceiveStopToken => _stop?.Token ?? CancellationToken.None;
-    internal bool HasReservedRawApplicationAdmission =>
-        Volatile.Read(ref _reservedRawApplicationAdmission) is not null;
     internal ZLinkSocketConfig RouterSocketConfig { get; set; } = new();
     public ulong RouterHighWaterMark
     {
@@ -4454,7 +4451,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             mailbox.Dispose();
         _ownedMailboxes.Clear();
         _readyMailboxes.Clear();
-        Interlocked.Exchange(ref _reservedRawApplicationAdmission, null)?.Dispose();
         // The receive loop has stopped, so its unposted fanout children end here.
         _pendingRawMulticast?.Dispose();
         _pendingRawMulticast = null;
@@ -7044,8 +7040,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 try
                 {
                     var count = await _poller!.WaitAsync(events, waitBound).ConfigureAwait(false);
-                    var receiveReady =
-                        Volatile.Read(ref _reservedRawApplicationAdmission) is not null;
+                    var readable = false;
                     var now = Stopwatch.GetTimestamp();
                     DrainSocketMonitorEvents();
                     // This loop is the socket's single route observer (Core ROUTER
@@ -7063,13 +7058,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 ObserveConnectionAttempts();
                             if ((ready.Revents & PollEventFlags.PollRoute) != 0)
                                 ObserveSelectedRoutes();
-                            receiveReady |= (ready.Revents & PollEventFlags.PollIn) != 0;
+                            readable |= (ready.Revents & PollEventFlags.PollIn) != 0;
                         }
                     }
                     if (cancellationToken.IsCancellationRequested)
                         return;
-                    if (receiveReady)
-                        DrainRawSocket(cancellationToken);
+                    DrainRawSocket(readable, cancellationToken);
                     var livenessDeadline = await ProcessInfrastructureAsync(now)
                         .ConfigureAwait(false);
                     waitBound = await ExpireOperationsAsync().ConfigureAwait(false);
@@ -7124,11 +7118,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _poller?.Wake();
     }
 
-    internal void DrainRawSocket(CancellationToken cancellationToken)
+    // A full host leaves arrived records in Core: the source then waits for a
+    // permit while its completion and route observation continue.
+    internal void DrainRawSocket(bool readable, CancellationToken cancellationToken)
     {
+        // The next child of a fanout already received also needs a permit.
+        readable |= _pendingRawMulticast is not null;
         var queue = _applicationJobQueue;
         if (queue is null)
         {
+            if (!readable)
+                return;
             var unbounded = new ZLinkApplicationJobQueueReservation(
                 null,
                 ZLinkApplicationJobOrigin.Remote,
@@ -7138,36 +7138,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ReceiveRawBatch(ref unbounded);
             return;
         }
-        var reservation = new ZLinkApplicationJobQueueReservation(
-            queue,
-            ZLinkApplicationJobOrigin.Remote,
-            Interlocked.Exchange(ref _reservedRawApplicationAdmission, null)
-        );
-        var count = 0;
+        if (
+            !_poller!.TryTakeBudget(
+                readable,
+                queue,
+                ReceiveBatchSize,
+                cancellationToken,
+                out var budget
+            )
+        )
+            return;
         try
         {
-            if (reservation.Count != 0)
-                _poller!.Modify(_socket!, PollEventFlags.PollIn | InfrastructurePollEvents);
-            reservation.ReserveAvailable(ReceiveBatchSize);
-            count = reservation.Count;
-            ReceiveRawBatch(ref reservation);
+            ReceiveRawBatch(ref budget);
         }
         finally
         {
-            reservation.Dispose();
+            budget.Dispose();
         }
-
-        if (count == 0 || _pendingRawMulticast is not null)
-        {
-            // This source needs a permit before it receives again: for the next
-            // record, or for the next child of a fanout it already received. A
-            // full host leaves arrived records in Core. Keep this socket's
-            // completion and route observer active while its one waiter
-            // obtains the next permit.
-            _poller!.Modify(_socket!, InfrastructurePollEvents);
-            using (ExecutionContext.SuppressFlow())
-                _ = WaitForRawApplicationAdmissionAsync(queue, cancellationToken);
-        }
+        // No readiness reports the rest of a fanout, so ask for another rotation.
+        if (_pendingRawMulticast is not null)
+            _poller.Wake();
     }
 
     // Each reserved permit admits one claimed record, or the next child of a
@@ -7270,34 +7261,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
         }
         return delivered;
-    }
-
-    internal async Task WaitForRawApplicationAdmissionAsync(
-        ZLinkApplicationJobQueue queue,
-        CancellationToken cancellationToken
-    )
-    {
-        ZLinkApplicationJobQueueLease? admission = null;
-        try
-        {
-            admission = await queue
-                .AcquireAsync(cancellationToken, ZLinkApplicationJobOrigin.Remote)
-                .ConfigureAwait(false);
-            lock (_socketGate)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    return;
-                Interlocked.Exchange(ref _reservedRawApplicationAdmission, admission)?.Dispose();
-                admission = null;
-                SignalReceiveOwnerUnderLock();
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (ObjectDisposedException) { }
-        finally
-        {
-            admission?.Dispose();
-        }
     }
 
     // A received Logical Multicast whose children are not all posted yet. The
