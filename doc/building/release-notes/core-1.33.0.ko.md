@@ -16,8 +16,9 @@ ROUTER로 request에 답하는 프로세스는 이 버전으로 올리기를 권
 ## 달라지는 동작
 
 - Reply token은 REQUEST가 들어온 연결 쌍과 함께 끝납니다. 상대가 다시 연결해도 이전 token으로는 답할 수 없습니다.
-- 연결 쌍이 끝난 뒤의 답은 `ZLINK_SUBMIT_NOT_FOUND`이고, 내는 도중에 끝나면 `ZLINK_SUBMIT_NOT_CONNECTED`입니다. 둘 다 다시 내도 성공하지 않습니다.
-- 전에는 상대가 다시 연결되기를 `SNDTIMEO`까지 기다렸습니다. 이제 기다리지 않고 바로 돌아옵니다. 답의 실패를 기록하는 application은 같은 실패를 더 빨리, 한꺼번에 볼 수 있습니다.
+- 연결 쌍이 끝난 뒤의 답은 `ZLINK_SUBMIT_NOT_FOUND`이고, 끝나는 중에 냈거나 내는 도중에 끝나면 `ZLINK_SUBMIT_NOT_CONNECTED`입니다. 둘 다 다시 내도 성공하지 않습니다.
+- 전에는 상대가 다시 연결되기를 `SNDTIMEO`까지 기다렸습니다. 이제 기다리지 않고 바로 돌아옵니다. 그래서 기한이 지나 `ZLINK_SUBMIT_BACKPRESSURED`로 끝나던 답은 위의 두 결과로 끝납니다.
+- **답의 실패가 전보다 많이 보일 수 있습니다.** 전에는 상대가 다시 연결된 뒤의 답이 `ZLINK_SUBMIT_OK`로 끝났지만, 원래 request에는 닿지 않았습니다. 이제 그런 답은 실패로 돌아옵니다.
 
 ## 호환성
 

@@ -16,8 +16,9 @@ We recommend this version for every process that answers requests with a ROUTER.
 ## Changed behavior
 
 - A reply token ends together with the connection pair that carried its REQUEST. An earlier token cannot answer after the peer reconnects.
-- A reply after the pair ended returns `ZLINK_SUBMIT_NOT_FOUND`; if the pair ends during the submission, it returns `ZLINK_SUBMIT_NOT_CONNECTED`. Submitting again does not succeed in either case.
-- Such a reply used to wait up to `SNDTIMEO` for the peer to reconnect. It now returns at once, so an application that logs failed replies can see the same failures sooner and closer together.
+- A reply after the pair ended returns `ZLINK_SUBMIT_NOT_FOUND`; if the pair is ending, or ends during the submission, it returns `ZLINK_SUBMIT_NOT_CONNECTED`. Submitting again does not succeed in either case.
+- Such a reply used to wait up to `SNDTIMEO` for the peer to reconnect. It now returns at once, so a reply that used to end with `ZLINK_SUBMIT_BACKPRESSURED` at that limit ends with one of the two results above.
+- **You may see more failed replies than before.** A reply sent after the peer had reconnected used to end with `ZLINK_SUBMIT_OK` without reaching the original request. Such a reply now fails.
 
 ## Compatibility
 

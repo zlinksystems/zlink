@@ -15,7 +15,7 @@ We recommend this version for every process that answers requests with a ROUTER.
 
 No public declarations were removed and no signatures changed.
 
-- A reply token ends together with the connection pair that carried its REQUEST. A later reply fails with `NOT_FOUND`, and one that meets the end during submission fails with `NOT_CONNECTED`. Neither waits for the peer to reconnect, and submitting again does not succeed.
+- A reply token ends together with the connection pair that carried its REQUEST. A later reply fails with `NOT_FOUND`, and one submitted while the pair is ending, or that meets the end during submission, fails with `NOT_CONNECTED`. Neither waits for the peer to reconnect, and submitting again does not succeed.
 
 See the [Core 1.33.0 release notes](./core-1.33.0.md) for details.
 
