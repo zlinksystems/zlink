@@ -642,7 +642,7 @@ Play node가 API channel에 도달할 수 있다는 사실은 따로 readiness �
 | Observer는 record를 기록하지 않는다 | `bingo-record reported actor=observer` | 0 |
 | room에서 나갔다 | `bingo-lifecycle room-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
 | Entry Spot에서 나갔다 | `bingo-lifecycle entry-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
-| Entry Spot 복귀 뒤 destroy가 끝났다 | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
+| Entry Spot 복귀 뒤 Actor를 없애기로 확정됐다 | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
 | Observer는 destroy되지 않는다 | `bingo-lifecycle entry-destroy-complete actor=observer` | 0 |
 | disconnect가 actor를 destroy하지 않았다 | `bingo-lifecycle session-disconnect actor=<ActorId> destroy=false` | `player-1` 1, `player-2` 1 |
 

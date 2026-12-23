@@ -535,7 +535,7 @@ Whether the Actor gate is used is decided by one question: whether the callback 
 **If the Actor defines a bind notification callback, the Actor owner calls it once within the same Actor handler
 order that confirms the bind.** Its argument is the confirmed binding identity. The callback does not change the bind
 result. Because this bind calls a callback, it uses the Actor gate; without the callback it does not wait for the gate,
-as before. A bind that arrives after the Actor started its destroy in its own turn ends with the §12 result. The default
+as before. A bind that arrives after the Actor's destroy was accepted ends with the §12 result. The default
 implementation does nothing.
 
 The callback runs after the bind is confirmed, so its failure changes neither the bind result nor the incoming bind

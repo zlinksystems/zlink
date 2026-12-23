@@ -14,7 +14,6 @@ data class SampleTopology(
     val disableBots: Boolean? = null,
     val allowEmptyZoneSet: Boolean? = null,
     val faultTickZone: String? = null,
-    val meshAdvertiseHost: String? = null,
     val zoneCapacity: Int? = null,
     val testZoneClaim: String? = null,
     val testD1SourceLeaveFile: String? = null,

@@ -557,7 +557,7 @@ Server evidence는 Play node가 출력하며 client scenario가 끝난 뒤 확�
 | --- | --- | --- |
 | reconnect한 client가 existing Actor에 binding됐다 | `tictactoe-lifecycle actor-bound actor=<ActorId>` | `player-x` 1 |
 | `LeaveGameMsg` 처리가 끝났다 | `tictactoe-lifecycle leave-completed actor=<ActorId>` | `player-x` 1, `player-o` 1 |
-| Actor destroy가 끝났다 | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
+| Actor를 없애기로 확정됐다 | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
 | Observer는 destroy되지 않는다 | `tictactoe-lifecycle actor-destroy-complete actor=observer` | 0 |
 
 `tictactoe-lifecycle` 행은 두 Play node 로그를 합쳐 센다. 어느 player가 어느 node에 배치되는지는

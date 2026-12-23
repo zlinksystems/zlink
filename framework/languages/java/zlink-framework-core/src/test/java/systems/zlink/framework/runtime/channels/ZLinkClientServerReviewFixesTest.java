@@ -492,7 +492,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             7L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             assertEquals(
                     signalsBefore,
@@ -578,7 +578,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             20L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             // Now both disconnect and enter CONNECTING (reconnecting).
             attemptsRef.set(
@@ -618,7 +618,7 @@ final class ZLinkClientServerReviewFixesTest {
             dealer.triggerTurn(
                     ZLinkBackendDealerSocket.EVENT_MONITOR_READY
                             | ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
 
             List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> snapshots =
                     client.targetSnapshots();
@@ -781,7 +781,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             55L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
             assertFalse(
                     dealerClosed.get(),
                     "DEALER must not be closed after onTopologyChanged exception");
@@ -797,7 +797,7 @@ final class ZLinkClientServerReviewFixesTest {
                             250L,
                             55L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
             assertEquals(1, client.targetSnapshots().size());
             assertEquals(250, client.targetSnapshots().getFirst().weight());
             assertFalse(dealerClosed.get());
@@ -1085,7 +1085,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
             assertEquals(1, client.targetSnapshots().size());
             assertTrue(client.targetSnapshots().getFirst().ready());
             assertEquals(RoutingId.from("srv-v1"), client.targetSnapshots().getFirst().nodeRid());
@@ -1110,7 +1110,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
             assertEquals(1, client.targetSnapshots().size());
             assertFalse(client.targetSnapshots().getFirst().ready());
             assertTrue(client.targetSnapshots().getFirst().connecting());
@@ -1172,7 +1172,7 @@ final class ZLinkClientServerReviewFixesTest {
                             777L,
                             2L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(3);
+            dealer.awaitTriggeredTurns();
 
             var reconnected = client.targetSnapshots().getFirst();
             assertTrue(reconnected.ready());
@@ -1191,7 +1191,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             3L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(4);
+            dealer.awaitTriggeredTurns();
             assertTrue(client.targetSnapshots().isEmpty());
         }
     }
@@ -1226,7 +1226,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             events.add(
                     monitorEvent(
@@ -1250,7 +1250,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             2L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
 
             var snap = client.targetSnapshots().getFirst();
             assertEquals(50, snap.weight());
@@ -1289,7 +1289,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             events.add(
                     monitorEvent(
@@ -1313,7 +1313,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             2L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
 
             var snap = client.targetSnapshots().getFirst();
             assertEquals(50, snap.weight());
@@ -1352,7 +1352,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             events.add(
                     monitorEvent(
@@ -1390,7 +1390,7 @@ final class ZLinkClientServerReviewFixesTest {
                             0L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(2);
+            dealer.awaitTriggeredTurns();
 
             var snap = client.targetSnapshots().getFirst();
             assertEquals(50, snap.weight());
@@ -1443,7 +1443,7 @@ final class ZLinkClientServerReviewFixesTest {
                             77L,
                             1L));
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
-            dealer.awaitProcessedTurns(1);
+            dealer.awaitTriggeredTurns();
 
             var snap = client.targetSnapshots().getFirst();
             assertEquals(100, snap.weight());
@@ -1536,7 +1536,9 @@ final class ZLinkClientServerReviewFixesTest {
         private final ConcurrentLinkedQueue<Integer> wakeMasks = new ConcurrentLinkedQueue<>();
         private final java.util.concurrent.Semaphore wakeSem =
                 new java.util.concurrent.Semaphore(0);
-        private final AtomicInteger processedTurns = new AtomicInteger();
+        private final AtomicInteger triggeredTurns = new AtomicInteger();
+        private final AtomicInteger finishedTurns = new AtomicInteger();
+        private boolean turnRunning; // poller thread only
         private volatile boolean closed;
 
         PollerControlledDealer(
@@ -1547,20 +1549,28 @@ final class ZLinkClientServerReviewFixesTest {
         }
 
         void triggerTurn(int mask) {
+            triggeredTurns.incrementAndGet();
             wakeMasks.add(mask);
             wakeSem.release();
         }
 
-        void awaitProcessedTurns(int count) throws InterruptedException {
+        /** Waits until the runtime has applied every triggered turn, not only read its events. */
+        void awaitTriggeredTurns() throws InterruptedException {
+            int count = triggeredTurns.get();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (processedTurns.get() < count && System.nanoTime() < deadline) {
+            while (finishedTurns.get() < count && System.nanoTime() < deadline) {
                 Thread.sleep(5);
             }
-            assertTrue(processedTurns.get() >= count, "poller turn did not complete");
+            assertTrue(finishedTurns.get() >= count, "poller turn did not complete");
         }
 
         @Override
         public int waitForClientServerEvents(Duration timeout) {
+            // The runtime waits again only after it has finished the turn.
+            if (turnRunning) {
+                turnRunning = false;
+                finishedTurns.incrementAndGet();
+            }
             try {
                 if (!wakeSem.tryAcquire(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                     return 0;
@@ -1574,6 +1584,7 @@ final class ZLinkClientServerReviewFixesTest {
             }
             Integer mask = wakeMasks.poll();
             if (mask != null) {
+                turnRunning = true;
                 return mask;
             }
             return 0;
@@ -1592,11 +1603,7 @@ final class ZLinkClientServerReviewFixesTest {
 
         @Override
         public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
-            ZLinkBackendSocketMonitorEvent ev = events.poll();
-            if (ev == null) {
-                processedTurns.incrementAndGet();
-            }
-            return ev;
+            return events.poll();
         }
     }
 
