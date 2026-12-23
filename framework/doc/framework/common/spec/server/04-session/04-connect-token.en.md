@@ -24,7 +24,7 @@ verification may do before it is authenticated. All four language Frameworks beh
 ### 2.1 Issuing
 
 A token is always 2,048 bytes. The `zlink_udp_issuer` library issues it through the C ABI function
-`zlink_udp_issue_connect_token`. The Framework has no public issuing API in 0.37.0.
+`zlink_udp_issue_connect_token` (header `zlink_udp_issuer.h`). The Framework has no public issuing API in 0.37.0.
 
 The issuer supplies the following.
 
@@ -35,7 +35,7 @@ The issuer supplies the following.
 | Spot address | The one server address the client connects to. It must match the server's `SpotAddress` setting character for character |
 | Lifetime | 1 to 60 seconds |
 | User data | 256 bytes in the format of [§2.2](#22-user-data) |
-| Sealing key | The same 32 bytes as the server's `Key` setting |
+| Sealing key | The same 32 bytes as the server's `Key` setting. While keys are being changed, it may equal `PreviousKey` instead ([§8](#8-changing-keys)) |
 
 ### 2.2 User Data
 
@@ -45,7 +45,7 @@ interpret this area, so a token that does not follow the format can be issued bu
 
 | Position | Content |
 |---|---|
-| First 8 bytes | Issue time in Unix seconds, `uint64` little-endian |
+| First 8 bytes | The current time at the call to the issuing function, in Unix seconds, `uint64` little-endian |
 | Next 2 bytes | Application data length N, `uint16` little-endian, 0 to 246 |
 | Next N bytes | Application data |
 | Rest | 0 |
@@ -77,6 +77,10 @@ interface document defines the names.
 When verification is on, `AuthenticationPacketName` of [Authentication Admission §1.1](03-authentication-admission.en.md#11-settings)
 is also required. The Framework treats the handler of a request with that name as the authentication handler.
 
+A canonical address is an IP address and a decimal port. A host name or an IPv6 scope (`%`) is not allowed. The port and each
+IPv4 number have no leading zeros. IPv6 is lowercase and shortened as in [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952).
+Examples: `203.0.113.10:7000`, `[2001:db8::1]:7000`.
+
 A missing required value, a key of another length, or an address that is not in canonical form fails startup with a
 configuration error.
 
@@ -100,6 +104,9 @@ Verification checks the following in order and ends with the result of the first
 
 `accepted` returns the client ID, Spot address, issue time, and application data. Every other result looks like the same
 failure to the caller. The reason appears only in logs and metrics ([§7](#7-observation-and-secrets)).
+
+One connection runs one authentication handler at a time. If the earlier authentication failed, the next authentication
+request can verify again. If it succeeded, the next verification ends with `spent`.
 
 The following calls return failure without opening the token and are not counted as a result: a registration without
 verification, a call outside the authentication handler, and a connection that is already closed.
@@ -135,6 +142,9 @@ failures.
 - The handler ended without a successful bind.
 - The connection dropped before authentication succeeded.
 
+Only the way the handler ended decides between success and failure. Whether an error reply was sent to the client does not
+matter. To refuse authentication after a bind, the handler must end with an exception.
+
 **When authentication fails, every bind made by that authentication is undone first, and then the reservation is released.**
 In the other order, another connection could enter with the same token and bind an Actor that the first connection still
 holds. A bind that finishes after the failure is also undone and ends with `InvalidOperation`. A request whose handler
@@ -156,7 +166,7 @@ Until a session with verification has authenticated, it behaves as follows.
 
 | Operation | Behavior |
 |---|---|
-| Binding an Actor | Possible only inside the authentication handler that reserved a token. Elsewhere it fails with `InvalidOperation` |
+| Binding an Actor | Done inside the authentication handler, after the token is reserved and before that authentication ends. Without a reservation, or after the authentication has failed, it fails with `InvalidOperation` |
 | Receiving an unreliable message | Dropped before the handler until the verified token's first bind has finished |
 | Sending an unreliable message | Dropped, not sent, for the same period. The caller gets no error |
 | Reliable messages | Not affected. The application's handler refuses packets that it does not accept before authentication |
@@ -166,7 +176,7 @@ again.
 
 **A connection that has authenticated once stays authenticated until it drops.** Unbinding every Actor does not make it drop
 unreliable messages again. When the authentication handler runs again on the same connection, it can bind without a new
-token, and its failure does not undo the earlier binds.
+token. If that handler fails, both the earlier binds and the binds it completed stay.
 
 ## 7. Observation and Secrets
 
@@ -181,8 +191,8 @@ token, and its failure does not undo the earlier binds.
 2. Make the issuer seal with the new key.
 3. Remove `PreviousKey` after the last token sealed with the old key has expired.
 
-A new token that reaches a server that does not know the new key ends with `invalid_or_expired`. That is why the servers
-change first.
+A token sealed with the new key ends with `invalid_or_expired` on a server that does not know that key. That is why every
+server changes before the issuer.
 
 **Change the `Key` of the STREAM nodes of one host together.** Each `Key` has its own record ([§5.1](#51-record-of-used-tokens)), so
 while two nodes have different `Key` values, one token can pass once on each node.
@@ -203,16 +213,18 @@ All four language Frameworks check the following with the same token vectors.
 - The five results in the table of [§4](#4-verification) and the order of checks. A token with two faults gives the result of the
   earlier check.
 - Time boundaries: the exact expiry time, inside and outside the allowance for future issue times and for issue times before
-  the start, and lifetimes of 61 and 62 seconds.
+  the start, lifetimes of 61 and 62 seconds, and the 1-second allowance for a lifetime of 0 seconds.
 - Application data of 0, 246, and 247 bytes, and user data with a wrong length.
 - A token that differs only in bytes of the public area is `spent`.
 - When two connections present the same token at once, only one gets `accepted`. The same holds for two nodes with different
   transports.
 - After a handler exception, a cancellation, a handler without a bind, or a dropped connection, no bind remains and the same
   token is `accepted` again.
-- A handler in which one bind fails and another succeeds authenticates successfully.
+- A handler in which one bind fails and another succeeds authenticates successfully. So does a handler that binds, sends an
+  error reply, and ends normally.
 - Unreliable messages are dropped in both directions before the first bind, and are not dropped again after an unbind that
   follows a successful authentication.
 - A token sealed with the previous key is accepted through `PreviousKey`.
-- Each missing or wrong setting is a startup error. Turning verification off on a `udp://` node is a startup error.
+- A missing required setting or a wrong value is a startup error, including an address that is not canonical and an IPv6 address
+  with a scope. Turning verification off on a `udp://` node is a startup error.
 - Tokens, keys, and application data do not appear in logs or exception messages.
