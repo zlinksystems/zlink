@@ -1837,6 +1837,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_standby_promotion_observed_send
+    COMMAND test_cpp_framework_m6a_runtime --only native-standby-ready 1
+    LABELS "framework-unit;topology;raw-binding"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_standby_promotion_readmission
+    COMMAND test_cpp_framework_m6a_runtime --only standby 1
+    LABELS "framework-unit;topology;raw-binding"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_owner_rejection_observability
     COMMAND test_cpp_framework_m6a_runtime
       --owner-rejection-observability
@@ -2261,6 +2271,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME zlink_cpp_framework_mesh_management_async_test
     COMMAND zlink_cpp_framework_mesh_node_vertical_test --management-async
     LABELS "framework-unit;framework-zlink;framework-zlink-spot"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME zlink_cpp_framework_mesh_monitor_pump_async_test
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --monitor-pump-async
+    LABELS "framework-unit;framework-zlink;framework-zlink-spot"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_source_id_spot_maintenance
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --source-id-spot-maintenance
+    LABELS "framework-unit;framework-regression;spot;maintenance"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_join_shutdown
@@ -3137,6 +3157,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-regression;framework-host;resource"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_no_telemetry_provider_host
+    COMMAND test_cpp_framework_app_host --no-provider-host
+    LABELS "framework-unit;framework-regression;framework-host;diagnostics"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_empty_telemetry_provider_host
+    COMMAND test_cpp_framework_app_host --empty-provider-owner
+    LABELS "framework-unit;framework-regression;framework-host;diagnostics"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_http_sync_submit
     COMMAND test_cpp_framework_app_host
       --http-submit-only
@@ -3377,6 +3407,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_fanout_state_owner
     COMMAND test_cpp_framework_execution --fanout-state-owner
     LABELS "framework-unit;framework-contract;execution;topology"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_deferred_coroutine_gate
+    COMMAND test_cpp_framework_execution --deferred-coroutine-gate
+    LABELS "framework-unit;framework-contract;execution;spot"
     TIER unit
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
@@ -4441,6 +4477,28 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
     TIER contract
     TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_telemetry_captured_snapshots
+    COMMAND test_cpp_framework_message_flow --captured-snapshots
+    LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_telemetry_failure_roles
+    COMMAND test_cpp_framework_message_flow --failure-roles
+    LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
+    TIER contract
+    TIMEOUT 30)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The case counts one failed stderr fallback, so stderr must reject writes.
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_telemetry_failed_fallback
+      COMMAND sh -c "exec \"$0\" --failed-fallback 2>/dev/full"
+        $<TARGET_FILE:test_cpp_framework_message_flow>
+      LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
+      TIER contract
+      TIMEOUT 30)
+  endif()
   add_zlink_framework_test(
     test_cpp_framework_dispatch_failure_flow
     tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_failure_flow.cpp
