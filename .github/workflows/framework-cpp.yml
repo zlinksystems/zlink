@@ -492,11 +492,12 @@ jobs:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
     steps:
-      # Same memory limit as the Linux job: hosted runners get 2 parallel builds (#5177).
+      # A hosted Windows runner has 4 cores and 16 GB. One MSVC compile of this unoptimized test
+      # build peaks below 2 GB, unlike the GCC build of the Linux job (#5177), so use every core.
       - name: Choose build parallelism for this runner
         shell: pwsh
         run: |
-          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '2' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
+          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '4' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
           "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
 
       - name: Checkout repository
