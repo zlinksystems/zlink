@@ -1,0 +1,6 @@
+# Only C# sources are formatted here, as in framework/languages/dotnet/.csharpierignore.
+*.csproj
+*.props
+*.targets
+obj/
+bin/
