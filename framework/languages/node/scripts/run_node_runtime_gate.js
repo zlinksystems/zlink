@@ -21,19 +21,26 @@ const parallelFiles =
 const aloneTestFiles = new Map([
   ['test/contract/location-runtime.test.js', 'start within 100 ms'],
   ['test/contract/placement-discovery-first-publication.test.js', 'fails before a 50 ms timer'],
+  ['test/contract/stream-runtime.test.js', 'relays within 100 ms'],
   ['test/contract/send-admission-lifetime.test.js', 'rejects within 200 ms'],
+  ['test/contract/topology-runtime-projection.test.js', 'relocates within a 200 ms deadline'],
+  ['test/contract/mesh-dispatch-batch-lifetime.test.js', 'dispatches within 250 ms'],
   ['test/contract/shutdown-deadline-diagnostics.test.js', 'steps within a 250 ms deadline'],
+  ['test/contract/relocation-deferred-join-source-shutdown.test.js', 'submits within a 400 ms deadline'],
+  ['test/contract/actor-manager.test.js', 'retries within 500 ms'],
   ['test/contract/stream-session-shutdown.test.js', 'stops within 0.5 s of its deadline'],
   ['test/contract/actor-placement-coordinator.test.js', 'ends within 1 s of its deadline'],
   ['test/contract/canonical-actor-join-completion.test.js', 'settles within 1 s'],
   ['test/contract/connection-request-admission.test.js', 'rejects within 1 s'],
+  ['test/contract/location-submit-spec-1302.test.js', 'ends within 1 s'],
   ['test/contract/store-failure-graceful-drain.test.js', 'stops within one 1 s polling interval'],
   ['test/contract/stream-connector.test.js', 'releases a wait within 1 s'],
   ['test/contract/http-client.test.js', '20 requests within 2 s'],
   ['test/contract/spot-shutdown-execution.test.js', 'child ends within 2 s'],
   ['test/contract/client-server-shutdown-reply-timeout.test.js', 'stops within 2.2 s'],
   ['test/contract/stream-connector-codecs.test.js', 'rewrites a sample source that samples-source-contract reads'],
-  ['test/contract/backend-public-api-only.test.js', 'walks packages/, where location-etcd-admin makes a temporary folder']
+  ['test/contract/backend-public-api-only.test.js', 'walks packages/, where location-etcd-admin makes a temporary folder'],
+  ['test/contract/framework-json-schema-generator.test.js', 'makes a temporary folder under test/, which node-test-gate walks']
 ]);
 const skippedTestFiles = new Set(
   (process.env.ZLINK_NODE_RUNTIME_GATE_SKIP_TESTS ?? '')
@@ -134,7 +141,8 @@ async function runTestFiles() {
     console.error(
       `Framework runtime tests failed in ${failedTestFiles.length} file(s): ${failedTestFiles.join(', ')}`
     );
-    process.exit(1);
+    //  Not process.exit(): it would cut off output that a pipe has not taken yet.
+    process.exitCode = 1;
   }
 }
 
