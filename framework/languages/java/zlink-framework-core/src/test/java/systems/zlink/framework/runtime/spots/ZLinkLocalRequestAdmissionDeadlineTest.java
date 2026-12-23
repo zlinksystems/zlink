@@ -527,9 +527,11 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         heldReply = new CompletableFuture<>();
         heldEntered = new CompletableFuture<>();
         var options = admissionOptions();
+        // The handler is released first: the runtime waits for it, so a failed check would hang.
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options, new ZLinkJavaBackendAdapterFactory());
+                AutoCloseable release = () -> heldReply.complete("released")) {
             createLocalTargets(runtime);
             var active =
                     submitLocal(runtime, actor, Duration.ofSeconds(5), new Probe(true, "active"));
