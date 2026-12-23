@@ -1064,18 +1064,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         var episode = await _lane
                             .RunAsync(ObserveStoreOutageOnLane)
                             .ConfigureAwait(false);
-                        if (episode is not null)
-                        {
-                            try
-                            {
-                                if (CaptureRecoveryAuthoritiesAsync is { } capture)
-                                    await capture(episode).ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                episode.CaptureCompleted.TrySetResult();
-                            }
-                        }
+                        episode?.CaptureCompleted.TrySetResult();
                     }
                     if (
                         (

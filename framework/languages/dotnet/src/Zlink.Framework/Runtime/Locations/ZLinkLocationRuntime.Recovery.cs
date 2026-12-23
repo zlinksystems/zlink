@@ -5,7 +5,6 @@ namespace Zlink.Framework.Runtime.Locations;
 
 internal sealed partial class ZLinkLocationRuntime
 {
-    internal Func<ZLinkStoreOutageEpisode, ValueTask>? CaptureRecoveryAuthoritiesAsync { get; set; }
     internal Func<
         object,
         ValueTask<ZLinkAuthoritySnapshot?>
