@@ -268,7 +268,7 @@ def split_time(processes, begin, end):
         last = when
         if kind:
             running[kind] += change
-    return {name: round(seconds, 1) for name, seconds in parts.items()}
+    return {name: round(seconds, 3) for name, seconds in parts.items()}
 
 
 def spans(processes, begin, end):
