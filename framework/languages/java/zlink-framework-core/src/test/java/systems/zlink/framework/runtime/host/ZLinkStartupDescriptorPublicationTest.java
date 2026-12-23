@@ -413,12 +413,14 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
+            int writesBeforeRecovery = store.descriptorWrites.get();
 
             clock.advance(Duration.ofHours(1));
             assertTrue(renew(runtime));
 
             var recovered = descriptors(store).getFirst();
             assertEquals(0, store.appliedDescriptorDeletes.get());
+            assertEquals(writesBeforeRecovery + 1, store.descriptorWrites.get());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             assertTrue(runtime.isReady());
             assertEquals(previous.ownerId(), recovered.ownerId());
@@ -446,6 +448,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
+            int writesBeforeRecovery = store.descriptorWrites.get();
 
             assertEquals(
                     ZLinkLocationWriteStatus.STORED,
@@ -470,6 +473,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(recovered.leaseGeneration() > previous.leaseGeneration());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, recovered.state());
             assertEquals(0, store.appliedDescriptorDeletes.get());
+            assertEquals(writesBeforeRecovery + 1, store.descriptorWrites.get());
         }
     }
 
@@ -501,6 +505,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             renew(runtime);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
             assertTrue(descriptors(store).isEmpty());
+            assertEquals(0, store.descriptorWrites.get());
 
             monotonicNanos.incrementAndGet();
             renew(runtime);
