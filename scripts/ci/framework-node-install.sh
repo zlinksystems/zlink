@@ -5,4 +5,5 @@ if ! compgen -G "../../../.artifacts/node-install/npm/zlink-systems-http-client-
   echo "  scripts/local-package/build-wsl.sh node && scripts/local-package/http-client/build-wsl.sh node" >&2
   exit 1
 fi
-npm ci
+# The audit request took 30 to 46 seconds; npm ci only prints its result and never fails on it.
+npm ci --no-audit --no-fund
