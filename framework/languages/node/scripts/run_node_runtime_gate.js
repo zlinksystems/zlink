@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { acquireNodeTestGateLock } = require('./node-test-gate-lock');
 const { runTestFileWithDeadline } = require('./node-test-file-runner');
@@ -10,6 +11,30 @@ const eslintEntry = path.resolve(nodeRoot, 'node_modules/eslint/bin/eslint.js');
 const expectedMajor = Number(process.env.ZLINK_EXPECT_NODE_MAJOR ?? '0');
 const actualMajor = Number(process.versions.node.split('.')[0]);
 const testFileDeadlineMs = 600_000;
+//  Every file has its own process, and most of the time is waiting. One processor
+//  stays free for the processes that the tests start; three is the most CI has run.
+const parallelFiles =
+  process.env.ZLINK_SINGLE_WORKER === 'true' ? 1 : Math.min(3, Math.max(2, os.availableParallelism() - 1));
+//  These run one at a time after the others. A test belongs here only when it
+//  asserts an upper bound on real time, which a busy machine can miss, or when it
+//  shares files of the checkout with another test.
+const aloneTestFiles = new Map([
+  ['test/contract/location-runtime.test.js', 'start within 100 ms'],
+  ['test/contract/placement-discovery-first-publication.test.js', 'fails before a 50 ms timer'],
+  ['test/contract/send-admission-lifetime.test.js', 'rejects within 200 ms'],
+  ['test/contract/shutdown-deadline-diagnostics.test.js', 'steps within a 250 ms deadline'],
+  ['test/contract/stream-session-shutdown.test.js', 'stops within 0.5 s of its deadline'],
+  ['test/contract/actor-placement-coordinator.test.js', 'ends within 1 s of its deadline'],
+  ['test/contract/canonical-actor-join-completion.test.js', 'settles within 1 s'],
+  ['test/contract/connection-request-admission.test.js', 'rejects within 1 s'],
+  ['test/contract/store-failure-graceful-drain.test.js', 'stops within one 1 s polling interval'],
+  ['test/contract/stream-connector.test.js', 'releases a wait within 1 s'],
+  ['test/contract/http-client.test.js', '20 requests within 2 s'],
+  ['test/contract/spot-shutdown-execution.test.js', 'child ends within 2 s'],
+  ['test/contract/client-server-shutdown-reply-timeout.test.js', 'stops within 2.2 s'],
+  ['test/contract/stream-connector-codecs.test.js', 'rewrites a sample source that samples-source-contract reads'],
+  ['test/contract/backend-public-api-only.test.js', 'walks packages/, where location-etcd-admin makes a temporary folder']
+]);
 const skippedTestFiles = new Set(
   (process.env.ZLINK_NODE_RUNTIME_GATE_SKIP_TESTS ?? '')
     .split(',')
@@ -51,6 +76,8 @@ runTestFiles().catch((error) => {
 });
 
 async function runTestFiles() {
+  const parallel = [];
+  const alone = [];
   for (const testFile of listTestFiles(nodeRoot)) {
     const relative = relativePath(nodeRoot, testFile);
     // Actual browser E2E belongs to `test:browser`, whose CI jobs install Chromium.
@@ -61,19 +88,34 @@ async function runTestFiles() {
       skipped.push(relative);
       continue;
     }
-    // The deadline runner isolates each file in its own process. Direct
-    // execution avoids the node --test output frame parser (#5352, #4052).
-    const result = await runTestFile(relative, [
-      //  inspectTap() below parses TAP. TAP is Node 22's default reporter but not
-      //  every Node's, so pin it explicitly instead of relying on the default.
-      '--test-reporter=tap',
-      '--test-reporter-destination=stdout',
-      testFile
-    ]);
-    expectedTestCount += result.announced;
-    completedTestCount += result.completed;
-    if (!result.passed) failedTestFiles.push(relative);
+    (aloneTestFiles.has(relative) ? alone : parallel).push({ relative, testFile });
   }
+  const fileCount = parallel.length + alone.length;
+  await runQueue(parallel, parallelFiles);
+  await runQueue(alone, 1);
+
+  async function runQueue(queue, workers) {
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (queue.length > 0) {
+          const { relative, testFile } = queue.shift();
+          // The deadline runner isolates each file in its own process. Direct
+          // execution avoids the node --test output frame parser (#5352, #4052).
+          const result = await runTestFile(relative, [
+            //  inspectTap() below parses TAP. TAP is Node 22's default reporter but not
+            //  every Node's, so pin it explicitly instead of relying on the default.
+            '--test-reporter=tap',
+            '--test-reporter-destination=stdout',
+            testFile
+          ]);
+          expectedTestCount += result.announced;
+          completedTestCount += result.completed;
+          if (!result.passed) failedTestFiles.push(relative);
+        }
+      })
+    );
+  }
+
   releaseGateLock();
   if (skipped.length > 0) {
     console.error(`Framework CI skipped ${skipped.length} test file(s): ${skipped.join(', ')}`);
@@ -86,7 +128,7 @@ async function runTestFiles() {
     process.exit(1);
   }
   console.log(
-    `-- runtime test integrity: announced=${expectedTestCount} completed=${completedTestCount}`
+    `-- runtime test integrity: announced=${expectedTestCount} completed=${completedTestCount} files=${fileCount}`
   );
   if (failedTestFiles.length > 0) {
     console.error(
@@ -119,14 +161,19 @@ function run(label, command, args) {
 }
 
 async function runTestFile(label, args) {
-  console.log(`-- ${label}`);
+  const startedAt = Date.now();
   const result = await runTestFileWithDeadline(args, {
     cwd: nodeRoot,
     env: process.env,
     //  타임아웃이 없으면 suite가 멈췄을 때 게이트가 실패가 아니라 "영원히 진행 중"이
     //  된다. 실제로 그 상태에서 부분 로그를 통과로 오인하기 쉬웠다.
-    deadlineMs: testFileDeadlineMs
+    deadlineMs: testFileDeadlineMs,
+    //  Files that run side by side would mix their lines, so print whole files.
+    forward: false
   });
+  console.log(`-- ${label}`);
+  process.stdout.write(result.output ?? '');
+  console.log(`-- took ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${label}`);
 
   const tap = inspectTap(result.stdout ?? '');
   const integrityErrors = [];

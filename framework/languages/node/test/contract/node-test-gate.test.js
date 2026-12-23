@@ -40,6 +40,10 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', asy
   await new Promise((resolve) => setImmediate(resolve));
   const testFiles = testInvocations.map(({ args }) => args.at(-1));
   assert(testFiles.includes(__filename));
+  // A renamed file must not leave the list of files that run alone.
+  const aloneFiles = [...source.matchAll(/^ {2}\['(test\/[^']+)', '/gm)].map(([, file]) => file);
+  assert(aloneFiles.length > 0);
+  for (const file of aloneFiles) assert(testFiles.includes(path.join(workspaceRoot, file)), file);
   assert(!testFiles.some((file) => file.startsWith(path.join(workspaceRoot, 'test', 'browser') + path.sep)));
   assert(!testFiles.some((file) => /^(sample-|tictactoe-|node-sample-client-bundle)/.test(path.basename(file))));
   // inspectTap() below only understands TAP. TAP is Node 22's default reporter
