@@ -291,8 +291,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             .catch(() => undefined)
         : undefined;
       const made = current?.kind === 'snapshot' ? current : undefined;
-      if (made?.pendingCreation?.requestContentReference !== stored.reference.value) {
-        if (!reserving || made !== undefined) await this.deleteOrphan(stored.reference);
+      const named = made !== undefined && storedMessageReference(made) === stored.reference.value;
+      if (!named || made.pendingCreation === undefined) {
+        if (!reserving || (made !== undefined && !named)) await this.deleteOrphan(stored.reference);
         throw error;
       }
       reserved = {
