@@ -592,10 +592,6 @@ class provider_location_repository_t final : public location_repository_t
 
     static std::chrono::system_clock::time_point from_unix_ms (std::int64_t value);
 
-    static json_t encode_owner (const location_owner_token_t &value);
-
-    static location_owner_token_t decode_owner (const json_t &value);
-
     static bool same_owner (const location_owner_token_t &left,
                             const location_owner_token_t &right);
 
@@ -609,18 +605,13 @@ class provider_location_repository_t final : public location_repository_t
     read_live_owner_async (location_owner_token_t owner,
                            location_store_cancellation_t cancellation = {});
 
-    static json_t encode_target (const object_creation_target_t &value);
-
-    static object_creation_target_t decode_target (const json_t &value);
-
     template <typename T, std::size_t N>
     static const char *
     store_enum_name (T value, const std::array<std::pair<T, const char *>, N> &names, T fallback);
 
     template <typename T, std::size_t N>
     static T parse_store_enum (std::string_view value,
-                               const std::array<std::pair<T, const char *>, N> &names,
-                               T fallback);
+                               const std::array<std::pair<T, const char *>, N> &names);
 
 
     static const char *object_kind3_name (placement_object_kind_t value);
@@ -793,15 +784,8 @@ class provider_location_repository_t final : public location_repository_t
     static std::string generation_string (std::uint64_t value);
     static std::string generation_string (std::int64_t value);
 
-    static json_t encode_mesh_record (std::uint64_t generation,
-                                      const mesh_node_descriptor_t &descriptor);
-
-    static json_t encode_descriptor_record (std::uint64_t generation,
-                                            std::string owner_id,
-                                            std::int64_t lease_generation,
-                                            std::uint64_t lifecycle_generation,
-                                            std::uint64_t descriptor_revision,
-                                            json_t descriptor);
+    template <typename TDescriptor>
+    static json_t encode_descriptor_record (const TDescriptor &descriptor);
 
     template <typename T> static task_t<T> completed (T value);
 
