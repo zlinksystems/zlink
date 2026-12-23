@@ -165,15 +165,10 @@ jobs:
         run: .\bindings\tools\verify-windows-x64-contract.ps1
 
   core:
-    name: Core ctest ${{ matrix.part }} of 2
+    name: Core ctest
     needs: changes
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-24.04
-    # Most tests run one at a time (RUN_SERIAL), so two machines halve the time that more lanes do not.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
@@ -219,7 +214,6 @@ jobs:
           sccache --show-stats || true
 
       - name: Save compiler outputs
-        if: matrix.part == 1
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -229,7 +223,7 @@ jobs:
       # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
       - name: ctest
         run: |
-          ctest --test-dir core/build -I ${{ matrix.part }},,2 -j"$(nproc)" --output-on-failure --no-tests=error && exit 0
+          ctest --test-dir core/build -j"$(nproc)" --output-on-failure --no-tests=error && exit 0
           # A test that passes only when run again must stay visible.
           log=core/build/Testing/Temporary/LastTestsFailed.log
           [ -s "${log}" ] || { echo 'ctest failed without naming a failed test' >&2; exit 1; }
@@ -255,14 +249,12 @@ jobs:
 
       # 알려진 load flake는 단독 재실행 1회로 판정한다(CONTRIBUTING §5).
       - name: Single-lane suite twice
-        if: matrix.part == 1
         run: |
           ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
           ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
 
       # raw header mirror가 어긋나면 바인딩이 조용히 옛 계약을 쓴다.
       - name: Verify raw header mirrors
-        if: matrix.part == 1
         run: |
           set -euo pipefail
           status=0
@@ -277,7 +269,6 @@ jobs:
           exit "${status}"
 
       - name: Whitespace check
-        if: matrix.part == 1
         env:
           BASE: ${{ needs.changes.outputs.base }}
         run: |
