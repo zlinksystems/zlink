@@ -632,6 +632,7 @@ observation after it.
 | The authority read before sending already has a different generation. | Doesn't send the command; ends with `InvalidOperation`. |
 | The authority read before sending is sealed. | Doesn't send the command; ends with `Unavailable`. |
 | The authority read before sending is already `Closing` for that generation. | Doesn't send the command; ends with `true`. The destroy was already accepted. If the owner lease is invalid, starts the Location runtime §6.1 release before it ends. |
+| The authority read before sending is `Ready` for that generation and its owner lease is invalid. | Doesn't send the command; ends with `Unavailable`. |
 | After sending, the authority of that generation becomes `Closing`, is gone, or changes to a larger generation. | Ends with `true`. That incarnation takes no new work and never comes back. |
 | The authority of that generation remains until the deadline without becoming `Closing`. | Ends with the call's existing deadline result. The reason for an owner's step 1 failure isn't relayed because there's no reply. |
 
@@ -665,7 +666,7 @@ Bind, rebind, disconnect, and request correlation are defined by
 | Condition | Result |
 |---|---|
 | A logical ActorId has no Ready authority. | Ends with an Actor target error. |
-| No mapping in a call addressed by ActorRef. | Ends with `Unavailable`. |
+| No mapping in a call addressed by ActorRef. | Ends with `Unavailable`. A destroy returns `false` under [§6.8](#68-termination-and-destroy). |
 | A call addressed by ActorRef has a generation differing from the current generation. | Ends with `InvalidOperation`. |
 | The Actor is sealed before commit. | Ends with `Unavailable`. |
 | An operation needing a bound session has no valid binding. | Ends with `InvalidOperation`. It's an ordering issue — a binding must be made first. |

@@ -563,7 +563,8 @@ command를 보내기 전에 읽은 authority와 그 뒤의 관찰로 정한다.
 | 보내기 전에 읽은 authority가 이미 다른 generation이다. | Command를 보내지 않고 `InvalidOperation`으로 끝난다. |
 | 보내기 전에 읽은 authority가 seal 상태다. | Command를 보내지 않고 `Unavailable`로 끝난다. |
 | 보내기 전에 읽은 authority가 그 generation의 `Closing`이다. | Command를 보내지 않고 `true`로 끝난다. Destroy는 이미 수락됐다. Owner lease가 무효이면 끝나기 전에 Location runtime §6.1의 해제를 시작한다. |
-| 보낸 뒤 그 generation의 authority가 `Closing`이 되거나, 없어지거나, 더 큰 generation으로 바뀐다. | `true`로 끝난다. 그 incarnation은 더 새 작업을 받지 않고 되살아나지 않는다. |
+| 보내기 전에 읽은 authority가 그 generation의 `Ready`이고 owner lease가 무효이다. | Command를 보내지 않고 `Unavailable`로 끝난다. |
+| 보낸 뒤 그 generation의 authority가 `Closing`이 되거나, 없어지거나, 더 큰 generation으로 바뀐다. | `true`로 끝난다. 그 incarnation은 더는 새 작업을 받지 않고 되살아나지 않는다. |
 | Deadline까지 그 generation의 authority가 `Closing`이 되지 않고 남아 있다. | 호출의 기존 deadline 결과로 끝난다. Owner의 1단계 실패 사유는 응답이 없어 전달되지 않는다. |
 
 호출한 node는 owner가 살아 있는 Actor의 authority를 직접 지우지 않는다 — destroy 단계의 소유자는
@@ -595,7 +596,7 @@ Bind, rebind, disconnect와 request correlation은
 | 조건 | 결과 |
 |---|---|
 | Logical ActorId에 Ready authority가 없다. | Actor target 오류로 끝난다. |
-| ActorRef로 직접 지정한 호출에서 mapping이 없다. | `Unavailable`로 끝난다. |
+| ActorRef로 직접 지정한 호출에서 mapping이 없다. | `Unavailable`로 끝난다. Destroy는 [§6.8](#68-종료와-destroy)에 따라 `false`를 반환한다. |
 | ActorRef로 직접 지정한 호출의 generation이 current generation과 다르다. | `InvalidOperation`으로 끝난다. |
 | Actor가 commit 전 seal 상태다. | `Unavailable`로 끝난다. |
 | Bound session이 필요한 작업에 유효한 binding이 없다. | `InvalidOperation`으로 끝난다. Binding을 먼저 만들어야 하는 순서 문제다. |
