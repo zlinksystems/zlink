@@ -3,13 +3,14 @@ const childProcess = require('node:child_process');
 //  A process that holds its event loop (#4052) cannot run its SIGTERM handler.
 //  The deadline therefore kills the whole process tree and names the test that
 //  was running. Output is forwarded as it arrives so the log keeps the TAP up
-//  to the stall.
+//  to the stall. A caller that runs several files at once passes `forward: false`
+//  and prints the returned `output` as one block.
 const activeChildren = new Set();
 process.once('exit', () => {
   for (const child of activeChildren) killProcessTree(child);
 });
 
-function runTestFileWithDeadline(args, { cwd, env, deadlineMs }) {
+function runTestFileWithDeadline(args, { cwd, env, deadlineMs, forward = true }) {
   return new Promise((resolve) => {
     const child = childProcess.spawn(process.execPath, args, {
       cwd,
@@ -20,6 +21,7 @@ function runTestFileWithDeadline(args, { cwd, env, deadlineMs }) {
     });
     activeChildren.add(child);
     let stdout = '';
+    let output = '';
     let partialLine = '';
     //  TAP opens a subtest with `# Subtest:` and closes it with `ok`/`not ok` at
     //  the same indent, so the open subtests are the path of the test that stalled.
@@ -32,12 +34,16 @@ function runTestFileWithDeadline(args, { cwd, env, deadlineMs }) {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
-      process.stdout.write(chunk);
+      if (forward) process.stdout.write(chunk);
+      else output += chunk;
       const lines = (partialLine + chunk).split(/\r?\n/);
       partialLine = lines.pop();
       for (const line of lines) track(line);
     });
-    child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+    child.stderr.on('data', (chunk) => {
+      if (forward) process.stderr.write(chunk);
+      else output += chunk;
+    });
     child.once('error', (spawnError) => {
       error = spawnError;
     });
@@ -54,6 +60,7 @@ function runTestFileWithDeadline(args, { cwd, env, deadlineMs }) {
       resolve({
         status: code ?? 1,
         stdout,
+        output,
         error,
         stalled,
         running: openSubtests.map((subtest) => subtest.name).join(' > '),

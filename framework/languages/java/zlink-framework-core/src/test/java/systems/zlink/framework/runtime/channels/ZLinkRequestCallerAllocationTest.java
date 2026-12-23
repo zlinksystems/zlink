@@ -67,7 +67,7 @@ public final class ZLinkRequestCallerAllocationTest {
     public static void main(String[] args) throws Exception {
         System.out.println(
                 "request-allocation scope=public-typed-caller fakeBackendBaseline=direct"
-                        + " actualBindingBaseline=separate-ZLinkBindingRequestAllocationTest"
+                        + " actualBindingBaseline=separate-ZLinkTypedNativeRequestAllocationTest"
                         + " bindingJniCalls=0(binding-uses-FFM) nativeFfmCrossings=unmeasured"
                         + " allocationEvent=OutsideTLAB UseTLAB=false DoEscapeAnalysis=false"
                         + " messageFlow=OFF");

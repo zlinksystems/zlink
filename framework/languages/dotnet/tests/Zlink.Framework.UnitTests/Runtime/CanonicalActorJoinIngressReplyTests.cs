@@ -1442,13 +1442,34 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
     [Fact]
     public async Task RouteAdmission_HandoverStartsFreshLivenessDeadline()
     {
-        await using var runtime = await ConnectedRuntime.CreateAsync(_ => SubmitResult.Ok);
+        var time = new ControllableTimeProvider();
+        await using var runtime = await ConnectedRuntime.CreateAsync(_ => SubmitResult.Ok, time);
+        // An ACK renews the deadline from the time the node applies it, so each one is
+        // applied before the clock moves.
+        async Task ProbeAcknowledgedAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (
+                await runtime.Target._lane.RunAsync(() =>
+                    runtime.Target._peersByRid[runtime.SourceRid].Liveness?.OutstandingProbeId
+                ) != 0
+            )
+                await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+        }
 
-        await Task.Delay(ZLinkServiceLiveness.PeerTimeout - TimeSpan.FromSeconds(2));
+        await ProbeAcknowledgedAsync();
+        time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout - TimeSpan.FromSeconds(2));
         await runtime.HandoverAsync();
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await ProbeAcknowledgedAsync();
+        time.AdvanceMonotonic(TimeSpan.FromSeconds(3));
+        runtime.Target.ProcessInfrastructure(time.GetTimestamp());
 
         Assert.Equal(1UL, runtime.Target.Status().AdmittedPeerCount);
+
+        // The replacement stays silent, so its own deadline ends the admission.
+        time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout);
+        runtime.Target.SignalReceiveOwner();
+        await WaitUntilAsync(() => runtime.Target.Status().AdmittedPeerCount == 0);
     }
 
     [Theory]

@@ -104,7 +104,10 @@ class ZLinkProviderDescriptorRepositoryTest {
         var clock = new MutableClock(Instant.parse("2026-09-20T00:00:00Z"));
         var provider = new ZLinkInMemoryProviderLocationStore(clock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
-        var descriptors = new ZLinkProviderDescriptorRepository(provider);
+        // Time does not pass for the wait of a fixed RID claim, so an ordinary claim must not wait.
+        var descriptors =
+                new ZLinkProviderDescriptorRepository(
+                        provider, new ZLinkOwnerLeaseWaitTracker(() -> 0, Duration.ofNanos(1)));
         var expiredOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -144,6 +147,15 @@ class ZLinkProviderDescriptorRepositoryTest {
                         .toCompletableFuture()
                         .get()
                         .status());
+        assertEquals(
+                successor.ownerId(),
+                descriptors
+                        .listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get()
+                        .items()
+                        .getFirst()
+                        .ownerId());
     }
 
     @RepeatedTest(100)

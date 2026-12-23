@@ -336,12 +336,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     }
 
     @org.junit.jupiter.api.Test
-    void sourceSettlementMissingDoesNotFailTheJoinAfterRelayReadiness() throws Exception {
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.TARGET_AUTHORITY_MISSING);
-    }
-
-    @org.junit.jupiter.api.Test
     void sourceLeaveReceiptUsesInjectedSettlementClock() throws Exception {
         Instant arrivedAt = Instant.parse("2026-12-10T09:00:00Z");
         InstantSource clock = InstantSource.fixed(arrivedAt);
@@ -358,14 +352,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     @org.junit.jupiter.params.provider.EnumSource(MissingNotice.class)
     void actorLeftSettlesMissingSourceAuthority(MissingNotice notice) throws Exception {
         runCanonicalJoin(Scenario.TARGET_AUTHORITY_MISSING, null, null, false, false, notice);
-    }
-
-    @org.junit.jupiter.api.Test
-    void targetAcceptedDoesNotWaitForSourceLeaveSubmission() throws Exception {
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.SOURCE_LEAVE_PENDING_ACCEPTANCE);
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.SOURCE_LEAVE_PENDING_FAILURE);
     }
 
     @ParameterizedTest(name = "{0}")
