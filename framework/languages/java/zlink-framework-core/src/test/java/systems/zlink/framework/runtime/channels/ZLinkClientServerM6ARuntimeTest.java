@@ -289,6 +289,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         private final AtomicInteger closes = new AtomicInteger();
         private final AtomicInteger closedWhileWaiting = new AtomicInteger();
         private final CountDownLatch closed = new CountDownLatch(1);
+        private final CountDownLatch wake = new CountDownLatch(1);
         private volatile boolean waiting;
         private volatile Thread closedBy;
         private volatile RuntimeException waitFailure;
@@ -317,14 +318,20 @@ final class ZLinkClientServerM6ARuntimeTest {
                     duringWait = null;
                     hook.run();
                 }
-                Thread.sleep(timeout.toMillis());
-                return 0;
+                return wake.await(timeout.toMillis(), TimeUnit.MILLISECONDS)
+                        ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                        : 0;
             } catch (InterruptedException interruption) {
                 Thread.currentThread().interrupt();
                 return 0;
             } finally {
                 waiting = false;
             }
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            wake.countDown();
         }
 
         @Override
