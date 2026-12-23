@@ -91,6 +91,10 @@ jobs:
         target: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"},{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}]') }}
         # scripts/ci/framework-java-test.sh defines what each group runs; "all" is everything on one machine.
         group: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '["all"]' || '["a","b","c"]') }}
+        exclude: # Windows has two groups
+          - target:
+              name: win-x64
+            group: c
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
