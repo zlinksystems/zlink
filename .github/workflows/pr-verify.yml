@@ -59,6 +59,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          # Every other job waits for this one. The comparison needs commits, not old file contents.
+          filter: blob:none
 
       # The PR base is the comparison base for every check. A dispatch on a PR head branch
       # uses that PR's base; a dispatch before any PR exists compares against main.
