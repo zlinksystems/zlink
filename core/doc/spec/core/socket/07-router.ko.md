@@ -59,7 +59,7 @@ socket에 독립된 record를 동시에 제출할 수 있으며 thread별 sequen
 함수는 성공과 실패 모두에서 모든 입력 슬롯을 소비하고 길이 0인 초기화 상태로 둔다. 실패하면
 peer에는 record의 어떤 part도 보이지 않는다. 다시 보내야 하는 payload는 호출 전에 record 전체를
 별도로 보관한다. 실패한 request submit은 ID `0`이고 completion과 context echo를 만들지 않는다.
-Reply가 실패해도 logical RID와 token이 유지되는 동안 caller가 보관한 전체 reply를 다시 제출할 수 있다.
+Reply가 실패해도 token이 끝나지 않은 동안 caller가 보관한 전체 reply를 다시 제출할 수 있다.
 
 Receive API의 output 슬롯은 호출 전에 초기화할 필요가 없다. 성공하면 앞의 `*part_count_out_`개
 슬롯의 소유권이 caller에게 이동하며 caller는 `zlink_multipart_close()`로 정확히 한 번 해제한다.
@@ -228,7 +228,7 @@ ZLINK_EXPORT zlink_submit_result_t zlink_reply (
 모든 호출은 결과와 관계없이 모든 입력 슬롯을 소비해 empty initialized 상태로 만든다.
 `part_count_`는 양수여야 한다.
 
-ROUTER는 reply 제출 시 token을 원자적으로 checkout하고 실패하면 checkout을 해제한다. 동시에 진행하는 같은 token의 reply 호출은 `ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`로 거절하며 두 번째 호출의 입력 슬롯도 소비하고 기존 checkout은 유지한다. Reply route 선택, admission 결과, token 수명과 입력 소비는 [Socket 공통 Request와 reply](README.ko.md#request와-reply)를 따른다.
+ROUTER는 reply 제출 시 token을 원자적으로 checkout하고 실패하면 checkout을 해제한다. Pair가 끝나 실패한 제출은 token을 소비한다. 동시에 진행하는 같은 token의 reply 호출은 `ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`로 거절하며 두 번째 호출의 입력 슬롯도 소비하고 기존 checkout은 유지한다. Reply가 가는 transport pair, admission 결과, token 수명과 입력 소비는 [Socket 공통 Request와 reply](README.ko.md#request와-reply)를 따른다.
 
 Token ID는 responder socket에서 단조 증가하며 close 전 재사용하지 않는다. 다음 nonzero ID를 만들 수 없으면 새 REQUEST를 application queue에 넣지 않고 internal error reply로 requester를 `ZLINK_REQUEST_INTERNAL_ERROR` 완료하며 token과 slot은 만들지 않는다. Live token registry의 수용과 재개는 [Socket 공통 Request와 reply](README.ko.md#request와-reply)를 따른다.
 
@@ -249,10 +249,14 @@ ROUTER의 `ZLINK_POLLIN`은 application queue에 admission된 DATA·REQUEST 또�
 `ZLINK_POLLOUT`과 `ZLINK_POLLCOMPLETION`은 level로 유지되며, RID별 정확한 신호는 그 record의
 token·`peer_rid`다. Core가 접수한 SEND·REQUEST 결과는 `ZLINK_POLLCOMPLETION`과
 `zlink_completion_recv()`로 받는다. Reply submit은 completion을 만들지 않는다.
-`zlink_reply()`가 `ZLINK_SUBMIT_BACKPRESSURED`(`EAGAIN`)로 끝나면 Core는 그 source RID의 write credit
-회복을 기다리고, 회복되면 `ZLINK_POLLOUT`을 세운다. Reply는 대기 토큰과 completion record를 만들지 않으므로
-RID별 신호는 없다 — 다른 reply route의 회복으로 먼저 설 수 있고, 그때 같은 reply를 다시 제출하면 다시
-`BACKPRESSURED`일 수 있다.
+`zlink_reply()`가 `ZLINK_SUBMIT_BACKPRESSURED`(`EAGAIN`)로 끝나면 Core는 그 reply가 가는 transport pair의
+write credit 회복을 기다리고, 회복되면 `ZLINK_POLLOUT`을 세운다. 기다리는 동안 그 pair가 끝나도
+`ZLINK_POLLOUT`을 세운다. 이때 다시 제출한 reply는 `NOT_FOUND`나 `NOT_CONNECTED`로 끝난다. Reply는 대기 토큰과 completion record를 만들지 않으므로
+RID별 신호는 없다 — 다른 pair의 회복이나 종료로 먼저 설 수 있고, 그때 같은 reply를 다시 제출하면 다시
+`BACKPRESSURED`일 수 있다. 회복 신호는 socket마다 하나다. 같은 socket의 다른 제출이
+성공하거나 실패하면 이미 선 신호가 지워지거나, 그 뒤 pair가 회복되거나 끝나도 신호가 서지 않을 수 있다.
+그래서 막힌 reply를 쥔 application은 `ZLINK_POLLOUT`을 보면 막힌 reply를 모두 다시 제출하고, 서지 않아도
+application이 정한 간격마다 다시 제출한다.
 
 ### 10.1 선택 route 관찰
 
@@ -397,7 +401,7 @@ test 하나로 이어진다.
 **Readiness**
 - `ZLINK_POLLIN`은 완전한 raw record를 수신할 수 있을 때 서고, `ZLINK_POLLOUT`은 backpressure 뒤 재시도 가치를 나타낼 뿐 다음 submit 성공을 보장하지 않는다.
 - 읽지 않은 `ZLINK_COMPLETION_WRITABLE` record가 있는 동안 `ZLINK_POLLOUT`과 `ZLINK_POLLCOMPLETION`이 level로 유지되고, `NO_DATA`까지 drain하면 내려간다.
-- raw reply가 backpressure로 거절되면 그 source RID의 write credit이 회복될 때 `ZLINK_POLLOUT`이 선다([§10](#10-result와-readiness)). Reply에는 RID별 WRITABLE record가 없다.
+- raw reply가 backpressure로 거절되면 그 reply가 가는 transport pair의 write credit이 회복되거나 pair가 끝날 때 `ZLINK_POLLOUT`이 선다([§10](#10-result와-readiness)). Reply에는 RID별 WRITABLE record가 없다.
 
 **Receive flow state**
 - 현재 상태를 다시 설정하면 성공하고 아무것도 보내지 않는다.

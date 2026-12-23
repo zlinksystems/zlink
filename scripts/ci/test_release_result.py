@@ -17,16 +17,16 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 NODE = ["build-node-udp-issuer-windows", "build-node", "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
-CPP_BUILD = ["source-cpp", "prebuilt-cpp"]
+CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
-def problems(workflow, succeeded, target, publishing=True, tag_push=True, **other):
+def problems(workflow, succeeded, target, publishing=True, tag_push=True, cpp_single_platform=False, **other):
     """Judges a run in which `succeeded` ran, `other` had the given result and the rest was skipped."""
     needs = {job: {"result": "skipped"} for job in release.JOBS[workflow]}
     needs.update({job: {"result": "success"} for job in succeeded})
     needs.update({job.replace("_", "-"): {"result": result} for job, result in other.items()})
-    rows, general = release.judge(workflow, needs, target, publishing, tag_push)
+    rows, general = release.judge(workflow, needs, target, publishing, tag_push, cpp_single_platform)
     return general + [problem for *_, problem in rows if problem]
 
 
@@ -65,7 +65,7 @@ class RulesTest(unittest.TestCase):
                 jobs = {job for job, (owner, when) in release.JOBS["framework-release"].items()
                         if owner in (release.ANY, language) and when != release.TAG_PUSH}
                 build = {job for job in jobs
-                         if release.JOBS["framework-release"][job][1] == release.EVERY_RUN}
+                         if release.JOBS["framework-release"][job][1] != release.PUBLISHING_RUN}
                 self.assertEqual([], problems("framework-release", build, language,
                                               publishing=False, tag_push=False))
                 self.assertEqual(
@@ -77,6 +77,23 @@ class RulesTest(unittest.TestCase):
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
+
+    def test_the_cpp_tests_and_examples_are_needed_even_without_a_publication(self):
+        for job in ("test-cpp", "examples-cpp"):
+            with self.subTest(job):
+                run = ["resolve", *CPP_BUILD]
+                run.remove(job)
+                found = problems("framework-release", run, "cpp", publishing=False, tag_push=False)
+                self.assertEqual(1, len(found))
+                self.assertTrue(found[0].startswith(f"{job}: skipped, but this release needs it"))
+
+    def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
+        run = ["resolve", *CPP_BUILD[:-1]]
+        self.assertEqual([], problems("framework-release", run, "cpp", publishing=False, tag_push=False,
+                                      cpp_single_platform=True))
+        self.assertEqual(["test-cpp: skipped, but this release needs it (cpp, every run)"],
+                         problems("framework-release", run[:1] + run[2:], "cpp", publishing=False,
+                                  tag_push=False, cpp_single_platform=True))
 
     def test_the_dotnet_binding_and_framework_releases_need_their_own_jobs(self):
         binding = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]

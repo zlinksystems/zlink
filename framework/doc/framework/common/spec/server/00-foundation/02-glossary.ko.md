@@ -1134,7 +1134,9 @@ ChannelName과 topic으로 같은 Channel의 여러 Spot에 message 하나를 �
 ### Subscription
 
 Spot이 특정 ChannelName, topic과 packet name에 해당하는 message를 받겠다고 등록한
-정보다. 수신 node는 이 등록 정보가 일치하는 Spot queue에 message를 넣는다.
+정보다. 수신 node는 이 등록 정보가 일치하는 Spot queue에 message를 넣는다. User Spot이 다른 node로 이동하는 동안 어느
+node가 일치시키는지는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)가
+정한다.
 
 | 항목 | 내용 |
 |---|---|

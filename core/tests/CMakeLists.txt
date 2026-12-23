@@ -1320,6 +1320,18 @@ if(WITH_UDP)
   target_compile_definitions(test_stream_udp_faults PRIVATE
     ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
   target_link_libraries(test_stream_udp_faults PRIVATE test-core)
+  # issuer.c uses _Static_assert. MSVC takes it only as C11 (as in udp/CMakeLists.txt).
+  foreach(udp_issuer_target stream_udp_test_client test_stream_udp_faults)
+    target_compile_features(${udp_issuer_target} PRIVATE c_std_11)
+  endforeach()
+  if(WIN32)
+    # As in the shipped client (udp/unity/native): <windows.h> without NOUSER
+    # turns yojimbo's SendMessage into SendMessageA.
+    foreach(udp_client_target stream_udp_test_client test_stream_udp_faults)
+      target_compile_definitions(${udp_client_target} PRIVATE
+        NOMINMAX WIN32_LEAN_AND_MEAN NOUSER)
+    endforeach()
+  endif()
   add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
     "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
