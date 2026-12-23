@@ -25,14 +25,12 @@ JOBS = {
         r"core/",
         # The bindings copy these Core headers.
         r"bindings/(c|cpp|go|rust)/include/",
-        r"scripts/ci/apt-drop-microsoft-source\.sh$",
         r"\.github/actions/main-cache/",
     ),
     # This job and the next build Core without its tests and documents.
     "core-static": (
         r"(VERSION|LICENSE)$",
         r"core/(?!(doc|tests)/)",
-        r"scripts/ci/apt-drop-microsoft-source\.sh$",
         r"\.github/actions/main-cache/",
     ),
     "core-bindings": (
@@ -41,7 +39,6 @@ JOBS = {
         # The Python TLS test reads the certificates; the C++ perf tests import bindings/perf.
         r"core/tests/certs/",
         r"bindings/(c|cpp|perf|python|tools)/",
-        r"scripts/ci/apt-drop-microsoft-source\.sh$",
         r"scripts/local-package/native/",
         r"\.github/actions/main-cache/",
     ),
@@ -63,7 +60,6 @@ JOBS = {
         r"framework/doc/framework/common/spec/server/languages/java/(02-handler-interfaces\.ko\.md$|interfaces/)",
         r"framework/doc/framework/common/spec/http-client/languages/(java/java|kotlin/kotlin)-http-client\.ko\.md$",
         r"framework/doc/framework/common/spec/stream-connector/languages/java/03-stream-connector\.ko\.md$",
-        r"scripts/ci/apt-drop-microsoft-source\.sh$",
         r"scripts/ci/gradle/",
         r"scripts/wire/fetch-wire\.sh$",
         r"\.github/actions/main-cache/",

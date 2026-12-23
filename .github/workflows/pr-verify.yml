@@ -26,6 +26,8 @@ concurrency:
 
 # The jobs that build Core compile it through sccache. Only a run on main saves the outputs, so dispatch
 # this workflow on main after a Core change is merged. The Java job only reads what core-bindings saved.
+# The ubuntu-24.04 image has the compiler, cmake, libssl-dev and python3-venv, so nothing is installed: the
+# package server once took 14 minutes to send newer copies of them.
 env:
   SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
   SCCACHE_CACHE_SIZE: 1G
@@ -102,6 +104,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_release_result.py
 
+      - name: Maven Central signing script
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/tests/upload-central-bundle-test.sh
+
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
@@ -150,12 +156,6 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -242,12 +242,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
-
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
@@ -293,12 +287,6 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -364,12 +352,6 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev
 
       - uses: actions/setup-java@v4
         with:
