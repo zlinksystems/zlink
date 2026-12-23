@@ -12,7 +12,7 @@
 # Keep add_executable() for a test that
 #   - compiles product sources itself,
 #   - replaces symbols (--wrap, or its own definition of a library function),
-#   - creates global state before main, for example a GoogleTest environment,
+#   - changes the process before main, for example by registering a GoogleTest environment,
 #   - links an engine or an external store library, or
 #   - does not link zlink_framework.
 
@@ -46,6 +46,10 @@ function(zlink_framework_cpp_link_into_test_program program target_name)
     # The harness comes first so that gmock keeps its place before gtest.
     target_link_zlink_test_harness(${program})
     target_link_libraries(${program} PRIVATE zlink::framework)
+    # The linker keeps one copy of an inline product function that asserts. Every object
+    # of the program must agree on NDEBUG, or the kept copy may be one without assertions.
+    zlink_framework_cpp_enable_test_assertions(${program})
+    zlink_framework_cpp_enable_test_unused_result_errors(${program})
     target_include_directories(${program} PRIVATE
       ${CMAKE_CURRENT_BINARY_DIR}/test-programs/${program})
     if(program STREQUAL "zlink_cpp_framework_allocation_tests")
@@ -79,6 +83,7 @@ function(zlink_framework_cpp_add_shared_test_sources target_name)
   add_library(${target_name} OBJECT ${ARGN})
   zlink_framework_cpp_enable_test_assertions(${target_name})
   zlink_framework_cpp_enable_test_unused_result_errors(${target_name})
+  zlink_enable_coverage(${target_name})
   zlink_framework_cpp_link_into_test_program(zlink_cpp_framework_tests ${target_name})
 endfunction()
 
