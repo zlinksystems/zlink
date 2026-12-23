@@ -951,6 +951,11 @@ class serial_turn_handle_impl_t final
     std::shared_ptr<serial_turn_chain_t> chain (bool create = true)
     {
         std::lock_guard lock (_mutex);
+        return chain_locked (create);
+    }
+
+    std::shared_ptr<serial_turn_chain_t> chain_locked (bool create)
+    {
         return std::visit (
           [this, create] (auto &origin) -> std::shared_ptr<serial_turn_chain_t> {
               using origin_t = std::decay_t<decltype (origin)>;
@@ -1014,6 +1019,9 @@ class serial_turn_handle_impl_t final
         {
             std::lock_guard lock (_mutex);
             _phase = phase_t::finished;
+            // An observer outside the turn can create the chain while the handler ends.
+            if (!owner)
+                owner = chain_locked (false);
         }
         if (owner)
             owner->finish ();
@@ -2324,6 +2332,14 @@ bool serial_execution_queue_t::try_post_deferred_task (std::string name,
         return false;
     return static_cast<bool> (
       turn->register_deferred (std::move (name), std::move (work), {}, true));
+}
+
+void serial_execution_queue_t::run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,
+                                               std::function<void ()> work)
+{
+    auto terminal = std::static_pointer_cast<serial_turn_handle_impl_t> (turn)->observe_handler ();
+    detail::observe_task_terminal (terminal,
+                                   [work = std::move (work)] (const result_t<void> &) { work (); });
 }
 
 result_t<std::shared_ptr<detail::deferred_barrier_t>>

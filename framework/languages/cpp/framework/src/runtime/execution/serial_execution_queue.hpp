@@ -226,6 +226,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
                           std::function<bool ()> stop_requested = {});
     bool try_post_deferred (std::string name, std::function<void ()> work);
     bool try_post_deferred_task (std::string name, std::function<task_t<void> ()> work);
+    // Runs work once the handler of this turn ends, whatever its outcome. The work takes no
+    // queue position, so neither later queue work nor a closed queue holds it back. An ended
+    // handler runs the work in this call.
+    static void run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,
+                                std::function<void ()> work);
     result_t<std::shared_ptr<detail::deferred_barrier_t>> reserve_deferred_barrier_next (
       std::string name,
       std::function<void ()> cancel = {},

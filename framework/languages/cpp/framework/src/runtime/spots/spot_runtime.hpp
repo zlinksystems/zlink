@@ -228,11 +228,31 @@ class spot_node_builder_state_t
      * that intent is accepted. */
     struct actor_destroy_t
     {
-        explicit actor_destroy_t (std::uint64_t generation) : generation (generation) {}
+        using queue_ref_t = std::weak_ptr<runtime::serial_execution_queue_t>;
+
+        explicit actor_destroy_t (std::uint64_t generation,
+                                  queue_ref_t spot_queue = {},
+                                  queue_ref_t actor_queue = {}) :
+            generation (generation),
+            spot_queue (std::move (spot_queue)),
+            actor_queue (std::move (actor_queue))
+        {
+        }
+
+        /* Spec 04-actor-model 6.8: the steps after Closing need the Actor's
+         * turn and can need the Entry Spot gate, so a call from a turn of
+         * either queue waits for acceptance only. Records such a turn and
+         * returns whether this one is. Lane only. */
+        bool join (const std::shared_ptr<serial_turn_t> &turn);
+        bool joined_by (const std::shared_ptr<serial_turn_t> &turn) const;
 
         const std::uint64_t generation;
+        const queue_ref_t spot_queue;
+        const queue_ref_t actor_queue;
         // Lane-owned. Set once the Closing CAS succeeded.
         bool closing_accepted = false;
+        // Lane-owned. A weak reference never matches a later turn at the same address.
+        std::vector<std::weak_ptr<serial_turn_t>> accepted_turns;
         task_completion_source_t<bool> accepted;
         task_completion_source_t<bool> terminal;
     };
@@ -1296,6 +1316,10 @@ class spot_node_runtime_t
     task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
                                           std::optional<std::string> entry_spot = std::nullopt,
                                           std::string expected_store_version = {});
+    /* Spec 04-actor-model 6.5: whether the current turn destroyed this Actor
+     * and that destroy has not ended. Waits at most for its Closing CAS. */
+    task_t<bool> destroy_accepted_in_current_turn (std::string stable_type,
+                                                   actor_id_t actor_id) const;
     void record_actor_spot (const actor_ref_t &actor_ref, spot_id_t spot_id);
     std::optional<spot_route_t> actor_route (const actor_ref_t &actor_ref) const;
     bool matches_actor_message_follow_source (
@@ -1824,6 +1848,19 @@ class spot_node_runtime_t
     result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
                                                 framework_error_kind_t disposal);
     void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
+    // The operation to wait for, and whether the calling turn waits for its acceptance only.
+    using actor_destroy_wait_t =
+      std::pair<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>, bool>;
+    task_t<result_t<actor_destroy_wait_t>>
+    open_actor_destroy (actor_ref_t actor,
+                        std::shared_ptr<serial_turn_t> turn,
+                        std::optional<std::string> entry_spot,
+                        std::string expected_store_version);
+    task_t<void>
+    accept_actor_destroy (actor_ref_t actor,
+                          std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation,
+                          std::string expected_store_version,
+                          std::function<void ()> proceed);
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);
