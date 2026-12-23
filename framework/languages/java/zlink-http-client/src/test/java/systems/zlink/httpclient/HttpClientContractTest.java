@@ -37,6 +37,10 @@ import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
 final class HttpClientContractTest {
+    // The first TLS connection of a JVM also sets up the JDK's TLS. The default 3 s is short for
+    // that
+    // on a slow machine (#763).
+    private static final Duration TLS_TIMEOUT = Duration.ofSeconds(15);
 
     @Test
     void serverClientHasOnlyTheManagedConstructionSurface() throws Exception {
@@ -1111,6 +1115,7 @@ final class HttpClientContractTest {
                         exchange -> TestSupport.respond(exchange, 200, "{}"), false);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/server-cert.pem"))
                         .build()) {
             assertEquals(
@@ -1127,6 +1132,7 @@ final class HttpClientContractTest {
                         exchange -> TestSupport.respond(exchange, 200, "{}"), false);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/other-cert.pem"))
                         .build()) {
             assertThrows(
@@ -1143,6 +1149,7 @@ final class HttpClientContractTest {
                 TestSupport.httpsServer(exchange -> TestSupport.respond(exchange, 200, "{}"), true);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/server-cert.pem"))
                         .clientCertificateFile(
                                 TestSupport.resourcePath("/tls/client-cert.pem"),
