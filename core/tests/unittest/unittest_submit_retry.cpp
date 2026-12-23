@@ -15,7 +15,8 @@ extern "C" void zlink_test_set_submit_retry_fault (int count_, int err_);
 
 namespace
 {
-
+// A send that ignores its 40 ms SNDTIMEO takes the default 1,000 ms.
+const long send_return_limit_ms = 500;
 
 void make_rid (const char *value_, zlink_routing_id_t *out_)
 {
@@ -84,7 +85,7 @@ void blocking_directed_send_times_out_as_backpressured ()
     TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
     const long elapsed_ms = elapsed_ms_since (start);
     TEST_ASSERT_TRUE_MESSAGE (elapsed_ms >= 20, "SNDTIMEO should wait for local reconnect");
-    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < 200, "SNDTIMEO should expire promptly");
+    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < send_return_limit_ms, "SNDTIMEO should expire promptly");
 
     zlink_test_set_submit_retry_fault (0, 0);
     test_context_socket_close_zero_linger (client);

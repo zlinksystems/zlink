@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "testutil.hpp"
+#include "testutil_monitoring.hpp"
 #include "testutil_unity.hpp"
 
 #include <cstring>
@@ -14,6 +15,8 @@ SETUP_TEARDOWN_TESTCONTEXT
 
 namespace
 {
+const int ready_timeout_ms = 3000;
+
 void *create_sync_socket (int type_)
 {
     void *socket = zlink_socket (get_test_context (), static_cast<zlink_socket_type_t> (type_));
@@ -121,8 +124,13 @@ static void run_pair (const char *transport_)
     char endpoint[MAX_SOCKET_STRING];
     bind_endpoint (server, transport_, "matrix_pair", endpoint, sizeof (endpoint));
 
+    // The client sends first; the server only answers what it received.
+    test_monitor_probe_t probe;
+    void *monitor =
+      open_test_monitor_probe (client, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY, &probe);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
-    msleep (SETTLE_TIME);
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_count (&probe, 1, ready_timeout_ms));
+    close_test_monitor_probe (&monitor, &probe);
 
     send_string_expect_success (client, "pair-hello", 0);
     recv_string_expect_success (server, "pair-hello", 0);
@@ -158,7 +166,6 @@ static void run_pubsub (const char *transport_)
 
     // Prime subscription propagation before checking the real payload.
     send_published_string_expect_success (pub, "matrix", "warmup");
-    msleep (SETTLE_TIME);
     recv_subscribed_string_expect_success (sub, "matrix", "warmup");
     send_published_string_expect_success (pub, "matrix", "pubsub-hello");
     recv_subscribed_string_expect_success (sub, "matrix", "pubsub-hello");
@@ -188,8 +195,13 @@ static void run_router_dealer (const char *transport_)
     char endpoint[MAX_SOCKET_STRING];
     bind_endpoint (router, transport_, "matrix_router_dealer", endpoint, sizeof (endpoint));
 
+    // The DEALER sends first; the ROUTER only answers what it received.
+    test_monitor_probe_t probe;
+    void *monitor =
+      open_test_monitor_probe (dealer, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY, &probe);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (dealer, endpoint));
-    msleep (SETTLE_TIME);
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_count (&probe, 1, ready_timeout_ms));
+    close_test_monitor_probe (&monitor, &probe);
 
     send_string_expect_success (dealer, "dealer-msg", 0);
 
@@ -224,8 +236,13 @@ static void run_router_router (const char *transport_)
     char endpoint[MAX_SOCKET_STRING];
     bind_endpoint (server, transport_, "matrix_router_router", endpoint, sizeof (endpoint));
 
+    // The client sends to SERVER first, so the client must know that route.
+    test_monitor_probe_t probe;
+    void *monitor =
+      open_test_monitor_probe (client, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY, &probe);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
-    msleep (SETTLE_TIME);
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_count (&probe, 1, ready_timeout_ms));
+    close_test_monitor_probe (&monitor, &probe);
 
     send_routed_string_expect_success (client, "SERVER", "router-msg");
 
