@@ -345,7 +345,7 @@ struct queue_fixture_t
 
 } // namespace zlink::framework::runtime::admission_queue
 
-int main (int argc, char *argv[])
+int main (int argc, char **argv)
 {
     using namespace zlink::framework::runtime::admission_queue;
     try {
