@@ -160,6 +160,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -2563,18 +2564,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 this::notifyEntrySpotActorCreated,
                 ZLinkSuspendInvocationContext::currentEntrySpotDispatch,
                 this::notifySpotActorDisconnected,
-                new ZLinkActorRuntime.SourceActorLeaver() {
-                    @Override
-                    public CompletionStage<Void> leave(ZLinkActor actor) {
-                        return notifySourceActorLeftForRemoteMove(actor);
-                    }
-
-                    @Override
-                    public CompletionStage<Void> leave(
-                            ZLinkActor actor, ZLinkActorRuntime.LocalMoveSource source) {
-                        return notifySourceActorLeftForLocalMove(actor, source);
-                    }
-                },
                 this::spotFor,
                 this::meshNameForSpot);
         ZLinkInternalMeshNode relocationMesh = routeMeshNodesByName.get(primaryNodeSourceName);
@@ -5112,46 +5101,38 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 "failed to invoke Spot actor request handler"));
     }
 
+    /** Runs the target OnJoinedActor; the Join waits for it. */
     @SuppressWarnings({"rawtypes", "unchecked"})
-    CompletionStage<Void> notifySpotActorLifecycle(
-            Object spotSurface, ZLinkActor actor, boolean joined) {
+    CompletionStage<Void> notifySpotActorJoined(Object spotSurface, ZLinkActor actor) {
         if (spotSurface instanceof ZLinkSpot spot) {
-            if (!(spot.context() instanceof DefaultSpotContext context)) {
-                return CompletableFuture.failedFuture(
-                        new ZLinkConfigurationException(
-                                "Spot activation context is unavailable: "
-                                        + spot.getClass().getName()));
-            }
-            return context.enqueueLifecycle(
-                    () ->
-                            withCurrentOutbound(
-                                    context.dispatchOutbound(),
-                                    () ->
-                                            joined
-                                                    ? ZLinkHandlerStages.fromStageSupplier(
-                                                            () -> spot.onJoinedActor(actor))
-                                                    : ZLinkHandlerStages.fromStageSupplier(
-                                                            () -> spot.onLeaveActor(actor))));
+            return spot.context() instanceof DefaultSpotContext context
+                    ? context.enqueueLifecycle(
+                            () ->
+                                    withCurrentOutbound(
+                                            context.dispatchOutbound(),
+                                            () ->
+                                                    ZLinkHandlerStages.fromStageSupplier(
+                                                            () -> spot.onJoinedActor(actor))))
+                    : spotContextUnavailable(spot);
         }
         if (spotSurface instanceof ZLinkEntrySpot entrySpot) {
             // Entry OnJoinedActor runs as the Actor's own lifecycle turn, so an Entry Spot that
             // destroys the returning Actor does not wait for that Actor to go idle.
-            return joined
-                    ? actorSessions
-                            .runtime()
-                            .invokeActorLifecycle(
-                                    actor,
-                                    () ->
-                                            ZLinkHandlerStages.fromStageSupplier(
-                                                    () -> entrySpot.onJoinedActor(actor)))
-                    : entrySpotActivationFor(entrySpot.context().spotId())
-                            .context
-                            .enqueueLifecycle(
-                                    () ->
-                                            ZLinkHandlerStages.fromStageSupplier(
-                                                    () -> entrySpot.onLeaveActor(actor)));
+            return actorSessions
+                    .runtime()
+                    .invokeActorLifecycle(
+                            actor,
+                            () ->
+                                    ZLinkHandlerStages.fromStageSupplier(
+                                            () -> entrySpot.onJoinedActor(actor)));
         }
         return CompletableFuture.completedFuture(null);
+    }
+
+    private static CompletionStage<Void> spotContextUnavailable(ZLinkSpot<?> spot) {
+        return CompletableFuture.failedFuture(
+                new ZLinkConfigurationException(
+                        "Spot activation context is unavailable: " + spot.getClass().getName()));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -5181,31 +5162,38 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return callback.get();
     }
 
-    CompletionStage<Void> notifySourceActorLeftForRemoteMove(ZLinkActor actor) {
-        return notifySourceActorLeft(localActorSpotSurface(actor), actor);
-    }
-
     /**
      * Delivers the source Spot OnLeaveActor to the surface resolved while the Actor was still its
-     * member; a committed cross-node Join leaves the membership before the one-way notice.
+     * member. The membership commit ends that membership before this one-way notice, which runs in
+     * a lifecycle turn of the source Spot (membership §4.1).
      */
+    @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<Void> notifySourceActorLeft(Object spotSurface, ZLinkActor actor) {
-        if (spotSurface == null) {
-            return CompletableFuture.completedFuture(null);
+        if (spotSurface instanceof ZLinkSpot spot) {
+            return spot.context() instanceof DefaultSpotContext context
+                    ? context.postLifecycle(
+                            () ->
+                                    withCurrentOutbound(
+                                            context.dispatchOutbound(),
+                                            () ->
+                                                    ZLinkHandlerStages.fromStageSupplier(
+                                                            () -> spot.onLeaveActor(actor))))
+                    : spotContextUnavailable(spot);
         }
-        return notifySpotActorLifecycle(spotSurface, actor, false);
+        if (spotSurface instanceof ZLinkEntrySpot entrySpot) {
+            return entrySpotActivationFor(entrySpot.context().spotId())
+                    .context
+                    .postLifecycle(
+                            () ->
+                                    ZLinkHandlerStages.fromStageSupplier(
+                                            () -> entrySpot.onLeaveActor(actor)));
+        }
+        return CompletableFuture.completedFuture(null);
     }
 
-    private CompletionStage<Void> notifySourceActorLeftForLocalMove(
-            ZLinkActor actor, ZLinkActorRuntime.LocalMoveSource source) {
-        Object spotSurface = source.spotSurface();
-        ZLinkHandlerStages.fromStageSupplier(
-                        () -> {
-                            if (spotSurface == null) {
-                                return notifySourceActorLeftForRemoteMove(actor);
-                            }
-                            return notifySpotActorLifecycle(spotSurface, actor, false);
-                        })
+    private void submitSourceLeaveAfterLocalMove(
+            ZLinkActor actor, Object sourceSurface, String sourceSpotId) {
+        ZLinkHandlerStages.fromStageSupplier(() -> notifySourceActorLeft(sourceSurface, actor))
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure != null) {
@@ -5215,12 +5203,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 ZLinkDispatchMessageKind.CONTROL,
                                                         ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
                                                                 ZLinkDispatchErrorAction.DROP)
-                                                .spotId(source.spotId())
+                                                .spotId(sourceSpotId)
                                                 .actorId(actor.context().actorId())
                                                 .error(failure));
                             }
                         });
-        return CompletableFuture.completedFuture(null);
     }
 
     private CompletionStage<ZLinkActorCreateResponse> notifyEntrySpotActorCreated(
@@ -5257,6 +5244,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return spotLifecycle.entrySpotActivationFor(spotId);
     }
 
+    /**
+     * Moves an Actor of this node to another local Spot. Every same-node move, also the return to
+     * the Entry Spot, has this order: admission, membership commit, target OnJoinedActor, one-way
+     * source OnLeaveActor. The commit already ended the source membership, so the source notice
+     * also follows a target callback that failed. Without the commit there is none.
+     */
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<ZLinkSpotActorJoinResult> joinLocalActor(
             ZLinkActor actor, String targetSpotId, Message requestPart, long deadlineNanos) {
@@ -5279,8 +5272,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 sourceSurface instanceof ZLinkSpot<?> source
                         ? source.context().spotId()
                         : ((ZLinkEntrySpot<?>) sourceSurface).context().spotId();
-        ZLinkActorRuntime.LocalMoveSource source =
-                new ZLinkActorRuntime.LocalMoveSource(sourceSurface, sourceSpotId);
+        // An Actor has one move at a time; only the call that began it may fail it.
+        AtomicBoolean moveBegun = new AtomicBoolean();
         Supplier<CompletionStage<ZLinkSpotActorJoinResult>> operation =
                 () -> {
                     CompletionStage<ZLinkSpotActorJoinResult> admission;
@@ -5310,6 +5303,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             return CompletableFuture.completedFuture(result);
                                         }
                                         runtime.beginLocalMove(actor);
+                                        moveBegun.set(true);
                                         ZLinkBackendActorRef actorRef = runtime.currentRef(actor);
                                         CompletionStage<Void> commit;
                                         if (targetSurface instanceof ZLinkSpot<?> target) {
@@ -5364,8 +5358,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         })
                                                 .thenCompose(
                                                         ignored ->
-                                                                notifySpotActorLifecycle(
-                                                                        targetSurface, actor, true))
+                                                                notifySpotActorJoined(
+                                                                                targetSurface,
+                                                                                actor)
+                                                                        .whenComplete(
+                                                                                (joined, failure) ->
+                                                                                        submitSourceLeaveAfterLocalMove(
+                                                                                                actor,
+                                                                                                sourceSurface,
+                                                                                                sourceSpotId)))
                                                 .thenApply(ignored -> result);
                                     });
                 };
@@ -5380,20 +5381,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             .enqueueDispatch(() -> operation.get().thenAccept(response::complete))
                             .thenCompose(ignored -> response);
         }
-        return targetStage
-                .thenCompose(
-                        result -> {
-                            if (!result.accepted()) {
-                                return CompletableFuture.completedFuture(result);
-                            }
-                            return runtime.cleanupSourceForLocalMove(actor, source)
-                                    .thenRun(() -> runtime.completeRemoteMove(actor))
-                                    .thenApply(ignored -> result);
-                        })
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) runtime.failRemoteMove(actor, failure);
-                        });
+        return targetStage.whenComplete(
+                (ignored, failure) -> {
+                    if (!moveBegun.get()) return;
+                    if (failure == null) runtime.completeRemoteMove(actor);
+                    else runtime.failRemoteMove(actor, failure);
+                });
     }
 
     /**
@@ -6157,25 +6150,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         new ZLinkConfigurationException(
                                 "Entry Spot activation is not available for actor leave"));
             }
-            if (actorAdmissionsRuntime().isRoutedTransferActor(actor)) {
-                @SuppressWarnings({"rawtypes", "unchecked"})
-                ZLinkEntrySpot rawEntrySpot = entry.entrySpot();
-                return actorAdmissions.leaveRoutedActorToLocalEntry(
-                        actor,
-                        primaryNode.routingId(),
-                        entry.context.spotId(),
-                        routeMeshNodesByName.get(actor.context().meshName()).lifecycleGeneration(),
-                        actorId ->
-                                CompletableFuture.completedFuture(
-                                        ZLinkSpotActorJoinResult.accept()),
-                        joinedActor ->
-                                entry.context.enqueueLifecycle(
-                                        () ->
-                                                notifySpotActorLifecycle(
-                                                        rawEntrySpot, joinedActor, true)));
-            }
-            // A same-node Actor returns to the Entry Spot through the same-node Join path:
-            // Entry commit, Entry OnJoinedActor, then the one-way source OnLeaveActor.
+            // The Actor returns to the Entry Spot of this node through the same-node Join path,
+            // also when it was created on another node.
             try (Message request = Message.from(new byte[0]);
                     var ignored = ZLinkSuspendInvocationContext.enterApplicationExecution(null)) {
                 return ZLinkSerialExecutionQueue.yieldCurrent(
@@ -6189,10 +6165,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
-    }
-
-    private ZLinkActorRuntime actorAdmissionsRuntime() {
-        return actorAdmissions.runtime();
     }
 
     @Override
