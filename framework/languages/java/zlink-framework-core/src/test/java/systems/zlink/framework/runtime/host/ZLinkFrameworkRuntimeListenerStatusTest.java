@@ -22,6 +22,7 @@ import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
@@ -98,7 +99,7 @@ final class ZLinkFrameworkRuntimeListenerStatusTest {
             {"FANOUT", "listener-fanout"},
             {"STREAM", "listener-stream"}
         };
-        for (int round = 0; round < 10; round++) {
+        for (int round = 0; round < ZLinkTestRepeat.count(10); round++) {
             ZLinkFrameworkRuntime runtime =
                     ZLinkFrameworkRuntimeTestAccess.start(
                             options(), new ZLinkJavaBackendAdapterFactory());

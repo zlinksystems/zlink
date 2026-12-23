@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -23,7 +24,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkActorOutageExecutionTest {
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void memberDisposalIsDirectionalInBothGateModes() {
         for (boolean provider : new boolean[] {false, true}) {
             for (var mode : ZLinkUserSpotExecutionMode.values()) {

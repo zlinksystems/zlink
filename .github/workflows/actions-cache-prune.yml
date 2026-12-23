@@ -1,9 +1,11 @@
 name: Actions cache prune
 
-# A restore uses only the newest main entry whose key matches its restore-keys
-# prefix and whose cache version matches. Older entries still count toward the
-# repository cache limit (#6699), so after each workflow that saves main caches
-# (through .github/actions/main-cache) this deletes the superseded ones.
+# Without an exact match a restore uses only the newest main entry whose key matches its
+# restore-keys prefix and whose cache version matches. Older entries still count toward the
+# repository cache limit (#6699). This deletes, on request, the superseded entries whose key
+# holds a content hash. An older one is still an exact match for a branch with the old
+# content, so it is not done after every run. framework-cpp.yml deletes the compiler
+# outputs, which every main run saves again.
 on:
   workflow_dispatch:
 
@@ -33,8 +35,6 @@ jobs:
         run: >-
           python3 scripts/ci/actions-cache-prune.py
           --repo "$GITHUB_REPOSITORY" --ref refs/heads/main
-          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-
-          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-
           --prefix framework-cpp-vcpkg-Linux-X64-
           --prefix framework-cpp-vcpkg-Windows-X64-
           --prefix framework-java-gradle-Linux-X64-jdk25-

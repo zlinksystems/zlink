@@ -475,6 +475,7 @@
         <Compile Include="Runtime/WeightContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Runtime/PublicContractSnapshot.cs"/>
     </ItemGroup>
 </Project>

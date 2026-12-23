@@ -60,6 +60,7 @@ import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -220,7 +221,7 @@ final class ChannelMessagingTest {
                 RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
             String endpoint =
                     server.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "profile").endpoint();
-            for (int round = 0; round < 20; round++) {
+            for (int round = 0; round < ZLinkTestRepeat.count(20); round++) {
                 HeldHandler.RECEIVED.set(new CountDownLatch(1));
                 DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
                 clientOptions.addClientServerChannel("profile").client().connect(endpoint);

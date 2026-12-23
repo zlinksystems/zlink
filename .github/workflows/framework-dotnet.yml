@@ -44,8 +44,19 @@ on:
 #       - "bindings/dotnet/src/Zlink/**"
 #       - "bindings/dotnet/native/**"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every written repetition of the race tests; release runs set this.
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      full:
+        description: Run every written repetition of the race tests; release runs set this.
+        required: false
+        type: boolean
+        default: false
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -123,7 +134,7 @@ jobs:
 
   framework-dotnet:
     if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }}
+    name: ${{ matrix.target.name }} / ${{ matrix.build.name }}
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
@@ -139,11 +150,16 @@ jobs:
         # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
         # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
         # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
+        target: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"},{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]') }}
+        # Each configuration builds and tests on its own machine. A step that needs only one
+        # of them names the configuration in its `if`.
+        build:
+          - { name: Debug net8.0, configuration: Debug, framework: net8.0 }
+          - { name: Release net10.0, configuration: Release, framework: net10.0 }
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
+      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
 
     steps:
       - name: Checkout repository
@@ -153,6 +169,7 @@ jobs:
         run: bash scripts/wire/fetch-wire.sh
 
       - name: Reject private reflection in .NET tests
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: python3 scripts/ci/check-dotnet-test-private-access.py
 
       - name: Setup .NET 8 SDK
@@ -189,12 +206,12 @@ jobs:
 
       # The binding package carries native files for these two RIDs only.
       - name: Run apps published from the binding package
-        if: ${{ matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' }}
+        if: ${{ matrix.build.configuration == 'Release' && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64') }}
         shell: bash
         run: bash bindings/dotnet/tests/run_publish_tests.sh
 
       - name: Verify the packaged public contract
-        if: ${{ matrix.target.name == 'linux-x64' }}
+        if: ${{ matrix.build.configuration == 'Release' && matrix.target.name == 'linux-x64' }}
         # release-dotnet.yml packs with the Directory.Build.props default target
         # framework; check the same package that is published.
         env:
@@ -204,10 +221,19 @@ jobs:
       - name: Restore framework solution
         run: bash scripts/ci/framework-dotnet-solution.sh restore
 
+      # The restore above covers both target frameworks, as the lock files do. From here on the
+      # projects that follow ZLinkFrameworkTargetFrameworks build only the one this job tests;
+      # the stream connector keeps its own fixed targets.
+      - name: Narrow the solution to the target framework of this job
+        shell: bash
+        run: echo "ZLinkFrameworkTargetFrameworks=${{ matrix.build.framework }}" >> "${GITHUB_ENV}"
+
       - name: Build framework solution (Debug)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/framework-dotnet-solution.sh Debug
 
       - name: Build framework solution (Release)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/framework-dotnet-solution.sh Release
 
       - name: Start PostgreSQL for PostgreSQL-backed tests
@@ -220,7 +246,7 @@ jobs:
         uses: ./.github/actions/test-redis
 
       - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.target.name == 'linux-x64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
         shell: bash
         run: |
           bash scripts/ci/apt-drop-microsoft-source.sh
@@ -228,7 +254,7 @@ jobs:
           sudo apt-get install --yes libssl-dev
 
       - name: Build native UDP issuer and test reader
-        if: ${{ matrix.target.name == 'linux-x64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
         shell: bash
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
@@ -243,17 +269,17 @@ jobs:
           cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'osx-arm64' }}
         shell: bash
         run: brew install openssl@3
 
       - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.target.name == 'win-x64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'win-x64' }}
         shell: bash
         run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
 
       - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
         shell: bash
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
@@ -283,30 +309,33 @@ jobs:
           echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
 
       - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
 
       - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.target.name == 'linux-x64' }}
+        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
 
       - name: Run framework unit tests (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
 
       - name: Run framework contract tests (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
 
       - name: Run stream connector tests (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
 
       - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
 
       - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
         env:
           ZLINK_REQUIRE_PG: '1'
         run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
@@ -314,38 +343,47 @@ jobs:
       # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
       # without ZLINK_ETCD_ENDPOINTS (#4077).
       - name: Run etcd Location Store tests (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
 
       # Built in CI but never run until #5865.
       - name: Run HttpClient unit tests (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
 
       # A console program whose exit code is the number of failed regression checks (#5865).
       - name: Run scheduling regression checks (Debug, net8.0)
+        if: ${{ matrix.build.configuration == 'Debug' }}
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
 
       - name: Run framework unit tests (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
 
       - name: Run framework contract tests (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
 
       - name: Run stream connector tests (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
 
       - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ matrix.build.configuration == 'Release' && startsWith(matrix.target.name, 'linux-') }}
         env:
           ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
 
       - name: Run etcd Location Store tests (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
 
       - name: Run HttpClient unit tests (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
 
       - name: Run scheduling regression checks (Release, net10.0)
+        if: ${{ matrix.build.configuration == 'Release' }}
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
@@ -354,7 +392,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: dotnet-test-results-${{ matrix.target.name }}
+          name: dotnet-test-results-${{ matrix.target.name }}-${{ matrix.build.configuration }}
           path: ${{ runner.temp }}/zlink-test-results/**
           retention-days: 14
           if-no-files-found: warn
