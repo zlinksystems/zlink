@@ -61,6 +61,7 @@ jobs:
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
       cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
+      cpp_commit: ${{ steps.version.outputs.cpp_commit }}
       publish_registry: ${{ steps.version.outputs.publish_registry }}
     steps:
       - uses: actions/checkout@v5
@@ -133,16 +134,19 @@ jobs:
           echo "target=${target}" >> "${GITHUB_OUTPUT}"
           echo "cpp_platforms=${cpp_platforms}" >> "${GITHUB_OUTPUT}"
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
+            # The build, the tests and the examples all take this commit, so a tag that moves while the
+            # release runs cannot split them. Only a run that publishes needs the tag; without one it
+            # may not exist yet.
+            cpp_commit="${GITHUB_SHA}"
             if [ "${GITHUB_EVENT_NAME}" = push ]; then
               cpp_release_ref="${GITHUB_REF_NAME}"
             elif [ "${publish_registry}" = true ]; then
               cpp_release_ref="framework-cpp/v${cpp_version}"
-            else
-              # Like Node and Java, a run that does not publish builds the dispatched commit;
-              # the tag may not exist yet.
-              cpp_release_ref="${GITHUB_SHA}"
+              git fetch --quiet --depth 1 origin "refs/tags/${cpp_release_ref}"
+              cpp_commit="$(git rev-parse "FETCH_HEAD^{commit}")"
             fi
             echo "cpp_release_ref=${cpp_release_ref}" >>"${GITHUB_OUTPUT}"
+            echo "cpp_commit=${cpp_commit}" >>"${GITHUB_OUTPUT}"
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
@@ -861,7 +865,7 @@ jobs:
     uses: ./.github/workflows/framework-cpp.yml
     with:
       full: true
-      ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
       # Without a key of its own, the tests of every language in this run would share one
       # concurrency group and cancel each other.
       concurrency_key: release-cpp-${{ github.run_id }}
@@ -877,7 +881,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
 
       - uses: actions/setup-node@v5
         with:
@@ -945,20 +949,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
           fetch-depth: 0
 
       - name: Fetch the zlink-wire generated module
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Verify the checkout is the resolved release commit
-        shell: bash
-        env:
-          CPP_RELEASE_REF: ${{ needs.resolve.outputs.cpp_release_ref }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${CPP_RELEASE_REF}^{commit}")"
 
       - uses: actions/setup-node@v5
         with:
@@ -1080,7 +1076,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/examples-smoke.yml
     with:
-      ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
       languages: '["cpp"]'
       packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
 

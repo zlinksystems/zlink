@@ -67,6 +67,7 @@ try {
     "DOCKER_HOST=$env:DOCKER_HOST" >> $env:GITHUB_ENV
     Write-Host "Linux Docker is ready at $env:DOCKER_HOST"
 } catch {
+    Write-Host "::error::$_"   # 아래 진단이 실패해도 원래 오류가 보이게 먼저 찍는다.
     $PSNativeCommandUseErrorActionPreference = $false
     & wsl.exe --list --verbose
     Invoke-InstallScript diagnose

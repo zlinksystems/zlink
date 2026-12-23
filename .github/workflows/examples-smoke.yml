@@ -122,6 +122,12 @@ jobs:
             echo "::error::could not resolve a ref to export for trigger ${EVENT_NAME}"
             exit 1
           fi
+          # Without a lane every example job is skipped and this call succeeds, which a release that
+          # waits for the examples would take as a pass.
+          if [ -n "${PACKAGES_ARTIFACT}" ] && [ "${chosen}" = "[]" ]; then
+            echo "::error::no example lane for ${LANGUAGES}, so nothing would test ${PACKAGES_ARTIFACT}"
+            exit 1
+          fi
           echo "resolved ref: ${ref} (trigger: ${EVENT_NAME})"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
           echo "refs=${refs}" >> "$GITHUB_OUTPUT"
