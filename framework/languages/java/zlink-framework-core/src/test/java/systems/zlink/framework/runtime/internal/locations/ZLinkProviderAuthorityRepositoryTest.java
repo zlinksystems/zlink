@@ -1836,14 +1836,15 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return prefix + "\0" + identity.kind() + "\0" + identity.id();
     }
 
-    private static ZLinkStoreKey actorCapacityKey(String mesh, String rid, String state) {
+    private static ZLinkStoreKey activeCapacityKey(String mesh, String rid, String dimension) {
         return new ZLinkStoreKey(
                 "zlink:v12:capacity\0"
                         + mesh
                         + "\0"
                         + RoutingId.from(rid).toHex()
-                        + "\0actors\0"
-                        + state);
+                        + "\0"
+                        + dimension
+                        + "\0active");
     }
 
     @ParameterizedTest
@@ -3725,7 +3726,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
-        String authorityKey = ZLinkAuthorityKeyCodec.actor("bot-se-y");
+        String authorityKey = ZLinkAuthorityKeyCodec.spot("bot-se-y");
         var oldReservation =
                 assertInstanceOf(
                                 ZLinkObjectReserved.class,
@@ -3766,8 +3767,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 List.of(),
                                 List.of(
                                         new ZLinkStoreDelete(
-                                                actorCapacityKey(
-                                                        "mesh", "zone-rid-old", "active")))),
+                                                activeCapacityKey(
+                                                        "mesh", "zone-rid-old", "spots")))),
                         () -> false)
                 .toCompletableFuture()
                 .get();
@@ -3815,7 +3816,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
-        String authorityKey = ZLinkAuthorityKeyCodec.actor("bot-se-x");
+        String authorityKey = ZLinkAuthorityKeyCodec.spot("bot-se-x");
         var oldOwner =
                 ((ZLinkOwnerLeaseClaimed)
                                 owners.claim("zone-node-old", Duration.ofMinutes(1))
@@ -3828,8 +3829,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         repository, descriptors, oldDescriptor, oldOwner, authorityKey);
         // The dead owner's capacity row was recreated from zero by the
         // replacement, so it no longer accounts for the committed allocation.
-        // Decrementing it would underflow, which used to abort the reclaim.
-        zeroCapacityRow(provider, actorCapacityKey("mesh", "zone-rid-old", "active"));
+        // Decrementing it would underflow.
+        zeroCapacityRow(provider, activeCapacityKey("mesh", "zone-rid-old", "spots"));
         assertEquals(
                 ZLinkOwnerLeaseReleaseResult.RELEASED,
                 owners.release(oldOwner).toCompletableFuture().get());
@@ -3877,7 +3878,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
-        String authorityKey = ZLinkAuthorityKeyCodec.actor("bot-se-x");
+        String authorityKey = ZLinkAuthorityKeyCodec.spot("bot-se-x");
         var liveOwner =
                 ((ZLinkOwnerLeaseClaimed)
                                 owners.claim("zone-node-live", Duration.ofMinutes(1))
@@ -3886,7 +3887,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .token();
         var liveDescriptor = capacityDescriptor(liveOwner, "mesh", RoutingId.from("zone-rid-live"));
         commitStaleAuthority(repository, descriptors, liveDescriptor, liveOwner, authorityKey);
-        zeroCapacityRow(provider, actorCapacityKey("mesh", "zone-rid-live", "active"));
+        zeroCapacityRow(provider, activeCapacityKey("mesh", "zone-rid-live", "spots"));
 
         var otherOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -5979,7 +5980,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var target = new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a"));
         putCounter(
                 store,
-                actorCapacityKey(target.meshName(), target.rid().toString(), "active"),
+                activeCapacityKey(target.meshName(), target.rid().toString(), "actors"),
                 count);
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < count; index++) {

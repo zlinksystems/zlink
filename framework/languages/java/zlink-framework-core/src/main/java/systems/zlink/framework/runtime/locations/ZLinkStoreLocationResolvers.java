@@ -529,9 +529,10 @@ public final class ZLinkStoreLocationResolvers
                                             terminal,
                                             false));
         }
+        // The ID of an ended record exists, so it is not NOT_FOUND (§4.1).
         return CompletableFuture.failedFuture(
                 new ZLinkFrameworkException(
-                        supported
+                        supported || ended.isPresent()
                                 ? ZLinkFrameworkErrorKind.UNAVAILABLE
                                 : ZLinkFrameworkErrorKind.NOT_FOUND,
                         supported

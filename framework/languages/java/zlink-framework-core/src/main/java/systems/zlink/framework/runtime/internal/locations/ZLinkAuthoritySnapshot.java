@@ -66,7 +66,7 @@ public record ZLinkAuthoritySnapshot(
     }
 
     /** A Ready that §6.1 releases, including one whose first message was never finished. */
-    public boolean releasableReady() {
+    private boolean releasableReady() {
         if (pendingCreation.isPresent()
                 || relocation != null
                 || allocation.state() != ZLinkPlacementAllocationState.ACTIVE
@@ -77,6 +77,12 @@ public record ZLinkAuthoritySnapshot(
             return actor != null && actor.state() == ZLinkActorAuthorityPayloadCodec.State.READY;
         var spot = decodedAuthority.spot();
         return spot != null && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY;
+    }
+
+    public void requireReleasableReady() {
+        if (!releasableReady())
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE, "Ended authority is not a Ready record");
     }
 
     public boolean actorClosing() {

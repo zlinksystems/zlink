@@ -470,19 +470,12 @@ final class ZLinkInMemoryAuthorityStore {
                                                 .applicationPayloadOrOriginal(current.payload)))))
             return false;
         boolean ownerLive = ownerLeaseIsLive.test(current.owner);
-        boolean authorityOwnerWaiting = false;
-        if (active && !ownerLive) {
-            boolean releasableReady = !participantIsPrepared(key) && authority.releasableReady();
-            authorityOwnerWaiting =
-                    (discarded || releasableReady) && ownerLeaseWait.shouldWait(current.owner);
-        }
         var descriptor =
                 descriptorLookup.find(
                         current.allocation.descriptor(),
                         current.allocation.descriptorLifecycleGeneration(),
                         current.owner);
         List<String> members = List.of();
-        boolean ownerLeaseReleaseBlocked = authorityOwnerWaiting;
         if (active) {
             if (ownerLive && (!discarded || !discardedOwner.equals(current.owner))) return false;
             if (current.relocation != null
@@ -494,13 +487,13 @@ final class ZLinkInMemoryAuthorityStore {
                 throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "Ended authority requires relocation recovery");
+            if (!discarded && !actorClosing) authority.requireReleasableReady();
+            boolean ownerLeaseReleaseBlocked =
+                    !ownerLive
+                            && (discarded || !actorClosing)
+                            && ownerLeaseWait.shouldWait(current.owner);
             if (current.allocation.objectKind() != ZLinkPlacementObjectKind.ACTOR) {
                 var spot = authority.decodedAuthority().spot();
-                if (!discarded && spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY) {
-                    throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "Ended Spot authority is not reclaimable");
-                }
                 if (spot.user().isPresent()) {
                     var endedMembers = endedSpotMembers(key, current, spot.spotId(), discarded);
                     if (discarded && !endedMembers.members().isEmpty()) return false;

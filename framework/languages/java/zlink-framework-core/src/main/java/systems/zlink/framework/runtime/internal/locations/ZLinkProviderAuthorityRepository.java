@@ -1445,8 +1445,6 @@ final class ZLinkProviderAuthorityRepository {
                                                 current.payload())
                                         != null)))
             return completed(StaleAuthorityReclaim.NOT_RECLAIMABLE);
-        boolean releasableReady =
-                active && current.aggregate() == null && currentSnapshot.releasableReady();
         CompletionStage<ZLinkAuthorityReadResult> evidence =
                 current.aggregate() == null
                         ? completed(currentSnapshot)
@@ -1473,11 +1471,6 @@ final class ZLinkProviderAuthorityRepository {
                                                 && (!ownerLive || !requiredOwner.equals(owner))) {
                                             return completed(StaleAuthorityReclaim.NOT_RECLAIMABLE);
                                         }
-                                        boolean authorityOwnerWaiting =
-                                                active
-                                                        && !ownerLive
-                                                        && (discarded || releasableReady)
-                                                        && ownerLeaseWait.shouldWait(owner);
                                         if (active) {
                                             if (ownerLive && !owner.equals(discardedOwner)) {
                                                 return completed(StaleAuthorityReclaim.OWNER_LIVE);
@@ -1491,7 +1484,14 @@ final class ZLinkProviderAuthorityRepository {
                                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                         "Ended authority requires relocation recovery");
                                             }
+                                            if (!discarded && !actorClosing)
+                                                currentSnapshot.requireReleasableReady();
                                         }
+                                        boolean authorityOwnerWaiting =
+                                                active
+                                                        && !ownerLive
+                                                        && (discarded || !actorClosing)
+                                                        && ownerLeaseWait.shouldWait(owner);
                                         return provider.read(sourceKey, cancellation)
                                                 .thenCompose(
                                                         descriptor -> {
@@ -1586,10 +1586,6 @@ final class ZLinkProviderAuthorityRepository {
             return completed(List.of());
         }
         var spot = current.decodedAuthority().spot();
-        if (!discarded && spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE, "Ended Spot authority is not reclaimable");
-        }
         if (spot.user().isEmpty()) return completed(List.of());
         return readEndedSpotMembers(
                 spot.spotId(),

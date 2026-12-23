@@ -1241,6 +1241,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
                                                     "Spot owner fence has changed: " + spotId));
                                 }
+                                // §4.1.1: the sender can still take the ended lease for valid. It
+                                // reads the authority again after this refusal.
+                                if (authority.get().activationRecoveryState().isPresent()
+                                        && ownerLeaseReplaced(
+                                                snapshot.ownerId(),
+                                                snapshot.ownerLeaseGeneration())) {
+                                    return CompletableFuture.completedFuture(
+                                            ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
+                                                    "Instance Spot owner lease ended during"
+                                                            + " activation"));
+                                }
                                 if (instanceRoute != null
                                         && authority.get().instance().isPresent()
                                         && (instanceIntent
@@ -3243,21 +3254,26 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     /**
      * Spot address messaging §4.1.1: a message does not join an activation whose owner lease ended
-     * before its first message completed, even while that handler still runs.
+     * before its first message completed. Its handler can still run, so nobody waits for the
+     * cleanup.
      */
-    private CompletionStage<Void> discardEndedFirstActivation(String spotId) {
+    private void discardEndedFirstActivation(String spotId) {
         var local = instanceSpotActivations.get(spotId);
         if (local == null
                 || !ZLinkSpotCloseCallAccess.activationPreparing(local.context.ownerQueue())
-                || !local.hasExpectedNodeGeneration())
-            return CompletableFuture.completedFuture(null);
+                || !local.hasExpectedNodeGeneration()) return;
         var fence = local.authorityRouteFence();
-        return ownerLeaseReplaced(fence.ownerId(), fence.leaseGeneration())
-                ? discardInstanceSpotActivation(
+        if (!ownerLeaseReplaced(fence.ownerId(), fence.leaseGeneration())) return;
+        // A request that no longer finds the activation here must not find it in the node either.
+        local.backendSpot.closeInstanceSpot();
+        discardInstanceSpotActivation(
                         local,
                         ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
                                 "Instance Spot owner lease ended during activation"))
-                : CompletableFuture.completedFuture(null);
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) reportSpotLifecycleFailure(spotId, failure);
+                        });
     }
 
     CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotActivationTarget(
@@ -3268,10 +3284,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         String key =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                         envelope.targetSpotId());
+        discardEndedFirstActivation(envelope.targetSpotId());
         // A provider may throw cancellation before returning its stage.
-        return discardEndedFirstActivation(envelope.targetSpotId())
+        return CompletableFuture.completedFuture(key)
                 .thenCompose(
-                        ignored -> store.read(key, envelope.request() ? cancellation : () -> false))
+                        value -> store.read(value, envelope.request() ? cancellation : () -> false))
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)

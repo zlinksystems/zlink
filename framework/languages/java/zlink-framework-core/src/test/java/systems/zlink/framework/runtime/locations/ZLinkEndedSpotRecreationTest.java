@@ -1655,6 +1655,63 @@ final class ZLinkEndedSpotRecreationTest {
         assertEquals(first, read(fixture, keys.get(0)).storeVersion());
     }
 
+    /** Location runtime §6.1: only a Ready record is released, before and after the wait. */
+    @ParameterizedTest
+    @CsvSource({"provider", "memory"})
+    void anEndedActorThatIsNotReadyIsNotReleased(String backend)
+            throws ReflectiveOperationException {
+        var monotonicNanos = new AtomicLong();
+        var fencingMargin = Duration.ofNanos(5);
+        ZLinkLocationRepository store =
+                backend.equals("provider")
+                        ? new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore(),
+                                monotonicNanos::get,
+                                fencingMargin)
+                        : new ZLinkInMemoryLocationStore(
+                                Clock.systemUTC(), monotonicNanos::get, fencingMargin);
+        var fixture =
+                fixture(
+                        store,
+                        ZLinkPlacementObjectKind.USER_SPOT,
+                        ZLinkServiceAuthorityPayloadCodec.State.READY,
+                        2,
+                        monotonicNanos,
+                        fencingMargin);
+        String id = "not-ready";
+        var creating =
+                endedMemberPayload(fixture, id, ZLinkActorAuthorityPayloadCodec.State.CREATING);
+        var actor = endedMember(fixture, id, false);
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                store.commit(actor, creating, () -> false).toCompletableFuture().join());
+        var before = read(fixture, actor.authorityKey());
+        store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    java.util.concurrent.CompletableFuture.completedFuture(null)
+                                            .thenCompose(
+                                                    ignored ->
+                                                            store.releaseEndedForCreation(
+                                                                    actor.authorityKey(),
+                                                                    before.storeVersion(),
+                                                                    () -> false))
+                                            .join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var after = read(fixture, actor.authorityKey());
+            assertEquals(before.storeVersion(), after.storeVersion());
+            assertArrayEquals(creating, after.payload());
+            assertEquals(1, oldSlots(fixture, true));
+            monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
+        }
+    }
+
     @org.junit.jupiter.api.RepeatedTest(100)
     void endedUserSpotAndAllMembersStartTheirReleaseWaitTogether() throws Exception {
         for (String backend : List.of("provider", "memory")) {

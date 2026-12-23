@@ -266,6 +266,38 @@ final class ZLinkUnfinishedFirstMessageTest {
         }
     }
 
+    /** Requests that arrive together do not join the ended activation, and share the next one. */
+    @Test
+    void requestsThatOverlapLeaveTheOldActivationTogether() throws Exception {
+        var oldGate = new CompletableFuture<Void>();
+        gates.put("old", oldGate);
+        try (var host = fixture.start(HOST_RID, server(Policy.DISABLED))) {
+            try {
+                request(host, ID, "old");
+                awaitHandled("old");
+                var ended = fixture.authority(KEY);
+                fixture.replaceOwnerLease(host);
+
+                var refused =
+                        List.of(request(host, ID, "refused-a"), request(host, ID, "refused-b"));
+                for (var request : refused) assertUnavailable(request);
+                assertUnchanged(ended);
+
+                fixture.endReleaseWait();
+                var a = request(host, ID, "next-a");
+                var b = request(host, ID, "next-b");
+                long generation = await(a).generation();
+                assertTrue(generation > ended.objectGeneration());
+                assertEquals(generation, await(b).generation());
+                assertEquals(2, factories.get());
+                assertEquals(3, handled.size());
+                assertEquals(Set.of("old", "next-a", "next-b"), Set.copyOf(handled));
+            } finally {
+                oldGate.complete(null);
+            }
+        }
+    }
+
     @Test
     void aFullHostThatComesBackCreatesItsEndedSpotAgain() throws Exception {
         var ended = endedSpot();
@@ -330,6 +362,19 @@ final class ZLinkUnfinishedFirstMessageTest {
             var current = fixture.authority(KEY);
             assertEquals(TYPE, current.allocation().stableType());
             assertEquals(ZLinkPlacementAllocationState.ACTIVE, current.allocation().state());
+        }
+    }
+
+    @Test
+    void anEndedRecordWithoutAHostForItsTypeIsNotNotFound() throws Exception {
+        var ended = endedSpot();
+        try (var host = fixture.start(HOST_RID, mesh -> mesh.objects().client())) {
+            fixture.endReleaseWait();
+            assertUnavailable(request(host, ID, "refused"));
+            assertUnchanged(ended);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.NOT_FOUND,
+                    failure(request(host, "another", "another")).kind());
         }
     }
 
