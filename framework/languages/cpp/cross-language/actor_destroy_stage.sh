@@ -14,11 +14,14 @@ actor_destroy_scenario() {
     --start-file "${start_file}")
 
   start_redis "${run_id}-redis" "${redis_port}" || return 1
-  "${PYTHON_BIN[@]}" "${SCRIPT_DIR}/actor_destroy_wire.py" "${RUN_DIR}" "${run_id}" \
+  node "${SCRIPT_DIR}/actor_destroy_wire.cjs" "${RUN_DIR}" "${run_id}" \
     "${scenario}" "${owner_port}" "${caller_port}" "${ACTOR_DESTROY_CONTROL_DIR}" \
     >"${RUN_DIR}/${run_id}.wire.log" 2>&1 &
   PIDS+=("$!")
-  wait_for_ready "${RUN_DIR}/${run_id}.wire.ready" 60 "$!" || return 1
+  if ! wait_for_ready "${RUN_DIR}/${run_id}.wire.ready" 60 "$!"; then
+    tail -40 "${RUN_DIR}/${run_id}.wire.log" >&2
+    return 1
+  fi
   for role in owner caller; do
     if [[ "${role}" == owner ]]; then
       language="${owner}"
@@ -53,6 +56,11 @@ actor_destroy_scenario() {
 stage_actor_destroy() {
   local caller owner scenario started cell_started cell_failed cell_unexpected status result failed=0
   local matrix=() scenarios=(a b d e f admissionCheck) cells
+  # The observer reads every cell's records with the Node Framework, also between two other languages.
+  if ! node -e 'require(process.argv[1])' "${SCRIPT_DIR}/actor_destroy_wire.cjs"; then
+    echo "Actor destroy wire observer needs the built Node Framework: run npm ci and npm run build in ${REPO_ROOT}/framework/languages/node" >&2
+    return 1
+  fi
   cells="$("${PYTHON_BIN[@]}" -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["crossLanguageCells"]))' \
     "${REPO_ROOT}/framework/runtime/conformance/actor-destroy-v1.json")" || return 1
   [[ -n "${cells}" ]] || { echo "Actor destroy fixture has no cells" >&2; return 1; }
