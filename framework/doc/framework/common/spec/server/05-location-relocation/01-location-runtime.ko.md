@@ -853,7 +853,8 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   같은 node 내 메시징도 포함한다. 새 route 조회, 객체 생성, factory·restore 확정, 새 relocation과
   수용 공간 변경은 제외한다. 기존 queue·timer·binding·지연 completion을 그대로 유지한다.
 - `T`에 의한 폐기는 Store 통신 실패로 시작한 장애가 끝나기 전에만 적용한다. 장애는 lease를 다시 확보하고
-  (같은 token의 갱신이나 새 claim) 모든 보존 객체의 확인이 끝나면 끝난다. 장애가 아니면 admission 기한이
+  (같은 token의 갱신이나 새 claim) 폐기하지 않은 보존 객체를 모두 확인하면 끝나고, 그 전에 위 규칙의 새 장애가
+  시작되면 새 장애로 바뀐다. 장애가 아니면 admission 기한이
   지나도 §5의 잠시 닫힘이고, 같은 token의 갱신이 성공하면 다시 연다.
   `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
   판정을 미루지 않는다. 기존 execution gate는 이 기록으로 이전 객체의 새 실행을 막는다.
@@ -2097,9 +2098,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   거절되고, 만료 전의 객체는 다시 열리지 않고 정리된다.
 - 재claim 시점에 실행 중이던 callback이 끝난 뒤 옛 token으로 제출한 Store 변경은 거절되고, 재claim은 그
   callback의 종료를 기다리지 않고 진행한다.
-- Admission 기한이 지나지 않은 장애에서는 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
+- Admission 기한이 지나지 않은 장애에서는 열려 있던 gate가 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
   기한이 지나면 그때 닫는다. 보존을 껐으면 닫는 대신 폐기한다.
-- Store 통신 실패 없이 갱신만 늦어 admission 기한이 지나면 객체를 폐기하지 않는다. 같은 token의 갱신이
+- 장애가 아닐 때 갱신만 늦어 admission 기한이 지나면 객체를 폐기하지 않는다. 같은 token의 갱신이
   성공하면 보류한 작업을 한 번 실행한다.
 - 같은 token의 갱신이 성공한 뒤 객체 확인이 끝나기 전에 Store가 다시 끊기면, gate가 열려 있는 객체는
   확인 여부와 관계없이 새 장애의 `T`까지 실행을 잇는다. 확인하지 못한 객체는 다음 복구 때 확인하고, 앞 장애에서 닫은 gate는 그 전에 열지 않는다.

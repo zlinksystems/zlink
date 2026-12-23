@@ -959,7 +959,8 @@ retention does not shorten §6.1's release wait.
   and capacity changes. Keep existing queues, timers, bindings, and delayed completions.
 - Discard at `T` applies only until an outage that began with a Store communication failure ends.
   The outage ends once the lease is held again (a renewal of the same token or a new claim) and every
-  retained object has been validated. Outside an outage, passing the admission deadline is only the
+  retained object that was not discarded has been validated; if a new outage under the rule above
+  begins first, that one replaces it. Outside an outage, passing the admission deadline is only the
   temporary closure of §5, and a successful renewal of the same token reopens it.
   At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
   Do not defer the decision until the next turn. The existing execution gate reads that record
@@ -2376,11 +2377,10 @@ store record golden fixture. Each item maps to one test.
   cleaned up without reopening.
 - A Store change that a callback running at reclaim time submits with the old token after it finishes is
   rejected, and the reclaim proceeds without waiting for that callback to finish.
-- In an outage during which the admission deadline has not passed, new operations are accepted
-  while recovery is validated; if the deadline passes during validation, the gate closes then, or
+- In an outage during which the admission deadline has not passed, a gate that was open accepts new
+  operations while recovery is validated; if the deadline passes during validation, the gate closes then, or
   with retention disabled the objects are discarded.
-- If the admission deadline passes only because a renewal is late, without a Store communication
-  failure, objects are not discarded. After a successful renewal of the same token, held work runs once.
+- If, outside an outage, the admission deadline passes only because a renewal is late, objects are not discarded. After a successful renewal of the same token, held work runs once.
 - If the Store is lost again after a successful renewal of the same token but before object
   validation finishes, objects whose gate is open keep executing until the `T` of the new outage,
   validated or not. Objects not yet validated are validated at the next recovery, and a gate closed in
