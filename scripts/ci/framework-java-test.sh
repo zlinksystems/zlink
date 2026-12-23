@@ -147,7 +147,7 @@ case "${mode}" in
     ;;
 esac
 
-worker_count=2
+worker_count=$(nproc)
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   worker_count=1
 fi

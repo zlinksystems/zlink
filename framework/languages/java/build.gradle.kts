@@ -202,6 +202,11 @@ subprojects {
                 testEvents.writeText("")
                 crashDirectory.mkdirs()
             }
+            // The core tests are most of the test time. On a CI machine with 4 cores two processes halved
+            // it, and three were slower than two.
+            if (name == "test" && project.name == "zlink-framework-core") {
+                maxParallelForks = 2
+            }
             if (singleWorker || name == "integrationTest") {
                 maxParallelForks = 1
             }
