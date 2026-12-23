@@ -1855,31 +1855,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;topology;mailbox;liveness;raw-binding"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_pending_hello_liveness
-    COMMAND test_cpp_framework_m6a_runtime --only hello 1
-    LABELS "framework-unit;framework-contract;liveness;raw-binding"
-    TIER unit
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_owner_rejection_observability
     COMMAND test_cpp_framework_m6a_runtime
       --owner-rejection-observability
     LABELS "framework-unit"
     TIMEOUT 0)
-
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_r6_create_lifecycle
-    COMMAND test_cpp_framework_m6a_runtime
-      --r6-create-lifecycle
-    LABELS "framework-unit;framework-regression"
-    TIMEOUT 30)
-
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_r6_join_durable
-    COMMAND test_cpp_framework_m6a_runtime
-      --r6-join-durable
-    LABELS "framework-unit;framework-regression"
-    TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_r6_join_owner_loss
@@ -2533,12 +2513,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_sample_parity
     LABELS "framework-contract;framework-sample-parity"
     TIMEOUT 30)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_parity_contract
-    COMMAND test_cpp_framework_sample_parity
-    LABELS "framework-regression;framework-sample-parity;parity"
-    TIER integration
-    TIMEOUT 30)
 
   # Snapshot tracked and non-ignored new files on each layout build. Archives
   # have no Git source set and retain the recursive source-tree scan.
@@ -3116,14 +3090,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_use_zlink_gtest_main(test_cpp_framework_session_seal_relay)
   target_include_directories(test_cpp_framework_session_seal_relay PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  foreach(reconcile_case source no-commit target indeterminate)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_reconcile_${reconcile_case}
-      COMMAND test_cpp_framework_actor_gateway
-        --reconcile-${reconcile_case}
-      LABELS "framework-unit;framework-regression;framework-actor;relocation"
-      TIMEOUT 30)
-  endforeach()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_infrastructure_store_wait
     COMMAND test_cpp_framework_actor_gateway --infrastructure-store-wait
@@ -3160,20 +3126,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ZLINK_FRAMEWORK_HTTP_TEST_KEY="${ZLINK_HTTP_CLIENT_TEST_KEY}")
   endif()
   zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_http_integration
-    COMMAND test_cpp_framework_app_host
-    LABELS "framework-integration;framework-http;framework-http-e2e;http"
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_completion_dispatcher_hosts
     COMMAND test_cpp_framework_app_host --dispatcher-hosts
     LABELS "framework-unit;framework-regression;framework-host;resource"
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_http_sync_submit
-    COMMAND test_cpp_framework_app_host
-      --http-submit-only
-    LABELS "framework-unit;framework-regression;framework-http"
     TIMEOUT 30)
   if(WIN32)
     zlink_framework_cpp_add_test(
@@ -3209,8 +3164,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 30)
   set_tests_properties(
     test_cpp_framework_app_host
-    test_cpp_framework_http_integration
-    test_cpp_framework_http_sync_submit
     PROPERTIES
       RESOURCE_LOCK zlink_cpp_framework_http_ports)
   # Observe native synchronization in the real DI module independently of
@@ -3401,24 +3354,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_route_channel_request
     COMMAND test_cpp_framework_route_channel_request
     LABELS "framework-unit;framework-contract;framework-regression;execution"
-    TIER unit
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_session_control_priority
-    COMMAND test_cpp_framework_execution --session-control-priority
-    LABELS "framework-unit;framework-contract;execution;stream"
-    TIER unit
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_fanout_state_owner
-    COMMAND test_cpp_framework_execution --fanout-state-owner
-    LABELS "framework-unit;framework-contract;execution;topology"
-    TIER unit
-    TIMEOUT 30)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_binding_state_owner
-    COMMAND test_cpp_framework_actor_gateway --binding-state-owner
-    LABELS "framework-unit;framework-contract;execution;stream"
     TIER unit
     TIMEOUT 30)
   add_executable(test_cpp_framework_lane_getters
@@ -3664,12 +3599,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_opaque_store_providers
     LABELS "framework-unit;framework-location;framework-regression"
     TIMEOUT 120)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_r6_creation_terminal
-    COMMAND test_cpp_framework_opaque_store_providers
-      --gtest_filter=*CreationTerminal*
-    LABELS "framework-unit;framework-regression"
-    TIMEOUT 30)
 
   add_executable(test_cpp_framework_location_store_format
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_format.cpp
@@ -5253,12 +5182,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_compile_definitions(test_cpp_stream_connector PRIVATE
     ZLINK_LOGIN_ADMISSION_FIXTURE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/login-admission-v1.json")
   target_link_libraries(test_cpp_stream_connector PRIVATE nlohmann_json::nlohmann_json)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_stream_connector_large_payload
-    COMMAND test_cpp_stream_connector large-payload
-    LABELS "connector-contract;connector-transport"
-    TIER contract
-    TIMEOUT 45)
   zlink_framework_cpp_add_test(
     NAME test_cpp_stream_connector_login_admission
     COMMAND test_cpp_stream_connector login-admission

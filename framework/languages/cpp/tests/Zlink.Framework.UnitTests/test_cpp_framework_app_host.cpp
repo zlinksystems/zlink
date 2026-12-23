@@ -1663,14 +1663,10 @@ int main (int test_argc, char **test_argv)
 #endif
     if (test_argc == 2 && std::string (test_argv[1]) == "--bounded-source-cleanup-repro")
         return verify_source_waiter_host_ownership (false, true) ? 0 : 78;
-    const bool http_submit_only =
-      test_argc == 2 && std::string (test_argv[1]) == "--http-submit-only";
     failure_trace_t trace;
-    if (!http_submit_only) {
-        trace.phase = "HTTP listener statuses";
-        if (!verify_http_listener_statuses ())
-            return 72;
-    }
+    trace.phase = "HTTP listener statuses";
+    if (!verify_http_listener_statuses ())
+        return 72;
     bool duplicate_route_rejected = false;
     try {
         auto duplicate_app = zlink::framework::app_t::create ();
@@ -2264,13 +2260,6 @@ int main (int test_argc, char **test_argv)
         std::cerr << "main app exit_code=" << exit_code << " zlink_configured=" << zlink_configured
                   << '\n';
         return 1;
-    }
-    // The focused F2 regression reuses every HTTP response assertion and
-    // completed host shutdown above. The default test also runs the separate
-    // configuration, logging, observation and additional host scenarios below.
-    if (http_submit_only) {
-        trace.success = true;
-        return 0;
     }
     if (app.config ().model ().get ("config.json.path") != config_path.string ()) {
         return 2;

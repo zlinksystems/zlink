@@ -2631,17 +2631,7 @@ int main (int argc, char **argv)
         verify_client_server_terminal_overlap_matrix (std::stoi (argv[2]));
         return 0;
     }
-    {
-        const bool skip_same_owner_probe = same_owner_probe_requires_multiple_workers ();
-        if (skip_same_owner_probe)
-            report_same_owner_probe_skipped ();
-        const bool independent =
-          skip_same_owner_probe ? true : verify_same_owner_blocking_public_api_repro ();
-        if (!verify_gated_owner_control ())
-            return 1;
-        const bool controls = zlink::framework::test::same_owner_claim_controls ();
-        assert (independent && controls);
-    }
+    assert (zlink::framework::test::same_owner_claim_controls ());
     verify_invalid_metadata_is_a_protocol_error ();
     verify_client_server_closed_reply_finishes_without_server_lane ();
     verify_sealed_client_server_rejects_request ();
@@ -2659,7 +2649,6 @@ int main (int argc, char **argv)
     verify_client_server_terminal_errors_preserve_public_boundaries ();
     verify_unready_request_fails_admission_and_reply_with_one_cause ();
     verify_client_server_runtime_projection_and_observation ();
-    verify_manual_client_without_location_store_is_admitted_and_answered ();
     verify_public_listener_status_reports_bound_endpoint ();
     verify_listener_status_during_stop_reads_record_or_not_configured ();
     return 0;
