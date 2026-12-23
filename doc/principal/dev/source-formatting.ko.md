@@ -4,8 +4,10 @@
 그 밖의 모양은 언어별 포매터의 출력이 정한다. 손으로 접은 줄바꿈은 포매터가 되돌리므로 규칙을
 따로 외울 필요가 없다 — `scripts/format/format.sh`를 실행하면 된다.
 
-적용 범위는 `framework/languages/<lang>`의 소스 트리 전체(생성물·빌드 산출물 제외, 목록은
-`scripts/format/format.sh`의 `source_excludes` 하나)이다. 가이드가 `--8<--`로 quickstart·tutorial·samples
+적용 범위는 `framework/languages/<lang>`의 소스 트리 전체(생성물·빌드 산출물 제외)이다. 빼는 이름은
+`scripts/format/format.sh`의 `source_excludes`가 정한다. CSharpier는 폴더 단위로 검사하므로 같은 이름을
+`framework/languages/.csharpierignore`에도 적는다. 둘이 어긋나 검사한 파일 수가 달라지면 `format.sh`가
+실패한다. 가이드가 `--8<--`로 quickstart·tutorial·samples
 소스를 발췌하므로 줄바꿈이 곧 문서의 모양이다. core·bindings로 넓히는 것은 별도 작업이다.
 
 ## 1. 규칙
