@@ -133,6 +133,7 @@ final class ZLinkFilterPipelineTest {
             if (outcome.equals("reject")) {
                 assertNull(failure);
                 assertFalse(result.handlerInvoked());
+                assertNull(result.value());
             } else {
                 assertNull(result);
                 assertSame(
