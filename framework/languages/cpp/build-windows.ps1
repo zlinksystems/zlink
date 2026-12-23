@@ -131,7 +131,9 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON",
     "-Dzlink_DIR=$CoreCMakeDir",
     "-DCMAKE_CXX_FLAGS=/EHsc /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00",
-    "-DCMAKE_CXX_FLAGS_RELEASE=/Od /DNDEBUG",
+    # /Ob1 expands functions declared inline. Their copies in every object made the objects half
+    # again as large and the link of each program almost twice as long; compiling takes 6% longer.
+    "-DCMAKE_CXX_FLAGS_RELEASE=/Od /Ob1 /DNDEBUG",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT=$LocalPackageRoot",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX=$CorePrefix",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=$CoreVersion",

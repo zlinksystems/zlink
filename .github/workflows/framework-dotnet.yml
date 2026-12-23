@@ -172,6 +172,10 @@ jobs:
         if: ${{ matrix.build.configuration == 'Debug' }}
         run: python3 scripts/ci/check-dotnet-test-private-access.py
 
+      - name: Check how the unit tests are split over processes
+        if: ${{ matrix.build.configuration == 'Debug' }}
+        run: python3 scripts/ci/test_dotnet_test_parts.py
+
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v5
         with:
@@ -321,7 +325,7 @@ jobs:
 
       - name: Run framework unit tests (Debug, net8.0)
         if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true' 3
 
       - name: Run framework contract tests (Debug, net8.0)
         if: ${{ matrix.build.configuration == 'Debug' }}
@@ -359,7 +363,7 @@ jobs:
 
       - name: Run framework unit tests (Release, net10.0)
         if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true' 3
 
       - name: Run framework contract tests (Release, net10.0)
         if: ${{ matrix.build.configuration == 'Release' }}

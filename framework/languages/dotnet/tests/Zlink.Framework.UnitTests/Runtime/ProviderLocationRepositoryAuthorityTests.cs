@@ -3231,6 +3231,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         return services.BuildServiceProvider();
     }
 
+    /// <summary>
+    /// Renews on an interval, as the host does, until <paramref name="expected"/> completes.
+    /// A renewal starts nothing while the start that the renewal before it resumed is running.
+    /// </summary>
+    private static async Task RenewOwnerLeaseUntilAsync(ZLinkLocationRuntime runtime, Task expected)
+    {
+        var bounded = expected.WaitAsync(TimeSpan.FromSeconds(5));
+        while (!bounded.IsCompleted)
+        {
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+            await Task.WhenAny(bounded, Task.Delay(20));
+        }
+        await bounded;
+    }
+
     private static IHostedService FrameworkHostedService(IServiceProvider services) =>
         services
             .GetServices<IHostedService>()
@@ -5310,8 +5325,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
 
             time.Advance(TimeSpan.FromTicks(1));
-            Assert.True(await restartedRuntime.RenewOwnerLeaseOnceAsync());
-            await restartedStore.SecondDescriptorWritten.WaitAsync(TimeSpan.FromSeconds(5));
+            await RenewOwnerLeaseUntilAsync(
+                restartedRuntime,
+                restartedStore.SecondDescriptorWritten
+            );
             var servingDescriptor = Assert.Single(
                 (await seedingRepository.ListMeshNodesAsync(meshName, default)).Items
             );
@@ -5415,12 +5432,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
 
             time.Advance(TimeSpan.FromTicks(fencingMargin.Ticks * 3));
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            await Task.WhenAll(
+            await RenewOwnerLeaseUntilAsync(
+                locationRuntime,
+                Task.WhenAll(
                     firstMeshStore.SecondDescriptorWritten,
                     secondMeshStore.SecondDescriptorWritten
                 )
-                .WaitAsync(TimeSpan.FromSeconds(5));
+            );
 
             Assert.Equal(2, firstMeshStore.DescriptorWriteCount);
             Assert.Equal(2, secondMeshStore.DescriptorWriteCount);
@@ -5730,8 +5748,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             time.Advance(TimeSpan.FromSeconds(1));
             conflictStore.ArmNextDescriptorWriteAttempt();
             var nextWrite = conflictStore.WaitForNextDescriptorWriteAttemptAsync();
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            await nextWrite;
+            await RenewOwnerLeaseUntilAsync(locationRuntime, nextWrite);
             Assert.Equal(0, Volatile.Read(ref failureCount));
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
             await hosted.StopAsync(CancellationToken.None);
