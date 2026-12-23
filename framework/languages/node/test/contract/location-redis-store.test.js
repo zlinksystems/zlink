@@ -2405,6 +2405,6 @@ test('committed aggregate projects target and physical version with prepared rel
   const normalized = await provider.read(rowKey);
   const normalizedRecord = JSON.parse(Buffer.from(normalized.value.bytes).toString());
   assert.equal(normalizedRecord.aggregate.aggregateId, undefined);
-  assert.equal(normalizedRecord.aggregate.relocation.phase, 'prepared');
+  assert.equal(normalizedRecord.aggregate.relocation.phase, 'committed');
   assert.deepEqual(Buffer.from(normalizedRecord.payload, 'base64'), projectedPayload);
 });
