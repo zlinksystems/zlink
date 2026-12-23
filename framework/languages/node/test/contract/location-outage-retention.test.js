@@ -1,8 +1,11 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const internal = require('../../packages/framework/dist/internal');
 const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
+
+const repeats = repeatCount(100);
 
 function executionPolicy(runtime, owner) {
   return {
@@ -1481,8 +1484,8 @@ test('timer keeps its existing fallback when no Location execution policy exists
 
 for (const provider of [false, true]) {
   for (const terminal of ['T', 'ownership', 'close', 'shutdown']) {
-    test(`queued terminal kinds (${provider}/${terminal}) repeated 100 times`, async (t) => {
-      for (let iteration = 0; iteration < 100; iteration++) {
+    test(`queued terminal kinds (${provider}/${terminal}) repeated ${repeats} times`, async (t) => {
+      for (let iteration = 0; iteration < repeats; iteration++) {
         await t.test(String(iteration), async (t) => {
           const s = await objectScenario(t, provider, internal.ZLinkUserSpotExecutionMode.SpotWide);
           const serial = s.activation.serial;
@@ -1616,8 +1619,8 @@ for (const provider of [false, true]) {
 }
 
 for (const provider of [false, true]) {
-  test(`yield completion after T cleanup remains NotFound (${provider}) repeated 100 times`, async (t) => {
-    for (let iteration = 0; iteration < 100; iteration++) {
+  test(`yield completion after T cleanup remains NotFound (${provider}) repeated ${repeats} times`, async (t) => {
+    for (let iteration = 0; iteration < repeats; iteration++) {
       await t.test(String(iteration), async (t) => {
         const s = await objectScenario(t, provider, internal.ZLinkUserSpotExecutionMode.SpotWide);
         let complete, signalYielded;

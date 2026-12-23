@@ -39,6 +39,7 @@ jobs:
     with:
       concurrency_key: nightly-stress-framework-node
       single_worker: true
+      full: true
 
   cpp-sanitizers:
     name: C++ Core and Framework ASan plus UBSan
