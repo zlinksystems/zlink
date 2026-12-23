@@ -2801,6 +2801,8 @@ public sealed partial class StreamConnectorTests
     private sealed class FaultingCloseConnection(Exception closeFailure) : ZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
+        public TaskCompletionSource Closed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
@@ -2819,6 +2821,7 @@ public sealed partial class StreamConnectorTests
         public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseCount++;
+            Closed.TrySetResult();
             return ValueTask.FromException(closeFailure);
         }
     }
@@ -2826,6 +2829,8 @@ public sealed partial class StreamConnectorTests
     private sealed class RecordingCloseConnection : ZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
+        public TaskCompletionSource Closed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
@@ -2844,6 +2849,7 @@ public sealed partial class StreamConnectorTests
         public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseCount++;
+            Closed.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }

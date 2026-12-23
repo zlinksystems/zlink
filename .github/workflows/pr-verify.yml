@@ -111,7 +111,7 @@ jobs:
           # format.sh owns the formatted roots; this job only adds the two workflow files.
           format_roots=$(bash scripts/format/format.sh --print-roots-regex)
           emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/(.*\.ps1|(core|tests)/quic-client-files.*)|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
 
   framework-format:
     name: Framework source format
@@ -132,6 +132,9 @@ jobs:
       - name: Parse PowerShell and verify x64 package contracts
         shell: powershell
         run: .\bindings\tools\verify-windows-x64-contract.ps1
+
+      - name: Test the QUIC client check of the Core package
+        run: node --test scripts/local-package/tests/quic-client-files-test.cjs
 
   core:
     name: Core ctest and binding smoke
@@ -164,7 +167,7 @@ jobs:
           cmake --build core/build --parallel 2
 
       # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
-      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
+      # 위 빌드는 LTO를 꺼서 LTO archive의 symbol 노출을 검사하지 못한다.
       - name: Verify static archive exports only the public C ABI
         run: |
           cmake -S core -B core/build-static-check \

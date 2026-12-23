@@ -123,6 +123,11 @@ export function streamRouteFromLocalEndpoint(localEndpoint: string | undefined):
   }
 }
 
+/** The caller sees a dropped unreliable send as submitted; only its trace differs. */
+export const droppedUnreliableResult: ZLinkSubmitResult = Object.freeze({
+  status: ZLinkSubmitStatus.Submitted
+});
+
 export interface ZLinkBoundSessionSlot {
   readonly actorSlot?: number;
   readonly context: {
@@ -150,7 +155,8 @@ export class ZLinkManagedStream implements ZLinkStream {
       meshName: string
     ) => ZLinkNativeSessionRoute | undefined,
     private readonly onTransportClosed?: () => void,
-    readonly diagnosticLease?: ZLinkTelemetryLease
+    readonly diagnosticLease?: ZLinkTelemetryLease,
+    private readonly dropUnreliable?: () => boolean
   ) {}
 
   get sessionId(): string {
@@ -266,11 +272,16 @@ export class ZLinkManagedStream implements ZLinkStream {
     return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
 
+  /**
+   * Every unreliable send of the session passes here: its own and the pushes of its bound Actors,
+   * whose binding is published before the bind has finished.
+   */
   async submitUnreliableFrame(
     frame: ZLinkUnencodedStreamFrame,
     channel: number,
     slot?: ZLinkBoundSessionSlot
   ): Promise<ZLinkSubmitResult> {
+    if (this.dropUnreliable?.() === true) return droppedUnreliableResult;
     const status = this.sendTerminal();
     if (status !== undefined) return { status };
     try {

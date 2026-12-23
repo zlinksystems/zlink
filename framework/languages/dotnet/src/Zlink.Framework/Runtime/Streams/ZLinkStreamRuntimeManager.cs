@@ -77,7 +77,7 @@ internal sealed class ZLinkStreamRuntimeManager(
             );
         }
 
-        // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+        // One connect token consumption record per server instance:
         // nodes with the same Spot address, key and protocol share it.
         var connectTokenRecords =
             new Dictionary<
@@ -148,14 +148,6 @@ internal sealed class ZLinkStreamRuntimeManager(
             _unattachedSockets.Remove(socket);
             state.StreamNodes.Add(streamNodeRegistration.StreamNodeName, runtime);
 
-            if (streamNodeRegistration.TlsServer is { } tlsServer)
-                socket.SetTlsServer(
-                    tlsServer.CertPath,
-                    tlsServer.KeyPath,
-                    tlsServer.RequireClientCert
-                );
-
-            socket.ApplySocketConfig(streamNodeRegistration.SocketConfig);
             var boundEndpoint = BindEndpoints(
                 socket,
                 streamNodeRegistration,
@@ -210,8 +202,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                 streamNode.BindHost,
                 networkOptions
             );
-        if (streamNode.BindsUdp)
-            socket.ConfigureUdp(streamNode.ConnectTokenVerification);
+        if (streamNode.TlsServer is { } tlsServer)
+            socket.SetTlsServer(tlsServer.CertPath, tlsServer.KeyPath, tlsServer.RequireClientCert);
+        socket.ApplySocketConfig(streamNode.SocketConfig);
         socket.Bind(bindEndpoint);
 
         var boundEndpoint = socket.GetLastEndpoint();

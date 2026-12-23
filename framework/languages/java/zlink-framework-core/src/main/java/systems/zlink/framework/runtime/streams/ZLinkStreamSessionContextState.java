@@ -158,7 +158,9 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                                                 || shutdownForced.getAsBoolean());
         if (actors instanceof ZLinkSessionActorsRuntime relayRuntime) {
             relayRuntime.observeReplyAcceptance(this::replyAccepted);
-            if (connectTokens != null) relayRuntime.guardAuthenticationBind(connectTokens::bind);
+            if (connectTokens != null) {
+                relayRuntime.guardAuthentication(connectTokens::bind, connectTokens::awaitingBind);
+            }
         }
     }
 
@@ -210,11 +212,15 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         return CompletableFuture.completedFuture(null);
     }
 
-    void closeReplyRetries() {
+    /**
+     * Returns the reservation of an authentication the connection did not outlive, or null. The
+     * caller passes it to {@link #releaseToken} once the connection's Actor binds are undone.
+     */
+    ZLinkStreamConnectTokenVerification.Reservation closeReplyRetries() {
         if (!replyRetriesClosed.compareAndSet(false, true)) {
-            return;
+            return null;
         }
-        if (connectTokens != null) connectTokens.finish(null, false);
+        var reservation = connectTokens == null ? null : connectTokens.finish(null, false);
         authenticationRequests.forEach(
                 (request, lease) ->
                         finishAuthenticationRequest(
@@ -222,6 +228,11 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         for (ReplyAttempt attempt : replyAttempts) {
             attempt.cancel();
         }
+        return reservation;
+    }
+
+    void releaseToken(ZLinkStreamConnectTokenVerification.Reservation reservation) {
+        if (reservation != null) connectTokens.release(reservation);
     }
 
     void trackAuthenticationRequest(
@@ -290,11 +301,20 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendAsync(ZLinkStreamHeader header, List<Message> parts, int channel) {
+        if (channel >= 0 && awaitingConnectTokenBind()) {
+            ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
+            return CompletableFuture.completedFuture(null);
+        }
         return submitTransport(
                 () ->
                         channel < 0
                                 ? stream.sendAsync(routingId, header, parts)
                                 : stream.sendUnreliableAsync(routingId, header, parts, channel, 0));
+    }
+
+    /** Decides for both directions whether the session may exchange unreliable messages yet. */
+    private boolean awaitingConnectTokenBind() {
+        return connectTokens != null && connectTokens.awaitingBind();
     }
 
     CompletionStage<Void> replyAsync(ZLinkStreamHeader header, List<Message> parts) {
@@ -332,7 +352,10 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                                 .flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
                         : Optional.empty();
         if (udpGeneration >= 0
-                && (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0)) {
+                && (awaitingConnectTokenBind()
+                        || (header.actorSlot().isPresent()
+                                ? boundActor.isEmpty()
+                                : udpGeneration != 0))) {
             ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
             return CompletableFuture.completedFuture(null);
         }
@@ -472,7 +495,28 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
 
     private void completeDispatch(
             ZLinkStreamHeader header, Throwable error, CompletableFuture<Void> result) {
-        if (connectTokens != null) connectTokens.finish(header, error == null);
+        var failed = connectTokens == null ? null : connectTokens.finish(header, error == null);
+        if (failed == null) {
+            settleDispatch(header, error, result);
+            return;
+        }
+        // The connection stays open and unauthenticated. Only this authentication could bind on
+        // it, so every bind goes, before the token is usable again and the client has its error.
+        List<ZLinkSessionActor> bound = actors == null ? List.of() : actors.bound();
+        CompletableFuture.allOf(
+                        bound.stream()
+                                .map(ZLinkSessionActor::notifyDisconnected)
+                                .map(CompletionStage::toCompletableFuture)
+                                .toArray(CompletableFuture<?>[]::new))
+                .whenComplete(
+                        (ignored, unbindError) -> {
+                            releaseToken(failed);
+                            settleDispatch(header, error, result);
+                        });
+    }
+
+    private void settleDispatch(
+            ZLinkStreamHeader header, Throwable error, CompletableFuture<Void> result) {
         finishAuthenticationRequest(
                 header,
                 error == null
@@ -591,7 +635,6 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendErrorReply(ZLinkStreamHeader requestHeader, Throwable error) {
-        if (connectTokens != null) connectTokens.reject(requestHeader);
         try (Message payload = Message.from(ZLinkStreamErrorPayload.encode(error))) {
             ZLinkStreamHeader replyHeader =
                     ZLinkStreamHeader.createErrorResponse(

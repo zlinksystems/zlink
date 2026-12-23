@@ -29,10 +29,10 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- zlink.dll links OpenSSL (libcrypto/libssl) and the MSVC runtime, which the Core
-         Windows archive ships next to it in bin/. LoadLibrary resolves those from the loaded
-         DLL's own directory, so every bin/*.dll travels with zlink.dll — the same set the
-         Node prebuild carries under prebuilds/win32-x64. -->
+    <!-- The Core Windows archive ships zlinkquic.dll, OpenSSL (libcrypto/libssl),
+         and the MSVC runtime alongside zlink.dll in bin/. LoadLibrary resolves those from the loaded
+         DLL's own directory, so the runtime DLLs travel with zlink.dll. The exclusion
+         also covers input Core archives that still contain the 0.36.0 UDP client. -->
     <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">
         <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll"
               Exclude="$(ZLinkWindowsX64NativeRoot)\zlink_udp_client.dll">
@@ -42,7 +42,27 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- The UDP connect-token issuer (core/udp) ships only in this package; Zlink.Framework
+    <!-- The QUIC client (core/quic-client) comes from the same Core package. The Windows glob above
+         already takes zlink_quic_client.dll. Core 1.32.0 and earlier archives do not have it;
+         release-dotnet.yml fails if the released package lacks it. -->
+    <ItemGroup Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And Exists('$(ZLinkLinuxX64NativeRoot)/libzlink_quic_client.so')">
+        <None Include="$(ZLinkLinuxX64NativeRoot)\libzlink_quic_client.so">
+            <Pack>true</Pack>
+            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
+            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+        </None>
+    </ItemGroup>
+    <!-- Its notice is the one in that Core package; a release packs both platforms of one Core version.
+         Pack fails when the file is missing. -->
+    <PropertyGroup>
+        <ZLinkQuicClientNotice Condition="Exists('$(ZLinkWindowsX64NativeRoot)/zlink_quic_client.dll')">$(ZLinkWindowsX64NativeRoot)/../share/licenses/zlink_quic_client/NOTICE</ZLinkQuicClientNotice>
+        <ZLinkQuicClientNotice Condition="Exists('$(ZLinkLinuxX64NativeRoot)/libzlink_quic_client.so')">$(ZLinkLinuxX64NativeRoot)/../share/licenses/zlink_quic_client/NOTICE</ZLinkQuicClientNotice>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(ZLinkQuicClientNotice)' != ''">
+        <None Include="$(ZLinkQuicClientNotice)" Pack="true" PackagePath="licenses/zlink_quic_client/" />
+    </ItemGroup>
+    <!-- The UDP connect-token issuer (core/connect-token) ships only in this package; Zlink.Framework
          gets it through its Zlink PackageReference. -->
     <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != ''">
         <None Include="$(ZLinkLinuxX64UdpIssuerRoot)\libzlink_udp_issuer.so">
@@ -60,22 +80,9 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- The UDP client (core/udp, Core 1.30.0 asset) ships the same way as the issuer. -->
-    <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkWindowsX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
+    <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != '' Or '$(ZLinkWindowsX64UdpIssuerRoot)' != ''">
+        <None Include="../../../../core/connect-token/NOTICE"
+              Pack="true" PackagePath="licenses/zlink_udp_issuer/" />
     </ItemGroup>
     <ItemGroup Condition="'$(ZLinkCoreProvenancePath)' != ''">
         <None Include="$(ZLinkCoreProvenancePath)">

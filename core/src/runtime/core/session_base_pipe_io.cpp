@@ -10,8 +10,26 @@
 
 int zlink::session_base_t::pull_msg (msg_t *msg_)
 {
+    return pull_msg_internal<false> (msg_, NULL);
+}
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+int zlink::session_base_t::pull_msg_for_transport (
+  msg_t *msg_, pipe_t::transport_read_t &read_)
+{
+    return pull_msg_internal<true> (msg_, &read_);
+}
+#endif
+
+template <bool DeferCredit>
+int zlink::session_base_t::pull_msg_internal (msg_t *msg_,
+                                              pipe_t::transport_read_t *read_)
+{
     while (true) {
-        if (!_pipe || !_pipe->read (msg_)) {
+        const bool pulled = _pipe && (DeferCredit
+          ? _pipe->read_for_transport (msg_, *read_)
+          : _pipe->read (msg_));
+        if (!pulled) {
             errno = EAGAIN;
             return -1;
         }
@@ -21,6 +39,8 @@ int zlink::session_base_t::pull_msg (msg_t *msg_)
         if (_dropping_stale_transport_message
             || (stamped != 0 && stamped != current)) {
             _dropping_stale_transport_message = more;
+            if constexpr (DeferCredit)
+                read_->complete (msg_);
             const int close_rc = msg_->close ();
             errno_assert (close_rc == 0);
             const int init_rc = msg_->init ();

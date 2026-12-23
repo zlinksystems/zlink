@@ -24,6 +24,34 @@ option(ZLINK_STREAM_CONNECTOR_BUILD_AXMOL "Build Axmol Stream Connector source a
 option(ZLINK_STREAM_CONNECTOR_WITH_LZ4 "Enable Stream Connector LZ4 compression" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_TLS "Enable Stream Connector TLS transport" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET "Enable Stream Connector WebSocket transport" ON)
+# The Core package ships the QUIC client, so a Framework build against that package enables QUIC.
+# The connector has no macOS QUIC transport.
+# A found path follows the current Core prefix; a path the user set stays.
+foreach(_quic_input IN ITEMS LIBRARY RUNTIME)
+  set(_quic_variable ZLINK_STREAM_CONNECTOR_QUIC_${_quic_input})
+  if(NOT ${_quic_variable} OR "${${_quic_variable}}" STREQUAL "${_${_quic_variable}_FOUND}")
+    unset(${_quic_variable} CACHE)
+    if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX AND NOT APPLE)
+      if(_quic_input STREQUAL "LIBRARY")
+        find_library(${_quic_variable} zlink_quic_client
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
+      elseif(WIN32)
+        find_file(${_quic_variable} zlink_quic_client.dll
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin" NO_DEFAULT_PATH)
+      endif()
+    endif()
+    set(_${_quic_variable}_FOUND "${${_quic_variable}}" CACHE INTERNAL "Found QUIC client path")
+  endif()
+endforeach()
+set(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY "" CACHE FILEPATH
+  "Core QUIC client linker artifact (shared library or static archive)")
+set(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME "" CACHE FILEPATH
+  "Core QUIC client runtime (Windows DLL)")
+set(_zlink_quic_default OFF)
+if(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY)
+  set(_zlink_quic_default ON)
+endif()
+option(ZLINK_STREAM_CONNECTOR_WITH_QUIC "Enable Stream Connector QUIC transport" ${_zlink_quic_default})
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
@@ -67,6 +95,64 @@ zlink_framework_cpp_add_asio_system_libraries(zlink_stream_connector)
 target_link_libraries(zlink_stream_connector
   PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads yyjson::yyjson)
+if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
+  if(NOT EXISTS "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}")
+    message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY to the Core QUIC client linker artifact")
+  endif()
+  # The Framework source archive has no core/, so prefer the files packaged with the library.
+  get_filename_component(_quic_prefix "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" DIRECTORY)
+  get_filename_component(_quic_prefix "${_quic_prefix}" DIRECTORY)
+  if(EXISTS "${_quic_prefix}/include/zlink_quic_client.h")
+    set(_quic_client_dir "${_quic_prefix}/include")
+    set(_quic_client_notice "${_quic_prefix}/share/licenses/zlink_quic_client/NOTICE")
+  else()
+    set(_quic_client_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+    set(_quic_client_notice "${_quic_client_dir}/NOTICE")
+  endif()
+  target_sources(zlink_stream_connector PRIVATE core/src/runtime/transport/quic_connection.cpp)
+  target_include_directories(zlink_stream_connector PRIVATE "${_quic_client_dir}")
+  target_compile_definitions(zlink_stream_connector PRIVATE ZLINK_STREAM_CONNECTOR_WITH_QUIC)
+  get_filename_component(_quic_library_name "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" NAME)
+  if(WIN32)
+    target_compile_definitions(zlink_stream_connector PRIVATE ZLINK_STREAM_CONNECTOR_QUIC_DLL_IMPORT)
+    set(_quic_runtime "${ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME}")
+    if(NOT _quic_runtime)
+      get_filename_component(_quic_library_dir "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" DIRECTORY)
+      get_filename_component(_quic_library_stem "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" NAME_WE)
+      set(_quic_runtime "${_quic_library_dir}/${_quic_library_stem}.dll")
+    endif()
+    if(NOT EXISTS "${_quic_runtime}")
+      message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME to the Core QUIC client DLL")
+    endif()
+    set(ZLINK_STREAM_CONNECTOR_QUIC_RESOLVED_RUNTIME "${_quic_runtime}" CACHE INTERNAL
+      "Resolved Core QUIC client DLL for packaging")
+    set_property(TARGET zlink_stream_connector PROPERTY ZLINK_QUIC_RUNTIME "${_quic_runtime}")
+    add_custom_command(TARGET zlink_stream_connector POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quic_runtime}"
+        "$<TARGET_FILE_DIR:zlink_stream_connector>")
+    install(FILES "${_quic_runtime}" DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT StreamConnector)
+  elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Use the shared symbol's implementation address for dladdr on ELF.
+    set_target_properties(zlink_stream_connector PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(zlink_stream_connector PRIVATE ${CMAKE_DL_LIBS})
+    if(ZLINK_FRAMEWORK_CPP_SHARED)
+      # The shared connector uses the same $ORIGIN lookup in both trees.
+      add_custom_command(TARGET zlink_stream_connector POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
+          "$<TARGET_FILE_DIR:zlink_stream_connector>")
+    endif()
+  elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(FATAL_ERROR "QUIC connector packages support Windows, Linux, Android and iOS")
+  endif()
+  # The packaged iOS archive includes ngtcp2 and symbol-isolated OpenSSL.
+  target_link_libraries(zlink_stream_connector PRIVATE
+    "$<BUILD_INTERFACE:${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}>"
+    "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/${_quic_library_name}>")
+  install(FILES "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT StreamConnector)
+  install(FILES "${_quic_client_notice}"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/zlink_quic_client" COMPONENT StreamConnector)
+endif()
 target_compile_definitions(zlink_stream_connector
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=connector_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_CONNECTOR)
@@ -245,6 +331,79 @@ install(FILES "${ZLINK_FRAMEWORK_CPP_DIR}/http-client/LICENSE"
 add_subdirectory(core)
 add_subdirectory(e2e-client)
 
+set(ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY "" CACHE FILEPATH
+  "Core library for the standalone connector QUIC tests")
+if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
+    ((TARGET zlink::cpp AND ZLINK_FRAMEWORK_CPP_BUILD_TESTS) OR
+     ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY))
+  if(ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY)
+    enable_testing()
+    set(_connector_quic_test_core "${ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY}")
+    set(_connector_quic_test_core_include "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/include")
+  else()
+    set(_connector_quic_test_core zlink::cpp)
+  endif()
+  add_executable(test_cpp_stream_connector_quic
+    "${ZLINK_FRAMEWORK_CPP_DIR}/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic.cpp")
+  target_include_directories(test_cpp_stream_connector_quic PRIVATE
+    "${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/src"
+    "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client"
+    ${_connector_quic_test_core_include})
+  target_link_libraries(test_cpp_stream_connector_quic PRIVATE
+    zlink::stream_connector "${_connector_quic_test_core}" Threads::Threads)
+  if(WIN32)
+    get_target_property(_connector_quic_runtime zlink_stream_connector ZLINK_QUIC_RUNTIME)
+    add_custom_command(TARGET test_cpp_stream_connector_quic POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_connector_quic_runtime}"
+        "$<TARGET_FILE_DIR:test_cpp_stream_connector_quic>")
+  endif()
+  zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic)
+  add_test(NAME test_cpp_stream_connector_quic_reason_mapping
+    COMMAND test_cpp_stream_connector_quic reasons)
+  add_test(NAME test_cpp_stream_connector_quic_unreliable_disconnected
+    COMMAND test_cpp_stream_connector_quic unreliable-disconnected)
+  set(_connector_quic_tests test_cpp_stream_connector_quic_reason_mapping
+    test_cpp_stream_connector_quic_unreliable_disconnected)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_cpp_stream_connector_quic_busy
+      "${ZLINK_FRAMEWORK_CPP_DIR}/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic_busy.cpp")
+    target_include_directories(test_cpp_stream_connector_quic_busy PRIVATE
+      "${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/src"
+      "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client"
+      ${_connector_quic_test_core_include})
+    zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic_busy)
+    target_link_libraries(test_cpp_stream_connector_quic_busy PRIVATE
+      zlink::stream_connector "${_connector_quic_test_core}" Threads::Threads)
+    add_test(NAME test_cpp_stream_connector_quic_busy COMMAND test_cpp_stream_connector_quic_busy)
+    list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_busy)
+  endif()
+  if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_test(NAME test_cpp_stream_connector_quic_missing_pem
+      COMMAND test_cpp_stream_connector_quic missing-pem)
+    list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_missing_pem)
+  endif()
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-test-certificate.cmake")
+  zlink_generate_test_certificate("${CMAKE_CURRENT_BINARY_DIR}/quic-test-certs"
+    _connector_quic_test_cert _connector_quic_test_key)
+  add_test(NAME test_cpp_stream_connector_quic_close_pending
+    COMMAND test_cpp_stream_connector_quic close-pending "${_connector_quic_test_cert}")
+  add_test(NAME test_cpp_stream_connector_quic_packet_round_trip
+    COMMAND test_cpp_stream_connector_quic round-trip
+      "${_connector_quic_test_cert}" "${_connector_quic_test_key}")
+  set_tests_properties(test_cpp_stream_connector_quic_packet_round_trip PROPERTIES
+    SKIP_RETURN_CODE 77)
+  list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_close_pending
+    test_cpp_stream_connector_quic_packet_round_trip)
+  if(ZLINK_STREAM_CONNECTOR_WITH_TLS AND OpenSSL_FOUND AND ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET)
+    add_test(NAME test_cpp_stream_connector_udp_fallback_unanswered
+      COMMAND test_cpp_stream_connector_quic fallback-unanswered
+        "${_connector_quic_test_cert}" "${_connector_quic_test_key}")
+    list(APPEND _connector_quic_tests test_cpp_stream_connector_udp_fallback_unanswered)
+  endif()
+  set_tests_properties(${_connector_quic_tests} PROPERTIES
+    LABELS "contract;connector-contract;connector-transport" TIMEOUT 30)
+endif()
+
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   enable_testing()
   add_executable(test_connector_lifecycle tests/test_connector_lifecycle.cpp)
@@ -298,8 +457,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_include_directories(test_connector_unreliable PRIVATE "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/src")
     target_compile_definitions(test_connector_unreliable PRIVATE ZLINK_TEST_CORE_UNRELIABLE_LIMIT)
   endif()
-  foreach(_mode one-way actor send compression compression-first queue actor-send)
-    add_test(NAME test_connector_unreliable_${_mode} COMMAND test_connector_unreliable ${_mode})
+  set(_unreliable_modes one-way actor tcp queue actor-wire send compression compression-first actor-send)
+  if(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET)
+    target_compile_definitions(test_connector_unreliable PRIVATE ZLINK_CONNECTOR_UNRELIABLE_WS)
+    list(APPEND _unreliable_modes ws)
+  endif()
+  if(ZLINK_STREAM_CONNECTOR_WITH_TLS AND OpenSSL_FOUND)
+    include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-test-certificate.cmake")
+    zlink_generate_test_certificate("${CMAKE_CURRENT_BINARY_DIR}/unreliable-test-certs"
+      _unreliable_cert _unreliable_key)
+    target_compile_definitions(test_connector_unreliable PRIVATE ZLINK_CONNECTOR_UNRELIABLE_TLS)
+    target_link_libraries(test_connector_unreliable PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    list(APPEND _unreliable_modes tls)
+    if(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET)
+      list(APPEND _unreliable_modes wss)
+    endif()
+  endif()
+  foreach(_mode IN LISTS _unreliable_modes)
+    add_test(NAME test_connector_unreliable_${_mode} COMMAND test_connector_unreliable
+      ${_mode} ${_unreliable_cert} ${_unreliable_key})
     set_tests_properties(test_connector_unreliable_${_mode} PROPERTIES
       LABELS "contract;connector-contract;framework-contract" TIMEOUT 15)
   endforeach()
@@ -374,4 +550,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_test(NAME test_connector_unreal_fifo COMMAND test_connector_unreal_fifo)
   set_tests_properties(test_connector_unreal_fifo PROPERTIES
     LABELS "contract;connector-contract;framework-contract" TIMEOUT 15)
+endif()
+
+if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  enable_testing()
+  add_executable(test_connector_udp_fallback tests/test_connector_udp_fallback.cpp)
+  target_compile_features(test_connector_udp_fallback PRIVATE cxx_std_20)
+  target_include_directories(test_connector_udp_fallback PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/core/src"
+    "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+  target_link_libraries(test_connector_udp_fallback PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_boost_headers(test_connector_udp_fallback)
+  foreach(_scenario public_options forbidden immediate secure_race late close_failure memory authentication)
+    add_test(NAME test_connector_udp_fallback_${_scenario}
+      COMMAND test_connector_udp_fallback ${_scenario})
+  endforeach()
 endif()

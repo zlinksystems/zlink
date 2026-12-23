@@ -8,18 +8,6 @@
 #include "utils/err.hpp"
 #include "utils/macros.hpp"
 
-#ifdef ZLINK_HAVE_UDP
-#include "issuer/secure_zero.h"
-#endif
-
-zlink::options_t::stream_udp_options_t::~stream_udp_options_t ()
-{
-#ifdef ZLINK_HAVE_UDP
-    zlink_udp_secure_zero (private_key, sizeof private_key);
-    zlink_udp_secure_zero (previous_private_key, sizeof previous_private_key);
-#endif
-}
-
 static int sockopt_invalid ()
 {
 #if defined(ZLINK_ACT_MILITANT)
@@ -125,6 +113,9 @@ zlink::options_t::options_t () :
     recv_routing_id (false),
     stream_notify (false),
     stream_recv_mode (ZLINK_STREAM_RECV_MODE_UNSPECIFIED),
+#ifdef ZLINK_WITH_QUIC_SERVER
+    stream_udp_max_connections (10000),
+#endif
     tcp_keepalive (-1),
     tcp_keepalive_cnt (-1),
     tcp_keepalive_idle (-1),

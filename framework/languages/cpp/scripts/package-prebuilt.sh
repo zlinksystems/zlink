@@ -118,7 +118,7 @@ if (( ! update_lock )); then
   [[ -d "$core_input" ]] || { echo "Core prefix not found: $core_input" >&2; exit 1; }
   [[ -d "$cpp_input" ]] || { echo "zlink-cpp prefix not found: $cpp_input" >&2; exit 1; }
   # Core does not ship zlink_udp_issuer, so these platforms take it from an
-  # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, or sodium on macOS).
+  # install of core/connect-token (-DBUILD_SHARED_LIBS=ON).
   case "$platform" in
     linux-x64|linux-arm64) issuer_file=lib/libzlink_udp_issuer.so ;;
     macos-arm64) issuer_file=lib/libzlink_udp_issuer.dylib ;;

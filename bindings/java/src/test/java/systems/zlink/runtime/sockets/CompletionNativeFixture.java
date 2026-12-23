@@ -47,8 +47,6 @@ final class CompletionNativeFixture {
     UnreliableSubmission unreliableSubmission;
     boolean unreliableReceive = true;
     byte[] udpInfoInput;
-    final Map<Integer, byte[]> udpOptions = new LinkedHashMap<>();
-    private MethodHandle coreStreamOption;
 
     record Submission(long context, long id, boolean request, byte[] rid) {}
     record Record(int kind, Submission submission, int result, int errno) {}
@@ -175,11 +173,6 @@ final class CompletionNativeFixture {
                 core.find("zlink_multipart_close").orElseThrow(), closeParts);
             replace(replacements, "zlink_multipart_close", "closeStaging", closeParts);
         }
-        FunctionDescriptor streamOption = FunctionDescriptor.of(JAVA_INT, ADDRESS,
-            JAVA_INT, ADDRESS, JAVA_LONG);
-        coreStreamOption = linker.downcallHandle(
-            core.find("zlink_set_stream_option").orElseThrow(), streamOption);
-        replace(replacements, "zlink_set_stream_option", "setStreamOption", streamOption);
         replace(replacements, "zlink_stream_send_unreliable", "streamSendUnreliable",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT,
                 JAVA_INT, ADDRESS, JAVA_LONG));
@@ -202,17 +195,6 @@ final class CompletionNativeFixture {
         }
         coreMultipartClose.invokeExact(parts, count);
     }
-
-    private int setStreamOption(MemorySegment stream, int option, MemorySegment value, long size)
-            throws Throwable {
-        if (option == 0x3503 || option == 0x3504 || option == 0x3505 || option == 0x3507) {
-            udpOptions.put(option, value.equals(MemorySegment.NULL)
-                ? null : value.reinterpret(size).toArray(JAVA_BYTE));
-            return ConfigResult.OK.value();
-        }
-        return (int) coreStreamOption.invokeExact(stream, option, value, size);
-    }
-
     private int streamSendUnreliable(
             MemorySegment stream, MemorySegment rid, int channel, int generation,
             int headerLength, MemorySegment body, long size) throws Throwable {

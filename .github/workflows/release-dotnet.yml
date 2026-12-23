@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch the verified Windows x64 Core release
+      - name: Fetch verified Windows x64 Core release
         shell: pwsh
         run: |
           $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
@@ -102,11 +102,12 @@ jobs:
             throw "Core release prefix was not created: $corePrefix"
           }
 
-          # zlink.dll needs the OpenSSL and MSVC runtime DLLs the Core archive ships
-          # beside it; the package carries all of bin/*.dll (as the Node prebuild does).
+          # The package carries zlinkquic.dll and the other dependencies alongside zlink.dll.
           $coreBin = Join-Path $corePrefix "bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $coreBin "zlink.dll") -PathType Leaf)) {
-            throw "Core release is missing bin\zlink.dll under $corePrefix"
+          foreach ($dll in 'zlink.dll', 'zlinkquic.dll', 'zlink_quic_client.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $coreBin $dll) -PathType Leaf)) {
+              throw "Core release is missing bin/$dll under $corePrefix"
+            }
           }
           $nativeRoot = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-native"
           New-Item -ItemType Directory -Force -Path $nativeRoot | Out-Null
@@ -124,10 +125,10 @@ jobs:
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
+          cmake -S core/connect-token -B $build `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+            -DBUILD_SHARED_LIBS=ON -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build $build --config Release --target zlink_udp_issuer
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -251,8 +252,8 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake -S core/connect-token -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
           test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
 
@@ -275,22 +276,27 @@ jobs:
             -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
             -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
-            -p:ZLinkLinuxX64UdpClientRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
-            -p:ZLinkWindowsX64UdpClientRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/libcrypto-3-x64.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_client.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_client.dll'
+          package="dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg"
+          bash scripts/ci/verify-dotnet-binding-native.sh "${package}" \
+            "${{ steps.dotnet-core.outputs.prefix }}/include/zlink_quic_client.h" \
+            runtimes/win-x64/native/zlink.dll \
+            runtimes/win-x64/native/zlinkquic.dll \
+            runtimes/win-x64/native/zlink_quic_client.dll \
+            runtimes/linux-x64/native/libzlink_quic_client.so \
+            licenses/zlink_quic_client/NOTICE \
+            runtimes/win-x64/native/libcrypto-3-x64.dll \
+            runtimes/linux-x64/native/libzlink_udp_issuer.so \
+            runtimes/win-x64/native/zlink_udp_issuer.dll
+
+      - name: Exchange a message over udp:// with the package alone
+        run: |
+          dotnet pack framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj \
+            -c Release -p:PackageOutputPath="${RUNNER_TEMP}/connector"
+          bash scripts/ci/quic-package/run.sh dotnet \
+            "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            "${RUNNER_TEMP}"/connector/Zlink.Stream.Connector.*.nupkg
 
       - uses: actions/upload-artifact@v6
         with:
@@ -436,6 +442,12 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Exchange a message over udp:// with the published Zlink package
+        run: |
+          bash scripts/ci/quic-package/run.sh dotnet \
+            "${GITHUB_WORKSPACE}"/.artifacts/wsl/nuget/Zlink.[0-9]*.nupkg \
+            dist/framework-dotnet/Zlink.Stream.Connector.[0-9]*.nupkg
 
       - name: Pack and verify the network-sync server package
         env:

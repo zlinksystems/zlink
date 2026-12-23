@@ -155,6 +155,18 @@ struct FZLinkStreamPacket
 };
 
 USTRUCT (BlueprintType)
+struct FZLinkStreamConnectOptions
+{
+    GENERATED_BODY ()
+
+    UPROPERTY (EditAnywhere, BlueprintReadWrite, Category = "ZLink")
+    FString CaCertificatePath;
+
+    UPROPERTY (EditAnywhere, BlueprintReadWrite, Category = "ZLink")
+    FString ServerName;
+};
+
+USTRUCT (BlueprintType)
 struct FZLinkStreamSendOptions
 {
     GENERATED_BODY ()
@@ -282,6 +294,9 @@ class UZLinkStreamConnector : public UObject
 
     UFUNCTION (BlueprintCallable, Category = "ZLink")
     void Connect (const FString &Endpoint);
+
+    UFUNCTION (BlueprintCallable, Category = "ZLink")
+    void ConnectWithOptions (const FString &Endpoint, const FZLinkStreamConnectOptions &Options);
 
     UFUNCTION (BlueprintCallable, Category = "ZLink")
     void Close ();

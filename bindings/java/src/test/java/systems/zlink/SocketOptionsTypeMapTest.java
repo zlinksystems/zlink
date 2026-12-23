@@ -31,12 +31,7 @@ public class SocketOptionsTypeMapTest {
       SocketOption.SUBSCRIBE.getValue(),
       SocketOption.UNSUBSCRIBE.getValue(),
       SocketOption.RCVMORE.getValue(),
-      // STREAM UDP options are set only through StreamSocket.configureUdp (Core §4.1).
-      SocketOption.STREAM_UDP_PRIVATE_KEY.getValue(),
-      SocketOption.STREAM_UDP_PREVIOUS_PRIVATE_KEY.getValue(),
-      SocketOption.STREAM_UDP_PROTOCOL_ID.getValue(),
-      SocketOption.STREAM_UDP_MAX_UNRELIABLE_BODY.getValue(),
-      SocketOption.STREAM_UDP_PUBLIC_ADDRESS.getValue()
+      SocketOption.STREAM_UDP_MAX_UNRELIABLE_BODY.getValue()
     );
 
     @Test

@@ -78,7 +78,7 @@ class object_t
     void send_attach (zlink::session_base_t *destination_,
                       zlink::i_engine *engine_,
                       bool inc_seqnum_ = true);
-    void send_activate_read (zlink::pipe_t *destination_);
+    void send_activate_read (zlink::pipe_t *destination_, bool outbox_wake_ = false);
     void send_activate_write (zlink::pipe_t *destination_,
                               uint64_t generation_,
                               uint64_t msgs_read_,
@@ -124,9 +124,9 @@ class object_t
     virtual void process_stop ();
     virtual void process_plug ();
     virtual void process_own (zlink::own_t *object_);
-    virtual void process_attach (zlink::i_engine *engine_);
+    virtual pipe_t *process_attach (zlink::i_engine *engine_);
     virtual void process_bind (zlink::pipe_t *pipe_);
-    virtual void process_activate_read ();
+    virtual void process_activate_read (bool outbox_wake_);
     virtual void process_activate_write (uint64_t generation_,
                                          uint64_t msgs_read_,
                                          uint64_t bytes_read_);
@@ -145,6 +145,12 @@ class object_t
     virtual void process_reap (zlink::socket_base_t *socket_);
     virtual void process_reaped ();
     virtual void process_conn_failed ();
+#ifdef ZLINK_WITH_QUIC_SERVER
+    virtual void process_quic_callback (unsigned char event_, void *subject_,
+                                        void *data_, uint32_t status_,
+                                        uint16_t max_datagram_wire_size_);
+    virtual void process_quic_disconnected (pipe_t *pipe_, uint64_t reason_);
+#endif
     virtual void process_transport_pair_owner_request (
       zlink::session_base_t *session_, int peer_socket_type_,
       uint64_t connection_id_, uint64_t pair_id_, uint64_t generation_,

@@ -4,7 +4,7 @@
 //  ipc, tls, ws and wss connections queue one latest message per channel and
 //  send it as an ordinary STREAM PACKET (u16 header_size | u32 body_size |
 //  header | body), without the 10-byte unreliable prefix. Builds without
-//  WITH_UDP.
+//  ZLINK_WITH_QUIC_SERVER.
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
@@ -530,7 +530,7 @@ void expect_filler (client_t &client_)
 
 //  ---------------------------------------------------------------- cases
 
-//  PM acceptance 1. The connection carries no reliable message at all: the
+//  The connection carries no reliable message at all: the
 //  engine parks after its plug-time pull and after every write, so each submit
 //  must wake it through wake_peer_reader (activate_read -> restart_output).
 void run_wake (const char *transport_)
@@ -557,7 +557,7 @@ void run_wake (const char *transport_)
     close_server (&server);
 }
 
-//  PM acceptance 2. A 2.4 MiB reliable backlog waits behind a blocked reader
+//  A 2.4 MiB reliable backlog waits behind a blocked reader
 //  while a thread keeps every unreliable channel refilled. Between the first
 //  and the last reliable message the reader must see reliable:unreliable of
 //  at least 1:1, never two unreliable messages in a row, and at least one

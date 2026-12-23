@@ -83,6 +83,7 @@ GDExtension library와 Windows runtime DLL은 `bin/`에 생성된다.
    따라 server를 시작한다. `.run/stream.port` 값을 확인한다.
 2. Port가 기본값 22700과 다르면 `EngineLobby.tscn`의 `EngineLobbyNode` `endpoint`를
    `ws://127.0.0.1:<stream.port>`로 설정한다.
+   `udp://`(QUIC) endpoint에 붙을 때는 연결 옵션의 `ca_certificate_path`(QUIC 서버 검증 PEM CA 파일 경로)와 `server_name`(QUIC 서버 인증서 검증 이름, 빈 값이면 endpoint host)를 준다. Windows·Android·iOS에서는 CA 경로가 필수다. 규칙은 stream connector 공통 스펙 §6.1이 정한다.
 3. Godot 4.4.1로 project를 한 번 import하고 scene을 실행한다. `Status` Label과 Godot 출력의
    다음 항목을 확인한다. Linux에서는 `GODOT`에 내려받은 Godot 4.4.1 실행 파일의 절대 경로를 지정한다.
 

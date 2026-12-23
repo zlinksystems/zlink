@@ -1,0 +1,9 @@
+{
+  "source": "core/quic-client/CMakeLists.txt",
+  "files": {
+    "linux-x64": ["lib/libzlink_quic_client.so", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"],
+    "linux-arm64": ["lib/libzlink_quic_client.so", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"],
+    "macos-arm64": ["lib/libzlink_quic_client.dylib", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"],
+    "windows-x64": ["bin/zlink_quic_client.dll", "lib/zlink_quic_client.lib", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"]
+  }
+}

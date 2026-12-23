@@ -1,27 +1,23 @@
 using System.Buffers;
-using System.Runtime.ExceptionServices;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStreamConnection
 {
-    // Client update period. The #6533 scope 3 loss measurements drove the client at a 2 ms tick
-    // (issue #6533 body, scope 3 decision); other periods were not measured.
-    private static readonly TimeSpan UpdateInterval = TimeSpan.FromMilliseconds(2);
-
-    // The client ABI permits one call at a time, including disposal.
     private readonly object _clientGate = new();
+    private readonly SemaphoreSlim _reader = new(1, 1);
+    private readonly LinkedList<ZlinkUdpEvent> _received = new();
+    private readonly Dictionary<byte, LinkedListNode<ZlinkUdpEvent>> _queuedDatagrams = new();
+    private ulong _supersededDatagrams;
     private IZlinkUdpClient? _client = client;
-    private ExceptionDispatchInfo? _updateError;
-    private TaskCompletionSource<bool>? _nextUpdate;
-
-    // Set under _clientGate when the reader takes the native Disconnected event. The native
-    // client can keep reporting a busy send after it disconnects, so writers stop on this flag.
+    private TaskCompletionSource<ZlinkUdpEvent>? _read;
+    private PendingWrite? _write;
+    private Exception? _waitFailure;
+    private bool _waiting;
     private bool _disconnected;
 
     public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
         IZlinkUdpClient client,
-        byte[] token,
         CancellationToken cancellationToken
     )
     {
@@ -29,26 +25,17 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            client.Connect(token);
-            _ = Task.Run(connection.UpdateLoopAsync);
+            client.Connect();
             while (true)
             {
-                var entry = await connection
+                using var entry = await connection
                     .ReadEventAsync(cancellationToken)
                     .ConfigureAwait(false);
                 if (entry.Type == ZlinkUdpEventType.Connected)
                     return connection;
 
                 if (entry.Type == ZlinkUdpEventType.Disconnected)
-                {
-                    if (entry.ConnectionDenied)
-                        throw ZlinkStreamConnector.Error(
-                            ZlinkStreamErrorCode.Disconnected,
-                            $"UDP connection denied ({entry.DisconnectReason})."
-                        );
-
-                    throw new IOException($"UDP connection failed ({entry.DisconnectReason}).");
-                }
+                    throw new ZlinkQuicDisconnect(entry.DisconnectReason, connected: false);
             }
         }
         catch
@@ -58,63 +45,145 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         }
     }
 
-    private async Task UpdateLoopAsync()
-    {
-        while (true)
-        {
-            lock (_clientGate)
-            {
-                if (_client is null)
-                    return;
-
-                try
-                {
-                    _client.Update();
-                }
-                catch (Exception e)
-                {
-                    _updateError = ExceptionDispatchInfo.Capture(e);
-                }
-
-                SignalUpdate();
-                if (_updateError is not null)
-                    return;
-            }
-
-            await Task.Delay(UpdateInterval).ConfigureAwait(false);
-        }
-    }
-
     private async ValueTask<ZlinkUdpEvent> ReadEventAsync(CancellationToken cancellationToken)
     {
-        while (true)
+        await _reader.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            Task updated;
+            using var stopWaiting = cancellationToken.Register(CloseClient);
+            Task<ZlinkUdpEvent> read;
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var entry = GetClient().Poll();
-                if (entry.Type == ZlinkUdpEventType.Disconnected)
-                    _disconnected = true;
-                if (entry.Type != ZlinkUdpEventType.None)
-                    return entry;
-                updated = NextUpdate();
+                _ = GetClient();
+                if (_received.Count != 0)
+                    return TakeReceivedEvent();
+                if (_waitFailure is { } failure)
+                    throw failure;
+                if (_disconnected)
+                    throw new IOException("The UDP connection was disconnected.");
+
+                _read = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                read = _read.Task;
+                StartWaiting();
             }
 
-            await updated.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await read.ConfigureAwait(false);
+            }
+            catch (IOException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
         }
+        finally
+        {
+            _reader.Release();
+        }
+    }
+
+    // Read and write requests start the same worker while holding _clientGate.
+    private void StartWaiting()
+    {
+        if (_waiting)
+        {
+            Monitor.Pulse(_clientGate);
+            return;
+        }
+
+        _waiting = true;
+        new Thread(WaitAndPoll) { IsBackground = true, Name = "ZLink QUIC receive" }.Start();
+    }
+
+    private void WaitAndPoll()
+    {
+        try
+        {
+            while (true)
+            {
+                IZlinkUdpClient reader;
+                lock (_clientGate)
+                {
+                    while (_client is not null && !_disconnected && _read is null && _write is null)
+                        Monitor.Wait(_clientGate);
+                    if (_client is null || _disconnected)
+                        return;
+
+                    reader = _client;
+                }
+
+                var ready = reader.WaitForEvent();
+                lock (_clientGate)
+                {
+                    if (_client is null)
+                        return;
+                    if (ready)
+                        DeliverEvent(reader.Poll());
+
+                    RetryWrite();
+                }
+            }
+        }
+        catch (Exception failure)
+        {
+            lock (_clientGate)
+            {
+                if (_client is not null)
+                {
+                    _waitFailure = failure;
+                    ReleaseReceivedEvents();
+                    FailPending(failure);
+                }
+            }
+        }
+        finally
+        {
+            lock (_clientGate)
+                _waiting = false;
+        }
+    }
+
+    private void DeliverEvent(ZlinkUdpEvent entry)
+    {
+        if (entry.Type == ZlinkUdpEventType.None)
+            return;
+        if (entry.Type == ZlinkUdpEventType.Disconnected)
+            _disconnected = true;
+
+        if (_read is { } read)
+        {
+            _read = null;
+            read.SetResult(entry);
+        }
+        else if (entry.PacketInfo is { } packet)
+        {
+            // A busy reliable write can poll datagrams while dispatch is waiting to read.
+            if (_queuedDatagrams.TryGetValue(packet.Channel, out var previous))
+            {
+                previous.Value.Dispose();
+                _received.Remove(previous);
+                previous.Value = entry;
+                _received.AddLast(previous);
+                _supersededDatagrams++;
+            }
+            else
+                _queuedDatagrams.Add(packet.Channel, _received.AddLast(entry));
+        }
+        else
+            _received.AddLast(entry);
     }
 
     public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(CancellationToken cancellationToken)
     {
         while (true)
         {
-            var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
+            using var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
             if (entry.Type == ZlinkUdpEventType.Disconnected)
-                throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.Disconnected,
-                    "Remote stream closed."
-                );
+                throw new ZlinkQuicDisconnect(
+                    entry.DisconnectReason,
+                    connected: true
+                ).ToStreamException();
 
             if (entry.Type != ZlinkUdpEventType.Message)
                 continue;
@@ -125,7 +194,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
 
     private static ZlinkStreamFrame DecodeFrame(ZlinkUdpEvent entry)
     {
-        var frame = entry.Data.AsMemory();
+        var frame = entry.ReadData();
         if (!ZlinkStreamFrameCodec.TryDecode(frame.Span, out var header, out var payload))
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.FrameDecodeFailed,
@@ -192,7 +261,16 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     public ZlinkUdpReceiveDrops GetReceiveDrops()
     {
         lock (_clientGate)
-            return _client?.GetReceiveDrops() ?? default;
+        {
+            var native = _client?.GetReceiveDrops() ?? default;
+            return new ZlinkUdpReceiveDrops(
+                native.StaleSequence,
+                native.InvalidFrame,
+                native.OversizedFrame,
+                native.DiscardedByLegacyPoll,
+                native.ReceiveQueueFull + _supersededDatagrams
+            );
+        }
     }
 
     public async ValueTask WriteAsync(
@@ -200,49 +278,131 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         CancellationToken cancellationToken
     )
     {
-        while (true)
+        PendingWrite write;
+        lock (_clientGate)
         {
-            Task updated;
+            cancellationToken.ThrowIfCancellationRequested();
+            var sender = GetSendClient();
+            if (_waitFailure is { } failure)
+                throw failure;
+            // The frame sender holds its send gate until this write completes.
+            if (_write is not null)
+                throw new InvalidOperationException("A UDP write is already pending.");
+            if (sender.TrySendReliable(buffer))
+                return;
+
+            _write = write = new PendingWrite(buffer, cancellationToken);
+            StartWaiting();
+        }
+
+        using var stopWriting = cancellationToken.Register(() =>
+        {
             lock (_clientGate)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (GetSendClient().TrySendReliable(buffer))
-                    return;
-                // The native client releases its send budget while processing ACKs.
-                updated = NextUpdate();
+                if (_write == write)
+                    CancelWrite(write);
             }
+        });
+        await write.Completion.Task.ConfigureAwait(false);
+    }
 
-            await updated.WaitAsync(cancellationToken).ConfigureAwait(false);
+    private void RetryWrite()
+    {
+        if (_write is not { } write)
+            return;
+        if (write.CancellationToken.IsCancellationRequested)
+        {
+            CancelWrite(write);
+            return;
         }
+
+        try
+        {
+            if (!GetSendClient().TrySendReliable(write.Buffer))
+                return;
+            _write = null;
+            write.Completion.SetResult(true);
+        }
+        catch (Exception failure)
+        {
+            _write = null;
+            write.Completion.SetException(failure);
+        }
+    }
+
+    private void CancelWrite(PendingWrite write)
+    {
+        _write = null;
+        write.Completion.TrySetCanceled(write.CancellationToken);
+    }
+
+    private void FailPending(Exception failure)
+    {
+        _read?.SetException(failure);
+        _read = null;
+        _write?.Completion.SetException(failure);
+        _write = null;
     }
 
     public ValueTask CloseAsync(CancellationToken cancellationToken)
     {
+        CloseClient();
+        return default;
+    }
+
+    private void CloseClient()
+    {
         lock (_clientGate)
         {
-            _client?.Dispose();
-            _client = null;
-            SignalUpdate();
-        }
+            var closing = _client;
+            if (closing is null)
+                return;
 
-        return default;
+            _client = null;
+            FailPending(new IOException("The UDP connection is closed."));
+            Monitor.Pulse(_clientGate);
+            ReleaseReceivedEvents();
+            try
+            {
+                // Wait pins the SafeHandle. Signal native close before requesting destroy.
+                closing.Close();
+            }
+            finally
+            {
+                closing.Dispose();
+            }
+        }
+    }
+
+    private void ReleaseReceivedEvents()
+    {
+        while (_received.Count != 0)
+            TakeReceivedEvent().Dispose();
+    }
+
+    private ZlinkUdpEvent TakeReceivedEvent()
+    {
+        var entry = _received.First!.Value;
+        _received.RemoveFirst();
+        if (entry.PacketInfo is { } packet)
+            _queuedDatagrams.Remove(packet.Channel);
+        return entry;
     }
 
     private IZlinkUdpClient GetSendClient() =>
         _disconnected ? throw new IOException("The UDP connection was disconnected.") : GetClient();
 
-    private IZlinkUdpClient GetClient()
-    {
-        _updateError?.Throw();
-        return _client ?? throw new IOException("The UDP connection is closed.");
-    }
+    private IZlinkUdpClient GetClient() =>
+        _client ?? throw new IOException("The UDP connection is closed.");
 
-    private Task NextUpdate() =>
-        (_nextUpdate ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-
-    private void SignalUpdate()
+    private sealed class PendingWrite(
+        ReadOnlyMemory<byte> buffer,
+        CancellationToken cancellationToken
+    )
     {
-        _nextUpdate?.TrySetResult(true);
-        _nextUpdate = null;
+        public ReadOnlyMemory<byte> Buffer { get; } = buffer;
+        public CancellationToken CancellationToken { get; } = cancellationToken;
+        public TaskCompletionSource<bool> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

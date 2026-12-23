@@ -335,6 +335,15 @@ target_include_directories(testutil-common PUBLIC
 target_compile_definitions(testutil-common PRIVATE ZLINK_NO_EXPORT)
 target_link_libraries(testutil-common PUBLIC
   ${OPTIONAL_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT} unity)
+add_library(testutil-process STATIC testutil_process.cpp)
+target_include_directories(testutil-process PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+  "${ZLINK_CORE_SOURCE_DIR}/include")
+target_compile_definitions(testutil-process PRIVATE ZLINK_NO_EXPORT)
+if(WIN32 AND ZLINK_WITH_QUIC_SERVER)
+  target_link_libraries(testutil-process PRIVATE psapi)
+endif()
+target_link_libraries(testutil-common PUBLIC testutil-process)
 add_library(testutil INTERFACE)
 target_link_libraries(testutil INTERFACE testutil-common libzlink)
 set(TESTUTIL_LIB testutil)
@@ -1327,61 +1336,135 @@ foreach(test_target ${test_targets})
   endif()
 endforeach()
 
-# This also covers split-case registrations and standalone C/contract tests.
-if(WIN32)
-  string(REPLACE ";" "\\;" test_runtime_path "$ENV{PATH}")
-  get_property(directory_tests DIRECTORY PROPERTY TESTS)
-  foreach(test_name ${directory_tests})
-    if(NOT test_name STREQUAL "hotpath_gate")
-      set(test_runtime_dirs "$<TARGET_FILE_DIR:libzlink>")
-      if(test_name STREQUAL "test_scenario_stream_zmq")
-        string(APPEND test_runtime_dirs "\\;${STREAM_SCENARIO_ZMQ_RUNTIME_DIR}")
-      endif()
-      set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
-        "PATH=${test_runtime_dirs}\\;${test_runtime_path}")
-    endif()
-  endforeach()
-endif()
-
 if(TARGET test_request_reply_part_count_boundary)
   set_tests_properties(
     test_request_reply_part_count_boundary
     PROPERTIES TIMEOUT 300)
 endif()
 
-if(WITH_UDP)
-  set(UDP_DIR "${ZLINK_CORE_SOURCE_DIR}/udp")
-  include("${UDP_DIR}/cmake/client.cmake")
-  zlink_udp_add_client(stream_udp_test_client STATIC "${UDP_DIR}")
-  target_sources(stream_udp_test_client PRIVATE "${UDP_DIR}/issuer/issuer.c")
-  target_include_directories(stream_udp_test_client PUBLIC
-    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
 
-  foreach(udp_test_target test_stream_udp test_stream_udp_faults)
-    add_executable(${udp_test_target} integration/test_stream_udp.cpp)
-    target_include_directories(${udp_test_target} PRIVATE "${UDP_DIR}/external/yojimbo/netcode")
-    target_link_libraries(${udp_test_target} PRIVATE unity ${CMAKE_THREAD_LIBS_INIT})
-    if(WIN32)
-      target_link_libraries(${udp_test_target} PRIVATE ws2_32 iphlpapi)
+function(link_quic_core_and_msquic target without_unity)
+  if(WIN32)
+    # Core and the executable use the same MsQuic DLL.
+    if(without_unity)
+      target_link_libraries(${target} PRIVATE testutil-process libzlink msquic)
+    else()
+      target_link_libraries(${target} PRIVATE testutil msquic)
     endif()
+    return()
+  endif()
+
+  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  add_dependencies(${target} zlink-msquic-embedded)
+  target_sources(${target} PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+  if(without_unity)
+    # The bench shares the embedded MsQuic instance with the Core objects.
+    target_link_libraries(${target} PRIVATE ${ZLINK_MSQUIC_PLATFORM_LIBRARIES}
+      objects testutil-process $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+  else()
+    target_link_libraries(${target} PRIVATE testutil ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+  endif()
+endfunction()
+
+if(ZLINK_WITH_QUIC_SERVER AND ((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLINK_HAVE_ASIO_SSL)
+                               OR CMAKE_SYSTEM_NAME STREQUAL "Windows"))
+  add_executable(stream_quic_bench EXCLUDE_FROM_ALL perf/stream_quic_bench.cpp)
+  set(stream_quic_build_header "${CMAKE_CURRENT_BINARY_DIR}/stream_quic_build_info.hpp")
+  add_custom_target(stream_quic_build_info
+    COMMAND ${CMAKE_COMMAND} "-Dsource_dir=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-Doutput=${stream_quic_build_header}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/perf/stream_quic_build_info.cmake"
+    BYPRODUCTS "${stream_quic_build_header}"
+    VERBATIM)
+  add_dependencies(stream_quic_bench stream_quic_build_info)
+  target_include_directories(stream_quic_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_include_directories(stream_quic_bench SYSTEM PRIVATE
+    "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  link_quic_core_and_msquic(stream_quic_bench TRUE)
+endif()
+
+if(ZLINK_WITH_QUIC_SERVER)
+  foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet test_stream_quic_datagram)
+    add_executable(${quic_test} integration/${quic_test}.cpp)
+    target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src/runtime")
+    target_include_directories(${quic_test} SYSTEM PRIVATE
+      "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+    if(quic_test STREQUAL "test_stream_quic_packet")
+      target_compile_definitions(${quic_test} PRIVATE ZLINK_BUILD_TESTS=1)
+    endif()
+    if(quic_test STREQUAL "test_stream_quic_packet" OR quic_test STREQUAL "test_stream_quic_datagram")
+      # The packet test observes receive admission. The peer-limit test reads
+      # the Core outbox's discard counter.
+      target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src")
+      target_link_libraries(${quic_test} PRIVATE testutil-common test-core)
+    else()
+      link_quic_core_and_msquic(${quic_test} FALSE)
+    endif()
+    add_test(NAME ${quic_test} COMMAND ${quic_test})
+    set_tests_properties(${quic_test} PROPERTIES TIMEOUT 45)
   endforeach()
 
-  target_link_libraries(test_stream_udp PRIVATE libzlink stream_udp_test_client)
-  add_test(NAME test_stream_udp COMMAND test_stream_udp)
+  add_executable(test_stream_quic_bind integration/test_stream_quic_bind.cpp)
+  target_link_libraries(test_stream_quic_bind PRIVATE testutil-common libzlink)
+  add_test(NAME test_stream_quic_bind COMMAND test_stream_quic_bind)
+  set_tests_properties(test_stream_quic_bind PROPERTIES TIMEOUT 45)
+endif()
 
-  # Fault injection is available in test-core only. Keep the ordinary UDP
-  # interoperability cases linked to the production library.
-  target_sources(test_stream_udp_faults PRIVATE
-    "${UDP_DIR}/client/client.cpp" "${UDP_DIR}/issuer/issuer.c")
-  target_include_directories(test_stream_udp_faults PRIVATE ${UDP_YOJIMBO_INCLUDE_DIRS}
-    "${UDP_DIR}/crypto/openssl" "${UDP_DIR}/external"
-    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
-  target_compile_definitions(test_stream_udp_faults PRIVATE
-    ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
-  target_link_libraries(test_stream_udp_faults PRIVATE test-core)
-  add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
-    "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
-  set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
+set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
+  "Standalone QUIC client shared library for the Core interop test")
+set(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY "" CACHE FILEPATH
+  "Standalone QUIC client fixture library for DATAGRAM replacement and congestion tests")
+if(ZLINK_WITH_QUIC_SERVER)
+  include("${ZLINK_CORE_SOURCE_DIR}/quic-client/interop-server.cmake")
+endif()
+if(ZLINK_WITH_QUIC_SERVER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  function(add_quic_client_interop_test target source client_library)
+    add_executable(${target}
+      "${ZLINK_CORE_SOURCE_DIR}/quic-client/${source}"
+      "${ZLINK_MSQUIC_OBJECT}")
+    target_include_directories(${target} PRIVATE
+      "${ZLINK_CORE_SOURCE_DIR}/quic-client" "${CMAKE_CURRENT_SOURCE_DIR}/integration")
+    target_include_directories(${target} SYSTEM PRIVATE
+      "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+    add_dependencies(${target} zlink-msquic-embedded)
+    target_link_libraries(${target} PRIVATE testutil "${client_library}" ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+    add_test(NAME ${target} COMMAND ${target})
+    set_tests_properties(${target} PROPERTIES TIMEOUT 45)
+  endfunction()
+  if(ZLINK_QUIC_TEST_CLIENT_LIBRARY)
+    add_quic_client_interop_test(test_zlink_quic_client_interop test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+    add_quic_client_interop_test(test_zlink_quic_client_lifetime test_zlink_quic_client_lifetime.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+    # 100 connections, each waiting up to the 30 s handshake deadline under sanitizers.
+    set_tests_properties(test_zlink_quic_client_lifetime PROPERTIES TIMEOUT 120)
+    # Receive-window and unreliable-slot bounds (exact event counts), and unpolled status events.
+    add_test(NAME test_zlink_quic_client_receive_bounds COMMAND test_zlink_quic_client_interop --rss)
+    add_test(NAME test_zlink_quic_client_unpolled_status COMMAND test_zlink_quic_client_interop --status-rss)
+    set_tests_properties(test_zlink_quic_client_receive_bounds test_zlink_quic_client_unpolled_status PROPERTIES TIMEOUT 45)
+  endif()
+  if(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY)
+    add_quic_client_interop_test(test_zlink_quic_client_datagram_seams test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")
+    target_compile_definitions(test_zlink_quic_client_datagram_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
+  endif()
+endif()
+
+# This also covers split-case registrations and standalone C/contract tests.
+if(WIN32)
+  string(REPLACE ";" "\\;" test_runtime_path "$ENV{PATH}")
+  set(test_runtime_dirs "$<TARGET_FILE_DIR:libzlink>")
+  if(TARGET msquic)
+    string(APPEND test_runtime_dirs "\\;$<TARGET_FILE_DIR:msquic>")
+  endif()
+  get_property(directory_tests DIRECTORY PROPERTY TESTS)
+  foreach(test_name ${directory_tests})
+    if(NOT test_name STREQUAL "hotpath_gate")
+      set(test_path "${test_runtime_dirs}")
+      if(test_name STREQUAL "test_scenario_stream_zmq")
+        string(APPEND test_path "\\;${STREAM_SCENARIO_ZMQ_RUNTIME_DIR}")
+      endif()
+      set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
+        "PATH=${test_path}\\;${test_runtime_path}")
+    endif()
+  endforeach()
 endif()
 
 # Applied last so that every deadline set above is scaled.

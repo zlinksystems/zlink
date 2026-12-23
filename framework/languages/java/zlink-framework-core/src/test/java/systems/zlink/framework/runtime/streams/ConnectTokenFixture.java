@@ -11,21 +11,27 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -38,12 +44,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class ConnectTokenFixture {
@@ -153,6 +162,43 @@ final class ConnectTokenFixture {
             String peer,
             CompletionStage<Void> bind,
             ZLinkMessageFlowTracer flow) {
+        return context(verification, peer, bind, flow, new ArrayList<>());
+    }
+
+    /** Records the channel of every unreliable send that reaches the socket. */
+    static ZLinkStreamSessionContextState context(
+            ZLinkStreamConnectTokenVerification verification,
+            String peer,
+            CompletionStage<Void> bind,
+            ZLinkMessageFlowTracer flow,
+            List<Integer> unreliableChannels) {
+        return context(
+                verification,
+                peer,
+                flow,
+                new Wire(
+                        () -> bind,
+                        CompletableFuture.completedFuture(null),
+                        unreliableChannels,
+                        new ArrayList<>()));
+    }
+
+    /**
+     * The socket of one session: the result of every native bind and of the control frames that
+     * announce a published binding, and what the session sent.
+     */
+    record Wire(
+            Supplier<CompletionStage<Void>> bind,
+            CompletionStage<Void> announced,
+            List<Integer> unreliableChannels,
+            List<ZLinkStreamMessageKind> replies) {}
+
+    /** A request relayed to a bound Actor gets an Error reply. */
+    static ZLinkStreamSessionContextState context(
+            ZLinkStreamConnectTokenVerification verification,
+            String peer,
+            ZLinkMessageFlowTracer flow,
+            Wire wire) {
         RoutingId routingId = RoutingId.from(peer);
         var serializer = new ZLinkJsonMessageSerializer();
         var stream =
@@ -164,16 +210,32 @@ final class ConnectTokenFixture {
                                         switch (method.getName()) {
                                             case "bindActor" ->
                                                     (ZLinkBackendActorBindOperation)
-                                                            timeout -> bind;
-                                            case "admitActorBound" ->
-                                                    java.lang.reflect.InvocationHandler
-                                                            .invokeDefault(proxy, method, args);
-                                            case "sendAsync", "replyAsync" ->
+                                                            timeout -> wire.bind().get();
+                                            case "unbindActor" ->
+                                                    (ZLinkBackendActorUnbindOperation)
+                                                            timeout ->
+                                                                    CompletableFuture
+                                                                            .completedFuture(null);
+                                            case "admitActorBound" -> wire.announced();
+                                            case "sendAsync" ->
                                                     CompletableFuture.completedFuture(null);
+                                            case "replyAsync" -> {
+                                                wire.replies()
+                                                        .add(((ZLinkStreamHeader) args[1]).kind());
+                                                yield CompletableFuture.completedFuture(null);
+                                            }
+                                            case "sendUnreliableAsync",
+                                                    "sendBoundSessionPushAsync" -> {
+                                                wire.unreliableChannels().add((Integer) args[3]);
+                                                yield CompletableFuture.completedFuture(null);
+                                            }
                                             case "publishBoundActor" -> null;
                                             case "boundActorBindingGeneration" -> 1L;
+                                            case "allocateBoundSessionIngressSequence" -> 0L;
                                             case "requestBoundActor" ->
-                                                    CompletableFuture.completedFuture(List.of());
+                                                    CompletableFuture.completedFuture(
+                                                            errorReply(
+                                                                    (ZLinkStreamHeader) args[3]));
                                             default ->
                                                     throw new UnsupportedOperationException(
                                                             method.getName());
@@ -194,15 +256,56 @@ final class ConnectTokenFixture {
                 verification);
     }
 
+    private static List<Message> errorReply(ZLinkStreamHeader request) {
+        if (request.kind() != ZLinkStreamMessageKind.REQUEST) return List.of();
+        var error =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.REJECTED, "Actor rejected the request.");
+        return List.of(
+                Message.from(
+                        ZLinkStreamFrameCodec.encode(
+                                ZLinkStreamHeader.createErrorResponse(
+                                        request, request.packetName()),
+                                ZLinkStreamErrorPayload.encode(error))));
+    }
+
     static CompletionStage<Void> dispatch(
             ZLinkStreamSessionContextState context,
             boolean authentication,
             Supplier<CompletionStage<Void>> handler) {
+        return dispatch(context, authentication, dispatch -> handler.get());
+    }
+
+    static CompletionStage<Void> dispatch(
+            ZLinkStreamSessionContextState context,
+            boolean authentication,
+            Function<ZLinkSessionDispatchContext, CompletionStage<Void>> handler) {
         return context.dispatchStage(
                 LOGIN, ZLinkMessage.empty(), new Session(context, handler), authentication);
     }
 
-    record Session(ZLinkSessionContext context, Supplier<CompletionStage<Void>> handler)
+    /** Delivers an unreliable packet as both the Core prefix and a kind 6 header do. */
+    static CompletionStage<Void> receiveUnreliable(
+            ZLinkStreamSessionContextState context, Supplier<CompletionStage<Void>> handler) {
+        var header =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.JSON,
+                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                        Optional.empty(),
+                        "State",
+                        Map.of());
+        return context.dispatchStage(
+                header,
+                ZLinkMessage::empty,
+                new Session(context, dispatch -> handler.get()),
+                false,
+                0);
+    }
+
+    record Session(
+            ZLinkSessionContext context,
+            Function<ZLinkSessionDispatchContext, CompletionStage<Void>> handler)
             implements ZLinkSession {
         @Override
         public CompletionStage<Void> onConnected() {
@@ -222,7 +325,7 @@ final class ConnectTokenFixture {
         @Override
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
-            return handler.get();
+            return handler.apply(dispatch);
         }
     }
 }

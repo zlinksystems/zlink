@@ -122,8 +122,8 @@ PYNU
     export VCPKG_DOWNLOADS="${VCPKG_DOWNLOADS:-$XLANG_RUN_DIR/vcpkg-downloads}"
     export VCPKG_DEFAULT_BINARY_CACHE="${VCPKG_DEFAULT_BINARY_CACHE:-$XLANG_RUN_DIR/vcpkg-cache}"
     mkdir -p "$VCPKG_DOWNLOADS" "$VCPKG_DEFAULT_BINARY_CACHE"
-    cmake -S core/udp -B "$XLANG_RUN_DIR/udp-issuer" -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+    cmake -S core/connect-token -B "$XLANG_RUN_DIR/udp-issuer" -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF \
       -DCMAKE_INSTALL_PREFIX="$ZLINK_LOCAL_PACKAGE_ROOT/install/zlink-udp-issuer"
     cmake --build "$XLANG_RUN_DIR/udp-issuer" --parallel "$BUILD_PARALLEL" --target install
     cd framework/languages/cpp

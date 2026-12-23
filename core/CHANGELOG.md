@@ -12,6 +12,20 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Changed
+
+- STREAM `udp://` now uses QUIC with the MsQuic server and the ZLink QUIC client. The yojimbo transport and its client library have been removed. UDP clients from Framework 0.36.0 are incompatible with this release (#85).
+
+### Added
+
+- The QUIC client library `zlink_quic_client`, which connectors load for `udp://`. The Windows x64, Linux x64, Linux arm64, and macOS arm64 archives carry the library and `include/zlink_quic_client.h`, and iOS arm64 and Android arm64 have their own `zlink-quic-client-*.tar.gz`. It links ngtcp2 and OpenSSL statically and exports only its C ABI; the licenses are in `share/licenses/zlink_quic_client/NOTICE` (#85).
+
+### Removed
+
+- The `WITH_UDP` build option. Enable the QUIC listener with `ZLINK_WITH_QUIC_SERVER=ON` (default `OFF`); a build without it reports `udp://` bind and `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` (`0x3506`) as not supported. The Linux x64, Linux arm64, and Windows x64 Core release archives include the QUIC server.
+- The yojimbo UDP client release assets: `zlink_udp_client` in the Windows, Linux, and macOS archives, the iOS and Android `zlink-udp-client-*.tar.gz`, and `zlink_udp_client.dll` / `libzlink_udp_client.so` in the .NET binding package.
+- The Framework 0.36.0 Core STREAM listener options `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY` (`0x3503`), `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` (`0x3504`), `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID` (`0x3505`), and `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` (`0x3507`). Framework validates the connect token on the first reliable authentication request.
+
 ## [1.33.0]
 
 ### Fixed

@@ -84,13 +84,18 @@ if(ZLINK_ARCHIVE_PLATFORM)
     set(ZLINK_KEEP_TARGET "libzlink")
     set(ZLINK_DROP_TARGET "libzlink-static")
     if(VCPKG_TARGET_IS_WINDOWS)
-        file(GLOB ZLINK_LINK_FILES "${ZLINK_PREFIX}/lib/zlink.lib")
-        file(GLOB ZLINK_RUNTIME_FILES "${ZLINK_PREFIX}/bin/zlink.dll")
+        file(GLOB ZLINK_LINK_FILES "${ZLINK_PREFIX}/lib/zlink.lib" "${ZLINK_PREFIX}/lib/zlinkquic.lib"
+            "${ZLINK_PREFIX}/lib/zlink_quic_client.lib")
+        file(GLOB ZLINK_RUNTIME_FILES "${ZLINK_PREFIX}/bin/zlink.dll" "${ZLINK_PREFIX}/bin/zlinkquic.dll"
+            "${ZLINK_PREFIX}/bin/zlink_quic_client.dll")
+        if(EXISTS "${ZLINK_PREFIX}/bin/zlinkquic.dll")
+            string(APPEND ZLINK_KEEP_TARGET " zlink-msquic")
+        endif()
     elseif(VCPKG_TARGET_IS_OSX)
         file(GLOB ZLINK_LINK_FILES "${ZLINK_PREFIX}/lib/libzlink*.dylib")
         set(ZLINK_RUNTIME_FILES "")
     else()
-        file(GLOB ZLINK_LINK_FILES "${ZLINK_PREFIX}/lib/libzlink.so*")
+        file(GLOB ZLINK_LINK_FILES "${ZLINK_PREFIX}/lib/libzlink.so*" "${ZLINK_PREFIX}/lib/libzlink_quic_client.so")
         set(ZLINK_RUNTIME_FILES "")
     endif()
     if(NOT ZLINK_LINK_FILES)
@@ -98,6 +103,9 @@ if(ZLINK_ARCHIVE_PLATFORM)
     endif()
 
     file(COPY "${ZLINK_PREFIX}/include" DESTINATION "${CURRENT_PACKAGES_DIR}")
+    if(EXISTS "${ZLINK_PREFIX}/share/licenses")
+        file(COPY "${ZLINK_PREFIX}/share/licenses" DESTINATION "${CURRENT_PACKAGES_DIR}/share")
+    endif()
 
     # The release archive is the only build Core publishes. vcpkg's default
     # triplets install a debug tree next to the release one and check that the

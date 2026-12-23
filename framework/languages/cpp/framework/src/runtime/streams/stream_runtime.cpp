@@ -16,6 +16,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/streams/session_serial_executor.hpp"
@@ -30,6 +31,7 @@
 #include <cstddef>
 #include <limits>
 #include <cstdlib>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -531,31 +533,55 @@ struct packet_dispatch_state_t
 
 task_t<void> dispatch_packet_session_callback (
   packet_stream_session_t *session,
-  stream_t stream,
+  stream_t stream, // Keeps state alive.
+  stream_state_t &state,
   std::shared_ptr<packet_dispatch_state_t> packet,
   std::shared_ptr<detail::connect_token_authentication_t> authentication)
 {
     // The callback arguments retire before the coroutine publishes its result.
     auto invocation = std::move (packet);
+    // Settles the token when the coroutine is destroyed before the handler ends.
     struct authentication_completion_t
     {
         std::shared_ptr<detail::connect_token_authentication_t> authentication;
-        bool succeeded = false;
         ~authentication_completion_t ()
         {
-            if (authentication)
-                authentication->finish (succeeded);
+            if (authentication) {
+                authentication->finish (false);
+                authentication->release ();
+            }
         }
     } completion{std::move (authentication)};
-    auto task = [&] {
-        const stream_relay_dispatch_scope_t relay_scope (invocation->header,
-                                                         invocation->reply_submission);
-        if (invocation->ticket_used)
-            invocation->ticket_used ();
-        return session->on_packet (stream, invocation->context, invocation->payload);
-    }();
-    co_await task;
-    completion.succeeded = true;
+    std::exception_ptr failure;
+    try {
+        auto task = [&] {
+            const stream_relay_dispatch_scope_t relay_scope (invocation->header,
+                                                             invocation->reply_submission);
+            if (invocation->ticket_used)
+                invocation->ticket_used ();
+            return session->on_packet (stream, invocation->context, invocation->payload);
+        }();
+        co_await task;
+    }
+    catch (...) {
+        failure = std::current_exception ();
+    }
+    if (completion.authentication && completion.authentication->finish (!failure)) {
+        // The connection stays open and unauthenticated. Only this authentication could bind on
+        // it, so every bind goes, before the token is usable again and the client has its error.
+        if (auto *actors = state.actors.load (std::memory_order_acquire))
+            (void) co_await runtime::await_result (
+              detail::session_actor_manager_access_t::unbind_all_async (*actors));
+        completion.authentication->release ();
+    }
+    if (failure)
+        std::rethrow_exception (failure);
+}
+
+// Decides for both directions whether the session may exchange unreliable messages yet.
+bool awaiting_connect_token_bind (const stream_state_t &state) noexcept
+{
+    return state.connect_tokens && state.connect_tokens->awaiting_bind ();
 }
 
 task_t<void> dispatch_packet_session (
@@ -576,7 +602,8 @@ task_t<void> dispatch_packet_session (
       actor_slot && actors
         ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot, generation)
         : std::nullopt;
-    if (generation && (actor_slot ? !actor : *generation != 0)) {
+    if (generation
+        && (awaiting_connect_token_bind (state) || (actor_slot ? !actor : *generation != 0))) {
         if (state.count_stale_unreliable)
             state.count_stale_unreliable ();
         flow_tracer.trace (message_flow_outcome_t::dropped, [&] {
@@ -619,7 +646,7 @@ task_t<void> dispatch_packet_session (
             return stream_packet_flow_event (message_flow_outcome_t::dispatched, header);
         });
     }
-    return dispatch_packet_session_callback (session, std::move (stream), std::move (packet),
+    return dispatch_packet_session_callback (session, std::move (stream), state, std::move (packet),
                                              std::move (authentication));
 }
 
@@ -1026,6 +1053,8 @@ static void check_stream_disconnected (const stream_state_t &state)
       shutdown ? "STREAM listener is shutting down" : "STREAM session is disconnected");
 }
 
+// Every write of the session passes here: its own and the pushes of its bound Actors, whose binding
+// is published before the bind has finished.
 task_t<void> stream_runtime_t::submit_stream_write (
   const stream_t &stream,
   const stream_header_t &submitted_header,
@@ -1034,6 +1063,11 @@ task_t<void> stream_runtime_t::submit_stream_write (
   runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     const auto &state = stream._state;
+    if (submitted_header.unreliable && awaiting_connect_token_bind (*state)) {
+        if (state->count_stale_unreliable)
+            state->count_stale_unreliable ();
+        return task_t<void> (result_t<void>::success ());
+    }
     check_stream_shutdown (*state);
     check_stream_disconnected (*state);
     std::shared_ptr<stream_state_t::transport_writer_t> writer;

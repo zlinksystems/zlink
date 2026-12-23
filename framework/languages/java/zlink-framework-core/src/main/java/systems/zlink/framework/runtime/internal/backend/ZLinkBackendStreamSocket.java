@@ -25,11 +25,6 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
 
     void setMaxMessageSize(long value);
 
-    default void configureUdp(
-            byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
-        throw new UnsupportedOperationException("Backend does not support UDP STREAM");
-    }
-
     /**
      * Completes after Core accepted the unreliable submit on this connection's route. A backend
      * without an unreliable path fails the send; there is no reliable fallback.

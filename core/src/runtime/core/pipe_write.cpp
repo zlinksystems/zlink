@@ -1468,11 +1468,11 @@ void zlink::pipe_t::wake_peer_reader ()
     //  The peer does not exist anymore at this point.
     if (_state == term_ack_sent)
         return;
-    // The reader parks after its reliable pipe goes inactive. A reader
-    // already activated by a reliable flush can ignore the duplicate wake.
+    // The outbox can park independently of the reliable pipe, so this wake
+    // reaches the reader even when its reliable pipe is still active.
     pipe_t *const peer = get_peer ();
     if (peer)
-        send_activate_read (peer);
+        send_activate_read (peer, true);
 }
 
 void zlink::pipe_t::flush_unlocked (pipe_write_observer_fn observer_, void *observer_userdata_)

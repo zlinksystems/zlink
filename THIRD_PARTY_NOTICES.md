@@ -8,6 +8,11 @@ This file summarizes known components and where their license texts are located.
 These are vendored into `core/` and are part of what `core/` and its
 bindings build and distribute.
 
+- ngtcp2 v1.26.0
+  - Location: `core/third_party/ngtcp2/`
+  - License text: `core/third_party/ngtcp2/LICENSE`
+  - License type: MIT
+
 - Boost (header-only subset)
   - Location: `core/external/boost/`
   - License text: `core/external/boost/LICENSE_1_0.txt`
@@ -36,6 +41,25 @@ bindings build and distribute.
   - Location: `core/external/sha1/`
   - License text: `core/external/sha1/license.txt`
   - License type: BSD-3-Clause style
+
+## QUIC client library (shipped)
+
+`zlink_quic_client` links ngtcp2 (listed above) and the component below
+statically. The packages that carry the library include
+`core/quic-client/NOTICE` with both license texts.
+
+- OpenSSL 3.5 (version and SHA-256 pinned in `core/quic-client/build-openssl-linux.sh`)
+  - Location: downloaded at build time, not vendored
+  - License text: `core/quic-client/NOTICE`
+  - License type: Apache-2.0
+
+## Standalone connect-token issuer (shipped)
+
+- netcode 1.02 token codec, © 2017–2026 Más Bandwidth LLC
+  - Location: `core/connect-token/src/netcode_token.c` and `netcode_token.h`
+  - License text: `core/connect-token/NOTICE`
+  - License type: BSD-3-Clause
+  - Scope: `zlink_udp_issuer` and its native test reader.
 
 ## Bundled etcd protocol definitions (shipped)
 

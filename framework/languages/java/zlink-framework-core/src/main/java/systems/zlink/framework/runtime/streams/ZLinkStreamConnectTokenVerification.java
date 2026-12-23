@@ -143,11 +143,23 @@ final class ZLinkStreamConnectTokenVerification {
 
     final class Session implements ZLinkConnectTokens {
         private final BooleanSupplier closed;
-        private Authentication active;
-        private boolean consumed;
+        // Written under the record monitor; awaitingBind reads them without it.
+        private volatile Authentication active;
+        private volatile boolean consumed;
 
         Session(BooleanSupplier closed) {
             this.closed = closed;
+        }
+
+        /**
+         * True until the verified token binds an Actor. Unreliable messages are dropped in both
+         * directions until then. A later unbind does not undo it: the token belongs to the
+         * connection, and only a failed authentication takes it back.
+         */
+        boolean awaitingBind() {
+            // finish publishes consumed before it clears active, so active is read first.
+            Authentication current = active;
+            return (current == null || !current.bound) && !consumed;
         }
 
         void begin(ZLinkStreamHeader header) {
@@ -205,40 +217,66 @@ final class ZLinkStreamConnectTokenVerification {
                 current = active;
                 if (closed.getAsBoolean()
                         || (!consumed && (current == null || current.reservation == null))) {
-                    return CompletableFuture.failedFuture(
-                            new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                                    "Authentication failed."));
+                    return authenticationFailed();
                 }
+                // An authenticated connection binds without a reservation of its own.
+                if (consumed) current = null;
             }
+            Authentication authentication = current;
             return bind.get()
-                    .thenApply(
+                    .thenCompose(
                             actor -> {
-                                synchronized (record) {
-                                    if (current != null && active == current) current.bound = true;
+                                if (authentication == null || recordBind(authentication)) {
+                                    return CompletableFuture.completedFuture(actor);
                                 }
-                                return actor;
+                                // The authentication failed while the bind was running, so nothing
+                                // else undoes it.
+                                return actor.notifyDisconnected()
+                                        .handle((ignored, failure) -> null)
+                                        .thenCompose(ignored -> authenticationFailed());
                             });
         }
 
-        void reject(ZLinkStreamHeader header) {
+        /** False when the authentication that started the bind has failed. */
+        private boolean recordBind(Authentication authentication) {
             synchronized (record) {
-                if (active != null && active.header == header) active.rejected = true;
+                if (active == authentication) authentication.bound = true;
+                return active == authentication || !authentication.failed;
             }
         }
 
-        void finish(ZLinkStreamHeader header, boolean succeeded) {
+        private static CompletionStage<ZLinkSessionActor> authenticationFailed() {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.INVALID_OPERATION, "Authentication failed."));
+        }
+
+        /**
+         * Ends the authentication. A successful one consumes its token. A failed one returns its
+         * reservation: the caller undoes the binds and then calls {@link #release}, so the token
+         * cannot bind on another connection while this one still holds the Actor.
+         */
+        Reservation finish(ZLinkStreamHeader header, boolean succeeded) {
             synchronized (record) {
-                if (active == null || (header != null && active.header != header)) return;
+                if (active == null || (header != null && active.header != header)) return null;
 
                 Authentication completed = active;
-                active = null;
                 Reservation reservation = completed.reservation;
-                if (reservation == null) return;
-
-                if (succeeded && completed.bound && !completed.rejected && !closed.getAsBoolean()) {
+                if (reservation != null && succeeded && completed.bound && !closed.getAsBoolean()) {
                     consumed = true;
-                } else if (record.tokens.get(reservation.hash()) == reservation) {
+                    reservation = null;
+                } else {
+                    completed.failed = true;
+                }
+                active = null;
+                return reservation;
+            }
+        }
+
+        /** Lets the token of a failed authentication be used again. */
+        void release(Reservation reservation) {
+            synchronized (record) {
+                if (reservation != null && record.tokens.get(reservation.hash()) == reservation) {
                     record.tokens.remove(reservation.hash());
                     record.byExpiry.remove(reservation);
                 }
@@ -246,7 +284,7 @@ final class ZLinkStreamConnectTokenVerification {
         }
     }
 
-    private record Reservation(String hash, Instant expiresAt) {}
+    record Reservation(String hash, Instant expiresAt) {}
 
     /**
      * One server instance's record of reserved and spent tokens. Its monitor protects both indexes
@@ -268,8 +306,8 @@ final class ZLinkStreamConnectTokenVerification {
     private static final class Authentication {
         private final ZLinkStreamHeader header;
         private Reservation reservation;
-        private boolean bound;
-        private boolean rejected;
+        private volatile boolean bound;
+        private boolean failed;
 
         Authentication(ZLinkStreamHeader header) {
             this.header = header;

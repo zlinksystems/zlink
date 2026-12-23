@@ -52,6 +52,8 @@ cmake --build build --parallel 8
 확인한다. 종료 후 `../Server/run_sample.sh stop`을 실행한다. `connect`, `pump`, `handler`,
 `lifecycle` marker는 통합 가이드에서 발췌할 source 경계다.
 
+`udp://`(QUIC) endpoint에 붙을 때는 연결 옵션의 `ca_certificate_path`(QUIC 서버 검증 PEM CA 파일 경로)와 `server_name`(QUIC 서버 인증서 검증 이름, 빈 값이면 endpoint host)를 준다. Windows·Android·iOS에서는 CA 경로가 필수다. 규칙은 stream connector 공통 스펙 §6.1이 정한다.
+
 ## 최소 source 검증
 
 Axmol이 없는 환경에서는 `Validation/axmol.h`가 화면과 scheduler 타입만 대신한다. 다음

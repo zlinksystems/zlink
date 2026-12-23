@@ -52,11 +52,31 @@ struct command_t
         reaped,
         inproc_connected,
         conn_failed,
+#ifdef ZLINK_WITH_QUIC_SERVER
+        quic_callback,
+        quic_disconnected,
+#endif
         done
     } type;
 
     union args_t
     {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        struct
+        {
+            void *subject;
+            void *data;
+            uint32_t status;
+            uint16_t max_datagram_wire_size;
+            unsigned char event;
+        } quic_callback;
+
+        struct
+        {
+            pipe_t *pipe;
+            uint64_t reason;
+        } quic_disconnected;
+#endif
         // Completes when the listener has released its bound OS endpoint.
         struct
         {
@@ -94,10 +114,10 @@ struct command_t
             zlink::pipe_t *pipe;
         } bind;
 
-        //  Sent by pipe writer to inform dormant pipe reader that there
-        //  are messages in the pipe.
+        // The writer signals new input in the pipe or in the STREAM outbox.
         struct
         {
+            bool outbox_wake;
         } activate_read;
 
         //  Sent by pipe reader to return cumulative byte and message credit.

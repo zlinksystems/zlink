@@ -1,118 +1,21 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "stream_connect_token_fixture.hpp"
 
-#include "loopback_tcp_endpoint.hpp"
+#include "host_lifecycle_wait.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime_failure_fixture.hpp"
-#include "runtime/diagnostics/listener_status_registry.hpp"
-#include "runtime/streams/stream_host_service.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/stream_connector.hpp>
 
 #include <future>
+#include <iostream>
 #include <map>
+#include <mutex>
+#include <set>
 
 namespace zlink::framework::test::stream_connect_tokens
 {
 namespace
 {
-
-namespace connector = zlink::stream_connector;
-constexpr char websocket_node_name[] = "connect-token-websocket";
-constexpr char websocket_session_name[] = "token-session-websocket";
-
-class host_fixture_t
-{
-  public:
-    // With websocket_peer, a second node binds WSS alongside the first
-    // node with the same verification settings.
-    explicit host_fixture_t (connect_token_verification_options_t verification,
-                             bool authentication_name = true,
-                             bool tls = false,
-                             std::string bind_endpoint = {},
-                             std::string fallback_endpoint = {},
-                             bool websocket_peer = false) :
-        runtime (make_runtime (std::move (verification),
-                               authentication_name,
-                               tls,
-                               std::move (bind_endpoint),
-                               std::move (fallback_endpoint),
-                               websocket_peer)),
-        host (std::make_shared<runtime::runtime_failure_collector_t> (),
-              runtime,
-              runtime.snapshots (),
-              {{"token-session",
-                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
-               {websocket_session_name,
-                [this] (service_provider_t &) -> packet_stream_session_t & {
-                    return websocket_session;
-                }}},
-              1s,
-              nullptr,
-              {},
-              listeners)
-    {
-        _services.add_singleton<detail::actor_gateway_runtime_t> ();
-        _services.add_factory<session_actor_manager_t> (
-          [] (service_provider_t &provider) {
-              return std::make_unique<session_actor_manager_t> (
-                provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
-          },
-          service_lifetime_t::scoped);
-        _provider = _services.build_provider ();
-        _provider.get_required<detail::actor_gateway_runtime_t> ().bind_serializers (_serializers);
-    }
-
-    void start () { host.start (_provider).result ().value (); }
-
-  private:
-    detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
-                                           bool authentication_name,
-                                           bool tls,
-                                           std::string bind_endpoint,
-                                           std::string fallback_endpoint,
-                                           bool websocket_peer)
-    {
-        auto builder = runtime_failure_builder ();
-        handler_registry_t handlers;
-        zlink_framework_options_t framework (_services, handlers, _serializers, builder);
-        if (websocket_peer)
-            framework.add_stream_node (websocket_node_name)
-              .bind ("wss://127.0.0.1:0")
-              .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                               false)
-              .set_connect_token_verification (verification)
-              .set_authentication_packet_name (auth_packet)
-              .register_session (websocket_session_name);
-        auto node = framework.add_stream_node (node_name);
-        if (bind_endpoint.empty ())
-            bind_endpoint = tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0";
-        node.bind (std::move (bind_endpoint))
-          .set_fallback_endpoint (std::move (fallback_endpoint))
-          .set_connect_token_verification (std::move (verification))
-          .register_session ("token-session");
-        if (authentication_name)
-            node.set_authentication_packet_name (auth_packet);
-        if (tls)
-            node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                                 false);
-        framework.apply ();
-        detail::bind_stream_serializers (builder, _serializers);
-        return detail::stream_runtime_t::from (builder);
-    }
-
-    service_collection_t _services;
-    service_provider_t _provider;
-    serializer_registry_t _serializers;
-
-  public:
-    session_t session;
-    session_t websocket_session;
-    detail::stream_runtime_t runtime;
-    std::shared_ptr<runtime::listener_status_registry_t> listeners =
-      std::make_shared<runtime::listener_status_registry_t> ();
-    runtime::stream_host_service_t host;
-};
 
 void reject (connect_token_verification_options_t verification,
              std::string_view description,
@@ -129,30 +32,8 @@ void reject (connect_token_verification_options_t verification,
     require (false, description);
 }
 
-connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
-{
-    connector::connector_options_t client_options;
-    client_options.endpoint =
-      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node);
-    client_options.reconnect.enabled = false;
-    client_options.skip_server_certificate_validation = secure;
-    auto client = connector::connector_factory_t::create (client_options);
-    require (static_cast<bool> (client.connect ()),
-             "Test client connected to " + client_options.endpoint);
-    return client;
-}
-
-auto authenticate (connector::connector_t &client, const char *name, const token_t &token)
-{
-    const auto json = nlohmann::json (token).dump ();
-    connector::packet_t packet;
-    packet.name = name;
-    packet.codec = connector::codec_t::json;
-    packet.payload.assign (json.begin (), json.end ());
-    return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
-}
-
-task_t<void> verify_token (stream_t &active, const message_t &message)
+task_t<void>
+verify_token (stream_t &active, const session_message_context_t &, const message_t &message)
 {
     const auto token = message.decode<std::vector<std::uint8_t>> ();
     if (!active.connect_tokens ().try_verify (token, client_id))
@@ -161,13 +42,135 @@ task_t<void> verify_token (stream_t &active, const message_t &message)
     co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
 }
 
-struct dispatch_executor_t
+constexpr char push_packet[] = "UnreliablePush";
+using packet_names_t = std::multiset<std::string>;
+
+class packet_log_t
 {
-    dispatch_executor_t () { detail::configure_stream_dispatch_executor (); }
-    ~dispatch_executor_t () { detail::shutdown_stream_dispatch_executor (); }
+  public:
+    void add (std::string name)
+    {
+        const std::lock_guard lock (_mutex);
+        _names.insert (std::move (name));
+    }
+    packet_names_t names () const
+    {
+        const std::lock_guard lock (_mutex);
+        return _names;
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    packet_names_t _names;
 };
 
+struct unreliable_probe_t
+{
+    bool verify = false;
+    packet_log_t received;
+    std::uint8_t next_channel = 0;
+};
+
+// Every request first answers with an unreliable push that carries the request's packet name.
+task_t<void> handle_unreliable_probe (stream_t &active,
+                                      const session_message_context_t &context,
+                                      const message_t &message,
+                                      unreliable_probe_t &probe)
+{
+    const auto name = context.packet_name;
+    probe.received.add (name);
+    if (!context.can_reply)
+        co_return;
+    co_await active.write_packet (message_t::from (name))
+      .packet_name (push_packet)
+      .unreliable (probe.next_channel++)
+      .async ();
+    if (name == auth_packet && probe.verify)
+        co_await authenticate_and_bind (active, message.decode<std::vector<std::uint8_t>> ());
+    else
+        co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+}
+
+int unreliable_drops (metric_test::provider_t &metrics)
+{
+    int drops = 0;
+    for (const auto &point : metrics.collect_fields ("zlink.stream.unreliable.dropped"))
+        drops += std::stoi (point.at ("value"));
+    return drops;
+}
+
 } // namespace
+
+void unreliable_before_bind (bool verify)
+{
+    dispatch_executor_t executor;
+    metric_test::provider_t metrics;
+    unreliable_probe_t probe;
+    probe.verify = verify;
+    packet_log_t pushed;
+    auto verification = options ();
+    verification.enabled = verify;
+    host_fixture_t fixture (std::move (verification), true, true);
+    fixture.host.bind_monitoring (runtime_failure_monitoring ());
+    fixture.session.handle = [&probe] (stream_t &active, const session_message_context_t &context,
+                                       const message_t &message) {
+        return handle_unreliable_probe (active, context, message, probe);
+    };
+    fixture.start ();
+
+    connector::connector_options_t client_options;
+    client_options.endpoint = fixture.endpoint ();
+    client_options.skip_server_certificate_validation = true;
+    client_options.reconnect.enabled = false;
+    client_options.dispatch_mode = connector::dispatch_mode_t::immediate;
+    auto client = connect (std::move (client_options));
+    auto subscription = client.on<std::string> (
+      push_packet, [&pushed] (const auto &message) { pushed.add (message.payload); });
+    const auto send_unreliable = [&client] (const char *name) {
+        client
+          .send (connector::packet_t{
+            .name = name, .codec = connector::codec_t::json, .payload = {'{', '}'}})
+          .unreliable (1)
+          .submit ();
+    };
+    const auto request = [&client] (const char *name) {
+        const auto reply = request_json (client, name, "{}");
+        require (reply && reply.value () == "ok", std::string ("reliable request served: ") + name);
+    };
+
+    send_unreliable ("Early");
+    require (host_lifecycle::wait_until (
+               [&] {
+                   return verify ? unreliable_drops (metrics) == 1
+                                 : probe.received.names ().contains ("Early");
+               },
+               3s),
+             "unreliable packet sent before bind reached its end");
+    request (other_packet);
+    const auto login = authenticate (client, auth_packet, issue ());
+    require (login && login.value () == "ok", "authentication request served");
+    send_unreliable ("Late");
+    require (host_lifecycle::wait_until (
+               [&] { return probe.received.names ().contains ("Late"); }, 3s),
+             "unreliable packet sent after bind reached the handler");
+    request ("Final");
+
+    packet_names_t expected_packets{other_packet, auth_packet, "Late", "Final"};
+    packet_names_t expected_pushes{"Final"};
+    if (!verify) {
+        expected_packets.insert ("Early");
+        expected_pushes.insert (other_packet);
+        expected_pushes.insert (auth_packet);
+    }
+    require (host_lifecycle::wait_until ([&] { return pushed.names () == expected_pushes; }, 3s),
+             "client received the expected unreliable pushes");
+    require (probe.received.names () == expected_packets,
+             "handler received the expected unreliable packets");
+    require (unreliable_drops (metrics) == (verify ? 3 : 0),
+             "metric counted one receive drop and two send drops before bind");
+    client.close ();
+    fixture.host.stop ();
+}
 
 void wire (bool tls)
 {
@@ -194,13 +197,14 @@ void wire (bool tls)
 
 void shared_record ()
 {
-    // One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node
+    // One server instance keeps one consumption record: a TLS node
     // and a WSS node with the same Spot address, key and protocol ID share a pending reservation.
     dispatch_executor_t executor;
     task_completion_source_t<void> reserved;
     task_completion_source_t<void> release;
     host_fixture_t fixture (options (), true, true, {}, {}, true);
-    fixture.session.handle = [&] (stream_t &active, const message_t &message) -> task_t<void> {
+    fixture.session.handle = [&] (stream_t &active, const session_message_context_t &,
+                                  const message_t &message) -> task_t<void> {
         const auto presented = message.decode<std::vector<std::uint8_t>> ();
         if (!active.connect_tokens ().try_verify (presented, client_id))
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
@@ -235,24 +239,21 @@ void shared_record ()
     fixture.host.stop ();
 }
 
-void shared_record_committed ()
+void shared_record_committed (bool quic)
 {
     dispatch_executor_t executor;
     metric_test::provider_t metrics;
-    host_fixture_t fixture (options (), true, true, {}, {}, true);
+    host_fixture_t fixture (options (), true, true, quic ? "udp://127.0.0.1:0" : "",
+                            quic ? "tls://127.0.0.1:0" : "", true);
     fixture.host.bind_monitoring (runtime_failure_monitoring ());
     const auto login = [] (const char *actor_id) {
-        return [actor_id] (stream_t &active, const message_t &message) -> task_t<void> {
+        return [actor_id] (stream_t &active, const session_message_context_t &,
+                           const message_t &message) -> task_t<void> {
             const auto token = message.decode<std::vector<std::uint8_t>> ();
-            if (!token.empty ()) {
-                if (!active.connect_tokens ().try_verify (token, client_id))
-                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                 "Authentication failed.");
-                const auto actor = detail::actor_ref_access_t::make (
-                  node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1);
-                co_await active.actors ().bind (actor).async ();
-            }
-            co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+            if (!token.empty ())
+                co_await authenticate_and_bind (active, token, actor_id);
+            else
+                co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
         };
     };
     fixture.session.handle = login ("tls-player");
@@ -260,34 +261,54 @@ void shared_record_committed ()
     fixture.start ();
 
     const auto token = issue ();
-    auto tls = connect (fixture, node_name, true);
-    const auto accepted = authenticate (tls, auth_packet, token);
+    const auto endpoint = fixture.endpoint ();
+    if (quic)
+        require (endpoint.starts_with ("udp://"), "Framework started the UDP listener");
+    auto first = connect (endpoint, !quic, quic ? ZLINK_FRAMEWORK_STREAM_TEST_CERT : nullptr);
+    const auto accepted = authenticate (first, auth_packet, token);
     require (accepted && accepted.value () == "ok",
-             "TLS node verified the token and bound the Actor");
+             "First node verified the token and bound the Actor");
     // A reply can reach the client before authentication finishes. The next handler on
     // the same session runs after the authentication handler completes and commits.
-    const auto completed = tls.request (std::vector<std::uint8_t>{})
+    const auto completed = first.request (std::vector<std::uint8_t>{})
                              .packet_name (other_packet)
                              .timeout (3s)
                              .submit<std::string> ();
-    require (completed && completed.value () == "ok", "TLS authentication handler completed");
-    tls.close ();
+    require (completed && completed.value () == "ok", "First authentication handler completed");
+    first.close ();
 
-    auto websocket = connect (fixture, websocket_node_name, true);
-    const auto replay = authenticate (websocket, auth_packet, token);
-    if (replay && replay.value () == "ok")
-        throw std::runtime_error ("WSS node accepted the token committed by TLS");
-    require (!replay && replay.error ()->code == connector::error_code_t::remote_error
-               && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
-             "WSS node returned the public authentication error");
+    const auto reject_replay = [&] (connector::connector_t client) {
+        const auto replay = authenticate (client, auth_packet, token);
+        require (!replay && replay.error ()->code == connector::error_code_t::remote_error
+                   && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
+                 "Secure listener rejected the committed token");
+        client.close ();
+    };
+    if (quic)
+        reject_replay (connect (fixture.fallback_endpoint (), true));
+    reject_replay (connect (fixture, websocket_node_name, true));
 
     std::map<std::string, int> counts;
     for (const auto &point : metrics.collect_fields ("zlink.stream.connect_token.validations"))
         counts[point.at ("result")] += std::stoi (point.at ("value"));
-    require (counts == std::map<std::string, int>{{"accepted", 1}, {"spent", 1}},
-             "Validation metrics recorded one accepted token and one spent token");
-    websocket.close ();
+    require (counts == std::map<std::string, int>{{"accepted", 1}, {"spent", quic ? 2 : 1}},
+             "Validation metrics recorded one acceptance and every replay as spent");
     fixture.host.stop ();
+}
+
+void quic_login (const char *endpoint, const char *ca, const char *name, const char *json)
+{
+    if (!std::string_view (endpoint).starts_with ("udp://"))
+        throw std::runtime_error ("Expected UDP endpoint");
+    auto client = connect (endpoint, false, ca);
+    const auto reply = request_json (client, name, json);
+    if (!reply)
+        throw std::runtime_error (reply.error ()->message);
+    const auto completed = request_json (client, "Barrier", "{}");
+    if (!completed || completed.value () != "ready")
+        throw std::runtime_error ("Authentication handler did not complete");
+    std::cout << reply.value () << '\n';
+    client.close ();
 }
 
 void configuration ()
@@ -309,6 +330,21 @@ void configuration ()
         }
         require (false, "invalid UDP configuration was accepted");
     };
+    for (const bool quic : {false, true}) {
+        host_fixture_t fixture (options (), true, false,
+                                quic ? "udp://127.0.0.1:0" : "tls://127.0.0.1:0",
+                                quic ? "tls://127.0.0.1:0" : "");
+        try {
+            fixture.start ();
+        }
+        catch (const framework_exception_t &error) {
+            require (std::string_view (error.what ())
+                       == "STREAM TLS endpoint requires certificate and private key",
+                     "Secure STREAM reports the missing certificate and key");
+            continue;
+        }
+        require (false, "Secure STREAM started without a certificate and key");
+    }
     auto udp = options ();
     udp.key.assign (31, 'K');
     reject_udp (udp, "udp://127.0.0.1:0", "tls://127.0.0.1:0", "verification settings");
@@ -337,6 +373,9 @@ void configuration ()
     invalid = options ();
     invalid.spot_address = "[0:0:0:0:0:0:0:1]:4321";
     reject (std::move (invalid), "startup rejected a noncanonical IPv6 address");
+    invalid = options ();
+    invalid.spot_address = "[fe80::1%1]:7000";
+    reject (std::move (invalid), "startup rejected an IPv6 address with a scope");
     reject (options (), "startup rejected a missing authentication packet name", false);
     invalid = options ();
     invalid.previous_key.reset ();

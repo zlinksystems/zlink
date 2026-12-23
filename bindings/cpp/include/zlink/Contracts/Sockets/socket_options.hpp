@@ -177,10 +177,6 @@ class stream_socket_options_t : public common_socket_options_t
     void notify (bool value);
     stream_recv_mode_t recv_mode () const;
     void recv_mode (stream_recv_mode_t mode);
-    void udp_server_settings (std::span<const uint8_t, 32> key,
-                              std::span<const uint8_t> previous_key,
-                              uint64_t protocol_id,
-                              std::string_view public_address);
 };
 
 /// @brief The typed facade over PUB/XPUB-specific socket options.

@@ -42,4 +42,15 @@ foreach(package zlink_framework_cpp zlink_http_client_cpp zlink_stream_connector
 endforeach()
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/lib/cmake" "${CURRENT_PACKAGES_DIR}/debug/lib/cmake")
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include" "${CURRENT_PACKAGES_DIR}/debug/share")
+# The zlink port owns the QUIC client that the connector installs next to itself.
+foreach(tree "${CURRENT_PACKAGES_DIR}" "${CURRENT_PACKAGES_DIR}/debug")
+    file(REMOVE "${tree}/lib/libzlink_quic_client.so" "${tree}/lib/zlink_quic_client.lib"
+        "${tree}/bin/zlink_quic_client.dll")
+    # vcpkg rejects an empty bin directory.
+    file(GLOB remaining "${tree}/bin/*")
+    if(NOT remaining)
+        file(REMOVE_RECURSE "${tree}/bin")
+    endif()
+endforeach()
+file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/share/licenses/zlink_quic_client")
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE" "${SOURCE_PATH}/http-client/LICENSE")

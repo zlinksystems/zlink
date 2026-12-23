@@ -28,7 +28,7 @@
     },
     {
       "path": "include/zlink_enum.h",
-      "sha256": "62751236a19408900816d09731548de32245a146440653d115f6ae652fc0acc4"
+      "sha256": "b7e5448853d437def6332ad6f528864c830f545f49228d061aa3dfe4a1f7009b"
     },
     {
       "path": "include/zlink_errno.h",

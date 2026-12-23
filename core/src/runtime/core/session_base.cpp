@@ -545,7 +545,7 @@ void zlink::session_base_t::process_plug ()
         start_connecting (false);
 }
 
-void zlink::session_base_t::process_attach (i_engine *engine_)
+zlink::pipe_t *zlink::session_base_t::process_attach (i_engine *engine_)
 {
     zlink_assert (engine_ != NULL);
     zlink_assert (!_engine);
@@ -556,6 +556,7 @@ void zlink::session_base_t::process_attach (i_engine *engine_)
 
     //  Plug in the engine.
     _engine->plug (_io_thread, this);
+    return _socket_pipe;
 }
 
 void zlink::session_base_t::engine_ready ()

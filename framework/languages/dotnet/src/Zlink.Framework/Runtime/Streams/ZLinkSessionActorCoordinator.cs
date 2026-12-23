@@ -781,6 +781,10 @@ internal sealed class ZLinkSessionActorCoordinator(
         return _bindings.CleanupAsync(context, cancellationToken);
     }
 
+    /// <summary>Undoes one bind of the session the way the session's end does.</summary>
+    internal ValueTask UnbindActorAsync(ZLinkSessionContext context, IZLinkSessionActor actor) =>
+        _bindings.UnbindAsync(context, [(ZLinkSessionActor)actor], CancellationToken.None);
+
     private async ValueTask DispatchLocalAsync(
         ZLinkSessionActor actorRef,
         ZlinkStreamHeader header,

@@ -83,6 +83,7 @@ struct pending_write_t
     bool ready = true;
     std::uint64_t retry_request_id = 0;
     std::uint64_t admission_enqueue_seq = 0;
+    std::uint64_t fallback_request_id = 0;
 };
 
 struct pending_request_t
@@ -99,6 +100,22 @@ struct pending_request_t
     std::weak_ptr<stream_connection_t> connection;
     std::string correlation_id;
     std::uint64_t attempt_seq = 0;
+    std::uint64_t authentication_seq = 0;
+    std::function<void ()> fallback_authenticated;
+
+    void claim_fallback_authentication (stream_connection_t &transport)
+    {
+        authentication_seq = attempt_seq;
+        fallback_authenticated = std::exchange (transport.fallback_authenticated, {});
+    }
+
+    void complete_fallback_authentication (bool succeeded, std::optional<std::uint64_t> reply_seq)
+    {
+        auto record = std::exchange (fallback_authenticated, {});
+        if (succeeded && reply_seq && *reply_seq == authentication_seq && record)
+            record ();
+    }
+
     request_clock_t::time_point deadline;
     std::chrono::milliseconds max_admission_wait{0};
     std::optional<request_clock_t::time_point> first_rejection;
@@ -217,6 +234,7 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
      * started, in acceptance order. One write runs at a time (active_write);
      * the next starts when it completes. */
     std::deque<pending_write_t> write_queue;
+    // §5.1 keeps only the newest unsent frame for each channel of this connection.
     std::map<std::uint8_t, std::vector<std::uint8_t>> unreliable_writes;
     std::uint8_t next_unreliable_channel = 0;
     bool prefer_unreliable_write = false;
@@ -254,7 +272,7 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
     {
         std::uint16_t slot;
         std::shared_ptr<actor_t> actor;
-        std::uint16_t generation = 0;
+        std::uint16_t binding_generation = 0;
     };
     std::vector<actor_slot_t> actors_by_slot;
     std::uint64_t stale_unreliable_drops = 0;
@@ -549,7 +567,8 @@ post_runtime_operation_at (const std::shared_ptr<connector_state_t> &state,
 bool change_state (std::shared_ptr<connector_state_t> state,
                    connection_state_t next,
                    std::optional<error_t> error = std::nullopt,
-                   std::unique_ptr<stream_connection_t> connection = nullptr);
+                   std::unique_ptr<stream_connection_t> connection = nullptr,
+                   std::optional<close_reason_t> transport_close_reason = std::nullopt);
 /* Removes every registered wait and hands it back, timers cancelled
  * and pending_waits_version bumped. The caller must hold transport_mutex and
  * owns the delivery. */
@@ -584,6 +603,7 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
 bool connection_ended (const std::shared_ptr<connector_state_t> &state,
                        const error_t &error,
                        const std::shared_ptr<stream_connection_t> &observed_connection,
-                       bool malformed_admission_push = false);
+                       bool malformed_admission_push = false,
+                       std::optional<close_reason_t> transport_close_reason = std::nullopt);
 
 } // namespace zlink::stream_connector::detail

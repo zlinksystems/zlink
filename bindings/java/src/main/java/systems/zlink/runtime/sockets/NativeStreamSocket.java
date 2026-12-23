@@ -3,7 +3,6 @@
 package systems.zlink.runtime.sockets;
 
 import systems.zlink.internal.ContractAccess;
-import systems.zlink.internal.sockets.SocketOption;
 
 import systems.zlink.contracts.sockets.*;
 
@@ -108,38 +107,6 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
                 parts -> runtime().submitSendBlocking(rid, parts)));
         return true;
     }
-    @Override
-    public void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
-        Objects.requireNonNull(key, "key");
-        Objects.requireNonNull(publicAddress, "publicAddress");
-        runtime().socketCore().reserveNativeCall();
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment nativeKey = arena.allocateFrom(ValueLayout.JAVA_BYTE, key);
-            MemorySegment nativePreviousKey = previousKey == null
-                ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, previousKey);
-            try {
-                setUdpOption(SocketOption.STREAM_UDP_PRIVATE_KEY, nativeKey, nativeKey.byteSize());
-                setUdpOption(SocketOption.STREAM_UDP_PREVIOUS_PRIVATE_KEY, nativePreviousKey, nativePreviousKey.byteSize());
-                MemorySegment protocol = arena.allocateFrom(ValueLayout.JAVA_LONG, protocolId);
-                setUdpOption(SocketOption.STREAM_UDP_PROTOCOL_ID, protocol, protocol.byteSize());
-                MemorySegment address = arena.allocateFrom(publicAddress);
-                setUdpOption(SocketOption.STREAM_UDP_PUBLIC_ADDRESS, address, address.byteSize() - 1);
-            } finally {
-                nativeKey.fill((byte) 0);
-                if (previousKey != null) nativePreviousKey.fill((byte) 0);
-            }
-        } finally {
-            runtime().socketCore().releaseNativeCall();
-        }
-    }
-
-    private void setUdpOption(SocketOption option, MemorySegment value, long size) {
-        int result = Native.setStreamOption(runtime().handle(), option.getValue(), value, size);
-        if (result != ConfigResult.OK.value()) {
-            throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
-        }
-    }
-
     @Override
     public boolean sendUnreliable(
             RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload) {

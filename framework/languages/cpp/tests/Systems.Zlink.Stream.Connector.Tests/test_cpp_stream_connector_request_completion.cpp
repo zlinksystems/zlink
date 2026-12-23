@@ -54,9 +54,7 @@ class early_reply_connection_t final : public zlink::stream_connector::detail::s
     {
     }
 
-    void async_read_some (std::size_t,
-                          std::function<void (boost::system::error_code, std::vector<std::uint8_t>)>
-                            completion) override
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
     {
         // A real socket keeps an idle read pending. Completing exhausted reads
         // inline with empty data re-enters the read pump on the caller stack
@@ -70,7 +68,7 @@ class early_reply_connection_t final : public zlink::stream_connector::detail::s
         auto reply = std::move (_reply);
         _reply.clear ();
         lock.unlock ();
-        completion (boost::system::error_code{}, std::move (reply));
+        completion (boost::system::error_code{}, std::move (reply), std::nullopt);
     }
 
     void async_write (std::vector<std::uint8_t> bytes,
@@ -112,7 +110,7 @@ class early_reply_connection_t final : public zlink::stream_connector::detail::s
     std::vector<std::vector<std::uint8_t>> _written;
     std::function<void (boost::system::error_code)> _write_completion;
     std::vector<std::uint8_t> _reply;
-    std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> _pending_read;
+    packet_read_completion_t _pending_read;
 };
 
 static_assert (!has_core_async_terminator<zlink::stream_connector::request_call_t>);

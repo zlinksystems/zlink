@@ -6,7 +6,7 @@ import type {
 import type { Message } from '../../contracts/Common/Message';
 import { ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
 import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
-import type { ZLinkManagedStream } from './managed-stream';
+import { droppedUnreliableResult, type ZLinkManagedStream } from './managed-stream';
 import { type ZLinkSubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
 
 import {
@@ -166,6 +166,7 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
         this.message
       );
       result = await this.context.stream.submitUnreliableFrame(frame, this.unreliableChannel);
+      if (result === droppedUnreliableResult) return;
     } else {
       const message = this.context.createJsonFrameMessage(
         ZLinkStreamMessageKind.Send,

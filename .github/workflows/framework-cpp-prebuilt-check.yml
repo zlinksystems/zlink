@@ -36,6 +36,8 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
+      - name: Test the QUIC client check of the Core package
+        run: node --test scripts/local-package/tests/quic-client-files-test.cjs
       - id: matrix
         shell: bash
         env:
@@ -140,7 +142,7 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
-      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      # Core does not ship the UDP issuer (core/connect-token), so the Framework archive does.
       - name: Build and install the UDP issuer
         id: udp-issuer
         if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64' || matrix.platform == 'macos-arm64' || matrix.platform == 'windows-x64'
@@ -162,6 +164,24 @@ jobs:
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           bash framework/languages/cpp/scripts/package-prebuilt.sh \
             --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
+
+      # framework-release.yml always runs this check. The published Core used here may come from a
+      # source without the QUIC client. fetch-release.sh publishes a prefix without the client only
+      # in that case (quic-client-files.cjs), so the header alone tells which case this is.
+      - name: Check udp:// with the packaged QUIC client
+        if: ${{ !inputs.update_lock }}
+        shell: bash
+        env:
+          CMAKE_CXX_COMPILER: ${{ matrix.cxx_compiler }}
+          CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
+        run: |
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          if [[ -f "${CORE_PREFIX}/include/zlink_quic_client.h" ]]; then
+            bash scripts/ci/quic-package/check-cpp-archive.sh dist/framework-cpp-prebuilt/*-"${{ matrix.platform }}".tar.gz
+          else
+            echo "::notice::The source of Core ${core_version} has no QUIC client; udp:// was not checked"
+          fi
 
       - uses: actions/upload-artifact@v6
         if: ${{ !inputs.update_lock }}

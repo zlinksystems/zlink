@@ -82,7 +82,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   while IFS= read -r binary; do
     install_name="$(otool -D "$binary" | tail -n +2 | head -n1)"
     case "$(basename "$binary")" in
-      libzlink.*) expected_prefix="@rpath/" ;;
+      libzlink.*|libzlink_quic_client.*) expected_prefix="@rpath/" ;;
       *) expected_prefix="@loader_path/" ;;
     esac
     [[ "$install_name" == "$expected_prefix"* ]] || {

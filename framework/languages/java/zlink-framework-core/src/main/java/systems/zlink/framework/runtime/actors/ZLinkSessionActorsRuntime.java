@@ -65,6 +65,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                     Supplier<CompletionStage<ZLinkSessionActor>>,
                     CompletionStage<ZLinkSessionActor>>
             authenticationBindGuard;
+    private BooleanSupplier awaitingAuthenticatedBind = () -> false;
     private final ZLinkBackendStreamSocket stream;
 
     private ZLinkSessionDisconnected disconnectIdentity(long generation) {
@@ -154,12 +155,22 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         CompletionStage<Void> submit(LongFunction<CompletionStage<Void>> operation);
     }
 
-    public void guardAuthenticationBind(
+    public void guardAuthentication(
             Function<
                             Supplier<CompletionStage<ZLinkSessionActor>>,
                             CompletionStage<ZLinkSessionActor>>
-                    guard) {
-        authenticationBindGuard = Objects.requireNonNull(guard, "guard");
+                    bindGuard,
+            BooleanSupplier awaitingBind) {
+        authenticationBindGuard = Objects.requireNonNull(bindGuard, "bindGuard");
+        awaitingAuthenticatedBind = Objects.requireNonNull(awaitingBind, "awaitingBind");
+    }
+
+    /**
+     * True until the verified token has bound an Actor. A binding is published before its bind has
+     * finished, so an Actor can push before that.
+     */
+    public boolean awaitingAuthenticatedBind() {
+        return awaitingAuthenticatedBind.getAsBoolean();
     }
 
     public void observeReplyAcceptance(java.util.function.Consumer<ZLinkStreamHeader> observer) {
@@ -438,7 +449,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private CompletionStage<ZLinkSessionActor> bindActorRef(ActorRef actor) {
         long started = nanoTime.getAsLong();
         Optional<ZLinkSessionActor> existing =
-                bound.stream().filter(boundActor -> sameRef(boundActor.ref(), actor)).findFirst();
+                bound.stream()
+                        .filter(boundActor -> sameRef(boundActor.ref(), actor))
+                        .filter(boundActor -> !((ZLinkBoundActor) boundActor).disconnecting())
+                        .findFirst();
         if (existing.isPresent()) {
             return CompletableFuture.completedFuture(existing.orElseThrow());
         }
@@ -732,6 +746,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 && boundActor.ref().nodeRid().equals(ref.nodeRid())
                                                 && boundActor.ref().objectGeneration()
                                                         == ref.generation())
+                        .filter(boundActor -> !((ZLinkBoundActor) boundActor).disconnecting())
                         .findFirst();
         if (existing.isPresent()) {
             return CompletableFuture.completedFuture(existing.orElseThrow());
@@ -767,7 +782,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         actor,
                                                         actorSlot,
                                                         defaultCodec,
-                                                        metadataPolicy);
+                                                        metadataPolicy,
+                                                        this::awaitingAuthenticatedBind);
                                         RoutingId sourceNodeRid =
                                                 nativeSessionRelayAttached && spotNode != null
                                                         ? spotNode.routingId()
@@ -902,12 +918,14 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         .filter(existing -> existing.actorId().equals(actorId))
                         .map(ZLinkBoundActor.class::cast)
                         .toList();
-        CompletionStage<ZLinkBoundActor> created;
-        try {
-            created = createBinding.get();
-        } catch (RuntimeException failure) {
-            throw failure;
-        }
+        // A disconnect in progress still ends the native bind of this session and Actor, so a new
+        // one starts after it.
+        CompletionStage<ZLinkBoundActor> created =
+                CompletableFuture.allOf(
+                                previous.stream()
+                                        .map(ZLinkBoundActor::disconnectSettled)
+                                        .toArray(CompletableFuture<?>[]::new))
+                        .thenCompose(ignored -> createBinding.get());
         return created.thenCompose(
                 actor -> {
                     CompletableFuture<?>[] removals =

@@ -25,6 +25,9 @@ The goals of this layer are:
   the `core` contract and the `bindings` contract, without changing either
   contract directly.
 
+A STREAM node listening on `udp://` uses QUIC. The client submits its connect
+token with the first reliable authentication request.
+
 Documentation entry points:
 
 - [ZLink Framework documentation](doc/README.en.md) — the full entry point

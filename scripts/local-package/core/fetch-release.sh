@@ -261,6 +261,9 @@ cp -a "$source_root/core/include/." "$stage/include/"
 cp -a "$binary_prefix/include/." "$stage/include/"
 cp "$checksums" "$stage/share/zlink/$release_checksums_name"
 cp "$release_provenance" "$stage/share/zlink/release-provenance.txt"
+if [[ -d "$binary_prefix/share/licenses" ]]; then
+  cp -a "$binary_prefix/share/licenses" "$stage/share/licenses"
+fi
 
 case "$platform" in
   linux-*)
@@ -270,13 +273,13 @@ case "$platform" in
     install -m 0755 "$runtime" "$stage/lib/libzlink.so.$version"
     ln -s "libzlink.so.$version" "$stage/lib/libzlink.so.0"
     ln -s "libzlink.so.0" "$stage/lib/libzlink.so"
-    # Core 1.30.0+ archives also ship the UDP client next to the runtime;
-    # the .NET package takes it from this prefix (release-dotnet.yml).
-    if [[ -f "$binary_prefix/lib/libzlink_udp_client.so" ]]; then
-      install -m 0755 "$binary_prefix/lib/libzlink_udp_client.so" "$stage/lib/libzlink_udp_client.so"
-    fi
     runtime_path="lib/libzlink.so.$version"
     runtime_soname="libzlink.so.0"
+    # The .NET package and the C++ connector take the QUIC client from this prefix. The other
+    # platforms copy lib/ whole. quic-client-files.cjs below decides whether it may be missing.
+    if [[ -f "$binary_prefix/lib/libzlink_quic_client.so" ]]; then
+      install -m 0755 "$binary_prefix/lib/libzlink_quic_client.so" "$stage/lib/libzlink_quic_client.so"
+    fi
     ;;
   macos-*)
     runtime="$binary_prefix/lib/libzlink.dylib"
@@ -323,6 +326,8 @@ if [[ -f "$binary_prefix/lib/cmake/zlink/zlinkConfig.cmake" ]]; then
     done
   fi
 fi
+
+node "$script_dir/quic-client-files.cjs" "$stage" "$platform" "$source_archive" >&2
 
 PREFIX="$stage" VERSION="$version" PLATFORM="$platform" \
   SOURCE_SHA="$(read_release_value source_sha)" TAG="$release_tag" \

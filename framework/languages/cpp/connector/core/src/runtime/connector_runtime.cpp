@@ -6,6 +6,10 @@
 #include <zlink/detail/stream_packet_name.hpp>
 #include "runtime/transport/stream_connection.hpp"
 #include "runtime/transport/stream_transport_factory.hpp"
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+#include "runtime/transport/quic_connection.hpp"
+#include "runtime/udp_fallback.hpp"
+#endif
 #include "runtime/transport/websocket_connection.hpp"
 
 #include <boost/asio/connect.hpp>
@@ -20,6 +24,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -281,6 +286,9 @@ std::optional<transport_t> transport_from_scheme (const std::string &endpoint)
     if (scheme == "wss") {
         return transport_t::websocket_secure;
     }
+    if (scheme == "udp") {
+        return transport_t::udp;
+    }
     return std::nullopt;
 }
 
@@ -290,8 +298,7 @@ result_t<transport_t> resolve_transport (const connector_options_t &options)
     if (!scheme_transport) {
         return result_t<transport_t>::failure (
           error_code_t::configuration_error,
-          "stream connector endpoint must use one of tcp://, tls://, ws:// or "
-          "wss://");
+          "stream connector endpoint must use tcp://, tls://, ws://, wss:// or udp://");
     }
     /* §3.1: with no transport given the scheme decides; a given transport that
    * disagrees with the scheme leaves no way to choose between the two. */
@@ -822,7 +829,8 @@ close_reason_t close_reason_for (const std::optional<error_t> &error) noexcept
 bool change_state (std::shared_ptr<connector_state_t> state,
                    connection_state_t next,
                    std::optional<error_t> error,
-                   std::unique_ptr<stream_connection_t> connection)
+                   std::unique_ptr<stream_connection_t> connection,
+                   std::optional<close_reason_t> transport_close_reason)
 {
     connection_state_t previous;
     std::vector<std::uint64_t> state_handler_ids;
@@ -847,6 +855,7 @@ bool change_state (std::shared_ptr<connector_state_t> state,
             const auto connected_at = std::chrono::steady_clock::now ();
             state->last_heartbeat_sent = connected_at;
             state->last_inbound_received = connected_at;
+            state->heartbeat_pong_due = false;
             // §10: a new connection owns fresh read state, receive queue and counts.
             state->read_state = read_state_t::idle;
             state->inbound_buffer.clear ();
@@ -863,11 +872,14 @@ bool change_state (std::shared_ptr<connector_state_t> state,
         if (next == connection_state_t::disconnected || next == connection_state_t::closed) {
             /* stream-connector §6.2: the reason of the last ending stays
        * readable, so it is replaced on every ending and never cleared.
-       * A session-closing control announced before the socket went away
-       * outranks the synthesized reason. */
+       * A session-closing control supplies the peer's reason when the
+       * transport ending permits it. */
             if (next == connection_state_t::closed && previous != connection_state_t::connected
                 && state->last_close_reason) {
                 /* Closing after an earlier ending keeps that ending's reason. */
+            } else if (transport_close_reason) {
+                state->last_close_reason = transport_close_reason;
+                state->pending_close_reason.reset ();
             } else if (state->pending_close_reason) {
                 state->last_close_reason = *state->pending_close_reason;
                 state->pending_close_reason.reset ();
@@ -1153,7 +1165,26 @@ struct parsed_endpoint_options_t
     std::optional<detail::endpoint_parts_t> tls;
     std::optional<detail::websocket_endpoint_parts_t> websocket;
     std::optional<detail::websocket_endpoint_parts_t> websocket_secure;
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+    std::optional<detail::quic_endpoint_t> quic;
+    std::optional<detail::endpoint_parts_t> fallback_tls;
+    std::optional<detail::websocket_endpoint_parts_t> fallback_wss;
+#endif
 };
+
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+bool valid_secure_fallback_address (std::string_view endpoint,
+                                    std::string_view host,
+                                    std::string_view service)
+{
+    std::uint16_t port = 0;
+    const auto parsed = std::from_chars (service.data (), service.data () + service.size (), port);
+    return !host.empty () && host.find_first_of ("/?#@") == std::string_view::npos
+           && endpoint.find_first_of (" \t\r\n") == std::string_view::npos
+           && endpoint.find ('\0') == std::string_view::npos && parsed.ec == std::errc{}
+           && parsed.ptr == service.data () + service.size () && port != 0;
+}
+#endif
 
 result_t<parsed_endpoint_options_t>
 parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
@@ -1182,6 +1213,57 @@ parse_connect_options (const std::shared_ptr<detail::connector_state_t> &state)
     parsed.websocket_secure = transport == transport_t::websocket_secure
                                 ? detail::parse_websocket_secure_endpoint (state->options.endpoint)
                                 : std::optional<detail::websocket_endpoint_parts_t>{};
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+    if (transport == transport_t::udp) {
+        parsed.quic = detail::parse_quic_endpoint (state->options.endpoint);
+        if (!parsed.quic) {
+            return result_t<parsed_endpoint_options_t>::failure (
+              error_code_t::configuration_error,
+              "stream connector endpoint must use udp://host:port");
+        }
+        if (detail::quic_requires_ca () && state->options.ca_certificate_path.empty ()) {
+            return result_t<parsed_endpoint_options_t>::failure (
+              error_code_t::configuration_error, "QUIC requires a PEM CA file on this platform");
+        }
+        if (state->options.ca_certificate_path.find ('\0') != std::string::npos
+            || state->options.server_name.find ('\0') != std::string::npos) {
+            return result_t<parsed_endpoint_options_t>::failure (
+              error_code_t::configuration_error, "QUIC certificate options contain a NUL byte");
+        }
+        if (const auto &endpoint = state->options.fallback_tls_endpoint) {
+            parsed.fallback_tls = detail::parse_tls_endpoint (*endpoint);
+            if (!parsed.fallback_tls
+                || !valid_secure_fallback_address (*endpoint, parsed.fallback_tls->host,
+                                                   parsed.fallback_tls->port)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error,
+                  "fallback_tls_endpoint must use tls://host:port");
+            }
+            if (!detail::stream_transport_factory_t::is_supported (transport_t::tls)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error, "fallback_tls_endpoint requires TLS support");
+            }
+        }
+        if (const auto &endpoint = state->options.fallback_wss_endpoint) {
+            parsed.fallback_wss = detail::parse_websocket_secure_endpoint (*endpoint);
+            if (!parsed.fallback_wss
+                || !valid_secure_fallback_address (*endpoint, parsed.fallback_wss->host,
+                                                   parsed.fallback_wss->port)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error,
+                  "fallback_wss_endpoint must use wss://host:port/path");
+            }
+            if (!detail::stream_transport_factory_t::is_supported (transport_t::websocket_secure)) {
+                return result_t<parsed_endpoint_options_t>::failure (
+                  error_code_t::configuration_error, "fallback_wss_endpoint requires WSS support");
+            }
+        }
+        if (auto error = detail::keep_native_module_loaded ()) {
+            return result_t<parsed_endpoint_options_t>::failure (error->code,
+                                                                 std::move (error->message));
+        }
+    }
+#endif
     if (transport == transport_t::tcp && !parsed.tcp) {
         return result_t<parsed_endpoint_options_t>::failure (
           error_code_t::configuration_error, "stream connector endpoint must use tcp://host:port");
@@ -1297,14 +1379,20 @@ class bounded_transport_connect_t : public std::enable_shared_from_this<bounded_
 result_t<std::unique_ptr<detail::stream_connection_t>>
 connect_transport (const std::shared_ptr<detail::connector_state_t> &state,
                    const parsed_endpoint_options_t &parsed,
-                   std::chrono::milliseconds timeout)
+                   std::chrono::milliseconds timeout,
+                   std::optional<close_reason_t> &transport_close_reason)
 {
     auto operation = std::make_shared<bounded_transport_connect_t> ();
     auto control = std::make_shared<detail::transport_connect_control_t> ();
     {
         std::lock_guard<std::mutex> lock (state->lifecycle_mutex);
+        if (state->close_requested.load (std::memory_order_acquire)) {
+            return result_t<std::unique_ptr<detail::stream_connection_t>>::failure (
+              error_code_t::disconnected, "stream connector is closed");
+        }
         state->connect_control = control;
     }
+    transport_close_reason.reset ();
     auto timeout_timer =
       detail::post_runtime_operation_after (state, timeout, [operation, control, state] {
           operation->complete (state, boost::asio::error::timed_out, nullptr);
@@ -1339,6 +1427,50 @@ connect_transport (const std::shared_ptr<detail::connector_state_t> &state,
                                        close_completion, std::move (completion));
 #else
             operation->complete (state, boost::asio::error::operation_not_supported, nullptr);
+#endif
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+        } else if (state->effective_transport == transport_t::udp) {
+            std::vector<detail::udp_fallback_t::candidate_t> candidates;
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_OPENSSL
+            if (parsed.fallback_tls) {
+                candidates.push_back ({*state->options.fallback_tls_endpoint,
+                                       [state, endpoint = *parsed.fallback_tls,
+                                        close_completion] (auto dial_control, auto ready) {
+                                           detail::connect_tls_async (
+                                             state->io_context, endpoint,
+                                             state->options.skip_server_certificate_validation,
+                                             std::move (dial_control), close_completion,
+                                             std::move (ready));
+                                       }});
+            }
+            if (parsed.fallback_wss) {
+                candidates.push_back ({*state->options.fallback_wss_endpoint,
+                                       [state, endpoint = *parsed.fallback_wss,
+                                        close_completion] (auto dial_control, auto ready) {
+                                           detail::connect_websocket_secure_async (
+                                             state->io_context, endpoint,
+                                             state->options.skip_server_certificate_validation,
+                                             std::move (dial_control), close_completion,
+                                             std::move (ready));
+                                       }});
+            }
+#endif
+            detail::udp_fallback_t::start (
+              state->io_context, *parsed.quic,
+              [state, endpoint = *parsed.quic] (auto udp_control, auto udp_completion) {
+                  detail::connect_quic_async (state->io_context, endpoint, state->options,
+                                              std::move (udp_control), std::move (udp_completion));
+              },
+              std::move (candidates), control, std::move (completion),
+              [state] (const std::string &endpoint, const std::string &reason,
+                       std::chrono::milliseconds elapsed) {
+                  if (detail::stream_trace_enabled ()) {
+                      std::cerr << "zlink-cpp-stream-trace side=client connector="
+                                << state->connector_id << " stage=udp-fallback transport="
+                                << endpoint.substr (0, endpoint.find (':')) << " reason=" << reason
+                                << " elapsed_ms=" << elapsed.count () << '\n';
+                  }
+              });
 #endif
         } else {
             const auto connect_strand = boost::asio::make_strand (state->io_context);
@@ -1410,6 +1542,12 @@ connect_transport (const std::shared_ptr<detail::connector_state_t> &state,
             code = error_code_t::tls_validation_failed;
         }
 #endif
+#ifdef ZLINK_STREAM_CONNECTOR_WITH_QUIC
+        if (const auto failure = detail::quic_failure (error)) {
+            code = failure->connect_error.value_or (error_code_t::disconnected);
+            transport_close_reason = failure->connect_close_reason;
+        }
+#endif
         return result_t<std::unique_ptr<detail::stream_connection_t>>::failure (
           code, error ? error.message () : "stream connector transport connect failed");
     }
@@ -1444,6 +1582,7 @@ result_t<void> connect_state (std::shared_ptr<detail::connector_state_t> state,
                                 : std::optional<int> (1);
     auto retry_delay = detail::first_reconnect_delay (state->options);
     error_t last_error{error_code_t::connect_timeout, "stream connector connect timed out"};
+    std::optional<close_reason_t> transport_close_reason;
     const auto deadline = std::chrono::steady_clock::now () + state->options.connect_timeout;
 
     for (int attempt_number = 1; !max_attempts || attempt_number <= std::max (1, *max_attempts);
@@ -1461,7 +1600,8 @@ result_t<void> connect_state (std::shared_ptr<detail::connector_state_t> state,
         }
         const auto remaining =
           std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-        auto connected = connect_transport (state, parsed.value (), remaining);
+        auto connected =
+          connect_transport (state, parsed.value (), remaining, transport_close_reason);
         if (connected) {
             if (!detail::change_state (state, connection_state_t::connected, std::nullopt,
                                        std::move (connected.value ()))) {
@@ -1495,7 +1635,8 @@ result_t<void> connect_state (std::shared_ptr<detail::connector_state_t> state,
                            retry_delay.count () * state->options.reconnect.backoff_factor))));
     }
 
-    detail::change_state (state, connection_state_t::disconnected, last_error);
+    detail::change_state (state, connection_state_t::disconnected, last_error, nullptr,
+                          transport_close_reason);
     return result_t<void>::failure (last_error.code, last_error.message);
 }
 
@@ -1602,7 +1743,10 @@ void run_close_work (const std::shared_ptr<detail::connector_state_t> &state,
         close_error = connection->shutdown_and_close ();
     }
     detail::close_bound_actors (state);
-    detail::change_state (state, connection_state_t::closed);
+    const auto quic_app_close = connection && state->effective_transport == transport_t::udp
+                                  ? std::optional{close_reason_t::client_close}
+                                  : std::nullopt;
+    detail::change_state (state, connection_state_t::closed, std::nullopt, nullptr, quic_app_close);
     detail::publish_close_error (*state, close_error);
     state->state_changed.notify_all ();
     detail::fail_connection_operations (state, std::move (operations),

@@ -250,26 +250,69 @@ export class ZLinkBoundActorRelaySender {
   }
 
   async notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
-    await this.notifyDisconnectedCore(actor, true, signal);
+    const detached = await this.lifecycle.run(actor.actorId, () => this.detach(actor));
+    await this.finishDisconnect(actor, detached, signal);
   }
 
-  private async notifyDisconnectedCore(
+  /** Same as notifyDisconnected, for a caller that already runs in the Actor's lifecycle turn. */
+  async notifyDisconnectedInTurn(actor: DefaultZLinkSessionActor): Promise<void> {
+    await this.finishDisconnect(actor, await this.detach(actor));
+  }
+
+  /** Undoes every bind of a session that stays connected. Resolves when each one has settled. */
+  async unbindSession(context: DefaultZLinkSessionContext): Promise<void> {
+    await Promise.allSettled(
+      [...context.boundActors].map((actor) =>
+        this.withDisconnectDeadline(actor, (signal) => this.notifyDisconnected(actor, signal))
+      )
+    );
+  }
+
+  private async detach(actor: DefaultZLinkSessionActor) {
+    await this.routes.requireCurrentToken(actor.actorId, actor.bindingToken);
+    const route = await this.routes.requireRoute(actor.actorId);
+    const binding =
+      route.context.stream instanceof ZLinkManagedStream
+        ? route.context.stream.actorBinding(actor.actorId)
+        : undefined;
+    await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
+    return { route, binding };
+  }
+
+  private async withDisconnectDeadline(
     actor: DefaultZLinkSessionActor,
-    unbindNative: boolean,
+    operation: (signal: AbortSignal) => Promise<void>
+  ): Promise<void> {
+    const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = scheduleDeadline(() => controller.abort(), timeoutMs);
+    try {
+      await Promise.race([
+        operation(controller.signal),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () =>
+              reject(
+                new Error(
+                  `Actor '${actor.actorId}' disconnect notification exceeded ${timeoutMs} ms.`
+                )
+              ),
+            { once: true }
+          );
+        })
+      ]);
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  private async finishDisconnect(
+    actor: DefaultZLinkSessionActor,
+    detached: Awaited<ReturnType<ZLinkBoundActorRelaySender['detach']>>,
     signal?: AbortSignal
   ): Promise<void> {
-    const detached = await this.lifecycle.run(actor.actorId, async () => {
-      await this.routes.requireCurrentToken(actor.actorId, actor.bindingToken);
-      const route = await this.routes.requireRoute(actor.actorId);
-      const binding =
-        route.context.stream instanceof ZLinkManagedStream
-          ? route.context.stream.actorBinding(actor.actorId)
-          : undefined;
-      await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
-      return { route, binding };
-    });
     if (
-      unbindNative &&
       detached.route.bindingToken === actor.bindingToken &&
       detached.route.context.stream instanceof ZLinkManagedStream
     ) {
@@ -374,54 +417,35 @@ export class ZLinkBoundActorRelaySender {
               );
           }
           if (detached === false) return;
-          const controller = new AbortController();
-          const timer = scheduleDeadline(() => controller.abort(), timeoutMs);
+          relocationDebug(
+            'relay.remoteDisconnect.start',
+            {
+              sessionId: context.stream.sessionId,
+              actorId: actor.actorId,
+              timeoutMs
+            },
+            this.options.diagnosticLease?.()
+          );
+          const { binding, authorityFence } = detached;
+          failure = undefined;
           try {
-            relocationDebug(
-              'relay.remoteDisconnect.start',
-              {
-                sessionId: context.stream.sessionId,
-                actorId: actor.actorId,
-                timeoutMs
-              },
-              this.options.diagnosticLease?.()
+            await this.withDisconnectDeadline(
+              actor,
+              (signal) =>
+                this.options.notifyDisconnected?.(actor, signal, binding, authorityFence) ??
+                Promise.resolve()
             );
-            let failure: { error: unknown } | undefined;
-            try {
-              await Promise.race([
-                this.options.notifyDisconnected?.(
-                  actor,
-                  controller.signal,
-                  detached.binding,
-                  detached.authorityFence
-                ) ?? Promise.resolve(),
-                new Promise<never>((_, reject) => {
-                  controller.signal.addEventListener(
-                    'abort',
-                    () =>
-                      reject(
-                        new Error(
-                          `Actor '${actor.actorId}' disconnect notification exceeded ${timeoutMs} ms.`
-                        )
-                      ),
-                    { once: true }
-                  );
-                })
-              ]);
-            } catch (error) {
-              failure = { error };
-              throw error;
-            } finally {
-              if (isRelocationDebugEnabled())
-                relocationDebugTerminal(
-                  'relay.remoteDisconnect.terminal',
-                  { sessionId: context.stream.sessionId, actorId: actor.actorId, timeoutMs },
-                  failure,
-                  this.options.diagnosticLease?.()
-                );
-            }
+          } catch (error) {
+            failure = { error };
+            throw error;
           } finally {
-            timer.cancel();
+            if (isRelocationDebugEnabled())
+              relocationDebugTerminal(
+                'relay.remoteDisconnect.terminal',
+                { sessionId: context.stream.sessionId, actorId: actor.actorId, timeoutMs },
+                failure,
+                this.options.diagnosticLease?.()
+              );
           }
         })
       );

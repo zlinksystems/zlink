@@ -16,7 +16,7 @@ namespace zlink::framework::test::stream_connect_tokens
 
 void validation ()
 {
-    // Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+    // Core issuer accepts 1–60 seconds (core/connect-token/include/zlink_udp_issuer.h:30,45–48;
     // core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
     constexpr auto max_lifetime = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS;
     const std::uint8_t issuer_key[ZLINK_UDP_TOKEN_KEY_BYTES]{1};
@@ -47,7 +47,8 @@ void validation ()
         auto stream = disabled.open ();
         const auto current = issue ();
         session_t session;
-        session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+        session.handle = [&] (stream_t &active, const session_message_context_t &,
+                              const message_t &) -> task_t<void> {
             require (!active.connect_tokens ().try_verify (current, client_id),
                      "unconfigured verification returned empty");
             co_return;
@@ -70,7 +71,8 @@ void validation ()
              "verification outside dispatch returned empty");
 
     session_t session;
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (!active.connect_tokens ().try_verify (current, client_id),
                  "verification in a non-authentication dispatch returned empty");
         co_return;
@@ -78,7 +80,8 @@ void validation ()
     fixture.dispatch (stream, session, false).result ().value ();
 
     std::optional<connect_tokens_t> retained;
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         auto tokens = active.connect_tokens ();
         require (!tokens.try_verify (foreign_key, client_id), "wrong key rejected");
         require (!tokens.try_verify (current, client_id + 1), "wrong client rejected");
@@ -101,7 +104,8 @@ void validation ()
     fixture.dispatch (stream, session).result ().value ();
     require (!retained->try_verify (current, client_id), "retained dispatch verifier expired");
 
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (active.connect_tokens ().try_verify (previous, client_id).has_value (),
                  "previous key accepted");
         co_return;
@@ -156,13 +160,15 @@ void sealed_identity_case (std::size_t offset, std::string_view rejection)
     auto altered = token;
     altered[offset] ^= 0x01;
     session_t session;
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (active.connect_tokens ().try_verify (token, client_id).has_value (),
                  "original token accepted");
         co_await active.actors ().bind_or_get (actor).async ();
     };
     fixture.dispatch (first, session).result ().value ();
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (!active.connect_tokens ().try_verify (altered, client_id), rejection);
         co_return;
     };
@@ -207,10 +213,38 @@ int main (int argc, char **argv)
             wire (true);
         else if (argc == 2 && std::strcmp (argv[1], "websocket") == 0)
             wire (false);
+        else if (argc == 2 && std::strcmp (argv[1], "unreliable_before_bind") == 0)
+            unreliable_before_bind (true);
+        else if (argc == 2 && std::strcmp (argv[1], "unreliable_without_verification") == 0)
+            unreliable_before_bind (false);
         else if (argc == 2 && std::strcmp (argv[1], "shared_record") == 0)
             shared_record ();
         else if (argc == 2 && std::strcmp (argv[1], "shared_record_committed") == 0)
             shared_record_committed ();
+        else if (argc == 2 && std::strcmp (argv[1], "quic_shared_record") == 0)
+            shared_record_committed (true);
+#ifdef ZLINK_FRAMEWORK_STREAM_QUIC_TESTS
+        else if (argc == 3 && std::strcmp (argv[1], "reliable_replay") == 0)
+            reliable_replay (argv[2], false);
+        else if (argc == 3 && std::strcmp (argv[1], "primary_replay") == 0)
+            reliable_replay (argv[2], true);
+        else if (argc == 3 && std::strcmp (argv[1], "reliable_after_close") == 0)
+            after_close (argv[2], false);
+        else if (argc == 3 && std::strcmp (argv[1], "primary_after_close") == 0)
+            after_close (argv[2], true);
+        else if (argc == 2 && std::strcmp (argv[1], "tls_contract") == 0)
+            tls_contract ();
+        else if (argc == 2 && std::strcmp (argv[1], "token_size") == 0)
+            token_size ();
+        else if (argc == 2 && std::strcmp (argv[1], "kind6_reliable") == 0)
+            quic_kind6 (false);
+        else if (argc == 2 && std::strcmp (argv[1], "kind6_datagram") == 0)
+            quic_kind6 (true);
+        else if (argc == 2 && std::strcmp (argv[1], "datagram_contract") == 0)
+            quic_datagram_contract ();
+#endif
+        else if (argc == 6 && std::strcmp (argv[1], "quic_login") == 0)
+            quic_login (argv[2], argv[3], argv[4], argv[5]);
         else
             return 2;
     }

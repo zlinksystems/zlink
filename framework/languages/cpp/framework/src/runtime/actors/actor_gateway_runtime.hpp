@@ -283,6 +283,8 @@ class session_actor_manager_access_t
       session_actor_manager_t &manager,
       bound_session_stop_reason_t reason,
       std::function<std::vector<runtime::stateful::stream_binding_t> ()> close = {});
+    // Undoes every bind of a connection that stays open. The task ends when each one has settled.
+    static task_t<void> unbind_all_async (session_actor_manager_t &manager);
     static void bind_disconnect (
       session_actor_manager_t &manager,
       std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,

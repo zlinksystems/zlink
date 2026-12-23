@@ -79,14 +79,6 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
         _socket.Bind(endpoint);
     }
 
-    public void ConfigureUdp(ZLinkConnectTokenVerificationOptions options) =>
-        _socket.Options.ConfigureUdp(
-            options.Key!,
-            options.PreviousKey,
-            options.ProtocolId!.Value,
-            options.SpotAddress
-        );
-
     public bool TrySendUnreliable(
         RoutingId routingId,
         byte channel,

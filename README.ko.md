@@ -40,6 +40,9 @@ XPUB/XSUB, DEALER/ROUTER, STREAM 소켓을 `tcp`, `ipc`, `inproc`, `tls`, `ws`, 
 전송 위에서 제공하며 routing ID, socket monitoring, backpressure를 포함합니다.
 소켓과 전송을 직접 조합하려면 여기서 시작합니다.
 
+Core를 `ZLINK_WITH_QUIC_SERVER=ON`으로 빌드하면 `udp://`에서 QUIC으로
+STREAM 연결을 받습니다.
+
 **Framework**는 Binding 위에 올라가 application host의 lifecycle과 DI에 메시징
 계층을 연결합니다. Spring 위에 Spring MVC가 웹 계층으로 올라가듯, ZLink Framework는
 ASP.NET Core, Spring Boot와 NestJS에 실시간 메시징 계층으로 통합됩니다. C++에서는

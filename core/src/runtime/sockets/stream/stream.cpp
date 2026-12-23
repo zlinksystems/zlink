@@ -178,7 +178,9 @@ zlink::pipe_t *zlink::stream_t::find_route (const route_shard_t &shard_,
 {
     const route_shard_t::routes_t::const_iterator it =
       shard_.snapshot->find (routing_id_);
-    return it == shard_.snapshot->end () ? NULL : it->second.get ();
+    if (it == shard_.snapshot->end () || it->second->stream_route_closed ())
+        return NULL;
+    return it->second.get ();
 }
 
 bool zlink::stream_t::publish_route_locked (uint32_t routing_id_,
@@ -271,6 +273,7 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
+    pipe_->stream_packet_state ().reset ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
     if (pipe_->engine_unreliable_outbox)
@@ -406,7 +409,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     const size_t payload_size = raw_->size ();
     size_t offset = start_offset_;
     *next_offset_out_ = start_offset_;
-#ifdef ZLINK_HAVE_UDP
+#ifdef ZLINK_WITH_QUIC_SERVER
     const auto udp_info = raw_->stream_udp_message_info ();
     if (udp_info.unreliable && (state.stage != pipe_t::stream_packet_state_t::prefix_stage
                                 || state.prefix_used != 0)) {
@@ -433,11 +436,13 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     };
     const auto fail_packet = [&] (int failure_errno_) {
         state.reset ();
-        unsigned char source_rid_bytes[sizeof (source_rid_)];
-        put_uint32 (source_rid_bytes, source_rid_);
-        event_disconnected (source_pipe_->get_endpoint_pair (),
-                            ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
-                            source_rid_bytes, sizeof (source_rid_bytes));
+        const auto &endpoint = source_pipe_->get_endpoint_pair ();
+        if (source_pipe_->try_claim_transport_disconnected_event (endpoint.connection_id)) {
+            unsigned char source_rid_bytes[sizeof (source_rid_)];
+            put_uint32 (source_rid_bytes, source_rid_);
+            event_disconnected (endpoint, ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
+                                source_rid_bytes, sizeof (source_rid_bytes));
+        }
         source_pipe_->terminate (false);
         _fq.deactivate (source_pipe_);
         errno = failure_errno_;
@@ -536,7 +541,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
                             return fail_packet (saved_errno);
                         }
 
-#ifdef ZLINK_HAVE_UDP
+#ifdef ZLINK_WITH_QUIC_SERVER
                         if (udp_info.unreliable)
                             header_out.set_stream_udp_message_info (udp_info);
 #endif
@@ -1189,7 +1194,7 @@ int zlink::stream_t::send_unreliable (
     }
     const uint32_t rid = get_uint32 (target_->data);
     pipe_t *const route = find_route (route_shard_for (rid), rid);
-    if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
+    if (!route || !route->is_lifecycle_active ()) {
         errno = ENOTCONN;
         return -1;
     }
@@ -1210,25 +1215,20 @@ int zlink::stream_t::send_unreliable (
 
 int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
 {
-    switch (option_) {
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID:
-    case ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS:
-        if (socket_has_endpoint_history ()) {
-            errno = EBUSY;
-            return -1;
-        }
-        return options.setsockopt (option_, optval_, optvallen_);
-    default:
-        break;
-    }
     if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY
-        || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE) {
+        || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE
+#ifdef ZLINK_WITH_QUIC_SERVER
+        || option_ == ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS
+#endif
+    ) {
         if (socket_has_endpoint_history ()) {
             errno = EBUSY;
             return -1;
         }
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option_ == ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS)
+            return options.setsockopt (option_, optval_, optvallen_);
+#endif
 
         if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY) {
             if (!optval_ || optvallen_ != sizeof (int)) {

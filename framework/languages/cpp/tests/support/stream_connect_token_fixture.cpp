@@ -2,6 +2,7 @@
 #include "stream_connect_token_fixture.hpp"
 
 #include "runtime_failure_fixture.hpp"
+#include "loopback_tcp_endpoint.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include <zlink/framework.hpp>
 #include <zlink_udp_issuer.h>
@@ -9,6 +10,7 @@
 #define BOOST_DLL_USE_STD_FS
 #include <boost/dll/shared_library.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
@@ -101,6 +103,144 @@ token_t issue (std::uint8_t key,
     return token;
 }
 
+host_fixture_t::host_fixture_t (connect_token_verification_options_t verification,
+                                bool authentication_name,
+                                bool tls,
+                                std::string bind_endpoint,
+                                std::string fallback_endpoint,
+                                bool websocket_peer) :
+    runtime (make_runtime (std::move (verification),
+                           authentication_name,
+                           tls,
+                           std::move (bind_endpoint),
+                           std::move (fallback_endpoint),
+                           websocket_peer)),
+    host (
+      std::make_shared<runtime::runtime_failure_collector_t> (),
+      runtime,
+      runtime.snapshots (),
+      {{"token-session",
+        [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
+       {websocket_session_name,
+        [this] (service_provider_t &) -> packet_stream_session_t & { return websocket_session; }}},
+      1s,
+      nullptr,
+      {},
+      listeners)
+{
+    _services.add_singleton<detail::actor_gateway_runtime_t> ();
+    _services.add_factory<session_actor_manager_t> (
+      [] (service_provider_t &provider) {
+          return std::make_unique<session_actor_manager_t> (
+            provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
+      },
+      service_lifetime_t::scoped);
+    _provider = _services.build_provider ();
+    _provider.get_required<detail::actor_gateway_runtime_t> ().bind_serializers (_serializers);
+}
+
+detail::stream_runtime_t
+host_fixture_t::make_runtime (connect_token_verification_options_t verification,
+                              bool authentication_name,
+                              bool tls,
+                              std::string bind_endpoint,
+                              std::string fallback_endpoint,
+                              bool websocket_peer)
+{
+    auto builder = runtime_failure_builder ();
+    handler_registry_t handlers;
+    zlink_framework_options_t framework (_services, handlers, _serializers, builder);
+    if (websocket_peer)
+        framework.add_stream_node (websocket_node_name)
+          .bind ("wss://127.0.0.1:0")
+          .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY, false)
+          .set_connect_token_verification (verification)
+          .set_authentication_packet_name (auth_packet)
+          .register_session (websocket_session_name);
+    auto node = framework.add_stream_node (node_name);
+    if (bind_endpoint.empty ())
+        bind_endpoint = tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0";
+    node.bind (std::move (bind_endpoint))
+      .set_fallback_endpoint (std::move (fallback_endpoint))
+      .set_connect_token_verification (std::move (verification))
+      .register_session ("token-session");
+    if (authentication_name)
+        node.set_authentication_packet_name (auth_packet);
+    if (tls)
+        node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
+                             false);
+    framework.apply ();
+    detail::bind_stream_serializers (builder, _serializers);
+    return detail::stream_runtime_t::from (builder);
+}
+
+std::string host_fixture_t::endpoint (const char *node) const
+{
+    return tests::listener_endpoint (*listeners, listener_kind_t::stream, node);
+}
+
+std::string host_fixture_t::fallback_endpoint ()
+{
+    return runtime::stream_host_service_test_access_t::fallback_endpoint (host);
+}
+
+connector::connector_t connect (std::string endpoint, bool secure, const char *ca)
+{
+    connector::connector_options_t client_options;
+    client_options.endpoint = std::move (endpoint);
+    if (ca) {
+        client_options.ca_certificate_path = ca;
+        client_options.server_name = "localhost";
+        client_options.heartbeat.enabled = false;
+    }
+    client_options.reconnect.enabled = false;
+    client_options.skip_server_certificate_validation = secure;
+    return connect (std::move (client_options));
+}
+
+connector::connector_t connect (connector::connector_options_t client_options)
+{
+    auto client = connector::connector_factory_t::create (client_options);
+    const auto result = client.connect ();
+    if (!result)
+        throw std::runtime_error ("Connect to " + client_options.endpoint + ": "
+                                  + result.error ()->message);
+    return client;
+}
+
+connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
+{
+    return connect (fixture.endpoint (node), secure);
+}
+
+connector::result_t<std::string>
+request_json (connector::connector_t &client, const char *name, std::string_view json)
+{
+    connector::packet_t packet;
+    packet.name = name;
+    packet.codec = connector::codec_t::json;
+    packet.payload.assign (json.begin (), json.end ());
+    return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
+}
+
+connector::result_t<std::string>
+authenticate (connector::connector_t &client, const char *name, const token_t &token)
+{
+    return request_json (client, name, nlohmann::json (token).dump ());
+}
+
+task_t<void>
+authenticate_and_bind (stream_t &active, std::vector<std::uint8_t> token, const char *actor_id)
+{
+    if (!active.connect_tokens ().try_verify (token, client_id))
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "Authentication failed.");
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1);
+    co_await active.actors ().bind (actor).async ();
+    co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+}
+
 fixture_t::fixture_t (bool enabled, std::optional<logger_t<>> logger) :
     _runtime (make_runtime (_serializers, enabled, std::move (logger))),
     _verification (detail::connect_token_verification_t::start (_runtime.snapshots ().front (),
@@ -116,9 +256,10 @@ fixture_t::~fixture_t ()
     detail::shutdown_stream_dispatch_executor ();
 }
 
-stream_t fixture_t::open ()
+stream_t fixture_t::open (std::function<void ()> count_stale)
 {
     auto stream = _runtime.open_session (node_name, {}, _verification);
+    _runtime.attach_unreliable_receive (stream, std::move (count_stale));
     auto manager = std::make_unique<session_actor_manager_t> (gateway.manager ());
     detail::session_actor_manager_access_t::attach (*manager, stream);
     _managers.push_back (std::move (manager));
@@ -149,6 +290,46 @@ task_t<void> fixture_t::dispatch (stream_t &stream,
         std::move (admission_lease), {}, {}, authentication)
       .value ();
     return completion->task ();
+}
+
+bool fixture_t::unreliable_written (stream_t &stream)
+{
+    const auto written = [&] {
+        return std::ranges::count_if (_runtime.written_headers (stream), [] (const auto &header) {
+            return header.unreliable.has_value ();
+        });
+    };
+    const auto before = written ();
+    stream.write_packet (message_t::from (std::string ("state")))
+      .unreliable (0)
+      .async ()
+      .result ()
+      .value ();
+    return written () != before;
+}
+
+bool fixture_t::actor_pushes_written (stream_t &stream, const actor_ref_t &actor)
+{
+    const auto written = [&] {
+        return std::ranges::count_if (_runtime.written_headers (stream), [] (const auto &header) {
+            return header.kind () == detail::stream_message_kind_t::send && header.actor_slot ();
+        });
+    };
+    const auto before = written ();
+    for (const bool unreliable : {false, true}) {
+        try {
+            auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
+            if (unreliable)
+                call.unreliable (0);
+            (void) call.async ().result ();
+        }
+        catch (const framework_exception_t &) {
+            // An Actor without a bound session rejects the push.
+        }
+    }
+    const auto pushes = written () - before;
+    require (pushes == 0 || pushes == 2, "reliable and unreliable Actor pushes agree");
+    return pushes == 2;
 }
 
 } // namespace zlink::framework::test::stream_connect_tokens

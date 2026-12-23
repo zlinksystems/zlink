@@ -42,6 +42,21 @@ function Assert-ZlinkWindowsX64Image {
   }
 }
 
+# quic-client-files.cjs owns the rule. Its result goes to the host stream because stdout of the
+# release fetch is the prefix.
+function Assert-ZlinkQuicClientFiles {
+  param([Parameter(Mandatory = $true)][string]$Prefix, [Parameter(Mandatory = $true)][string]$SourceArchive)
+
+  if ($null -eq (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw "node is required to check the QUIC client files of a Core package"
+  }
+  $result = & node (Join-Path $PSScriptRoot "quic-client-files.cjs") $Prefix $script:ZlinkWindowsX64Platform $SourceArchive
+  if ($LASTEXITCODE -ne 0) {
+    throw "QUIC client check failed for the Core package: $Prefix"
+  }
+  Write-Host $result
+}
+
 function Assert-ZlinkWindowsCorePrefix {
   param(
     [Parameter(Mandatory = $true)][string]$Prefix,

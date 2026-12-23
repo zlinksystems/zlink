@@ -533,15 +533,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         binding_context->ready_actors.erase (actor_id);
         binding_context->actor_streams[actor_id] = binding_context->stream_state;
     });
-    const auto bound_actor = [&] {
-        if (connect_tokens)
-            connect_tokens->bound (reservation);
-        return session_actor_t (state, actor_ref, token,
-                                without_stream ? nullptr : binding_context);
-    };
+    auto bound_actor =
+      session_actor_t (state, actor_ref, token, without_stream ? nullptr : binding_context);
     if (without_stream || reused) {
         co_await detail::request_admitted_t{};
-        co_return bound_actor ();
+        if (connect_tokens && !connect_tokens->bound (reservation))
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Authentication failed.");
+        co_return bound_actor;
     }
     try {
         auto publish_stream = [state, binding_context, actor_ref, actor_slot, token, actor_id,
@@ -615,7 +614,13 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
           state, *binding_context, actor_id, session_id, token, false);
         throw;
     }
-    co_return bound_actor ();
+    if (connect_tokens && !connect_tokens->bound (reservation)) {
+        // The authentication failed while the bind was running, so nothing else undoes it.
+        (void) co_await runtime::await_result (bound_actor.notify_disconnected ());
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "Authentication failed.");
+    }
+    co_return bound_actor;
 }
 
 void detail::session_actor_manager_access_t::attach (session_actor_manager_t &manager,
@@ -799,6 +804,7 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
     }
     std::map<std::string, std::uint64_t> bindings;
     std::string session_id;
+    std::shared_ptr<session_connect_tokens_t> connect_tokens;
     struct issued_disconnect_t
     {
         std::uint16_t slot;
@@ -820,6 +826,7 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         session_id = binding_context->session_id;
         if (binding_context->stream) {
             binding_context->stream->_state->actors.store (nullptr, std::memory_order_release);
+            connect_tokens = binding_context->stream->_state->connect_tokens;
         }
         binding_context->stream.reset ();
         binding_context->stream_state.reset ();
@@ -870,6 +877,20 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         detail::actor_gateway_runtime_t (state).unbind_session_stream (
           notification.actor_id, session_id, notification.token, reason);
     }
+    // A token whose authentication the connection did not outlive waited for these binds.
+    if (connect_tokens)
+        connect_tokens->release ();
+}
+
+task_t<void>
+detail::session_actor_manager_access_t::unbind_all_async (session_actor_manager_t &manager)
+{
+    std::vector<task_t<void>> pending;
+    for (auto &actor : manager.bound ())
+        pending.push_back (actor.notify_disconnected ());
+    // The manager is not read after this point; the session may close while the binds settle.
+    for (auto &unbound : pending)
+        (void) co_await runtime::await_result (std::move (unbound));
 }
 
 } // namespace zlink::framework

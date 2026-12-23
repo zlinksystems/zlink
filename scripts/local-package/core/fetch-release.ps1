@@ -175,6 +175,10 @@ try {
   Copy-Item -Path (Join-Path (Join-Path $binaryPrefix "include") "*") -Destination $stageInclude -Recurse -Force
   Copy-Item -LiteralPath $checksums -Destination (Join-Path $stageShare $releaseChecksumsName)
   Copy-Item -LiteralPath $releaseProvenance -Destination (Join-Path $stageShare "release-provenance.txt")
+  $licenses = Join-Path $binaryPrefix "share\licenses"
+  if (Test-Path -LiteralPath $licenses -PathType Container) {
+    Copy-Item -LiteralPath $licenses -Destination (Join-Path $stage "share") -Recurse -Force
+  }
 
   $stageBin = Join-Path $stage "bin"
   $stageLib = Join-Path $stage "lib"
@@ -189,6 +193,7 @@ try {
     throw "Windows Core runtime is missing: $runtimePath"
   }
   Assert-ZlinkWindowsX64Image -Path $runtimeFile
+  Assert-ZlinkQuicClientFiles -Prefix $stage -SourceArchive $sourceArchive
   $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
     [ordered]@{
       path = $_.FullName.Substring($stage.Length + 1).Replace("\", "/")

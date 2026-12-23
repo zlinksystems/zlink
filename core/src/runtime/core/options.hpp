@@ -11,6 +11,7 @@
 #include <mutex>
 #include <utility>
 
+#include "platform.hpp"
 #include "utils/atomic_ptr.hpp"
 #include "stddef.h"
 #include "utils/stdint.hpp"
@@ -283,18 +284,9 @@ struct options_t
     //  Public STREAM receive family selection. Phase 3 freezes this value at
     //  the first successful bind/connect and wires PACKET decoding.
     int stream_recv_mode;
-
-    struct stream_udp_options_t
-    {
-        ~stream_udp_options_t ();
-        unsigned char private_key[32] = {};
-        unsigned char previous_private_key[32] = {};
-        bool has_private_key = false;
-        bool has_previous_private_key = false;
-        bool has_protocol_id = false;
-        uint64_t protocol_id = 0;
-        std::string public_address;
-    } stream_udp;
+#ifdef ZLINK_WITH_QUIC_SERVER
+    int stream_udp_max_connections;
+#endif
 
     //  TCP keep-alive settings.
     //  Defaults to -1 = do not change socket options

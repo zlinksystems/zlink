@@ -375,7 +375,7 @@ typedef enum zlink_option_t {
   ZLINK_OPT_IPV6                      = 0x301A,  // socket에서 IPv6 활성화 (int; 0 또는 1만 허용, 그 밖의 값은 EINVAL; 기본값 0)
   ZLINK_OPT_CONFLATE                  = 0x301B,  // PUB/SUB에서 topic당 최신 message만 유지 (int; 0 또는 1만 허용; DEALER는 활성화 불가; 기본값 0)
   ZLINK_OPT_TOS                       = 0x301C,  // IP Type-of-Service 값 (int; 기본값 0)
-  ZLINK_OPT_HANDSHAKE_IVL             = 0x301D,  // ZMTP handshake timeout (ms, int; 기본값 30000)
+  ZLINK_OPT_HANDSHAKE_IVL             = 0x301D,  // ZMTP·QUIC handshake timeout (ms, int; 기본값 30000)
   ZLINK_OPT_INVERT_MATCHING           = 0x3020,  // topic 매칭 반전 (int)
   ZLINK_OPT_CONNECT_TIMEOUT           = 0x3024,  // 연결 timeout (ms, int; 기본값 0=OS 기본)
   ZLINK_OPT_TCP_MAXRT                 = 0x3025,  // 최대 TCP 재전송 timeout (ms, int; 기본값 0=OS 기본)
@@ -846,7 +846,7 @@ socket을 local endpoint에 binding한다. endpoint 문자열은
 - `ws://interface:port` (WebSocket)
 - `wss://interface:port` (TLS 위의 WebSocket; `ZLINK_HAVE_WSS` build에서만)
 - `tls://interface:port` (TLS 암호화 TCP; `ZLINK_HAVE_TLS` build에서만)
-- `udp://interface:port` (접속 토큰 UDP; STREAM PACKET mode bind 전용, `ZLINK_HAVE_UDP` build에서만, [STREAM §4.1](08-stream.ko.md#41-udp-endpoint와-비신뢰-송신))
+- `udp://interface:port` (QUIC; STREAM PACKET mode bind 전용, QUIC 서버 포함 build에서만, [STREAM §4.1](08-stream.ko.md#41-udp-endpoint와-비신뢰-송신))
 
 IP 기반 bind 주소의 주소 부분은 숫자 IP 주소로 먼저 해석한다. 해석되면 NIC의 주소 조회나
 DNS 조회 없이 그 주소를 사용한다. 숫자 IP 주소가 아니면 NIC 이름으로 조회하고, 해당 NIC가

@@ -78,13 +78,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public ValueTask CloseAsync()
     {
-        _connectTokens.Close();
+        _connectTokens.MarkClosed();
         return _closeAsync();
     }
 
     internal ValueTask CloseByProxyAsync(CancellationToken cancellationToken = default)
     {
-        _connectTokens.Close();
+        _connectTokens.MarkClosed();
         return _closeByProxyAsync(cancellationToken);
     }
 
@@ -135,9 +135,36 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     internal async ValueTask CleanupAsync(CancellationToken cancellationToken)
     {
-        await ActorCoordinator.CleanupAsync(this, cancellationToken).ConfigureAwait(false);
-        if (_stream.RoutingId is { } sessionRid)
-            Runtime.CleanupActorSessionsForSession(sessionRid);
+        try
+        {
+            await ActorCoordinator.CleanupAsync(this, cancellationToken).ConfigureAwait(false);
+            if (_stream.RoutingId is { } sessionRid)
+                Runtime.CleanupActorSessionsForSession(sessionRid);
+        }
+        finally
+        {
+            _connectTokens.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Settles the token of an authentication dispatch. A failed one leaves the connection open
+    ///     and unauthenticated: only this authentication could bind on it, so every bind goes.
+    /// </summary>
+    internal async ValueTask FinishAuthenticationAsync(bool handlerSucceeded)
+    {
+        if (!_connectTokens.FinishAuthentication(handlerSucceeded))
+            return;
+        try
+        {
+            await ActorCoordinator
+                .CleanupAsync(this, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectTokens.Release();
+        }
     }
 
     private ZLinkAuthenticationAdmission.Lease? _authenticationAdmission;
@@ -156,6 +183,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ZLinkStreamUnreliableMetadata? unreliable = null
     )
     {
+        if (unreliable is not null && _connectTokens.AwaitingBind)
+            return null;
+
         IZLinkSessionActor? actor = null;
         if (header.ActorSlot is { } slot)
         {
@@ -260,6 +290,11 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         return true;
     }
 
+    /// <summary>
+    ///     Every unreliable send of this session passes here: the session's own and the pushes of
+    ///     its bound Actors, whose binding is published before the bind has finished. A push has no
+    ///     <paramref name="header" />, and its own path traces it.
+    /// </summary>
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitAsync(
         Message payload,
         ZlinkStreamHeader? header,
@@ -267,6 +302,12 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ushort bindingGeneration
     )
     {
+        if (unreliableChannel is not null && _connectTokens.AwaitingBind)
+        {
+            payload.Dispose();
+            ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("stale_binding");
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
+        }
         try
         {
             await Transport
@@ -278,7 +319,6 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
                     bindingGeneration
                 )
                 .ConfigureAwait(false);
-            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
         catch (ZlinkSubmitException error)
         {
@@ -292,12 +332,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
                 innerException: error
             );
         }
+        if (header is not null)
+            TraceWritten(header);
+        return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
     }
 
     internal void TraceWritten(ZlinkStreamHeader header)
     {
-        if (IsAuthenticationDispatch && header.Kind == ZlinkStreamMessageKind.Error)
-            _connectTokens.ErrorReplied();
         var outcome = header.Kind is ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error
             ? ZLinkMessageFlowOutcome.Replied
             : ZLinkMessageFlowOutcome.Sent;
@@ -399,17 +440,19 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken
     )
     {
-        if (context.TokenLifecycle.Enabled && !context.TokenLifecycle.CanBind)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "Authentication failed."
-            );
+        if (!context.TokenLifecycle.TryAuthorizeBind(out var reservation))
+            throw AuthenticationFailed();
         var bound = await actors
             .BindActorAsync(context, actor, cancellationToken)
             .ConfigureAwait(false);
-        context.TokenLifecycle.Bound();
-        return bound;
+        if (context.TokenLifecycle.TryBound(reservation))
+            return bound;
+        await actors.UnbindActorAsync(context, bound).ConfigureAwait(false);
+        throw AuthenticationFailed();
     }
+
+    private static ZLinkFrameworkException AuthenticationFailed() =>
+        new(ZLinkFrameworkErrorKind.InvalidOperation, "Authentication failed.");
 
     public IZLinkSessionActor? Find(string actorId)
     {

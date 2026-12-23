@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -149,6 +150,10 @@ public final class ZLinkStreamBindingIndex {
                 flow.traceBoundSessionPushDrop(sourceNodeRid, actor.actorId(), null, null);
             }
             return CompletableFuture.completedFuture(false);
+        }
+        if (command.channel() >= 0 && current.session().owner.awaitingAuthenticatedBind()) {
+            ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
+            return CompletableFuture.completedFuture(true);
         }
         return submitPhysical(current, command.channel(), payload)
                 .handle(

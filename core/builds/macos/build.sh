@@ -68,6 +68,7 @@ ARCH="${1:-$(uname -m)}"
 RUN_TESTS="${2:-OFF}"
 BUILD_TYPE="Release"
 OUTPUT_DIR="core/dist/macos-${ARCH}"
+QUIC_OPENSSL_PREFIX="$(cd "${QUIC_OPENSSL_PREFIX:?Set QUIC_OPENSSL_PREFIX to the pinned static OpenSSL prefix}" && pwd)"
 
 # Normalize architecture name
 if [ "$ARCH" = "x64" ]; then
@@ -190,12 +191,6 @@ echo ""
 echo "Step 4: Installing to output directory..."
 make install
 
-echo "Building and installing the UDP client..."
-cmake -S "$REPO_ROOT/core/udp/unity/native" -B udp-client \
-    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" "${CMAKE_ARCH_FLAGS[@]}"
-cmake --build udp-client --target zlink_udp_client --parallel "$(sysctl -n hw.ncpu)"
-cmake --install udp-client --prefix "$PWD/install"
-
 # Merge the full `make install` prefix (lib/cmake/zlink/*.cmake, libzlink.a,
 # lib/pkgconfig/libzlink.pc, the complete include/ tree) into the output
 # directory. This is additive: it sits alongside the flat libzlink.dylib /
@@ -205,6 +200,15 @@ cmake --install udp-client --prefix "$PWD/install"
 echo ""
 echo "Step 4b: Merging install prefix into output directory..."
 cp -a install/. "$REPO_ROOT/$OUTPUT_DIR/"
+
+# The QUIC client that connectors load for udp:// endpoints. It goes in before the
+# signing pass below, because installing rewrites its rpath.
+echo ""
+echo "Step 4c: Building and installing the QUIC client..."
+cmake -S "$REPO_ROOT/core/quic-client" -B quic-client -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+    "${CMAKE_ARCH_FLAGS[@]}" -DZLINK_CLIENT_OPENSSL_ROOT="$QUIC_OPENSSL_PREFIX"
+cmake --build quic-client --parallel "$(sysctl -n hw.ncpu)"
+cmake --install quic-client --prefix "$REPO_ROOT/$OUTPUT_DIR"
 
 # The macOS release owns its complete runtime closure. Keep the versioned Core
 # dylib and its relative symlinks together, bundle Homebrew OpenSSL, rewrite
@@ -269,6 +273,16 @@ while IFS= read -r -d '' binary; do
     codesign --force --sign - "$binary"
 done < <(find "$PACKAGE_LIB" -type f -name '*.dylib' -print0)
 
+# The client exports only its C ABI and links OpenSSL statically.
+QUIC_CLIENT_DYLIB="$PACKAGE_LIB/libzlink_quic_client.dylib"
+verify_built_macos_rpath "$QUIC_CLIENT_DYLIB"
+nm -gUj "$QUIC_CLIENT_DYLIB" | sort > quic-client/package.exports
+diff -u <(sort quic-client/zlink_quic_client.exp) quic-client/package.exports
+if otool -L "$QUIC_CLIENT_DYLIB" | grep -E 'lib(ssl|crypto)'; then
+    echo "Error: $QUIC_CLIENT_DYLIB must link OpenSSL statically" >&2
+    exit 1
+fi
+
 # Copy public headers
 echo ""
 echo "Copying public headers..."
@@ -311,6 +325,7 @@ if [ "$RUN_TESTS" = "ON" ]; then
         echo "Parallel tests failed (see Testing/Temporary/LastTestsFailed.log)."
         exit 1
     }
+    ctest --test-dir quic-client --no-tests=error --output-on-failure
 
     cd "$REPO_ROOT"
 fi

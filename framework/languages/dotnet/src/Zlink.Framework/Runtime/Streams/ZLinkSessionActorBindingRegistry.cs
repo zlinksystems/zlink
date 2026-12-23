@@ -154,6 +154,15 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
         var actorIndex = 0;
         foreach (var actor in snapshot)
             actors[actorIndex++] = (ZLinkSessionActor)actor;
+        await UnbindAsync(context, actors, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask UnbindAsync(
+        ZLinkSessionContext context,
+        ZLinkSessionActor[] actors,
+        CancellationToken cancellationToken
+    )
+    {
         //  A session that ends with no bound actors and one that never reached
         //  cleanup look the same from the outside.
 

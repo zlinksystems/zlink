@@ -87,7 +87,10 @@ import {
   type ZLinkStreamFrameHeader,
   type ZLinkStreamReplyMessageKind
 } from './protocol';
-import { ZLinkSessionActorCoordinator } from './session-actor-coordinator';
+import {
+  ZLinkSessionActorCoordinator,
+  type ZLinkSessionBindAcceptance
+} from './session-actor-coordinator';
 import {
   DefaultZLinkBoundSession,
   DefaultZLinkSessionActor,
@@ -301,7 +304,7 @@ export class ZLinkStreamRuntimeManager {
           });
     const streamAdapter = this.options.backendAdapterFactory.createStreamAdapter();
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
-    // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+    // One connect token consumption record per server instance:
     // nodes with the same Spot address, key and protocol share it.
     const connectTokenRecords = new Map<string, ConnectTokenRecord>();
     for (const [nodeName, streamNode] of streamNodes) {
@@ -351,14 +354,6 @@ export class ZLinkStreamRuntimeManager {
       }
       const { fallbackEndpoint } = streamNode;
       const transport = fallbackEndpoint === undefined ? 'tcp' : 'udp';
-      if (transport === 'udp') {
-        socket.configureUdp!(
-          tokenOptions!.key!,
-          tokenOptions!.previousKey,
-          tokenOptions!.protocolId!,
-          tokenOptions!.spotAddress!
-        );
-      }
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
@@ -366,7 +361,7 @@ export class ZLinkStreamRuntimeManager {
         streamNode.advertiseHost,
         transport
       );
-      if (transport === 'udp') socket.bind(fallbackEndpoint!);
+      if (fallbackEndpoint !== undefined) socket.bind(fallbackEndpoint);
       if (advertisedEndpoint === undefined) {
         throw new ZLinkConfigurationException(
           `STREAM node '${nodeName}' advertised host is incompatible with the bind endpoint, received '${boundEndpoint}'.`
@@ -629,7 +624,8 @@ export class ZLinkStreamBindingRuntime {
       this.routes,
       this,
       runtimeOptions,
-      actorSessionLifecycle
+      actorSessionLifecycle,
+      (actor) => this.boundActorRelay.notifyDisconnectedInTurn(actor)
     );
     this.boundActorRelay = new ZLinkBoundActorRelaySender(
       this.routes,
@@ -691,17 +687,19 @@ export class ZLinkStreamBindingRuntime {
   async bind(
     context: DefaultZLinkSessionContext,
     actorOrRef: ZLinkActor | ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
-    return await this.sessionActors.bind(context, actorOrRef, signal);
+    return await this.sessionActors.bind(context, actorOrRef, signal, accept);
   }
 
   async bindOrGet(
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
-    return await this.sessionActors.bindOrGet(context, actorRef, signal);
+    return await this.sessionActors.bindOrGet(context, actorRef, signal, accept);
   }
 
   async find(actorId: string): Promise<DefaultZLinkSessionActor | undefined> {
@@ -790,6 +788,10 @@ export class ZLinkStreamBindingRuntime {
 
   async unbindActor(actorId: string): Promise<void> {
     await this.routes.unbindActor(actorId);
+  }
+
+  async unbindSession(context: DefaultZLinkSessionContext): Promise<void> {
+    await this.boundActorRelay.unbindSession(context);
   }
 
   async cleanup(context: DefaultZLinkSessionContext): Promise<void> {

@@ -130,6 +130,10 @@ export class ConnectTokenVerification {
       attributes: { result, node_name: this.nodeName }
     });
   }
+
+  recordUnreliableDrop(): void {
+    this.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' });
+  }
 }
 
 export class SessionConnectTokens implements ZLinkConnectTokens {
@@ -138,8 +142,26 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
 
   constructor(
     private readonly verification: ConnectTokenVerification | undefined,
+    private readonly unbindSession: () => Promise<void>,
     private readonly isClosed: () => boolean
   ) {}
+
+  /**
+   * Decides for both directions whether an unreliable message is dropped, and counts the drop.
+   * It is until the verified token binds an Actor. A later unbind does not undo it: the token
+   * belongs to the connection, and only a failed authentication takes it back.
+   */
+  dropUnreliable(): boolean {
+    if (
+      this.verification === undefined ||
+      this.authenticated ||
+      this.authentication?.outcome === 'bound'
+    ) {
+      return false;
+    }
+    this.verification.recordUnreliableDrop();
+    return true;
+  }
 
   tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined {
     const authentication = this.authentication;
@@ -173,12 +195,13 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
       await authenticationScope.run(authentication, handler);
       succeeded = true;
     } finally {
-      this.finish(succeeded);
+      await this.finish(authentication, succeeded);
     }
   }
 
-  async bind<T>(bind: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.verification === undefined) return bind();
+  /** `accept` tells whether the finished bind stands; a bind it refuses must be undone. */
+  async bind<T>(bind: (accept: () => boolean) => Promise<T>): Promise<T> {
+    if (this.verification === undefined) return bind(() => true);
     const authentication = this.authentication;
     if (
       this.isClosed() ||
@@ -191,29 +214,63 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
         'Authentication failed.'
       );
     }
-    try {
-      const actor = await bind();
-      if (authentication !== undefined && authentication.outcome !== 'failed') {
-        authentication.outcome = signal?.aborted === true ? 'failed' : 'bound';
+    // An authenticated connection binds without a reservation of its own.
+    if (this.authenticated || authentication === undefined) return bind(() => true);
+    // A bind that fails leaves the outcome to the other binds of this authentication.
+    return bind(() => {
+      if (this.authentication === authentication && authentication.outcome === 'unbound') {
+        authentication.outcome = 'bound';
       }
-      return actor;
-    } catch (error) {
-      if (authentication !== undefined) authentication.outcome = 'failed';
-      throw error;
+      // An authentication that has ended keeps the outcome that decided it.
+      return this.authentication === authentication || authentication.outcome === 'bound';
+    });
+  }
+
+  /**
+   * Ends the authentication. A successful one consumes its token. After a failed one the
+   * connection stays open and unauthenticated: only this authentication could bind on it, so
+   * every bind goes, before the token is usable again and the client has its error.
+   */
+  private async finish(authentication: Authentication, succeeded: boolean): Promise<void> {
+    if (authentication.reservation === undefined) {
+      if (this.authentication === authentication) this.authentication = undefined;
+      return;
+    }
+    if (succeeded && authentication.outcome === 'bound' && !this.isClosed()) {
+      this.authenticated = true;
+      this.authentication = undefined;
+      return;
+    }
+    authentication.outcome = 'failed';
+    this.authentication = undefined;
+    try {
+      await this.unbindSession();
+    } finally {
+      this.releaseReservation(authentication);
     }
   }
 
-  finish(succeeded: boolean): void {
+  /**
+   * Ends an authentication the connection did not outlive. A reservation without a bind is
+   * released here; one with a bind is released after the connection's cleanup undoes it.
+   */
+  close(): void {
     const authentication = this.authentication;
-    this.authentication = undefined;
-    const reservation = authentication?.reservation;
-    if (authentication === undefined || reservation === undefined) return;
-    authentication.reservation = undefined;
+    if (authentication === undefined) return;
+    const bound = authentication.outcome === 'bound';
+    authentication.outcome = 'failed';
+    if (!bound) this.releaseReservation(authentication);
+  }
 
-    if (succeeded && authentication.outcome === 'bound' && !this.isClosed()) {
-      this.authenticated = true;
-    } else {
-      this.verification!.release(reservation);
-    }
+  /** Lets the token be used again once the closed connection's binds are undone. */
+  release(): void {
+    const authentication = this.authentication;
+    if (authentication !== undefined && this.isClosed()) this.releaseReservation(authentication);
+  }
+
+  private releaseReservation(authentication: Authentication): void {
+    const reservation = authentication.reservation;
+    authentication.reservation = undefined;
+    if (reservation !== undefined) this.verification!.release(reservation);
   }
 }

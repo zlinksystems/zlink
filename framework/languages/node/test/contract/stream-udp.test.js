@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { resolve } = require('node:path');
+const zlink = require('@zlink-systems/zlink');
 const deferred = require('./helpers/deferred.cjs');
 const framework = require('../../packages/framework/dist/internal');
 const { METRIC_NAMES } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
@@ -15,13 +17,14 @@ const {
 
 class Session {}
 const key = new Uint8Array(32).fill(197);
+const tlsServer = { certificatePath: 'certificate.pem', keyPath: 'key.pem' };
 const verification = { enabled: true, key, protocolId: 23n, spotAddress: '127.0.0.1:40100' };
 
 test('UDP bind requires token settings and an encrypted fallback', () => {
   const register = (bind, fallbackEndpoint, connectTokenVerification = verification) =>
     framework.createFrameworkRegistration({
       streamNodes: { udp: {
-        bind, fallbackEndpoint, connectTokenVerification, authenticationPacketName: 'Join',
+        bind, fallbackEndpoint, tlsServer, connectTokenVerification, authenticationPacketName: 'Join',
         session: Session
       } }
     }).streamNodes.get('udp');
@@ -44,6 +47,95 @@ test('UDP bind requires token settings and an encrypted fallback', () => {
   assert.throws(() => register('udp://127.0.0.1:0', 'tls://127.0.0.1:123', {
     ...verification, key: key.subarray(0, 31)
   }), (error) => !error.message.includes(Buffer.from(key).toString('hex')));
+});
+
+const { ZLinkNodeBackendAdapterFactory } = require(
+  '../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory'
+);
+
+function hasQuicServer() {
+  // Core has() does not expose QUIC. A TLS-configured UDP bind requires QUIC. A Core without it
+  // reports NotSupported, and releases up to 1.33 with the older UDP listener InvalidArgument.
+  // With ZLINK_STREAM_QUIC_TEST=1 the Core has QUIC, so every bind failure fails the test.
+  const certs = resolve(__dirname, '../../../../../core/tests/certs/gen');
+  const context = zlink.createContext();
+  try {
+    const socket = zlink.createStreamSocket(context);
+    try {
+      socket.options.recvMode = zlink.StreamRecvMode.Packet;
+      socket.setTlsServer(resolve(certs, 'server.crt'), resolve(certs, 'server.key'));
+      socket.bind('udp://127.0.0.1:0');
+      return true;
+    } catch (error) {
+      if (process.env.ZLINK_STREAM_QUIC_TEST !== '1' && error instanceof zlink.BindError &&
+        [zlink.BindResult.NotSupported, zlink.BindResult.InvalidArgument].includes(error.result)) {
+        return false;
+      }
+      throw error;
+    } finally {
+      socket.close();
+    }
+  } finally {
+    context.close();
+  }
+}
+
+for (const scheme of ['tls', 'udp']) {
+  test(`${scheme} bind without TLS settings reports the native bind error`, async (t) => {
+    if (scheme === 'udp' && !hasQuicServer())
+      return t.skip('The loaded Core must support STREAM QUIC server binds');
+    t.mock.method(
+      require('../../packages/framework/dist/runtime/streams/connect-token-opener'),
+      'ConnectTokenOpener',
+      class FakeOpener {}
+    );
+    const registration = framework.createFrameworkRegistration({
+      streamNodes: { receiver: {
+        bind: `${scheme}://127.0.0.1:0`,
+        fallbackEndpoint: scheme === 'udp' ? 'tls://127.0.0.1:123' : undefined,
+        connectTokenVerification: scheme === 'udp' ? verification : undefined,
+        authenticationPacketName: 'Join', session: Session
+      } }
+    });
+    const backendAdapterFactory = new ZLinkNodeBackendAdapterFactory();
+    const context = backendAdapterFactory.createChannelAdapter().createContext();
+    const manager = new ZLinkStreamRuntimeManager({
+      registration, backendAdapterFactory, context, applicationJobQueue: {}
+    });
+    try {
+      assert.throws(() => manager.start(), {
+        name: 'BindError',
+        message: 'bind failed: Invalid argument',
+        result: 501
+      });
+    } finally {
+      try {
+        await manager.dispose();
+      } finally {
+        await context.dispose();
+      }
+    }
+  });
+}
+
+test('WSS registration without TLS settings still allows listener startup', async () => {
+  const registration = framework.createFrameworkRegistration({
+    streamNodes: { receiver: { bind: 'wss://127.0.0.1:0/game', session: Session } }
+  });
+  const backendAdapterFactory = new ZLinkNodeBackendAdapterFactory();
+  const context = backendAdapterFactory.createChannelAdapter().createContext();
+  const manager = new ZLinkStreamRuntimeManager({
+    registration, backendAdapterFactory, context, applicationJobQueue: {}
+  });
+  try {
+    assert.doesNotThrow(() => manager.start());
+  } finally {
+    try {
+      await manager.dispose();
+    } finally {
+      await context.dispose();
+    }
+  }
 });
 
 test('session and bound Send accept a byte channel while Request and Reply have no modifier', () => {
@@ -125,7 +217,7 @@ function header(slot) {
     name: 'Snapshot', metadata: new Map(), actorSlot: slot };
 }
 
-test('UDP options precede primary and alternate binds and use the verification settings', async (t) => {
+test('TLS settings precede UDP and fallback binds', async (t) => {
   t.mock.method(
     require('../../packages/framework/dist/runtime/streams/connect-token-opener'),
     'ConnectTokenOpener',
@@ -135,8 +227,9 @@ test('UDP options precede primary and alternate binds and use the verification s
     options.addStreamNode('game')
       .bind('udp://0.0.0.0:40100')
       .setFallbackEndpoint('tls://127.0.0.1:40101')
+      .setTlsServer(tlsServer.certificatePath, tlsServer.keyPath, true)
       .setAuthenticationAdmission('Join')
-      .setConnectTokenVerification({ ...verification, previousKey: new Uint8Array(32).fill(89) })
+      .setConnectTokenVerification(verification)
       .registerSession(Session);
   });
   assert.equal(registration.streamNodes.get('game').fallbackEndpoint, 'tls://127.0.0.1:40101');
@@ -148,7 +241,7 @@ test('UDP options precede primary and alternate binds and use the verification s
     backendAdapterFactory: {
       createStreamAdapter: () => ({
         createStreamSocket: () => ({
-          configureUdp(...args) { calls.push(args); },
+          setTlsServer(...args) { calls.push(args); },
           bind(endpoint) { calls.push(endpoint); },
           async dispose() {}
         })
@@ -159,7 +252,7 @@ test('UDP options precede primary and alternate binds and use the verification s
   assert.throws(() => manager.start(), (error) => error === stop);
   await manager.dispose();
   assert.deepEqual(calls, [
-    [verification.key, new Uint8Array(32).fill(89), 23n, verification.spotAddress],
+    [tlsServer.certificatePath, tlsServer.keyPath, true],
     'udp://0.0.0.0:40100', 'tls://127.0.0.1:40101'
   ]);
 });
@@ -280,7 +373,8 @@ test('oversized unreliable Send preserves the Core error for session and bound s
   const message = { value: 'x'.repeat(891) };
   for (const [name, call] of [
     ['session', new DefaultZLinkSessionSendCall({
-      stream, createJsonSendFrame: frames.createJsonSendFrame.bind(frames)
+      stream,
+      createJsonSendFrame: frames.createJsonSendFrame.bind(frames)
     }, message)],
     ['bound session', new DefaultZLinkBoundSessionSendCall(service, actor.actorId, message)]
   ]) {

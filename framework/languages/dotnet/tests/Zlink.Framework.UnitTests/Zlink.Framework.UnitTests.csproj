@@ -39,6 +39,7 @@
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="xunit"/>
+        <PackageReference Include="Xunit.SkippableFact"/>
         <PackageReference Include="xunit.runner.visualstudio">
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
             <PrivateAssets>all</PrivateAssets>
@@ -397,7 +398,6 @@
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ConnectTokens.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.cs"/>
         <Compile Include="Runtime/NativeIssuerTestLibrary.cs"/>
-        <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>

@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainL
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -60,7 +61,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private final FrameworkStreamOperations.Access streamAdmission;
     private final ZLinkJavaRawMeshNode meshNode;
     private final BoundSessionSink boundSessionSink;
-    private volatile boolean udpEnabled;
+    private volatile boolean udpBound;
     // The route of each connection, set once from the local endpoint Core reports in
     // ConnectionReady and dropped when the connection ends.
     private final Map<RoutingId, CompletableFuture<ZLinkStreamRoute>> routes =
@@ -310,21 +311,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
-    public void configureUdp(
-            byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
-        inStateLane(
-                () -> {
-                    socket.configureUdp(key, previousKey, protocolId, publicAddress);
-                    udpEnabled = true;
-                    return null;
-                });
-    }
-
-    @Override
     public void bind(String endpoint) {
         inStateLane(
                 () -> {
                     socket.bind(endpoint);
+                    if (ZLinkEndpointNotation.isUdpEndpoint(endpoint)) udpBound = true;
                     receivePoller.ensureRegistered();
                     return null;
                 });
@@ -375,7 +366,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             received.header(),
                             received.body(),
                             received::close,
-                            udpEnabled ? socket.udpMessageInfo(received.header()) : null);
+                            udpBound ? socket.udpMessageInfo(received.header()) : null);
             transferred = true;
             return result;
         } finally {

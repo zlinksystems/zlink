@@ -479,24 +479,6 @@ export function wrapSocket<T extends { close(): void }>(
       }
       return new NodeBackendReceivedRecord(reusableReceived);
     },
-    configureUdp(
-      key: Uint8Array,
-      previous: Uint8Array | undefined,
-      protocol: bigint,
-      address: string
-    ): void {
-      const stream = nativeInstance as T & {
-        configureUdp?: (
-          key: Uint8Array,
-          previous: Uint8Array | undefined,
-          protocol: bigint,
-          address: string
-        ) => void;
-      };
-      if (stream.configureUdp === undefined)
-        throw new Error('The installed ZLink binding does not support STREAM UDP.');
-      stream.configureUdp(key, previous, protocol, address);
-    },
     sendUnreliable(
       rid: unknown,
       channel: number,

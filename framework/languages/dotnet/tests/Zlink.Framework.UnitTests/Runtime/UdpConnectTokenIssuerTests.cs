@@ -23,7 +23,7 @@ public sealed partial class UdpConnectTokenIssuerTests
         _ = NativeReader.Value;
     }
 
-    // Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+    // Core issuer accepts 1–60 seconds (core/connect-token/include/zlink_udp_issuer.h:30,45–48;
     // core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
     [Theory]
     [InlineData(0, 1, Spot)]

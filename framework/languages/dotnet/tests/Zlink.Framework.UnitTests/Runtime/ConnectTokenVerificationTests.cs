@@ -26,6 +26,7 @@ public sealed class ConnectTokenVerificationTests
     [InlineData("short_previous_key")]
     [InlineData("missing_protocol")]
     [InlineData("invalid_address")]
+    [InlineData("scoped_address")]
     public void EnabledVerificationRejectsInvalidSettings(string failure)
     {
         var (registration, stream) = Registration();
@@ -34,7 +35,12 @@ public sealed class ConnectTokenVerificationTests
             failure == "missing_key" ? null : new byte[failure == "short_key" ? 31 : 32],
             failure == "short_previous_key" ? new byte[31] : null,
             failure == "missing_protocol" ? null : 42,
-            failure == "invalid_address" ? "example.com:4000" : "127.0.0.1:4000"
+            failure switch
+            {
+                "invalid_address" => "example.com:4000",
+                "scoped_address" => "[fe80::1%1]:7000",
+                _ => "127.0.0.1:4000",
+            }
         );
         Assert.Throws<ZLinkConfigurationException>(() =>
             ZLinkFrameworkRegistrationValidator.Validate(registration)

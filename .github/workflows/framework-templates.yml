@@ -355,7 +355,7 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
-      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      # Core does not ship the UDP issuer (core/connect-token), so the Framework archive does.
       - name: Build and install the UDP issuer
         id: udp-issuer
         uses: ./.github/actions/udp-issuer

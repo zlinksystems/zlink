@@ -17,6 +17,8 @@ struct unreliable_fields_t
 
 inline constexpr std::uint8_t unreliable_kind = 6;
 inline constexpr std::size_t unreliable_fields_size = 3;
+// core/doc/spec/core/socket/08-stream.ko.md:183 (§4.1), ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY.
+inline constexpr std::size_t max_unreliable_body_bytes = 890;
 
 // Stream Connector §§4.2–4.5 use the Send layout after these fixed fields.
 inline bool valid_unreliable_fields (unreliable_fields_t fields, std::uint8_t flags) noexcept
@@ -39,8 +41,8 @@ decode_unreliable_fields (std::span<const std::uint8_t> bytes, std::uint8_t flag
 {
     if (bytes.size () < unreliable_fields_size)
         return std::nullopt;
-    const unreliable_fields_t fields{
-      bytes[0], static_cast<std::uint16_t> ((bytes[1] << 8) | bytes[2])};
+    const unreliable_fields_t fields{bytes[0],
+                                     static_cast<std::uint16_t> ((bytes[1] << 8) | bytes[2])};
     if (!valid_unreliable_fields (fields, flags))
         return std::nullopt;
     return fields;

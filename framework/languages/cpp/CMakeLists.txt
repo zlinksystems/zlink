@@ -593,7 +593,7 @@ target_compile_definitions(zlink_framework PRIVATE
   ZLINK_FRAMEWORK_HTTP_WITH_OPENSSL)
 target_link_libraries(zlink_framework PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
-# The UDP issuer (core/udp) is neither part of Core's packages nor of zlink_cpp:
+# The UDP issuer (core/connect-token) is neither part of Core's packages nor of zlink_cpp:
 # it is a separate shared library with its own package config, found as the
 # zlink::udp_issuer imported target. The Core prefix is searched first, so a
 # Core package that starts shipping it takes precedence.
@@ -624,8 +624,8 @@ if(TARGET zlink::udp_issuer)
 else()
   string(CONCAT _zlink_udp_issuer_missing
     "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
-    "found no ${_zlink_udp_issuer_file} package (lib/cmake/zlink_udp_issuer). Build core/udp with "
-    "-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, install it, and pass "
+    "found no ${_zlink_udp_issuer_file} package (lib/cmake/zlink_udp_issuer). Build core/connect-token with "
+    "-DBUILD_SHARED_LIBS=ON, install it, and pass "
     "-DZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX=<install prefix>.")
   if(ZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER)
     message(FATAL_ERROR "${_zlink_udp_issuer_missing}")
@@ -682,42 +682,11 @@ set(ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY
 # certificate are required. A library consumer configuring with
 # ZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF must not need the openssl CLI at all.
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
-  find_program(ZLINK_OPENSSL_EXECUTABLE openssl)
-  if(NOT ZLINK_OPENSSL_EXECUTABLE)
-    message(FATAL_ERROR
-      "OpenSSL library was found (HTTPS client support is being built), but the 'openssl' "
-      "command-line executable is not on PATH. It is required to generate the test "
-      "certificate used by the http-client-https contract tests. Install the OpenSSL CLI "
-      "(it ships with most OpenSSL distributions, including vcpkg's openssl port) and make "
-      "sure it is on PATH, then re-run configure.")
-  endif()
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/zlink-test-certificate.cmake")
   set(ZLINK_HTTP_CLIENT_TEST_CERT_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/http-client-test-certs")
-  set(ZLINK_HTTP_CLIENT_TEST_CERT
-    "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}/server.crt")
-  set(ZLINK_HTTP_CLIENT_TEST_KEY
-    "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}/server.key")
-  file(MAKE_DIRECTORY "${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}")
-  execute_process(
-    COMMAND ${ZLINK_OPENSSL_EXECUTABLE}
-      req -x509 -newkey rsa:2048 -nodes -days 7
-      -subj /CN=localhost
-      -addext subjectAltName=DNS:localhost
-      -keyout "${ZLINK_HTTP_CLIENT_TEST_KEY}"
-      -out "${ZLINK_HTTP_CLIENT_TEST_CERT}"
-    RESULT_VARIABLE ZLINK_HTTP_CLIENT_CERT_RESULT
-    OUTPUT_VARIABLE ZLINK_HTTP_CLIENT_CERT_OUTPUT
-    ERROR_VARIABLE ZLINK_HTTP_CLIENT_CERT_ERROR)
-  if(NOT ZLINK_HTTP_CLIENT_CERT_RESULT EQUAL 0
-      OR NOT EXISTS "${ZLINK_HTTP_CLIENT_TEST_CERT}"
-      OR NOT EXISTS "${ZLINK_HTTP_CLIENT_TEST_KEY}")
-    message(FATAL_ERROR
-      "Failed to generate the HTTP client HTTPS test certificate with "
-      "'${ZLINK_OPENSSL_EXECUTABLE}' (exit code ${ZLINK_HTTP_CLIENT_CERT_RESULT}). "
-      "The http-client-https contract tests require this certificate.\n"
-      "openssl stdout:\n${ZLINK_HTTP_CLIENT_CERT_OUTPUT}\n"
-      "openssl stderr:\n${ZLINK_HTTP_CLIENT_CERT_ERROR}")
-  endif()
+  zlink_generate_test_certificate("${ZLINK_HTTP_CLIENT_TEST_CERT_DIR}"
+    ZLINK_HTTP_CLIENT_TEST_CERT ZLINK_HTTP_CLIENT_TEST_KEY)
   set(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL ON)
 endif()
 
@@ -1063,6 +1032,9 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Framework)
   zlink_framework_cpp_stage_debug_counterparts(
     "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}" "${_core_libraries}")
+  # Notices of the third-party code inside the Core libraries copied above.
+  install(DIRECTORY "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/share/licenses/"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses COMPONENT Framework OPTIONAL)
 
   # libzlink_framework links the issuer, so the archive must carry it. Core does
   # not ship it today; if it ever does, this file lands at the same path as
@@ -1077,6 +1049,8 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     endif()
     install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
       DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
+    install(FILES "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/connect-token/NOTICE"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/zlink_udp_issuer" COMPONENT Framework)
     if(zlink_udp_issuer_DIR)
       zlink_framework_cpp_stage_dependency_config("${zlink_udp_issuer_DIR}")
     endif()
@@ -2956,48 +2930,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30)
   endforeach()
-  if(TARGET zlink::udp_issuer AND ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
-    find_path(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR zlink_udp_client.h
-      HINTS "${ZLINK_CPP_CORE_PACKAGE_PREFIX}" "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}"
-      PATH_SUFFIXES include)
-    find_library(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY zlink_udp_client
-      HINTS "${ZLINK_CPP_CORE_PACKAGE_PREFIX}" "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}"
-      PATH_SUFFIXES lib)
-    if(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY AND ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR)
-      add_executable(test_cpp_framework_udp_token_fallback
-        tests/Zlink.Framework.UnitTests/test_cpp_framework_udp_token_fallback.cpp)
-      zlink_framework_cpp_add_boost_headers(test_cpp_framework_udp_token_fallback)
-      target_include_directories(test_cpp_framework_udp_token_fallback PRIVATE
-        framework/src tests/support "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR}")
-      target_link_libraries(test_cpp_framework_udp_token_fallback PRIVATE
-        zlink::framework zlink::stream_connector zlink::udp_issuer
-        "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY}" opentelemetry-cpp::metrics OpenSSL::SSL OpenSSL::Crypto)
-      foreach(scenario IN ITEMS udp-kind6 udp-kind6-prefix udp-compress tls-contract)
-        string(REPLACE "-" "_" scenario_suffix "${scenario}")
-        zlink_framework_cpp_add_test(
-          NAME test_cpp_framework_udp_token_fallback_${scenario_suffix}
-          COMMAND test_cpp_framework_udp_token_fallback "tls://127.0.0.1:0"
-            "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}" "${scenario}"
-          LABELS "framework-integration;framework-contract;stream;stream-session"
-          TIER contract
-          TIMEOUT 30)
-      endforeach()
-      foreach(transport IN ITEMS tls wss)
-        foreach(scenario IN ITEMS udp-replay reliable-replay udp-after-close reliable-after-close)
-          string(REPLACE "-" "_" scenario_suffix "${scenario}")
-          zlink_framework_cpp_add_test(
-            NAME test_cpp_framework_udp_token_fallback_${transport}_${scenario_suffix}
-            COMMAND test_cpp_framework_udp_token_fallback "${transport}://127.0.0.1:0"
-              "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}" "${scenario}"
-            LABELS "framework-integration;framework-contract;stream;stream-session"
-            TIER contract
-            TIMEOUT 30)
-        endforeach()
-      endforeach()
-    else()
-      message(STATUS "UDP token fallback tests require the zlink_udp_client library and header")
-    endif()
-  endif()
   add_zlink_framework_test(
     test_cpp_framework_bound_session_egress
     tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_egress.cpp
@@ -4288,7 +4220,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         TIER contract
         TIMEOUT 30)
     endforeach()
-    foreach(transport IN ITEMS tls websocket shared_record shared_record_committed)
+    foreach(transport IN ITEMS tls websocket unreliable_before_bind unreliable_without_verification
+            shared_record shared_record_committed)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_${transport}
         COMMAND test_cpp_framework_stream_connect_tokens ${transport}
@@ -4305,6 +4238,59 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30
       PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+  endif()
+  if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND TARGET zlink::udp_issuer)
+    set(stream_quic_test_command test_cpp_framework_stream_connect_tokens quic_shared_record)
+    set(stream_quic_test_options ENVIRONMENT ${zlink_udp_issuer_test_environment})
+  else()
+    set(stream_quic_test_command "${CMAKE_COMMAND}" -E echo
+      "SKIP: requires ZLINK_STREAM_CONNECTOR_WITH_QUIC and the UDP issuer package")
+    set(stream_quic_test_options PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+  endif()
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_connect_tokens_quic_shared_record
+    COMMAND ${stream_quic_test_command}
+    LABELS "framework-integration;stream;stream-session"
+    TIER contract
+    TIMEOUT 30
+    ${stream_quic_test_options})
+  if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND TARGET zlink::udp_issuer)
+    target_sources(test_cpp_framework_stream_connect_tokens PRIVATE
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_fallback.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_quic_datagrams.cpp)
+    target_include_directories(test_cpp_framework_stream_connect_tokens PRIVATE
+      "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+    target_compile_definitions(test_cpp_framework_stream_connect_tokens PRIVATE
+      ZLINK_FRAMEWORK_STREAM_QUIC_TESTS)
+    target_link_libraries(test_cpp_framework_stream_connect_tokens PRIVATE
+      OpenSSL::SSL "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}")
+    foreach(transport IN ITEMS tls wss)
+      foreach(scenario IN ITEMS reliable_replay reliable_after_close primary_after_close)
+        zlink_framework_cpp_add_test(
+          NAME test_cpp_framework_stream_connect_tokens_quic_${scenario}_${transport}
+          COMMAND test_cpp_framework_stream_connect_tokens ${scenario} ${transport}
+          ENVIRONMENT ${zlink_udp_issuer_test_environment}
+          LABELS "framework-integration;stream;stream-session"
+          TIER contract
+          TIMEOUT 30)
+      endforeach()
+    endforeach()
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_connect_tokens_quic_primary_replay_wss
+      COMMAND test_cpp_framework_stream_connect_tokens primary_replay wss
+      ENVIRONMENT ${zlink_udp_issuer_test_environment}
+      LABELS "framework-integration;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+    foreach(scenario IN ITEMS tls_contract token_size kind6_reliable kind6_datagram datagram_contract)
+      zlink_framework_cpp_add_test(
+        NAME test_cpp_framework_stream_connect_tokens_quic_${scenario}
+        COMMAND test_cpp_framework_stream_connect_tokens ${scenario}
+        ENVIRONMENT ${zlink_udp_issuer_test_environment}
+        LABELS "framework-integration;stream;stream-session"
+        TIER contract
+        TIMEOUT 30)
+    endforeach()
   endif()
   add_zlink_framework_test(
     test_cpp_framework_stream_framework

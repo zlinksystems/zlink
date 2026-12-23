@@ -2,18 +2,20 @@ namespace Systems.Zlink.Stream.Connector.Contracts;
 
 public sealed class ZlinkStreamUdpOptions
 {
-    public required ulong ProtocolId { get; init; }
+    /// <summary>The optional tls:// endpoint to try if the UDP connection cannot be made.</summary>
+    public Uri? TlsFallbackEndpoint { get; init; }
 
-    public required ulong ClientId { get; init; }
-
-    public required Uri FallbackEndpoint { get; init; }
+    /// <summary>The optional wss:// endpoint to try if the UDP connection cannot be made.</summary>
+    public Uri? WssFallbackEndpoint { get; init; }
 
     /// <summary>
-    ///     Supplies a fresh connect token for each connection attempt. The token contains the
-    ///     UDP addresses used by the native client.
+    ///     Path to the PEM CA bundle for QUIC server verification. Required on Windows,
+    ///     Android and iOS. Linux uses the system trust store when omitted.
     /// </summary>
-    public required Func<
-        CancellationToken,
-        ValueTask<ReadOnlyMemory<byte>>
-    > ConnectTokenProvider { get; init; }
+    public string? CaCertificatePath { get; init; }
+
+    /// <summary>
+    ///     QUIC server name for certificate verification. Defaults to the UDP endpoint host.
+    /// </summary>
+    public string? ServerName { get; init; }
 }

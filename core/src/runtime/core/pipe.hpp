@@ -355,6 +355,20 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Reads a message to the underlying pipe.
     bool read (msg_t *msg_);
+
+    // Keep a dequeued STREAM message charged to the pipe until transport
+    // completion. The completion owner must call complete before closing it.
+    class transport_read_t
+    {
+      public:
+        void complete (const msg_t *msg_);
+
+      private:
+        friend class pipe_t;
+        pipe_t *_pipe = NULL;
+        bool _batch_exhausted = false;
+    };
+    bool read_for_transport (msg_t *msg_, transport_read_t &read_);
     // Route retirement transfers even private control frames to its cold
     // cleanup batch, so their close and delimiter processing run after the
     // route lock is released.
@@ -691,7 +705,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                              uint64_t epoch_) ZLINK_OVERRIDE;
     void process_peer_weight (uint32_t weight_,
                               uint64_t connection_id_) ZLINK_OVERRIDE;
-    void process_activate_read () ZLINK_OVERRIDE;
+    void process_activate_read (bool outbox_wake_) ZLINK_OVERRIDE;
     void process_activate_write (uint64_t generation_,
                                  uint64_t msgs_read_,
                                  uint64_t bytes_read_) ZLINK_OVERRIDE;
@@ -771,6 +785,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     void apply_peer_credit_unlocked (uint64_t msgs_read_,
                                      uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
+    void release_inbound_frame (const msg_t *msg_, bool batch_exhausted_);
     //  Same snapshot, but NULL once this endpoint has acknowledged the peer's
     //  termination. Until then the socket owning the peer cannot be destroyed.
     pipe_t *retain_unacknowledged_peer_unlocked () const;
@@ -792,10 +807,12 @@ class pipe_t ZLINK_FINAL : public object_t,
                                  uint64_t *msgs_value_,
                                  uint64_t *bytes_value_);
     void record_oversize_message_admission (uint64_t message_bytes_);
-    template <bool WithAdmission, bool DeferControl = false>
+    template <bool WithAdmission, bool DeferControl = false,
+              bool DeferCredit = false>
     bool read_internal (msg_t *msg_, read_admission_fn *admission_,
                         void *userdata_, bool *admission_failed_out_,
-                        bool *admission_consumed_out_);
+                        bool *admission_consumed_out_,
+                        transport_read_t *read_ = NULL);
     void publish_router_route_source_unlocked (
       const blob_t &router_route_source_routing_id_);
     void transition_to_inactive_state_unlocked (lifecycle_state_t state_);

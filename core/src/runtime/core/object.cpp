@@ -92,7 +92,7 @@ void zlink::object_t::process_command (const command_t &cmd_)
 {
     switch (cmd_.type) {
         case command_t::activate_read:
-            process_activate_read ();
+            process_activate_read (cmd_.args.activate_read.outbox_wake);
             break;
 
         case command_t::activate_write:
@@ -215,6 +215,23 @@ void zlink::object_t::process_command (const command_t &cmd_)
         case command_t::conn_failed:
             process_conn_failed ();
             break;
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case command_t::quic_callback:
+            process_quic_callback (cmd_.args.quic_callback.event,
+                                   cmd_.args.quic_callback.subject,
+                                   cmd_.args.quic_callback.data,
+                                   cmd_.args.quic_callback.status,
+                                   cmd_.args.quic_callback.max_datagram_wire_size);
+            process_seqnum ();
+            break;
+
+        case command_t::quic_disconnected:
+            process_quic_disconnected (cmd_.args.quic_disconnected.pipe,
+                                       cmd_.args.quic_disconnected.reason);
+            process_seqnum ();
+            break;
+#endif
 
         case command_t::done:
         default:
@@ -386,10 +403,11 @@ bool zlink::object_t::send_bind (own_t *destination_, pipe_t *pipe_, bool inc_se
     return true;
 }
 
-void zlink::object_t::send_activate_read (pipe_t *destination_)
+void zlink::object_t::send_activate_read (pipe_t *destination_, bool outbox_wake_)
 {
     command_t cmd;
     cmd.type = command_t::activate_read;
+    cmd.args.activate_read.outbox_wake = outbox_wake_;
     if (prepare_pipe_command (destination_, cmd))
         send_prepared_command (cmd);
 }
@@ -585,9 +603,10 @@ void zlink::object_t::process_own (own_t *)
     zlink_assert (false);
 }
 
-void zlink::object_t::process_attach (i_engine *)
+zlink::pipe_t *zlink::object_t::process_attach (i_engine *)
 {
     zlink_assert (false);
+    return NULL;
 }
 
 void zlink::object_t::process_bind (pipe_t *)
@@ -595,7 +614,7 @@ void zlink::object_t::process_bind (pipe_t *)
     zlink_assert (false);
 }
 
-void zlink::object_t::process_activate_read ()
+void zlink::object_t::process_activate_read (bool)
 {
     zlink_assert (false);
 }
@@ -649,6 +668,19 @@ void zlink::object_t::process_term_ack ()
 {
     zlink_assert (false);
 }
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+void zlink::object_t::process_quic_callback (unsigned char, void *, void *, uint32_t,
+                                            uint16_t)
+{
+    zlink_assert (false);
+}
+
+void zlink::object_t::process_quic_disconnected (pipe_t *, uint64_t)
+{
+    zlink_assert (false);
+}
+#endif
 
 void zlink::object_t::process_release_endpoint ()
 {

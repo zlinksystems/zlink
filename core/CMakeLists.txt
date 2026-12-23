@@ -249,26 +249,19 @@ set(pkg_config_defines "")
 # ASIO backend is mandatory in zlink - no option needed
 # WebSocket is always enabled - no option needed
 option(WITH_TLS "Build with TLS support (requires OpenSSL)" ON)
-option(WITH_UDP "Build STREAM UDP listener support (requires OpenSSL 3 Crypto)" ${WITH_TLS})
-if(WITH_UDP)
-  find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
-  include(udp/cmake/yojimbo.cmake)
-  set(UDP_YOJIMBO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/udp/external/yojimbo")
-  zlink_add_yojimbo(zlink-udp-objects OBJECT "${UDP_YOJIMBO_DIR}")
-  target_sources(zlink-udp-objects PRIVATE udp/crypto/openssl/crypto.c)
-  target_include_directories(zlink-udp-objects BEFORE PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/udp/crypto/openssl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/udp/external")
-  target_link_libraries(zlink-udp-objects PRIVATE OpenSSL::Crypto)
-  set_target_properties(zlink-udp-objects PROPERTIES POSITION_INDEPENDENT_CODE ON
-    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
-  # These objects are archived into both libzlink and libzlink-static. Under
-  # the global IPO default they become slim LTO objects (.gnu.lto_* only), which
-  # the static archive must not carry (issue #397) and whose symbols the archive
-  # rewrite cannot localize: libzlink.a exported 655 yojimbo symbols.
-  set_target_properties(zlink-udp-objects PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
-  get_target_property(UDP_YOJIMBO_INCLUDE_DIRS zlink-udp-objects INTERFACE_INCLUDE_DIRECTORIES)
-  set(ZLINK_HAVE_UDP 1)
+option(ZLINK_WITH_QUIC_SERVER "Build the vendored QUIC server library (Linux or Windows x64 MSVC)" OFF)
+if(ZLINK_WITH_QUIC_SERVER AND NOT WITH_TLS)
+  message(FATAL_ERROR "ZLINK_WITH_QUIC_SERVER=ON needs WITH_TLS=ON: a udp:// bind reads its certificate and key from the TLS options, so every bind would fail with EINVAL")
+endif()
+if(ZLINK_WITH_QUIC_SERVER)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+     AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Windows"
+              AND CMAKE_C_COMPILER_ID STREQUAL "MSVC"
+              AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64"))
+    message(FATAL_ERROR "ZLINK_WITH_QUIC_SERVER requires Linux or Windows x64 with MSVC")
+  endif()
+  include(builds/cmake/msquic.cmake)
+  zlink_add_msquic()
 endif()
 
 # ASIO backend is mandatory in zlink
@@ -289,10 +282,17 @@ else()
 endif()
 
 # TLS support using OpenSSL (enabled by default)
+set(ZLINK_EMBED_CORE_OPENSSL OFF)
 if(WITH_TLS)
   find_package(OpenSSL REQUIRED)
   if(OpenSSL_FOUND)
     message(STATUS "OpenSSL found: ${OPENSSL_VERSION}")
+    if(ZLINK_WITH_QUIC_SERVER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OPENSSL_USE_STATIC_LIBS)
+      if(NOT OPENSSL_SSL_LIBRARY MATCHES "[.]a$" OR NOT OPENSSL_CRYPTO_LIBRARY MATCHES "[.]a$")
+        message(FATAL_ERROR "Linux QUIC release requires static OpenSSL libraries for Core TLS")
+      endif()
+      set(ZLINK_EMBED_CORE_OPENSSL ON)
+    endif()
     # The generated platform header still consumes the historical ASIO SSL flag.
     set(ZLINK_HAVE_ASIO_SSL 1)
   else()
@@ -1118,9 +1118,9 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in ${CMAKE_CURRENT_BIN
 # Delete any src/platform.hpp left by configure
 file(REMOVE ${CMAKE_CURRENT_SOURCE_DIR}/src/platform.hpp)
 
-if(WITH_UDP)
-  list(APPEND sources src/runtime/transports/udp/asio_udp_listener.cpp)
-  include_directories(${UDP_YOJIMBO_INCLUDE_DIRS} "${CMAKE_CURRENT_SOURCE_DIR}/udp")
+if(ZLINK_WITH_QUIC_SERVER)
+  list(APPEND sources src/runtime/transports/udp/quic_listener.cpp)
+  include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/msquic/src/inc")
 endif()
 
 configure_file(${PROJECT_SOURCE_DIR}/builds/cmake/platform.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/platform.hpp)
@@ -1132,6 +1132,15 @@ set(libdir ${prefix}/${CMAKE_INSTALL_LIBDIR})
 
 set(includedir ${prefix}/${CMAKE_INSTALL_INCLUDEDIR})
 set(VERSION ${ZLINK_VERSION_MAJOR}.${ZLINK_VERSION_MINOR}.${ZLINK_VERSION_PATCH})
+if(ZLINK_EMBED_CORE_OPENSSL)
+  foreach(platform_library IN LISTS ZLINK_MSQUIC_PLATFORM_LIBRARIES)
+    if(platform_library MATCHES "^-l")
+      string(APPEND pkg_config_libs_private " ${platform_library}")
+    else()
+      string(APPEND pkg_config_libs_private " -l${platform_library}")
+    endif()
+  endforeach()
+endif()
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.pc.in ${CMAKE_CURRENT_BINARY_DIR}/libzlink.pc @ONLY)
 set(zlink-pkgconfig ${CMAKE_CURRENT_BINARY_DIR}/libzlink.pc)
 
@@ -1456,7 +1465,7 @@ if(BUILD_STATIC
   # runs it. Nothing is lost: STB_GNU_UNIQUE exists to unify those statics
   # across shared objects, and the archive hides them from the consumer either
   # way.
-  foreach(target IN ITEMS objects libzlink-static zlink-udp-objects)
+  foreach(target IN ITEMS objects libzlink-static)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-gnu-unique>)
@@ -1479,6 +1488,11 @@ if(BUILD_STATIC
           "(issue #418), so this is not something to ship without.")
     endif()
   endforeach()
+  set(zlink_static_tls_archives "")
+  if(ZLINK_EMBED_CORE_OPENSSL)
+    set(zlink_static_tls_archives "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}")
+    set_property(TARGET libzlink-static APPEND PROPERTY LINK_DEPENDS ${zlink_static_tls_archives})
+  endif()
   add_custom_command(
     TARGET libzlink-static
     POST_BUILD
@@ -1489,6 +1503,7 @@ if(BUILD_STATIC
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/hide_static_archive_internals.sh"
       "$<TARGET_FILE:libzlink-static>"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.vers"
+      ${zlink_static_tls_archives}
     COMMENT "Restricting libzlink.a to the public zlink_* C ABI"
     VERBATIM)
 endif()
@@ -1566,7 +1581,11 @@ if(BUILD_SHARED)
   endif()
 
   if(ZLINK_HAVE_ASIO_SSL)
-    target_link_libraries(libzlink OpenSSL::SSL OpenSSL::Crypto)
+    if(ZLINK_EMBED_CORE_OPENSSL)
+      target_link_libraries(libzlink $<BUILD_INTERFACE:OpenSSL::SSL> $<BUILD_INTERFACE:OpenSSL::Crypto>)
+    else()
+      target_link_libraries(libzlink OpenSSL::SSL OpenSSL::Crypto)
+    endif()
     if(WIN32)
       target_link_libraries(libzlink crypt32)
     endif()
@@ -1598,7 +1617,13 @@ endif()
 if(BUILD_STATIC)
   target_link_libraries(libzlink-static ${CMAKE_THREAD_LIBS_INIT})
   if(ZLINK_HAVE_ASIO_SSL)
-    target_link_libraries(libzlink-static OpenSSL::SSL OpenSSL::Crypto)
+    if(ZLINK_EMBED_CORE_OPENSSL)
+      # The post-build relocatable link resolves and localizes these TLS symbols.
+      target_include_directories(libzlink-static PRIVATE "${OPENSSL_INCLUDE_DIR}")
+      target_link_libraries(libzlink-static ${CMAKE_DL_LIBS})
+    else()
+      target_link_libraries(libzlink-static OpenSSL::SSL OpenSSL::Crypto)
+    endif()
 
     if(WIN32)
       target_link_libraries(libzlink-static crypt32)
@@ -1632,14 +1657,10 @@ if(BUILD_STATIC)
   endif()
 endif()
 
-if(WITH_UDP)
-  foreach(target libzlink libzlink-static)
-    if(TARGET ${target})
-      target_sources(${target} PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
-      target_link_libraries(${target} OpenSSL::Crypto)
-    endif()
-  endforeach()
+if(ZLINK_WITH_QUIC_SERVER)
+  zlink_link_msquic(${target_outputs})
 endif()
+
 
 # -----------------------------------------------------------------------------
 # tests
@@ -1759,9 +1780,13 @@ if(ZLINK_BUILD_TESTS)
   # objects. Sanitizer/compiler settings remain inherited from this directory.
   target_link_libraries(test-core PUBLIC
     $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+  if(ZLINK_EMBED_CORE_OPENSSL)
+    target_link_libraries(test-core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   enable_testing() # Enable testing only works in root scope
-  if(WITH_UDP)
-    target_sources(test-core PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
+  if(ZLINK_WITH_QUIC_SERVER AND ZLINK_MSQUIC_OBJECT)
+    add_dependencies(test-core zlink-msquic-embedded)
+    target_sources(test-core PRIVATE "${ZLINK_MSQUIC_OBJECT}")
   endif()
   add_subdirectory(tests)
 endif()

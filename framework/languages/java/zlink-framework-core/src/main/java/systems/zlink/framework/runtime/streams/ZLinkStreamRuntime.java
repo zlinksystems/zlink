@@ -45,6 +45,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntime;
@@ -651,23 +652,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     (routingId, event, nativeCode, message) ->
                             reportTransportError(
                                     streamNode, routingId, event, nativeCode, message));
-            if (streamNode.bindsUdp()) {
-                byte[] key = options.key();
-                byte[] previousKey = options.previousKey();
-                try {
-                    stream.configureUdp(
-                            key,
-                            previousKey,
-                            options.protocolId().orElseThrow(),
-                            options.spotAddress());
-                } finally {
-                    java.util.Arrays.fill(key, (byte) 0);
-                    if (previousKey != null) java.util.Arrays.fill(previousKey, (byte) 0);
-                }
-            }
             for (String bindEndpoint : streamNode.bindEndpoints()) {
                 stream.bind(bindEndpoint);
-                if (StreamNodeRegistration.isUdpEndpoint(bindEndpoint)) {
+                if (ZLinkEndpointNotation.isUdpEndpoint(bindEndpoint)) {
                     receiveLoop.boundEndpoint = stream.lastEndpoint();
                 }
             }
@@ -2354,7 +2341,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return state;
                         });
         if (published == null) {
-            state.context().closeReplyRetries();
+            state.context().releaseToken(state.context().closeReplyRetries());
         }
         return published;
     }
@@ -2649,7 +2636,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     nanoTime.getAsLong());
         } catch (RuntimeException | Error failure) {
             try {
-                context.closeReplyRetries();
+                context.releaseToken(context.closeReplyRetries());
             } catch (RuntimeException | Error cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
@@ -3080,10 +3067,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         CompletableFuture.completedFuture(state.serials().acceptedPackets())
                 .thenComposeAsync(
                         accepted -> {
-                            state.context().closeReplyRetries();
+                            var reservation = state.context().closeReplyRetries();
                             return state.context()
                                     .notifyBoundActorsDisconnected(
-                                            accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop);
+                                            accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop)
+                                    .whenComplete(
+                                            (ignored, error) ->
+                                                    state.context().releaseToken(reservation));
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .handle((ignored, error) -> (Void) null)
