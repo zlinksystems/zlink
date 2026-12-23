@@ -12,7 +12,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
-import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -186,7 +185,17 @@ final class ZLinkObjectCreationDeadlineTest {
 
     @RepeatTest(20)
     void expiredCallerDeadlineBeforeReservationReplyDoesNotHandoff() throws Exception {
+        // The deadline runs on the real clock. On a slow machine it can pass before the write
+        // starts, which is not the case under test; a new attempt then gets more time.
         var timeout = Duration.ofMillis(200);
+        while (!deadlineExpiredAfterReservationWrite(timeout)) {
+            timeout = timeout.multipliedBy(2);
+            assertTrue(timeout.compareTo(Duration.ofSeconds(4)) < 0, "the write never started");
+        }
+    }
+
+    /** Returns false when the deadline passed before the reservation write started. */
+    private static boolean deadlineExpiredAfterReservationWrite(Duration timeout) throws Exception {
         var store = new DelayedCommitStore(true);
         var repository = new ZLinkProviderLocationRepository(store);
         await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
@@ -226,23 +235,16 @@ final class ZLinkObjectCreationDeadlineTest {
             mesh.target = coordinator;
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
 
-            // The deadline runs on the real clock. On a slow machine it can pass before the write
-            // starts, which is not the case under test; try again with more time.
-            String actorId;
-            CompletionStage<ZLinkActorCreateResult> caller;
-            var callerTimeout = timeout;
-            do {
-                actorId = "deadline-race-" + System.nanoTime();
-                caller =
-                        coordinator.submit(
-                                actorId, "player", ZLinkMessage.of("create"), false, callerTimeout);
-                callerTimeout = callerTimeout.multipliedBy(2);
-                await(
-                        CompletableFuture.anyOf(
-                                store.reservationWriteStarted,
-                                caller.handle((result, failure) -> null).toCompletableFuture()));
-            } while (!store.reservationWriteStarted.isDone());
-            var submitted = caller.toCompletableFuture();
+            var actorId = "deadline-race-" + System.nanoTime();
+            var submitted =
+                    coordinator
+                            .submit(actorId, "player", ZLinkMessage.of("create"), false, timeout)
+                            .toCompletableFuture();
+            await(
+                    CompletableFuture.anyOf(
+                            store.reservationWriteStarted,
+                            submitted.handle((result, failure) -> null)));
+            boolean writeStarted = store.reservationWriteStarted.isDone();
             var callerFailure =
                     assertThrows(
                             ExecutionException.class, () -> submitted.get(5, TimeUnit.SECONDS));
@@ -250,6 +252,7 @@ final class ZLinkObjectCreationDeadlineTest {
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, callerFailure.getCause())
                             .kind());
+            if (!writeStarted) return false;
 
             store.releaseReservationWrite.complete(null);
             assertThrows(
@@ -257,6 +260,7 @@ final class ZLinkObjectCreationDeadlineTest {
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
                     await(repository.read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)));
+            return true;
         } finally {
             store.releaseReservationWrite.complete(null);
             await(actors.closeAsync());
