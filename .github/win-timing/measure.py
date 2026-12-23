@@ -241,7 +241,8 @@ def classify(processes, tool):
             groups["cl"].append(process)
         elif name == "lib.exe" or (name == "link.exe" and above in ("ninja.exe", "cmd.exe")):
             groups["lib"].append(process)
-        elif name == "link.exe" and above in ("cmake.exe", "msbuild.exe"):
+        # A reused MSBuild node started before the trace, so its children have no known parent.
+        elif name in ("link.exe", "lld-link.exe") and above in ("cmake.exe", "msbuild.exe", ""):
             groups["link"].append(process)
         elif name in ("powershell.exe", "pwsh.exe") and above == "cmd.exe":
             groups["applocal"].append(process)
@@ -351,7 +352,8 @@ def read_ninja_log(lines):
 # ---- compiler caches -----------------------------------------------------------------------
 
 def stop_server():
-    quiet(["sccache", "--stop-server"])
+    if shutil.which("sccache"):
+        quiet(["sccache", "--stop-server"])
 
 
 def start_server(log, program="sccache", extra=None):
@@ -700,10 +702,12 @@ def step_selftest(options):
         "preprocessing": options.tool == "ccache" or row["preprocess"]["n"] == 2,
         "direct mode": options.tool != "ccache" or row["stats"]["direct"] == 2,
         "linker CPU time": row["groups"].get("link", {}).get("cpu", 0) > 0,
-        "CPU samples": row.get("cpu") is not None,
         "ninja log": options.tool == "msbuild" or row["ninja"].get("obj", {}).get("n") == 2,
     }.items() if not good]
     print(json.dumps(row, ensure_ascii=False, indent=1))
+    if row.get("cpu") is None:
+        print("no CPU sample: the toy build may be shorter than the one-second interval")
+        print("\n".join((OUT / f"02-{options.tool}" / "cpu.csv").read_text(errors="replace").splitlines()[:6]))
     (OUT / "rows.json").unlink()
     for turn in (1, 2):
         shutil.rmtree(OUT / f"{turn:02d}-{options.tool}")
