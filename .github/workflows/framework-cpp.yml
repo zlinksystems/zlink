@@ -82,8 +82,19 @@ on:
         required: false
         type: string
         default: ''
+      full:
+        # A release runs this.
+        description: Also run the tests that pull requests leave out, and compile everything again.
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      full:
+        description: Also run the tests that pull requests leave out, and compile everything again.
+        required: false
+        type: boolean
+        default: false
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -344,12 +355,22 @@ jobs:
           key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
 
+      - name: Ignore cached compiler outputs
+        if: ${{ !inputs.skip_tests && inputs.full && env.ZLINK_SCCACHE_LAUNCHER == 'sccache' }}
+        shell: bash
+        run: bash scripts/ci/sccache-recompile.sh start
+
       - name: Configure and build Framework C++ tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         id: framework-cpp-build
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/cpp
         run: bash ../../../scripts/ci/framework-cpp-configure-build.sh
+
+      - name: Check that no cached compiler output was used
+        if: ${{ !inputs.skip_tests && inputs.full && env.ZLINK_SCCACHE_LAUNCHER == 'sccache' }}
+        shell: bash
+        run: bash scripts/ci/sccache-recompile.sh check
 
       - name: Report Framework C++ compile RSS
         if: ${{ always() && !cancelled() && steps.framework-cpp-build.outcome != 'skipped' && !inputs.skip_tests }}
@@ -366,6 +387,12 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         uses: ./.github/actions/test-postgres
 
+      - name: Setup .NET 8 SDK for the engine e2e tests and the etcd 4x4 run
+        if: ${{ !inputs.skip_tests && (inputs.full || inputs.single_worker) }}
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
       - name: Run Framework C++ unit and contract tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         if: ${{ !inputs.skip_tests }}
@@ -374,8 +401,8 @@ jobs:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
           ZLINK_REQUIRE_PG: "1"
           ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_CPP_POSTGRESQL_CONNECTION_STRING }}
-          # The engine e2e and connector package tests run on schedule and nightly stress (#5865).
-          ZLINK_CPP_NIGHTLY: ${{ inputs.single_worker }}
+          # The engine e2e and connector package tests run in releases and nightly stress (#5865).
+          ZLINK_TEST_FULL: ${{ inputs.full || inputs.single_worker }}
           # Dispatch-only repeat of chosen tests; empty on every other trigger.
           ZLINK_CPP_TEST_REGEX: ${{ inputs.linux_test_regex }}
           ZLINK_CPP_TEST_REPEAT: ${{ inputs.linux_test_repeat }}
@@ -395,12 +422,6 @@ jobs:
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
       # conformance run reuses this job's etcd-enabled static build on the
       # hosted image. The three host-clock cases stay unverified without a VM.
-      - name: Setup .NET 8 SDK for the etcd 4x4 run
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
       - name: Setup Java 25 for the etcd 4x4 run
         if: ${{ !inputs.skip_tests && inputs.single_worker }}
         uses: actions/setup-java@v5
@@ -651,6 +672,11 @@ jobs:
       - name: Enable MSVC compiler cache
         uses: ./.github/actions/msvc-sccache
 
+      - name: Ignore cached compiler outputs
+        if: ${{ inputs.full }}
+        shell: bash
+        run: bash scripts/ci/sccache-recompile.sh start
+
       - name: Configure and build Framework C++ tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
@@ -674,6 +700,11 @@ jobs:
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
+
+      - name: Check that no cached compiler output was used
+        if: ${{ inputs.full }}
+        shell: bash
+        run: bash scripts/ci/sccache-recompile.sh check
 
       - name: Save Framework C++ compiler outputs
         uses: ./.github/actions/main-cache/save
@@ -741,18 +772,24 @@ jobs:
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
-          $selection = @('-L', '^(unit|contract)$')
+          $selections = @(, @('-L', '^(unit|contract)$'))
           if ('${{ inputs.windows_test_regex }}' -ne '') {
-            $selection = @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}")
+            $selections = @(, @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}"))
+          } elseif ('${{ inputs.full }}' -eq 'true') {
+            # The rest that need neither Redis nor Docker. The example jobs run the samples.
+            $selections += , @('-R', '^(test_cpp_framework_entry_spot_admission_burst|test_cpp_framework_stream_framework|connector_perf_smoke|test_unreal_stream_connector|test_unreal_adapter_push|test_cpp_stream_connector_install_consumer|test_unreal_stream_connector_package_contract)$')
           }
-          ctest `
-            --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-            -C Release `
-            --output-on-failure --no-tests=error `
-            @selection
-          if ($LASTEXITCODE -ne 0) {
-            throw "Framework C++ tests failed with exit code $LASTEXITCODE"
+          # Every set runs even when an earlier one fails, so one failure does not hide the rest.
+          $failed = $false
+          foreach ($selection in $selections) {
+            ctest `
+              --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
+              -C Release `
+              --output-on-failure --no-tests=error `
+              @selection
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
+          if ($failed) { throw "Framework C++ tests failed" }
 
       - name: Upload test results on failure
         if: failure()

@@ -45,10 +45,10 @@ run_set -L '^(unit|contract)$'
 # The Redis ones use the Redis this job starts.
 run_set -R '^(test_cpp_framework_entry_spot_admission_burst|test_cpp_framework_stream_framework|test_cpp_framework_locations_redis|test_cpp_framework_locations_etcd|test_cpp_framework_locations_postgresql|test_cpp_framework_location_store_counters_redis|test_cpp_framework_location_store_counters_postgresql|test_cpp_framework_location_contention_redis|connector_perf_smoke|test_cpp_http_client|test_unreal_stream_connector|test_unreal_adapter_push)$'
 
-# Nightly only (#5865): the Godot and Axmol engine e2e tests start the .NET
+# Releases and nightly stress only (#5865): the Godot and Axmol engine e2e tests start the .NET
 # sample server with a Docker Redis, and the connector package tests install
 # into a clean consumer; each takes 17-36 s, too long for every PR.
-if [[ "${ZLINK_CPP_NIGHTLY}" == "true" ]]; then
+if [[ "${ZLINK_TEST_FULL}" == "true" ]]; then
   run_set -R '^(test_godot_stream_connector|test_axmol_stream_connector|test_cpp_stream_connector_install_consumer|test_unreal_stream_connector_package_contract)$'
 fi
 
