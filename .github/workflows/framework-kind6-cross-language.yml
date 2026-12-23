@@ -41,8 +41,12 @@ jobs:
         run: echo "prefix=/home/runner/work/zlink/zlink/.artifacts/core-checkout/local/1.32.0/linux-x64/178332c98f3d30c4" >> "${GITHUB_OUTPUT}"
 
   stages:
-    name: Run every stage
+    name: actor-destroy from ${{ matrix.caller }}
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        caller: [cpp, dotnet, java, node]
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
@@ -54,6 +58,7 @@ jobs:
       UseSharedCompilation: "false"
       MSBUILDDISABLENODEREUSE: "1"
       XLANG_STAGE_SECONDS: "600"
+      XLANG_CALLER: ${{ matrix.caller }}
       # job의 시간 제한보다 먼저 멈춰 표와 로그를 남긴다.
       XLANG_BUDGET_SECONDS: "17400"
       XLANG_BUILD_SECONDS: ${{ needs.build.outputs.total-seconds }}
@@ -250,6 +255,6 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: cross-language-logs-${{ github.run_attempt }}
+          name: cross-language-logs-${{ matrix.caller }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cross-language-logs.tar.gz
           retention-days: 14

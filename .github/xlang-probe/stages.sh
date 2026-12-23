@@ -157,7 +157,7 @@ run() {
   local mode name in_default detail log tmp began seconds rc pid reason index=0 started=${SECONDS}
   mkdir -p "${out}/logs"
   : >"${out}/results.tsv"
-  list >"${out}/plan.tsv"
+  list | grep -F "$(printf '\t')actor-destroy-${XLANG_CALLER}-" >"${out}/plan.tsv"
   while IFS=$'\t' read -r -u 9 mode name in_default detail; do
     if [[ "${mode}" == skip ]]; then
       printf '%s\t건너뜀\t0\t%s\n' "${name}" "${detail}" >>"${out}/results.tsv"
