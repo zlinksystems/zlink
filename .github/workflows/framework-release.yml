@@ -854,14 +854,18 @@ jobs:
         with:
           node-version: 24
 
-      # package-source.py archives the fetched wire folder and runs its
-      # generate-service-wire-codecs.mjs --check, which loads the schema tools (ajv).
+      # package-source.py archives the fetched wire folder and checks that its generated files
+      # are current. The codec check loads the schema tools (ajv), the validator check runs protoc.
       - name: Fetch the zlink-wire generated module
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
 
       - name: Install wire schema tools
-        run: npm ci --prefix framework/runtime/wire/gen --ignore-scripts
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install --yes protobuf-compiler
+          npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
       - name: Create source archive and verify the recipes
         # release-check.sh --write builds the archive with
