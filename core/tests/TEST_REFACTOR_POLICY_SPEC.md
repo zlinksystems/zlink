@@ -87,7 +87,6 @@
 규칙:
 
 - 네트워크와 실제 live socket timing에 의존하면 안 된다
-- 전부 `parallel-safe`
 - 포트, discovery, transport matrix 사용 금지
 
 ### `integration`
@@ -137,25 +136,25 @@
 - `parallel-safe`
 - `serial`
 
+기본은 `parallel-safe`이고, 분류(`unittest`·`integration`·`e2e`·`regression`)와 상관없다. `ctest`는 시험마다
+프로세스를 따로 띄우므로 소켓, 환경 변수, child process를 쓴다는 것은 `serial`의 까닭이 아니다.
+
 ### `parallel-safe`
 
-아래 조건을 모두 만족해야 한다.
-
-- global env mutation 없음
-- live socket timing 민감도 낮음
-- discovery/shared registry 의존 없음
-- teardown ordering에 민감하지 않음
-- 포트 충돌/외부 자원 lock 필요 없음
+- `ctest`가 다른 시험과 나란히 돌린다.
+- 포트는 OS가 정하게 하고(`tcp://127.0.0.1:*`), 파일과 IPC 이름은 프로세스마다 다르게 만든다.
+- 정해진 포트나 이름을 써야만 하는 시험은 같은 것을 쓰는 시험끼리만 이름이 같은 `RESOURCE_LOCK`을 건다.
 
 ### `serial`
 
-아래 중 하나라도 만족하면 `serial`이다.
+아래 둘만 `RUN_SERIAL`로 혼자 돌린다.
 
-- 실제 network socket bind/connect가 필요함
-- discovery나 registry를 사용함
-- child process를 띄움
-- `RESOURCE_LOCK`가 필요함
-- teardown ordering이 민감함
+- 걸린 시간, 처리량, CPU 사용률처럼 다른 시험이 함께 돌면 달라지는 값을 재서 단언하는 시험
+- 나란히 돌 때만 실패하는데 까닭을 아직 찾지 못한 시험. 결함으로 보고 이슈 번호를 적으며, 까닭을 고치면
+  `parallel-safe`로 되돌린다. 시간 한도를 늘리거나 다시 돌려 통과시키지 않는다.
+
+`RUN_SERIAL`과 `RESOURCE_LOCK`에는 그 시험에 필요한 까닭을 `CMakeLists.txt`에 주석으로 적는다. 분류나 목록
+전체에 기본값으로 걸지 않는다.
 
 ## Default Time Budget
 
