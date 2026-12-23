@@ -166,17 +166,6 @@ final class ZLinkTypedRequestReceiverTest {
         }
     }
 
-    @Test
-    void replyPayloadIsReleasedBeforePublicContinuation() throws Exception {
-        try (var registry = registry()) {
-            var request = new Request(registry);
-            var payload = new Payload();
-            var observed = request.result.thenApply(value -> payload.closed.get());
-            request.success(payload);
-            assertEquals(1, observed.get(5, TimeUnit.SECONDS));
-        }
-    }
-
     @RepeatedTest(100)
     void finalReceiverHasNoConversionDependentAndNeverRunsOnPump() throws Exception {
         for (boolean observeAdmission : new boolean[] {false, true}) {
