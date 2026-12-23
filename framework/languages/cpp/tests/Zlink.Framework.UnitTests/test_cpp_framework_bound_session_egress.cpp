@@ -204,7 +204,11 @@ int reliable_bound_session_push_waits_for_source_admission (
         }
         const bool completed_before_admission = sent.await_ready ();
         auto closed = session.disconnect ();
-        const bool overtaken = closes->load () != 0 || closed.await_ready ();
+        // A close that skips the push queue runs on another thread, so give it time once.
+        const bool closed_early =
+          iteration == 0 ? closed.result_for (std::chrono::milliseconds (50)).has_value ()
+                         : closed.await_ready ();
+        const bool overtaken = closed_early || closes->load () != 0;
         admission->complete (error ? result_t<void>::failure (*error, "admission failed")
                                    : result_t<void>::success ());
         const auto sent_terminal = sent.result_for (std::chrono::seconds (2));
