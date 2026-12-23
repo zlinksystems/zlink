@@ -630,6 +630,16 @@ while IFS= read -r target; do
   }
 done < <(grep -Eoh 'opentelemetry-cpp::[[:alnum:]_.:+-]+' "$prefix"/lib/cmake/zlink_*/*Targets*.cmake)
 
+# CMake reports an undefined target in a link interface, but silently drops one that a shared
+# library only loads at run time. Its DLL is then missing beside the consumer's program.
+while IFS= read -r target; do
+  grep -qhF "add_library($target " "$prefix"/lib/cmake/*/*Targets.cmake || {
+    echo "the package names $target as a run-time dependency and does not define it" >&2
+    exit 1
+  }
+done < <(sed -n 's/.*IMPORTED_LINK_DEPENDENT_LIBRARIES[A-Z_]* "\([^"]*\)".*/\1/p' \
+  "$prefix"/lib/cmake/*/*Targets*.cmake | tr ';' '\n' | sort -u)
+
 # Exercise consumer-instantiated JSON headers against each installed shared engine.
 # The consumer keeps default visibility so TLS ownership is tested across the DSO.
 for engine in framework connector; do
