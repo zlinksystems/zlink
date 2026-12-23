@@ -99,8 +99,8 @@ gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publis
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
 
-Without `publish_registry=true`, `framework-release.yml` and `release-dotnet.yml` only build and publish nothing.
-A tag push always publishes. Even without publishing, the .NET, Node, and JVM Framework runs need their pinned
+Without `publish_registry=true`, `framework-release.yml` and `release-dotnet.yml` publish nothing. For C++ such a run
+still runs the full tests and the seven examples on the files it built. A tag push always publishes. Even without publishing, the .NET, Node, and JVM Framework runs need their pinned
 binding on its registry (nuget.org, npm, Maven Central) to build.
 
 ## 4. How each channel works
@@ -108,9 +108,11 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 - **GitHub Release**: `softprops/action-gh-release` creates the per-tag release and uploads assets.
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
   Release Framework C++ with a tag: a dispatch that publishes runs neither the tutorial check nor the example
-  repository upload. A publishing dispatch with one platform in `cpp_platform` only uploads that platform's
-  files and the source archive (each with its sha256) again to a release that is already public, and fails when
-  there is none.
+  repository upload. A publishing run always uploads all four platforms, and only after the full tests (`full` of
+  `framework-cpp.yml`) and the seven examples, run on the files to be uploaded (Linux x64 and Windows x64), have
+  succeeded. One platform in `cpp_platform` is accepted only by a run that does not publish, and that run skips the
+  examples. If a publication fails after some of the four platforms' files were uploaded, rerun only the failed job
+  of the same run; it uploads the same files again.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
@@ -196,7 +198,8 @@ No verification starts from a schedule. `pr-verify.yml` runs on request and on a
 uses only the published binding packages and Core release archives (only the Java tests of PR Verify build
 and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
-not run in CI or releases; for some languages, such as Java and Kotlin, CI compiles them. They are run only by the local gate
+not run in everyday CI; for some languages, such as Java and Kotlin, CI compiles them. A C++ release runs all seven
+before it publishes ([§4](#4-how-each-channel-works)). The samples of the other languages are run by the local gate
 (`scripts/gate/framework-gate.sh`), each language's `samples/<name>/run_sample.sh`, and Node
 `npm run test:samples`.
 
@@ -210,7 +213,7 @@ not run in CI or releases; for some languages, such as Java and Kotlin, CI compi
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
-| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push, and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
+| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart, tutorial start and verify, samples; all seven for C++); called by `framework-release.yml` before it publishes C++, on the files that run built, and by `examples-mirror.yml` before the push, on the published packages; and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin; windows-2025 for cpp |
 | `docs.yml` | documentation site build and deploy | ubuntu |
 
 `framework-java.yml` splits the tests of each platform over several jobs (groups). `layout` in `scripts/ci/framework-java-test.sh` defines the groups of each platform and what each one runs, and the `Compare Linux and Windows Java results` job merges the results of the groups and fails when a test task has no results or a test class ran in two groups. The `framework-java-results-<platform>-<group>` artifact of each group collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
