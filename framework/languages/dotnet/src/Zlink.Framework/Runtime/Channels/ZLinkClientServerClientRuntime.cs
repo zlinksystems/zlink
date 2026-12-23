@@ -43,6 +43,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private TaskCompletionSource? _submitsDrained;
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
+    private int _receiveSourceDisposed;
     private int _monitorDisposed;
     private int _receiveStopDisposed;
     private readonly ZLinkMessageFlowTracer? _flow;
@@ -721,6 +722,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             })
             .ConfigureAwait(false);
         failures.Capture(() => attachment?.Dispose());
+        // A client that is disposed alone takes no new submit while its receive loop ends.
+        await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
         await failures
             .CaptureAsync(() =>
                 _lane.RunAsync(() =>
@@ -749,7 +752,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
-        await failures.CaptureAsync(_receiveSource.DisposeAsync).ConfigureAwait(false);
+        // The source and the monitor close once. A retry is for the dealer.
+        if (Interlocked.Exchange(ref _receiveSourceDisposed, 1) == 0)
+            await failures.CaptureAsync(_receiveSource.DisposeAsync).ConfigureAwait(false);
         if (Interlocked.Exchange(ref _monitorDisposed, 1) == 0)
             await failures.CaptureAsync(_monitor.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(_dealer.DisposeAsync).ConfigureAwait(false);
