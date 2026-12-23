@@ -16,6 +16,16 @@ extra["zlinkWireDir"] = zlinkWireDir
 
 val singleWorker = providers.environmentVariable("ZLINK_SINGLE_WORKER").orNull == "true"
 
+// -Pzlink.testShard=<i>/<n> runs only shard i of the zlink-framework-core test classes; CI gives
+// each shard to its own machine (scripts/ci/framework-java-test.sh). Without it every class runs.
+val coreTestShard = providers.gradleProperty("zlink.testShard").orNull?.let { value ->
+    val (index, count) = requireNotNull(Regex("""(\d+)/(\d+)""").matchEntire(value)) {
+        "zlink.testShard must be <i>/<n>, but was '$value'"
+    }.destructured.let { (i, n) -> i.toInt() to n.toInt() }
+    require(index < count) { "zlink.testShard must satisfy 0 <= i < n, but was '$value'" }
+    index to count
+}
+
 group = "systems.zlink"
 version = providers.fileContents(layout.projectDirectory.file("VERSION"))
     .asText
@@ -166,6 +176,18 @@ subprojects {
                         "../../doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md",
                     ),
                 )
+            }
+            if (coreTestShard != null && name == "test" && project.name == "zlink-framework-core") {
+                val (index, count) = coreTestShard
+                inputs.property("zlink.testShard", "$index/$count")
+                // A nested class file (Outer$Inner.class) belongs to the shard of its outer class.
+                exclude { file ->
+                    !file.isDirectory && file.path.endsWith(".class") &&
+                        Math.floorMod(
+                            file.path.removeSuffix(".class").substringBefore('$').replace('/', '.').hashCode(),
+                            count,
+                        ) != index
+                }
             }
             systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
