@@ -260,12 +260,17 @@ zlink_routing_id_t expect_ready (uint64_t count_ = 1)
     return check_ready (accepted, expect_event (ZLINK_EVENT_CONNECTION_READY), count_);
 }
 
+void check_ready_count_zero (const zlink_monitor_event_t &ready)
+{
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_CONNECTION_READY, ready.event);
+    TEST_ASSERT_EQUAL_UINT64 (0, ready.value);
+    TEST_ASSERT_FALSE (ready.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
+}
+
 void expect_ready_count_zero ()
 {
     // The monitor reports the new ready-peer count after DISCONNECTED.
-    const auto ready = expect_event (ZLINK_EVENT_CONNECTION_READY);
-    TEST_ASSERT_EQUAL_UINT64 (0, ready.value);
-    TEST_ASSERT_FALSE (ready.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
+    check_ready_count_zero (next_event ());
 }
 
 void expect_failure ()
@@ -321,10 +326,16 @@ void test_unbind_closes_connection_and_releases_port ()
     // socket/README.ko.md, zlink_unbind: the same address can be bound as soon as the call returns.
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint.c_str ()));
 
-    const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+    // The local close can report the new ready-peer count before DISCONNECTED. 06-monitoring.ko.md
+    // does not order the two.
+    auto disconnected = next_event ();
+    auto ready_count = next_event ();
+    if (disconnected.event != ZLINK_EVENT_DISCONNECTED)
+        std::swap (disconnected, ready_count);
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_DISCONNECTED, disconnected.event);
     TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
     TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
-    expect_ready_count_zero ();
+    check_ready_count_zero (ready_count);
     wait_until ([] { return clients[0].stopped.load (); });
     const unsigned char body[] = {0};
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
