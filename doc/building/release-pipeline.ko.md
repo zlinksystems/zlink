@@ -200,7 +200,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. **하나를 빼고 모두 요청할 때(`workflow_dispatch`)만 돈다.** schedule이나 main push로 시작하는 검증은 없다. 예외는 `framework-cpp-terminators.yml`이다. main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
+배포와 별개로 도는 검증이다. **둘을 빼고 모두 요청할 때(`workflow_dispatch`)만 돈다.** schedule로 시작하는 검증은 없다. `pr-verify.yml`은 요청할 때와 main에 push될 때 돈다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용한다(PR Verify의 Java 시험만 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)은 CI와 배포에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). 샘플의 실행은 로컬 gate

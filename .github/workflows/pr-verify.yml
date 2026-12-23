@@ -70,7 +70,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${BASE}" ]; then
+          if [ "${GITHUB_REF}" = refs/heads/main ]; then
+            BASE=main
+          elif [ -z "${BASE}" ]; then
             bases="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${GITHUB_REF_NAME}" --state open --json baseRefName --jq '.[].baseRefName')"
             case "$(printf '%s' "${bases}" | grep -c . || true)" in
               0) BASE=main ;;

@@ -190,10 +190,9 @@ binaries built from source on the runner are not byte-identical between runs.
 
 ## 8. CI (verification) workflows
 
-Verification runs separately from releases. **All but one run only on request (`workflow_dispatch`).**
-No verification starts from a schedule or a main push. The exception is
-`framework-cpp-terminators.yml`: it runs on a PR to main that changes anything listed in its
-`paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
+Verification runs separately from releases. **All but two run only on request (`workflow_dispatch`).**
+No verification starts from a schedule. `pr-verify.yml` runs on request and on a push to main.
+`framework-cpp-terminators.yml` runs on a PR to main that changes anything listed in its `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
 uses only the published binding packages and Core release archives (only the Java tests of PR Verify build
 and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
