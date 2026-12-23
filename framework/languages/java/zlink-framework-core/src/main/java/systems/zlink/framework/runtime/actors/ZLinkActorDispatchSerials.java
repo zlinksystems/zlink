@@ -169,7 +169,7 @@ final class ZLinkActorDispatchSerials {
     record Caller(ZLinkHandlerTurn turn, String actorId, boolean entryContext) {
         static Caller current(boolean entryContext) {
             return new Caller(
-                    ZLinkSerialExecutionQueue.currentHandlerTurn(),
+                    ZLinkSpotCloseCallAccess.currentHandlerTurn(),
                     ZLinkSuspendInvocationContext.currentActorDispatch(),
                     entryContext);
         }
