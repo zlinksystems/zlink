@@ -26,6 +26,19 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - The yojimbo UDP client release assets: `zlink_udp_client` in the Windows, Linux, and macOS archives, the iOS and Android `zlink-udp-client-*.tar.gz`, and `zlink_udp_client.dll` / `libzlink_udp_client.so` in the .NET binding package.
 - The Framework 0.36.0 Core STREAM listener options `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY` (`0x3503`), `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` (`0x3504`), `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID` (`0x3505`), and `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` (`0x3507`). Framework validates the connect token on the first reliable authentication request.
 
+## [1.33.0]
+
+### Fixed
+
+- `zlink_reply()` sends a reply only over the connection pair that carried its REQUEST. Before, a late reply could go to another connection with the same routing ID, and a different request waiting there could end with that reply as its own result. The fix is on the replying side: upgrade the process whose ROUTER calls `zlink_reply()`; upgrading only the requesting side does not fix it (#56).
+- After a reply ends with `ZLINK_SUBMIT_BACKPRESSURED`, `ZLINK_POLLOUT` follows the connection pair that the reply waits for instead of the connection currently selected for the routing ID, and it also rises when that pair ends (#56).
+
+### Changed
+
+- A reply token ends together with the connection pair that carried its REQUEST. A reply after that returns `ZLINK_SUBMIT_NOT_FOUND`; a reply that meets the end while it is being submitted returns `ZLINK_SUBMIT_NOT_CONNECTED` and consumes the token. Neither waits for the peer to reconnect, and submitting again does not succeed (#56).
+
+Public API and ABI are unchanged (`core/include/zlink/socket/api.h` changes a comment only); linker SOVERSION remains 0.
+
 ## [1.32.0]
 
 ### Added
