@@ -282,7 +282,7 @@ std::string unescape_nul (std::string value)
 
 }
 
-int main ()
+int main (int, char **)
 {
     std::ifstream fixture (zlink::framework::test::wire_golden ("store-record-v1.json"));
     assert (fixture.good ());

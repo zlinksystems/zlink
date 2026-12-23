@@ -12,6 +12,8 @@
 #include <bit>
 #include <random>
 #include <iostream>
+namespace
+{
 enum class state
 {
     Ready,
@@ -26,6 +28,7 @@ struct dto
     std::vector<std::byte> bytes;
     std::map<std::string, std::vector<std::int64_t>> nested;
 };
+} // namespace
 template <> struct zlink::json::enum_traits<state>
 {
     static constexpr auto values = std::array{zlink::json::enum_value (state::Ready, "Ready"),
@@ -731,7 +734,7 @@ void verify_string_encoding_parity ()
     }
 }
 
-int main ()
+int main (int, char **)
 {
     verify_string_encoding_parity ();
     verify_deep_nesting ();
@@ -794,4 +797,5 @@ int main ()
     assert (!p::try_encode (d));
     verify_sax_boundaries ();
     verify_float_bytes ();
+    return 0;
 }

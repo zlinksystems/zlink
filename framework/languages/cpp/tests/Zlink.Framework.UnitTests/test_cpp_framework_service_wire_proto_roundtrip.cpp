@@ -399,7 +399,7 @@ void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     // Canonical, reject and retired rows per pinned fixture.
     const std::map<std::string, std::array<std::size_t, 3>> expected_files{

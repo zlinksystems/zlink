@@ -155,7 +155,7 @@ void check_instance_shapes ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
         check_follow_golden ();
@@ -167,4 +167,5 @@ int main ()
         std::cerr << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

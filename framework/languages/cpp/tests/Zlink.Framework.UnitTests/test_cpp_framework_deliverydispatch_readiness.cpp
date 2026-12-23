@@ -70,7 +70,7 @@ class captured_output_t final : public std::streambuf
 };
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     for (int round = 0; round < 32; ++round) {
         service_collection_t registrations;

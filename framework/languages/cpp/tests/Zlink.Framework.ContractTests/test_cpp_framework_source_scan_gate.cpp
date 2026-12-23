@@ -3,22 +3,25 @@
 #include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
+#include "../support/test_type_scan.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
-#include <map>
 #include <regex>
 #include <string>
-#include <utility>
+#include <string_view>
 #include <vector>
 
 namespace
 {
 
 using zlink::framework::tests::read_text_file;
+using zlink::framework::tests::type_scan::repeated_types;
+using zlink::framework::tests::type_scan::scan_types;
+using zlink::framework::tests::type_scan::type_scan_t;
 
 // GCC 13 evaluates a co_await operand of ||, && or ?: even when the other
 // operand already decides the result, so a guarded null dereference runs.
@@ -151,54 +154,12 @@ std::vector<std::string> ungated_message_flow_calls (const std::filesystem::path
     return found;
 }
 
-// The product names each friend type that opens private state to tests, so two
-// test sources that define the same name break the one definition rule as soon
-// as one executable links both. The linker keeps either one without a warning.
-using test_access_definitions_t = std::map<std::string, std::vector<std::string>>;
+constexpr std::string_view access_suffix = "_test_access_t";
 
-void collect_test_access_definitions (const std::string &text,
-                                      const std::string &path,
-                                      test_access_definitions_t &definitions)
+// Every type below tests/, and the access types that other directories define.
+type_scan_t test_types (const std::filesystem::path &root)
 {
-    static const std::string suffix = "_test_access_t";
-    // A friend or forward declaration ends in ';' and matches neither pattern.
-    static const std::regex head (R"([ \t]*(?:struct|class)\s+(?:\w+::)*(\w+))");
-    static const std::regex body (R"(\s*(?:final\b\s*)?(?:\{|:[^:]))");
-    for (auto found = text.find (suffix); found != std::string::npos;
-         found = text.find (suffix, found + suffix.size ())) {
-        const auto name_end = found + suffix.size ();
-        const auto newline = text.rfind ('\n', found);
-        const auto line_start = newline == std::string::npos ? 0 : newline + 1;
-        const auto declaration = text.substr (line_start, name_end - line_start);
-        std::smatch name;
-        if (!std::regex_match (declaration, name, head)
-            || !std::regex_search (text.begin () + static_cast<std::ptrdiff_t> (name_end),
-                                   text.end (), body, std::regex_constants::match_continuous))
-            continue;
-        const auto line =
-          1 + std::count (text.begin (), text.begin () + static_cast<std::ptrdiff_t> (found), '\n');
-        definitions[name[1].str ()].push_back (path + ":" + std::to_string (line));
-    }
-}
-
-std::vector<std::string>
-repeated_test_access_definitions (const test_access_definitions_t &definitions)
-{
-    std::vector<std::string> repeated;
-    for (const auto &[name, sites] : definitions) {
-        if (sites.size () < 2)
-            continue;
-        auto message = name + " is defined " + std::to_string (sites.size ()) + " times:";
-        for (const auto &site : sites)
-            message += "\n  " + site;
-        repeated.push_back (std::move (message));
-    }
-    return repeated;
-}
-
-test_access_definitions_t test_access_definitions (const std::filesystem::path &root)
-{
-    test_access_definitions_t definitions;
+    type_scan_t scan;
     for (auto entry = std::filesystem::recursive_directory_iterator (root);
          entry != std::filesystem::recursive_directory_iterator (); ++entry) {
         if (entry->is_directory ()) {
@@ -211,10 +172,22 @@ test_access_definitions_t test_access_definitions (const std::filesystem::path &
         const auto ext = entry->path ().extension ();
         if (!entry->is_regular_file () || (ext != ".hpp" && ext != ".h" && ext != ".cpp"))
             continue;
-        collect_test_access_definitions (read_text_file (entry->path ()), entry->path ().string (),
-                                         definitions);
+        const auto source = read_text_file (entry->path ());
+        const auto path = entry->path ().string ();
+        if (*entry->path ().lexically_relative (root).begin () == "tests") {
+            scan_types (source, path, scan);
+        } else if (source.find (access_suffix) != std::string::npos) {
+            type_scan_t outside;
+            scan_types (source, path, outside);
+            std::erase_if (outside.definitions,
+                           [] (const auto &type) { return !type.first.ends_with (access_suffix); });
+            for (const auto &[name, sites] : outside.definitions)
+                scan.definitions[name].insert (sites.begin (), sites.end ());
+            scan.unreadable.insert (scan.unreadable.end (), outside.unreadable.begin (),
+                                    outside.unreadable.end ());
+        }
     }
-    return definitions;
+    return scan;
 }
 
 using zlink::framework::tests::gate_t;
@@ -249,29 +222,111 @@ int main ()
     gate.require (awaited_operand == std::vector<std::string>{"awaited-operand.cpp:2"},
                   "GCC-COAWAIT-01", "co_await inside a continued operand must be reported");
 
-    test_access_definitions_t access_sample;
-    collect_test_access_definitions ("struct sample_test_access_t;\n"
-                                     "    friend struct sample_test_access_t;\n"
-                                     "// struct sample_test_access_t {\n"
-                                     "sample_test_access_t::open (value);\n"
-                                     "struct sample_test_access_t\n{\n};\n",
-                                     "first.cpp", access_sample);
-    gate.require (access_sample
-                      == test_access_definitions_t{{"sample_test_access_t", {"first.cpp:5"}}}
-                    && repeated_test_access_definitions (access_sample).empty (),
-                  "CPP-TEST-ACCESS-01", "one definition among declarations must be accepted");
-    collect_test_access_definitions ("class sample_test_access_t final : base_t {};\n",
-                                     "second.hpp", access_sample);
-    gate.require (repeated_test_access_definitions (access_sample)
-                    == std::vector<std::string>{"sample_test_access_t is defined 2 times:"
-                                                "\n  first.cpp:5\n  second.hpp:1"},
-                  "CPP-TEST-ACCESS-01", "a second definition must be reported with both sites");
+    struct type_sample_t
+    {
+        const char *rule;
+        const char *first;
+        const char *second;
+        std::vector<std::string> repeated; // names that two files define
+    };
+    const std::vector<type_sample_t> type_samples{
+      {"struct, class, union and enum count",
+       "struct a {}; class b {}; union c {}; enum d {};",
+       "class a final : base<int> {}; struct b {}; union c {}; enum class d : int {};",
+       {"a", "b", "c", "d"}},
+      {"an access type counts",
+       "struct sample_test_access_t {};",
+       "class sample_test_access_t final : base_t {};",
+       {"sample_test_access_t"}},
+      {"the name includes its namespaces",
+       "namespace a::b { struct x {}; } namespace c { struct y {}; }",
+       "namespace a { inline namespace b { struct x {}; } struct y {}; } struct a::b::z {};",
+       {"a::b::x"}},
+      {"a qualified definition is in its namespace",
+       "namespace a { template <> struct t<x> {}; }",
+       "template <> struct a::t<x> {};",
+       {"a::t<x>"}},
+      {"extern \"C\" is no namespace", "extern \"C\" { struct x {}; }", "struct x {};", {"x"}},
+      {"an unnamed namespace is private to its file",
+       "namespace { struct x {}; } namespace a { namespace { struct y {}; } struct z {}; }",
+       "namespace { struct x {}; namespace a { struct z {}; } } namespace a { struct y {}; }",
+       {}},
+      {"a declaration or a friend is no definition",
+       "struct x; class y; enum class z : int; struct a { friend struct x; };",
+       "struct x {}; class y {}; enum class z : int {};",
+       {}},
+      {"a type inside a type or a function is not counted",
+       "struct a { struct x {}; enum y {}; }; void f () { struct z {}; }",
+       "struct b { struct x {}; enum y {}; }; int g (options o = {}) { struct z {}; }",
+       {}},
+      {"a function or a variable of a type is not a type",
+       "struct x f () { return {}; } struct y v = {1}; auto l = [] (struct z *) {};",
+       "struct x {}; struct y {}; struct z {};",
+       {}},
+      {"comments, literals and directives are not code",
+       "// struct x {\n/* struct x { */ auto a = \"struct x {\"; auto b = R\"q(\" struct x {)q\";\n"
+       "#define X struct x { \\\n  struct x {\nauto c = '{'; auto d = 1'000'000;",
+       "struct x {};",
+       {}},
+      {"a specialization is named with its arguments",
+       "template <> struct t<x> {}; template <> struct t<y, 1> {}; template <class T> struct t<T "
+       "*> {};",
+       "template <> struct t<z> {}; template <> struct t<y,1> {};",
+       {"t<y,1>"}},
+      {"a specialization for an unnamed namespace's type is private",
+       "namespace { struct x {}; } template <> struct a::t<x> {}; template <> struct a::t<b::x> "
+       "{};",
+       "namespace { struct x {}; } template <> struct a::t<x> {}; template <> struct a::t<b::x> "
+       "{};",
+       {"a::t<b::x>"}},
+      {"a constrained template counts",
+       "template <class T> requires requires (T t) { t.f (); } struct x {};",
+       "template <class T> requires (sizeof (T) > 1) struct [[nodiscard]] x {};",
+       {"x"}},
+      {"two branches of one file are one definition",
+       "#if A\nstruct x {};\n#elif B\nstruct x { int y; };\n#else\nstruct x {};\n#endif\n",
+       "",
+       {}}};
+    for (const auto &sample : type_samples) {
+        type_scan_t scan;
+        scan_types (sample.first, "first.cpp", scan);
+        scan_types (sample.second, "second.hpp", scan);
+        std::vector<std::string> repeated;
+        for (const auto &[name, sites] : scan.definitions) {
+            if (sites.size () > 1)
+                repeated.push_back (name);
+        }
+        gate.require (repeated == sample.repeated && scan.unreadable.empty (), "CPP-TEST-TYPE-01",
+                      std::string ("sample: ") + sample.rule);
+    }
 
-    const auto access_definitions = test_access_definitions (root);
-    gate.require (!access_definitions.empty (), "CPP-TEST-ACCESS-01",
-                  "no test access definition found below " + root.string ());
-    for (const auto &repeated : repeated_test_access_definitions (access_definitions))
-        gate.require (false, "CPP-TEST-ACCESS-01", repeated);
+    type_scan_t two_files;
+    scan_types ("struct x;\n\nstruct x\n{\n};\n", "first.cpp", two_files);
+    scan_types ("class x final : base_t {};\n", "second.hpp", two_files);
+    gate.require (
+      repeated_types (two_files)
+        == std::vector<std::string>{"x is defined in 2 files:\n  first.cpp:3\n  second.hpp:1"},
+      "CPP-TEST-TYPE-01", "a second definition must be reported with both sites");
+
+    for (const auto *shape :
+         {"MACRO (a) struct x {};", "struct MACRO x {};", "struct x {", "struct x {}; }",
+          "#if A\nnamespace a {\n#endif\nstruct x {};\n}", "#if A\nstruct x {};",
+          "#if A\nvoid f (\n#else\nvoid g (\n#endif\nint) {} struct x {};"}) {
+        type_scan_t scan;
+        scan_types (shape, "shape.cpp", scan);
+        gate.require (scan.unreadable.size () == 1, "CPP-TEST-TYPE-01",
+                      std::string ("a shape the scan cannot follow must be reported: ") + shape);
+    }
+
+    const auto types = test_types (root);
+    gate.require (
+      std::any_of (types.definitions.begin (), types.definitions.end (),
+                   [] (const auto &type) { return type.first.ends_with (access_suffix); }),
+      "CPP-TEST-TYPE-01", "no test access type found below " + root.string ());
+    for (const auto &site : types.unreadable)
+        gate.require (false, "CPP-TEST-TYPE-01", site);
+    for (const auto &repeated : repeated_types (types))
+        gate.require (false, "CPP-TEST-TYPE-01", repeated);
 
     /* CPP-OBS-004 — spec 26 §5: the live call-site gate precedes the
      * per-message event builder, including callbacks and shared RouteMesh calls. */
@@ -289,6 +344,6 @@ int main ()
         std::cerr << "source scan gate failures: " << gate.failures << '\n';
         return 1;
     }
-    std::cout << "source scan gate satisfied\n";
+    std::cout << "source scan gate satisfied; test types: " << types.definitions.size () << '\n';
     return 0;
 }

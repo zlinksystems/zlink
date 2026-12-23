@@ -137,7 +137,7 @@ void record_envelope_contract (const std::vector<std::uint8_t> &hello)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
         const protocol::client_server_client_admission_t descriptor{"alpha", "none", 1048576};
@@ -249,4 +249,5 @@ int main ()
         std::cerr << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

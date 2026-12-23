@@ -882,7 +882,7 @@ void verify_settings ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     std::string scenario_name = "load login admission fixture";
     try {

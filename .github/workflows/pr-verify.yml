@@ -8,10 +8,13 @@ name: PR Verify
 # scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
 # 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
 
+# On 2026-12-24 the user approved running this workflow on every push to main: merged changes were
+# checked only when someone started it. The user's decision of 2026-09-14 (0b8d1c30a1) still holds for
+# everything else: a branch or a PR runs only when it is requested, so do not add pull_request.
 on:
-#   pull_request:
-#     branches:
-#       - main
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       full:
@@ -22,10 +25,12 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # On main a run finishes, and of the runs that wait behind it GitHub keeps only the newest. Canceling
+  # instead would leave main unchecked, and its cache unsaved, for as long as merges keep coming.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# The jobs that build Core compile it through sccache. Only a run on main saves the outputs, so dispatch
-# this workflow on main after a Core change is merged. The Java job only reads what core-bindings saved.
+# The jobs that build Core compile it through sccache. Only a run on main saves the outputs. The Java job
+# only reads what core-bindings saved.
 # The ubuntu-24.04 image has the compiler, cmake, libssl-dev and python3-venv, so nothing is installed: the
 # package server once took 14 minutes to send newer copies of them.
 env:
@@ -65,7 +70,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${BASE}" ]; then
+          if [ "${GITHUB_REF}" = refs/heads/main ]; then
+            BASE=main
+          elif [ -z "${BASE}" ]; then
             bases="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${GITHUB_REF_NAME}" --state open --json baseRefName --jq '.[].baseRefName')"
             case "$(printf '%s' "${bases}" | grep -c . || true)" in
               0) BASE=main ;;

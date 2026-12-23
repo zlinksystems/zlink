@@ -675,15 +675,9 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
             awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
             var session = TestSession.created.getFirst();
-            // Await post-timestamp packet enqueue (04-session/01-stream-session.en.md:292).
-            awaitCondition(
-                    () ->
-                            lastRegistration
-                                            .applicationJobQueue()
-                                            .snapshot()
-                                            .queuedApplicationJobs()
-                                    == 1,
-                    "First inbound packet was not queued");
+            // The reader that registered the Session polls again only after it recorded the
+            // packet's time, the idle base (04-session/01-stream-session.en.md:292).
+            stream.awaitReaderProgress();
             clock.set(Duration.ofSeconds(1).toNanos());
             runLivenessTimers(runtime);
             assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
