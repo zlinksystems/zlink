@@ -231,6 +231,7 @@ import {
 import { DefaultZLinkRouteMeshRuntimeOptions } from './route-mesh-runtime-options';
 import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
+  publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
@@ -525,7 +526,13 @@ export class ZLinkFrameworkRuntimeHost
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion)
+        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      publishSpotRoute: (spotId, authority) =>
+        publishOwnedSpotRoutes(
+          this.spotNodeRuntime?.meshNode(authority.allocation.descriptor.meshName),
+          String(spotId),
+          authority
+        )
     });
     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
       diagnosticLease: this.diagnosticLease,
@@ -911,6 +918,8 @@ export class ZLinkFrameworkRuntimeHost
       locationStore: () => this.locationOwner.currentStores?.locationStore,
       shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
+      previousOwnerLeaseGeneration: () =>
+        this.locationOwner.currentRuntime?.previousOwnerLeaseGeneration,
       liveDescriptors: (meshName, signal) =>
         this.locationOwner.currentRuntime?.listLiveMeshNodes(meshName, signal) ??
         Promise.resolve([]),

@@ -4,7 +4,7 @@ import type { ZLinkLocationOptionOverrides } from '../../contracts/Locations/Opt
 import type { ZLinkPeerLocationFilter } from '../../contracts/Locations/Keys';
 import type { ZLinkPeerLocationResolver } from '../../contracts/Locations/Resolvers';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
-import type { ZLinkPeerLocation } from '../../contracts/Locations/Rows';
+import type { ZLinkMeshNodeDescriptor, ZLinkPeerLocation } from '../../contracts/Locations/Rows';
 import { ZLinkLocationAutoConnectType } from '../../contracts/Locations/Values';
 import { ZLinkFrameworkRuntimeState, ZLinkLocationRole } from '../../contracts';
 import type { ZLinkSpotNodeOptions } from '../configuration';
@@ -34,6 +34,11 @@ export interface ZLinkSpotNodeLocationAutoConnectContext {
   readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
 }
 
+type ObserveLiveDescriptors = (
+  meshName: string,
+  descriptors: readonly ZLinkMeshNodeDescriptor[]
+) => void;
+
 export interface ZLinkSpotNodeAutoConnectCapability {
   readonly local: ZLinkAutoConnectLocal;
   readonly localRow?: ZLinkPeerLocation;
@@ -44,7 +49,8 @@ export function createSpotNodeLocationAutoConnectContext(
   runtime: ZLinkLocationRuntime,
   stores: ZLinkLocationRuntimeStores,
   options: ZLinkLocationOptionOverrides,
-  events?: ZLinkLocationEventSink
+  events?: ZLinkLocationEventSink,
+  observeLiveDescriptors?: ObserveLiveDescriptors
 ): ZLinkSpotNodeLocationAutoConnectContext {
   const leaseTracker = new ZLinkOwnerLeaseTracker({
     store: stores.ownerLeaseStore,
@@ -59,7 +65,7 @@ export function createSpotNodeLocationAutoConnectContext(
     stores,
     options,
     leaseTracker,
-    resolver: meshDescriptorPeerResolver(requestSources),
+    resolver: meshDescriptorPeerResolver(requestSources, observeLiveDescriptors),
     requestSources,
     events,
     // The opaque provider has no cross-process change notification primitive.
@@ -100,7 +106,8 @@ export function spotNodeAutoConnectCapability(
 }
 
 function meshDescriptorPeerResolver(
-  requestSources: ZLinkRequestSourceResolver
+  requestSources: ZLinkRequestSourceResolver,
+  observeLiveDescriptors?: ObserveLiveDescriptors
 ): ZLinkPeerLocationResolver {
   return {
     async listLivePeers(
@@ -116,6 +123,7 @@ function meshDescriptorPeerResolver(
         return [];
       }
       const descriptors = await requestSources.refreshLiveDescriptors(filter.meshName, signal);
+      observeLiveDescriptors?.(filter.meshName, descriptors);
       return descriptors
         .map((descriptor): ZLinkPeerLocation => ({
           autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
