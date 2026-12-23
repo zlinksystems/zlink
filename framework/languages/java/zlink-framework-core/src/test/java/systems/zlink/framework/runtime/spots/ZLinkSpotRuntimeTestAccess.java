@@ -240,7 +240,8 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static CompletionStage<?> selectInstanceSpotTarget(
             ZLinkSpotRuntime runtime, String meshName, String stableType) {
-        return runtime.selectInstanceSpotTarget(meshName, stableType, null);
+        return runtime.selectInstanceSpotTarget(
+                meshName, stableType, java.util.Optional.empty(), null);
     }
 
     public static Map<String, ZLinkInternalMeshNode> routeMeshNodesByName(

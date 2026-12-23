@@ -1393,6 +1393,11 @@ public final class ZLinkSerialExecutionQueue {
         return preparation.prepared.minimalCompletionStage();
     }
 
+    /** True until the activation, with the first record that it admitted, has completed. */
+    public boolean activationPreparing() {
+        return activationPreparation != null;
+    }
+
     public CompletionStage<Void> openActivationPreparationAdmission(Predicate<Object> firstRecord) {
         return underSharedSpotGateAsync(
                 () -> {

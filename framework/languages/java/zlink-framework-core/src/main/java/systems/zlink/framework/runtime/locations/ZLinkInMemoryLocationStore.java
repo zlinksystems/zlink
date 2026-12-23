@@ -177,11 +177,9 @@ public final class ZLinkInMemoryLocationStore
     }
 
     @Override
-    public CompletionStage<Boolean> releaseEndedReservation(
-            ZLinkObjectReservationRequest request,
-            String expectedStoreVersion,
-            ZLinkStoreCancellation cancellation) {
-        return authority.releaseEndedReservation(request, expectedStoreVersion, cancellation);
+    public CompletionStage<Boolean> releaseEndedForCreation(
+            String key, String expectedStoreVersion, ZLinkStoreCancellation cancellation) {
+        return authority.releaseEndedForCreation(key, expectedStoreVersion, cancellation);
     }
 
     @Override

@@ -162,71 +162,73 @@ public final class ZLinkActorCreationCoordinator
                                 return CompletableFuture.failedFuture(
                                         ZLinkObjectCreationDeadline.exceeded(null));
                             }
-                            if (!getOrCreate) {
-                                return createOnNewTarget(
-                                        operation,
-                                        actorId,
-                                        actorType,
-                                        requestEnvelope,
-                                        false,
-                                        deadline,
-                                        excludedTargets,
-                                        terminal);
-                            }
+                            String key = ZLinkAuthorityKeyCodec.actor(actorId);
+                            Supplier<CompletionStage<ZLinkActorCreateResult>> create =
+                                    () ->
+                                            createOnNewTarget(
+                                                    operation,
+                                                    actorId,
+                                                    actorType,
+                                                    requestEnvelope,
+                                                    getOrCreate,
+                                                    deadline,
+                                                    excludedTargets,
+                                                    terminal);
                             return locations
-                                    .read(ZLinkAuthorityKeyCodec.actor(actorId), OPEN)
+                                    .read(key, OPEN)
                                     .thenCompose(
                                             current -> {
-                                                if (current
-                                                        instanceof
-                                                        ZLinkAuthoritySnapshot snapshot) {
-                                                    var authority = snapshot.requireActor(actorId);
-                                                    if (authority.actorId().equals(actorId)
-                                                            && authority
-                                                                    .stableType()
-                                                                    .equals(actorType)
-                                                            && authority.state()
-                                                                    != ZLinkActorAuthorityPayloadCodec
-                                                                            .State.CREATING) {
-                                                        return hasLiveOwner(snapshot)
-                                                                .thenCompose(
-                                                                        live ->
-                                                                                live
-                                                                                        ? existing(
-                                                                                                snapshot,
-                                                                                                actorId,
-                                                                                                actorType,
-                                                                                                true,
-                                                                                                () ->
-                                                                                                        resumeOrCreate(
-                                                                                                                operation,
-                                                                                                                actorId,
-                                                                                                                actorType,
-                                                                                                                requestEnvelope,
-                                                                                                                true,
-                                                                                                                deadline,
-                                                                                                                excludedTargets,
-                                                                                                                terminal))
-                                                                                        : createOnNewTarget(
-                                                                                                operation,
-                                                                                                actorId,
-                                                                                                actorType,
-                                                                                                requestEnvelope,
-                                                                                                true,
-                                                                                                deadline,
-                                                                                                excludedTargets,
-                                                                                                terminal));
-                                                    }
-                                                }
-                                                return createOnNewTarget(
-                                                        operation,
-                                                        actorId,
-                                                        actorType,
-                                                        requestEnvelope,
-                                                        true,
-                                                        deadline,
-                                                        excludedTargets,
-                                                        terminal);
+                                                if (!(current
+                                                        instanceof ZLinkAuthoritySnapshot snapshot))
+                                                    return create.get();
+                                                var authority = snapshot.requireActor(actorId);
+                                                if (!authority.actorId().equals(actorId)
+                                                        || !authority
+                                                                .stableType()
+                                                                .equals(actorType))
+                                                    return create.get();
+                                                return hasLiveOwner(snapshot)
+                                                        .thenCompose(
+                                                                live -> {
+                                                                    // Location runtime §6.1: the
+                                                                    // release does not depend on a
+                                                                    // target for the new Actor.
+                                                                    if (!live)
+                                                                        return locations
+                                                                                .releaseEndedForCreation(
+                                                                                        key,
+                                                                                        snapshot
+                                                                                                .storeVersion(),
+                                                                                        () ->
+                                                                                                System
+                                                                                                                .currentTimeMillis()
+                                                                                                        >= deadline)
+                                                                                .thenCompose(
+                                                                                        ignored ->
+                                                                                                create
+                                                                                                        .get());
+                                                                    if (!getOrCreate
+                                                                            || authority.state()
+                                                                                    == ZLinkActorAuthorityPayloadCodec
+                                                                                            .State
+                                                                                            .CREATING)
+                                                                        return create.get();
+                                                                    return existing(
+                                                                            snapshot,
+                                                                            actorId,
+                                                                            actorType,
+                                                                            true,
+                                                                            () ->
+                                                                                    resumeOrCreate(
+                                                                                            operation,
+                                                                                            actorId,
+                                                                                            actorType,
+                                                                                            requestEnvelope,
+                                                                                            true,
+                                                                                            deadline,
+                                                                                            excludedTargets,
+                                                                                            terminal));
+                                                                });
                                             });
                         });
     }

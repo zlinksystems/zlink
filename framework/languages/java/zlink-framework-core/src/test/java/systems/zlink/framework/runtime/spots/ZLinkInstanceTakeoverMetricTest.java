@@ -88,14 +88,13 @@ final class ZLinkInstanceTakeoverMetricTest {
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkLocationRepository.class},
                                     (proxy, method, args) -> {
-                                        if (method.getName().equals("releaseEndedReservation")) {
+                                        if (method.getName().equals("releaseEndedForCreation")) {
                                             if (scenario.equals("release_store_failed"))
                                                 return release.thenCompose(
                                                         ignored ->
                                                                 failingStore
-                                                                        .releaseEndedReservation(
-                                                                                (ZLinkObjectReservationRequest)
-                                                                                        args[0],
+                                                                        .releaseEndedForCreation(
+                                                                                (String) args[0],
                                                                                 (String) args[1],
                                                                                 (ZLinkStoreCancellation)
                                                                                         args[2]));
