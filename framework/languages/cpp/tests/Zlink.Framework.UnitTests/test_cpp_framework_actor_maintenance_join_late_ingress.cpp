@@ -299,11 +299,11 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
         EXPECT_EQ (error.action, fw::dispatch_error_action_t::drop);
         EXPECT_EQ (error.actor_id, actor_id);
         EXPECT_TRUE (error.exception);
-        EXPECT_EQ (target_evidence->backlog_appends, 0);
         EXPECT_TRUE (target_evidence->handled_payloads.empty ());
     }
     const auto key = std::string (actor_type) + ":" + actor_id;
     EXPECT_FALSE (state->actor_transfer_coordinator->blocks_dispatch (key));
+    EXPECT_TRUE (state->actor_transfer_coordinator->take_backlog (key).empty ());
     const auto discarded =
       fw::detail::spot_node_runtime_t (state)
         .discard_local_actor_async (

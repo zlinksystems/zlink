@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
@@ -451,7 +452,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     const auto *instance_ready = std::get_if<authority_snapshot_t> (&ready_authority);
     assert (instance_ready
             && instance_ready->allocation.state == placement_allocation_state_t::active);
-    std::ifstream close_fixture_input (ZLINK_SPOT_CLOSE_CONFORMANCE_PATH);
+    std::ifstream close_fixture_input (
+      zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
     assert (close_fixture_input);
     const auto close_fixture = nlohmann::json::parse (close_fixture_input);
     std::uint64_t ready_case_operation = 1000;
@@ -1349,9 +1351,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     check_released (store_error, store_error_reservation);
 
     auto [late_spot, late_spot_reservation] = prepare_create ("callback-accepts-after-deadline", 7);
+    // The request must still reach the target callback before this deadline.
     late_spot.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 1s)
+                                    std::chrono::system_clock::now ().time_since_epoch () + 500ms)
                                     .count ());
     assert (late_spot_reservation.creating.pending_creation);
     assert (store->read_creation_request (*late_spot_reservation.creating.pending_creation)

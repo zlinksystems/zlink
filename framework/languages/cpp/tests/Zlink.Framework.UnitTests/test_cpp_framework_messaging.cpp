@@ -14,6 +14,7 @@
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 
 #include <nlohmann/json.hpp>
@@ -556,7 +557,8 @@ int main ()
                 return 26;
         }
         {
-            std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+            std::ifstream input (zlink::framework::test::runtime_fixture (
+              "conformance/framework-error-mapping-v1.json"));
             const auto fixture = nlohmann::json::parse (input);
             const auto sent = mapper.target_failure_reply (framework_error_kind_t::not_configured);
             const auto row = std::find_if (

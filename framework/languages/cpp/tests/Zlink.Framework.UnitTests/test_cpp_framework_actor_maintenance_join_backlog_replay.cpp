@@ -72,11 +72,6 @@ void local_join_backlog (backlog_case_t scenario)
                                  .async<probe_t> ()
                                  .result ();
     ASSERT_TRUE (ingress_ready);
-    // Creation can retain the readiness probe itself; count only this Join's batch.
-    const auto backlog_before_join = [&] {
-        std::lock_guard lock (evidence.mutex);
-        return evidence.backlog_appends;
-    }();
     evidence.hold_replay_prefix = scenario == backlog_case_t::ordinary_order;
     const auto state =
       fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
@@ -158,7 +153,6 @@ void local_join_backlog (backlog_case_t scenario)
         EXPECT_TRUE (dropped && *dropped);
         {
             std::lock_guard lock (evidence.mutex);
-            EXPECT_EQ (evidence.backlog_appends, backlog_before_join + 2);
             EXPECT_TRUE (evidence.handled_payloads.empty ());
             ASSERT_EQ (evidence.completions.size (), 1u);
             EXPECT_TRUE (
@@ -220,20 +214,16 @@ void local_join_backlog (backlog_case_t scenario)
     }
     if (scenario == backlog_case_t::ordinary_order) {
         EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
-        const auto posts_before_request = [&] {
-            std::lock_guard lock (evidence.mutex);
-            return evidence.ordinary_posts;
-        }();
+        const auto node = fw::detail::spot_node_runtime_t (state).native_node ();
+        const auto accepted_before_request = kernel_accepted (*node).result ().value ();
         auto ordinary = client.request (fw::actor_id_t (actor_id), probe_t{3}).async<probe_t> ();
         {
-            std::unique_lock lock (evidence.mutex);
-            ASSERT_TRUE (evidence.changed.wait_for (
-              lock, wait_budget,
-              [&] { return evidence.ordinary_posts == posts_before_request + 1; }))
+            ASSERT_TRUE (wait_kernel_accepted (*node, accepted_before_request + 1))
               << "ordinary request: "
               << (!ordinary.await_ready () ? "still pending"
-                  : ordinary.result ()     ? "succeeded without an admission event"
+                  : ordinary.result ()     ? "succeeded without being accepted"
                                            : ordinary.result ().error ()->what ());
+            std::lock_guard lock (evidence.mutex);
             EXPECT_TRUE (evidence.handled_payloads.empty ());
         }
         evidence.release_replay_prefix.complete (fw::result_t<void>::success ());

@@ -168,19 +168,20 @@ class gate_publish_client_t final
   public:
     explicit gate_publish_client_t (zlink::framework::app_t &app) : _app (&app) {}
 
+    // An application record proves the subscription before the first beacon. The handler
+    // records nothing for value 0.
     void prepare (zlink::framework::service_provider_t &services)
     {
-        auto &runtime = services.get_required<zlink::framework::fanout_runtime_t> ();
-        for (const auto *channel : {"gate-a", "gate-b"}) {
-            auto ready = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
-            auto observation = runtime.observe (channel, 1, [ready] (const auto &event) {
-                if (event.status.is_ready)
-                    ready->complete (zlink::framework::result_t<void>::success ());
-            });
-            // CTest owns the fixture deadline; observe readiness without another timer.
-            ready->task ().result ().value ();
-            observation->close ();
-        }
+        auto publisher = _app->advanced ().zlink ().publisher ();
+        wait_until_ready (services, [&] (const char *channel) {
+            publisher.publish (channel, "gate", gate_event_t{0}).async ().result ().value ();
+        });
+    }
+
+    // Only the beacon that the host sends every 5 s can make the subscription ready here.
+    void prepare_from_beacon (zlink::framework::service_provider_t &services)
+    {
+        wait_until_ready (services, [] (const char *) {});
     }
 
     zlink::framework::task_t<void> start ()
@@ -243,6 +244,23 @@ class gate_publish_client_t final
     std::string last_error;
 
   private:
+    template <typename probe_t>
+    static void wait_until_ready (zlink::framework::service_provider_t &services, probe_t probe)
+    {
+        auto &runtime = services.get_required<zlink::framework::fanout_runtime_t> ();
+        for (const auto *channel : {"gate-a", "gate-b"}) {
+            auto ready = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+            auto observation = runtime.observe (channel, 1, [ready] (const auto &event) {
+                if (event.status.is_ready)
+                    ready->complete (zlink::framework::result_t<void>::success ());
+            });
+            // CTest owns the fixture deadline; observe readiness without another timer.
+            while (!ready->task ().result_for (10ms))
+                probe (channel);
+            observation->close ();
+        }
+    }
+
     zlink::framework::app_t *_app;
 };
 
@@ -673,7 +691,7 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownCancelsOwnedCompletionWait)
         std::this_thread::sleep_for (1ms);
     ASSERT_TRUE (app.is_ready ());
     auto provider = app.advanced ().services ().build_provider ();
-    service->prepare (provider);
+    service->prepare_from_beacon (provider);
     const auto observed = service->start ().result_for (5s);
     EXPECT_TRUE (observed && *observed);
     EXPECT_EQ (gate_state->scopes_live.load (), 1);

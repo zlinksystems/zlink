@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/runtime_metric_contract.hpp"
@@ -233,8 +234,8 @@ int transport_bound_close (bool tls, bool remote)
     listener.bind (tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0/close")
       .register_session ("close-session");
     if (tls)
-        listener.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                                 false);
+        listener.set_tls_server (zlink::framework::test::tls_certificate_file (),
+                                 zlink::framework::test::tls_private_key_file (), false);
     options.apply ();
     for (const auto &registration : detail::mesh_node_runtime_t::registrations (builder))
         registration->core_context = detail::zlink_builder_access_t::shared_core_context (builder);

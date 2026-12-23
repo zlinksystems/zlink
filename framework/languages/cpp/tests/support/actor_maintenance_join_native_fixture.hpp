@@ -57,6 +57,8 @@ struct native_intake_fixture_t
       fw::runtime::stateful::accepted_record_authority_resolver_t authority = {});
     ~native_intake_fixture_t ();
     fw::runtime::mesh::service_mailbox_record_t
-    actor_record (std::uint64_t sequence, std::uint64_t authority_generation = 1) const;
+    actor_record (std::uint64_t sequence,
+                  std::uint64_t authority_generation = 1,
+                  std::string target = actor_id) const;
 };
 } // namespace zlink::framework::test::actor_maintenance_join

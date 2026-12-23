@@ -14,10 +14,10 @@ runNodeMajor(22);
 function runNodeMajor(major) {
   console.log(`== Node ${major} runtime gate ==`);
   if (currentMajor === major) {
-    run(process.execPath, [gate], major);
+    run(process.execPath, [gate, '--full'], major);
     return;
   }
-  run('npx', ['-y', `node@${major}`, gate], major);
+  run('npx', ['-y', `node@${major}`, gate, '--full'], major);
 }
 
 function run(command, args, major) {

@@ -5,6 +5,7 @@
 #include "runtime/protocol/header_codec.hpp"
 #include "runtime/transport/transport_connection.hpp"
 #include "runtime/transport/stream_connection.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <boost/asio/post.hpp>
 #include <condition_variable>
@@ -87,7 +88,8 @@ int main ()
     auto named_connector = connector_factory_t::create (connector_options_t{});
     auto fixture_actor = detail::actor_access_t::create (
       connector_internal_handle (named_connector), "r4.fixture.actor", 1);
-    std::ifstream fixture (ZLINK_STREAM_PACKET_NAME_FIXTURE_PATH);
+    std::ifstream fixture (zlink::framework::test::repository_root ()
+                           / "framework/test/fixtures/stream-packet-name-whitespace.tsv");
     check (fixture.is_open (), "R4 common whitespace fixture opened");
     std::string row;
     std::size_t fixture_rows = 0;

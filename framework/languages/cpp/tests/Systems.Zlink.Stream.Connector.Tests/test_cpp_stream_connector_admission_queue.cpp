@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/cpp_source_root.hpp"
 #include "../support/stream_connector_request_timing.hpp"
 #include "../support/stream_connector_scripted_transport.hpp"
 #include "../support/stream_connector_wire_frames.hpp"
@@ -397,7 +398,8 @@ void malformed_response_and_ticket_in_one_read (const std::string &wire_ticket)
 
 int main ()
 {
-    std::ifstream input (ZLINK_ADMISSION_QUEUE_FIXTURE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/login-admission-queue-v1.json"));
     const auto fixture = json::parse (input);
     const auto &scenarios = fixture.at ("connectorScenarios");
     require (scenarios.size () == 11, "unexpected fixture scenario count");
