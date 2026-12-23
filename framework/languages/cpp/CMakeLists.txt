@@ -2370,10 +2370,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_spot_relocation_single_execution PRIVATE
     opentelemetry-cpp::metrics)
-  # Each of the twelve cases starts and relocates its own two hosts.
+  # Each of the eighteen cases starts and relocates its own two hosts.
   set_tests_properties(test_cpp_framework_spot_relocation_single_execution PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime
-    TIMEOUT 120)
+    TIMEOUT 240)
 
   add_zlink_framework_test(test_cpp_framework_spotwide_target_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_target_admission.cpp
