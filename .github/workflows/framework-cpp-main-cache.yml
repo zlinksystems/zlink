@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   warm-cache:
+    # The called workflow deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
     uses: ./.github/workflows/framework-cpp.yml
     with:
       # The Linux caches are saved only by a successful job. A broken build or test on
