@@ -658,11 +658,12 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
-# Build and run the quickstart against the unpacked archive, as a consumer does.
-archive_verify_dir="$work_dir/unpacked"
+# Build and run the quickstart against the unpacked archive, as a consumer does. The archive's own
+# paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
+archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
+trap 'rm -rf "$work_dir" "$archive_verify_dir"' EXIT
 archive_prefix="$archive_verify_dir/$(basename "$prefix")"
 quickstart_build="$work_dir/quickstart-build"
-mkdir -p "$archive_verify_dir"
 "$tar_command" -xzf "$archive" -C "$archive_verify_dir"
 if [[ "$platform" == macos-arm64 ]]; then
   while IFS= read -r binary; do
