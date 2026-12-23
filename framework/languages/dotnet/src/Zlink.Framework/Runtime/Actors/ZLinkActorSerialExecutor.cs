@@ -148,17 +148,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         });
     }
 
-    internal IReadOnlyList<ZLinkSpotActorFrame> WaitingFrames()
-    {
-        var frames = new List<ZLinkSpotActorFrame>();
-        _ = _queue.HasPendingAcceptedState(state =>
-        {
-            if (state is ZLinkSpotActorFrame frame)
-                frames.Add(frame);
-            return false;
-        });
-        return frames;
-    }
+    internal IReadOnlyList<ZLinkSpotActorFrame> QueuedFrames() =>
+        _queue.SnapshotUnfinishedStates<ZLinkSpotActorFrame>();
 
     // The running record keeps its FIFO claim but not the gate it shares with a joined Spot.
     // The placement it dispatches to takes that gate for the handler.

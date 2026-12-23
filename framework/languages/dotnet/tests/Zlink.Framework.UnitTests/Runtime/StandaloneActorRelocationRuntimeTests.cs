@@ -619,25 +619,30 @@ public sealed class StandaloneActorRelocationRuntimeTests
             new ZLinkBackendActorPart(actor, source.NodeRid, default, 0, 0, body, false),
         };
 
-        var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
-            Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
-            runtime,
-            parts,
-            payloadOwner
-        );
+        void Admit(ZLinkBackendActorPart[] arrival, IDisposable owner) =>
+            new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "target"
+            ).AdmitInbound(
+                ZLinkActorHandoffIngress.ReadFrames(
+                    Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+                    runtime,
+                    arrival,
+                    owner
+                ),
+                open: true
+            );
 
-        Assert.Equal(0, batch.Count);
+        Admit(parts, payloadOwner);
+
         Assert.True(MessageTestAssertions.IsDisposed(header));
         Assert.True(MessageTestAssertions.IsDisposed(body));
-        Assert.Equal(0, payloadOwner.DisposeCount);
+        Assert.Equal(1, payloadOwner.DisposeCount);
         Assert.Equal(
             "retained",
             System.Text.Encoding.UTF8.GetString(Assert.Single(state.Handoff.SnapshotFrames()).Body)
         );
-
-        batch.Dispose();
-        batch.Dispose();
-        Assert.Equal(1, payloadOwner.DisposeCount);
 
         var rejectedHeader = Message.From(
             ZLinkStreamProtocolDefaults
@@ -671,14 +676,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
             new ZLinkBackendActorPart(actor, source.NodeRid, default, 0, 0, rejectedBody, false),
         };
 
-        Assert.Throws<ZLinkActorHandoffRejectedException>(() =>
-            ZLinkActorHandoffIngress.CaptureMovingFrames(
-                Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
-                runtime,
-                rejectedParts,
-                rejectedPayloadOwner
-            )
-        );
+        // A failed admission check ends that one frame, not the arrival (application job queue).
+        Admit(rejectedParts, rejectedPayloadOwner);
+        _ = Assert.Single(state.Handoff.SnapshotFrames());
         Assert.True(MessageTestAssertions.IsDisposed(rejectedHeader));
         Assert.True(MessageTestAssertions.IsDisposed(rejectedBody));
         Assert.Equal(1, rejectedPayloadOwner.DisposeCount);

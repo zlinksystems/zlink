@@ -143,8 +143,14 @@ public sealed class ActorQueueRemoteOrderTests
             var framework = source.GetRequiredService<IZLinkFrameworkRuntime>();
             ulong Queued() => framework.Status.Capacity.ApplicationJobQueue.QueuedApplicationJobs;
             var queued = Queued();
+            var mailbox = source
+                .GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetOrCreateActorState(actorId)
+                ._dispatchMailbox;
             for (var value = 1; value <= Pushes; value++)
                 await client.SendToActor(actorId, new Push(value)).Async();
+            // Every push waits in the Actor queue, behind the handler that defers the Join.
+            await EventuallyAsync(() => mailbox._queue.ApplicationPendingCount, Pushes + 1);
             await EventuallyAsync(Queued, queued + Pushes);
 
             probe.ReleaseJoin.TrySetResult();

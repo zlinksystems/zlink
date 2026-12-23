@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Elastic-2.0
 
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -10,6 +12,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
@@ -194,8 +197,15 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkApplicationJobQueueRecordOwner(null, await AcquireQueuedPermitAsync(jobs))
             );
 
-        // The first handler awaits; neither queued push may return its permit meanwhile.
-        await Task.Delay(50);
+        // The first handler awaits; neither queued push may return its permit meanwhile. A shared
+        // consumer runs other work now, so let it pass the queue once. Another mode waits here.
+        var queue = actor.State._dispatchMailbox._queue;
+        Assert.Equal(mode == ZLinkUserSpotExecutionMode.SpotWide, queue.HasSharedConsumer);
+        if (queue.HasSharedConsumer)
+            await queue
+                .DispatchTerminalAsync(static () => { })
+                .AsTask()
+                .WaitAsync(ActorQueueWait);
         Assert.Equal(2UL, jobs.GetStatus().QueuedApplicationJobs);
         actor.Release();
         await actor.RanAsync(["p1", "p2"]);
@@ -286,6 +296,70 @@ public sealed partial class EntrySpotActorDispatchTests
         );
     }
 
+    // While the host drains, a Session disconnect still runs in the Actor turn and other work ends
+    // with ShuttingDown (host relocation §15). The arrival returns its resources at its last end.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ActorQueue_DrainingArrivalRunsItsDisconnectAndRefusesTheRest(
+        bool disconnectFirst
+    )
+    {
+        using var jobs = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 8)
+        );
+        await using var actor = await StartActorQueueAsync(ZLinkUserSpotExecutionMode.PerActor);
+        await actor.HoldAsync();
+        var disconnected = new ConcurrentQueue<ZLinkFrameworkErrorKind?>();
+        var refused = new ConcurrentQueue<ZLinkFrameworkErrorKind?>();
+        var payload = new CountingOwner();
+        var disconnect = actor.DirectRequestParts("", disconnected.Enqueue);
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(1),
+            ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+            ZlinkStreamMetadata.Empty
+        );
+        // The Session binding of the fixture: owner "entry-node", both generations 1.
+        var binding = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
+            actor.Node.RoutingId,
+            1,
+            1
+        );
+        ZLinkBackendActorPart[] control =
+        [
+            disconnect[0] with
+            {
+                Message = Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
+            },
+            disconnect[1] with
+            {
+                Message = Message.From(binding),
+            },
+        ];
+        var ask = actor.DirectRequestParts("ask", refused.Enqueue);
+        actor.Runtime.DrainAdmission.ClaimShutdown();
+
+        await actor.PushPartsAsync(
+            disconnectFirst ? [.. control, .. ask] : [.. ask, .. control],
+            new ZLinkApplicationJobQueueRecordOwner(payload, await AcquireQueuedPermitAsync(jobs))
+        );
+
+        await EventuallyAsync(() => !refused.IsEmpty);
+        Assert.Equal([ZLinkFrameworkErrorKind.ShuttingDown], refused);
+        Assert.Empty(disconnected);
+        Assert.Equal(0, payload.Disposed);
+        Assert.Equal(1UL, jobs.GetStatus().PermitsInUse);
+        actor.Release();
+        await EventuallyAsync(() => payload.Disposed != 0 && jobs.GetStatus().PermitsInUse == 0);
+        Assert.Null(Assert.Single(disconnected));
+        Assert.Contains("disconnect", actor.Probe.Events);
+        Assert.DoesNotContain("actor-a:ask:start", actor.Probe.Events);
+        Assert.Equal(1, payload.Disposed);
+    }
+
     private static string[] CapturedValues(ZLinkActorRuntimeState state) =>
         [
             .. state
@@ -374,6 +448,45 @@ public sealed partial class EntrySpotActorDispatchTests
 
         internal void Release() => Probe.ReleaseActorAFirst.TrySetResult();
 
+        /// <summary>Completes when every accepted record of the Actor FIFO has ended.</summary>
+        internal Task IdleAsync() =>
+            State._dispatchMailbox._queue.ApplicationDrained.WaitAsync(ActorQueueWait);
+
+        internal Task RestoreAsync() =>
+            Runtime
+                .RestoreStandaloneActorRelocationSourceAsync(State, "entry")
+                .AsTask()
+                .WaitAsync(ActorQueueWait);
+
+        internal IReadOnlyList<ZLinkActorHandoffFrame> CutOver(int committedFrameCount) =>
+            State.Handoff.CutoverCaptureToMessageFollow(
+                committedFrameCount,
+                _actorRef,
+                _actorRef with
+                {
+                    NodeRid = RoutingId.From("target-node"),
+                },
+                "entry",
+                sourceNodeGeneration: 1,
+                targetNodeGeneration: 2,
+                sourceAuthorityOwnerGeneration: 1,
+                targetAuthorityOwnerGeneration: 2,
+                sourceOwnerLeaseGeneration: 1,
+                targetOwnerLeaseGeneration: 2,
+                TimeSpan.FromMinutes(5)
+            );
+
+        /// <summary>The values that Message Follow relayed. Each frame has a header and a body.</summary>
+        internal async Task RelayedAsync(string[] expected)
+        {
+            await EventuallyAsync(() => Node.MessageFollowParts.Count >= 2 * expected.Length);
+            Assert.Equal(
+                expected,
+                Node.MessageFollowParts.Where(static part => !part.HasMore)
+                    .Select(static part => JsonSerializer.Deserialize<string>(part.Payload)!)
+            );
+        }
+
         internal Task PushAsync(string value) => PushAsync([value]);
 
         internal Task PushAsync(
@@ -386,7 +499,11 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var parts = PushParts(values, request, target);
             bodies?.AddRange(parts.Where(part => !part.More).Select(part => part.Message));
-            return _ingress
+            return PushPartsAsync(parts, owner);
+        }
+
+        internal Task PushPartsAsync(ZLinkBackendActorPart[] parts, IDisposable? owner = null) =>
+            _ingress
                 .RaiseDispatch(
                     new ZLinkBackendSpotDispatchInfo(
                         ZLinkApplicationJobOrigin.Remote,
@@ -397,7 +514,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 .AsTask()
                 .WaitAsync(ActorQueueWait);
-        }
 
         internal ZLinkBackendActorPart[] PushParts(
             string[] values,
@@ -425,6 +541,33 @@ public sealed partial class EntrySpotActorDispatchTests
                             SourceNodeGeneration = 1,
                             RouteContext = new(new MeshOperationId(1, 1), 0, 1, 1, 1),
                         }
+                )
+                .ToArray();
+
+        /// <summary>A request that a seal can hold, unless its source generation is zero.</summary>
+        internal ZLinkBackendActorPart[] DirectRequestParts(
+            string value,
+            Action<ZLinkFrameworkErrorKind?> replied,
+            ulong sourceNodeGeneration = 1
+        ) =>
+            PushParts([value], request: true)
+                .Select(part =>
+                    part with
+                    {
+                        SourceNodeGeneration = sourceNodeGeneration,
+                        RouteContext = part.RouteContext with
+                        {
+                            OperationId = new MeshOperationId(1, 1),
+                        },
+                        DirectReply = reply =>
+                        {
+                            var failure = Record.Exception(() =>
+                                ZLinkActorReplyDecoder.DecodeTerminal(reply)
+                            );
+                            replied((failure as ZLinkFrameworkException)?.Kind);
+                            return SubmitResult.Ok;
+                        },
+                    }
                 )
                 .ToArray();
 
@@ -474,13 +617,18 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private sealed class CountingOwner : IDisposable
+    private sealed class CountingOwner(Exception? failure = null) : IDisposable
     {
         private int _disposed;
 
         internal int Disposed => Volatile.Read(ref _disposed);
 
-        public void Dispose() => Interlocked.Increment(ref _disposed);
+        public void Dispose()
+        {
+            Interlocked.Increment(ref _disposed);
+            if (failure is not null)
+                throw failure;
+        }
     }
 
     private sealed class ActorQueueEntryRequestHandler(DispatchProbe probe)

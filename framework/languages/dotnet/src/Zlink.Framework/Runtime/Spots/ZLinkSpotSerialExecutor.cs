@@ -299,17 +299,31 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    /// <param name="start">
+    /// Runs once this call holds its claim. A seal waits for the claim, so the operation can no
+    /// longer be refused.
+    /// </param>
     public ValueTask ExecuteActorAsync<TState>(
         string actorId,
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action? start = null
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
         if (_isDisposed())
             return ValueTask.CompletedTask;
         var (lane, claim) = AcquireActorApplicationAdmission(actorId);
+        try
+        {
+            start?.Invoke();
+        }
+        catch
+        {
+            claim.Release();
+            throw;
+        }
         return RunClaimedAsync(
             lane,
             ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
