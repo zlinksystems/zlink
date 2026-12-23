@@ -320,6 +320,8 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             .ToArray();
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
         await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
+        // The hold has to outlast the time budget of one read batch, which is 1 ms.
+        await Task.Delay(50);
         loop.Release();
 
         // The held read is over its time budget after one record.
