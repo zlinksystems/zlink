@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 
 #include <cctype>
@@ -15,10 +16,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
 
 namespace
 {
@@ -77,7 +74,7 @@ class layout_snapshot_t
 {
   public:
     layout_snapshot_t () :
-        layout_snapshot_t (ZLINK_FRAMEWORK_CPP_SOURCE_DIR, source_paths (), [] {})
+        layout_snapshot_t (zlink::framework::test::cpp_source_root (), source_paths (), [] {})
     {
     }
 
@@ -118,31 +115,30 @@ class layout_snapshot_t
   private:
     static std::vector<std::filesystem::path> source_paths ()
     {
-        const std::filesystem::path root{ZLINK_FRAMEWORK_CPP_SOURCE_DIR};
-        if (std::string_view{ZLINK_FRAMEWORK_CPP_TRACKED_SOURCE_MANIFEST}.empty ()) {
-            std::vector<std::filesystem::path> paths;
-            for (auto it = std::filesystem::recursive_directory_iterator{root};
-                 it != std::filesystem::recursive_directory_iterator{}; ++it) {
-                if (it->is_directory ()
-                    && std::filesystem::exists (it->path () / "CMakeCache.txt")) {
-                    it.disable_recursion_pending ();
-                } else if (it->is_regular_file ()) {
-                    paths.push_back (it->path ());
-                }
-            }
-            return paths;
-        }
-        std::ifstream manifest{ZLINK_FRAMEWORK_CPP_TRACKED_SOURCE_MANIFEST, std::ios::binary};
+        const std::filesystem::path root{zlink::framework::test::cpp_source_root ()};
+        std::vector<std::filesystem::path> paths;
+#ifdef ZLINK_FRAMEWORK_CPP_HAS_TRACKED_SOURCE_MANIFEST
+        std::ifstream manifest{zlink::framework::test::tracked_source_manifest (),
+                               std::ios::binary};
         if (!manifest) {
             throw std::runtime_error ("layout source manifest unavailable");
         }
-        std::vector<std::filesystem::path> paths;
         for (std::string relative; std::getline (manifest, relative, '\0');) {
-            paths.emplace_back (std::filesystem::path{ZLINK_FRAMEWORK_CPP_SOURCE_DIR} / relative);
+            paths.emplace_back (root / relative);
         }
         if (paths.empty () || !manifest.eof ()) {
             throw std::runtime_error ("layout source manifest is empty or unreadable");
         }
+#else
+        for (auto it = std::filesystem::recursive_directory_iterator{root};
+             it != std::filesystem::recursive_directory_iterator{}; ++it) {
+            if (it->is_directory () && std::filesystem::exists (it->path () / "CMakeCache.txt")) {
+                it.disable_recursion_pending ();
+            } else if (it->is_regular_file ()) {
+                paths.push_back (it->path ());
+            }
+        }
+#endif
         return paths;
     }
 
@@ -1305,7 +1301,7 @@ int main (int argc, char **argv)
             return 1;
         }
     }
-    const std::filesystem::path root{ZLINK_FRAMEWORK_CPP_SOURCE_DIR};
+    const std::filesystem::path root{zlink::framework::test::cpp_source_root ()};
 
     bool ok = snapshot_ignores_removed_temporary_directory ();
     ok &= require_exists (root / "framework/include/zlink/framework/contracts");

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "encoding.hpp"
 #include "fake_etcd.hpp"
+#include "../../../tests/support/cpp_source_root.hpp"
 
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
@@ -75,7 +76,7 @@ store_found_t found (etcd_location_store_t &store, const std::string &key = "k")
 
 nlohmann::json golden ()
 {
-    std::ifstream input (ZLINK_ETCD_GOLDEN_PATH);
+    std::ifstream input (zlink::framework::test::wire_golden ("location-store-etcd-v1.json"));
     if (!input)
         throw std::runtime_error ("etcd golden fixture was not found");
     return nlohmann::json::parse (input);
@@ -100,7 +101,8 @@ TEST (EtcdGolden, VersionEncodingDoesNotUseApplicationLocale)
 
 std::string pem (const char *name)
 {
-    std::ifstream input (std::string (ZLINK_ETCD_TLS_DIR) + "/" + name);
+    std::ifstream input (zlink::framework::test::cpp_source_root ()
+                         / "extensions/framework-locations-etcd/tests/tls" / name);
     if (!input)
         throw std::runtime_error ("etcd TLS fixture was not found");
     return {std::istreambuf_iterator<char> (input), {}};

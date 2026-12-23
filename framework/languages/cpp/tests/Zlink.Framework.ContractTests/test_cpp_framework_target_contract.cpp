@@ -6,6 +6,7 @@
  * The checks scan the public headers and runtime sources textually so the
  * build keeps compiling while target signatures are still missing. */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
 #include "service_wire_validator.generated.hpp"
@@ -18,10 +19,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
 
 namespace
 {
@@ -65,7 +62,7 @@ using zlink::framework::tests::gate_t;
 
 int main ()
 {
-    const std::filesystem::path root = ZLINK_FRAMEWORK_CPP_SOURCE_DIR;
+    const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const auto include_root = root / "framework/include";
 
     for (const auto &required : {include_root, root / "framework/src", root / "connector/core"}) {

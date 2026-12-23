@@ -13,6 +13,7 @@
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "cpp_source_root.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
@@ -41,10 +42,6 @@
 #include "spot_close_preparation_fixture.hpp"
 
 namespace wire_pb = ::zlink::framework::service::v1;
-
-#ifndef ZLINK_SPOT_CLOSE_CONFORMANCE_PATH
-#error "Spot Close conformance fixture path is required"
-#endif
 
 namespace zlink::framework::test::spot_close
 {
@@ -1537,7 +1534,8 @@ class scenario_client_t final : public zf::hosted_service_t
 const nlohmann::json &spot_close_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_SPOT_CLOSE_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
         if (!input)
             throw std::runtime_error ("Spot Close conformance fixture could not be opened");
         return nlohmann::json::parse (input);
