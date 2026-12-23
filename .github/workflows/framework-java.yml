@@ -104,8 +104,6 @@ jobs:
       - name: Checkout repository
         if: ${{ !inputs.skip_tests }}
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Select the steps this group needs
         id: plan
@@ -156,6 +154,11 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.x'
+
+      # The checkout has only its own commit; the next step compares a file with main.
+      - name: Fetch main for the private access comparison
+        if: ${{ steps.plan.outputs.checks == 'true' }}
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Check Java test private access
         if: ${{ steps.plan.outputs.checks == 'true' }}
@@ -261,7 +264,8 @@ jobs:
         run: |
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
-          sudo apt-get install --yes libssl-dev redis-server
+          # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
+          sudo apt-get install --yes --no-upgrade libssl-dev redis-server
           redis-server --version
           native="${RUNNER_TEMP}/zlink-udp-native"
           bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
