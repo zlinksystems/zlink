@@ -278,7 +278,7 @@ final class ZLinkShutdownTerminationReasonTest {
                         construction);
         CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
         try {
-            ZLinkHostServing.await(runtime);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             probe.target =
                     runtime.spotManager()
                             .create("target")
