@@ -173,6 +173,14 @@ application payload cross a language boundary and decode to the same value.
 - A byte sequence is RFC 4648 base64 with padding.
 - Date, decimal, UUID, and language-specific custom types are not converted
   implicitly; they use the string or DTO specified by the contract.
+- **A Protobuf message is not a value of this profile.** When the value itself, or a field, list, map, or deeper
+  level inside it, holds a Protobuf message, encoding fails and nothing is sent. This keeps Protobuf fields from
+  disappearing without an error, and it doesn't depend on whether a Protobuf codec is registered. The failure is
+  recorded as [`encode_error`](../06-observability/03-message-flow-tracing.en.md), and the error message states that
+  message's type and that a Protobuf message must be sent as the message itself. Decoding into a Protobuf message type
+  fails as well. In C++, declaring a field of a Protobuf message type in `dto_traits` fails to compile. Node.js decides
+  by instances of a [generated message class](06-framework-api.en.md#12-codec); an ordinary object of the same shape is
+  encoded as an ordinary object.
 
 | Language declaration | Required | Omission allowed | Nullable |
 |---|---|---|---|
@@ -302,6 +310,9 @@ are verified. Each item maps to one test.
 - A payload encoded with `framework-json-v1` rejects a UTF-8 BOM, a duplicate
   property, and a missing required property, and decodes while ignoring an unknown
   property.
+- A value that holds a Protobuf message in a field, a list, a map, or a field two levels deep fails to encode whether
+  or not a Protobuf codec is registered, and the peer receives nothing. This is the same on every sending path: send,
+  request, reply, and push.
 - The same request never completes twice — the reply arrives exactly once, as
   either a success payload or a framework error.
 

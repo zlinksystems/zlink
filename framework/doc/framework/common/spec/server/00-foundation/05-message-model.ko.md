@@ -153,6 +153,14 @@ public codec 계약이다.
 - Byte sequence는 padding을 포함한 RFC 4648 base64로 표현한다.
 - Date, decimal, UUID와 언어별 custom type은 암묵적으로 변환하지 않고 계약이 정한 string
   또는 DTO로 표현한다.
+- **Protobuf message는 이 profile의 값이 아니다.** 값 자체나 그 안의 필드, 목록, map 또는 더 깊은 곳에 Protobuf
+  message가 있으면 encode는 실패하고 아무것도 보내지 않는다. Protobuf의 필드가 오류 없이 사라지는 것을 막기
+  위해서이며, Protobuf codec을 등록했는지와 관계없다. 이 실패는
+  [`encode_error`](../06-observability/03-message-flow-tracing.ko.md)로 기록하고, 오류 메시지에는 그 message의 type과
+  Protobuf는 message 자체로 보내야 한다는 것을 적는다. Protobuf message type으로 decode하는 것도 실패한다. C++는
+  Protobuf message type의 field를 `dto_traits`에 선언하면 compile이 실패한다. Node.js는
+  [생성 message class](06-framework-api.ko.md#12-codec)의 instance로 판정하며, 같은 모양의 일반 객체는 일반 객체로
+  encode한다.
 
 | 언어 표현 | Required | 누락 허용 | Nullable |
 |---|---|---|---|
@@ -272,6 +280,8 @@ receive 호출의 완료값만으로 다음을 확인한다. 각 항목은 test 
   담은 JSON은 거부된다.
 - `framework-json-v1`으로 encode한 payload는 UTF-8 BOM, 중복 property와 누락된 required
   property를 거부하고, 알 수 없는 property는 무시한 채 decoding된다.
+- Protobuf message를 필드, 목록, map과 두 단계 깊은 필드에 넣은 값은 Protobuf codec의 등록과 관계없이 encode에서
+  실패하고, 상대는 아무것도 받지 않는다. Send, request, reply와 push의 모든 송신 경로에서 같다.
 - 같은 request는 두 번 완료되지 않는다 — reply는 성공 payload 또는 Framework 오류 중 하나로
   정확히 한 번 도착한다.
 

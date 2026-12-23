@@ -145,7 +145,8 @@ connector.send(new WorldChunk(chunkData))
 
 payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 정한다. 호출마다 codec을 고르는
 표면은 없으므로, 송신 코드는 payload 타입과 이름만 다룬다. 기본 codec은 JSON이고 MessagePack과
-Protobuf는 선택 package가 구현을 제공한다.
+Protobuf는 선택 package가 구현을 제공한다. JSON을 쓸 때 record나 class의 필드에 Protobuf 메시지를 넣으면 보내기 전에
+실패한다.
 
 이미 encode된 bytes를 그대로 보내야 하는 연동에서는 payload가 지정한 codec 번호를 그대로 사용한다.
 
