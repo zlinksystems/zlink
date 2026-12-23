@@ -65,6 +65,23 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     }
 
     @Test
+    void staleCommand36IsTracedOnceAndCurrentCommand36IsAdmitted() {
+        AtomicInteger accepted = new AtomicInteger();
+        try (var routes = new Routes()) {
+            var flow = routes.fixture.flow;
+            routes.publish("stale", 36, accepted, SubmitResult.OK);
+            assertFalse(routes.dispatch());
+            assertEquals(0, accepted.get());
+            assertEquals(1, flow.tracedCount(), "a push refused as not current is traced");
+
+            routes.publish("current", 37, accepted, SubmitResult.OK);
+            assertTrue(routes.dispatch());
+            assertEquals(1, accepted.get());
+            assertEquals(1, flow.tracedCount(), "an admitted push adds no rejection trace");
+        }
+    }
+
+    @Test
     void udpCommand36UsesTheCurrentOwnersSlotAndUdpGeneration() {
         var index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
         var deliveries = new java.util.ArrayList<List<Integer>>();

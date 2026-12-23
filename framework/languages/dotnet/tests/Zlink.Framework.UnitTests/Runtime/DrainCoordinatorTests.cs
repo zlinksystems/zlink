@@ -3487,7 +3487,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
-    public async Task New_Stream_Session_After_Drain_Is_Rejected_With_ServerDrain()
+    public async Task New_Stream_Connection_After_Drain_Fails()
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>
@@ -3514,9 +3514,6 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             .ShutdownAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
 
-        var disconnected = new TaskCompletionSource<ZlinkStreamCloseReason>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         await using var connector = ZlinkStreamConnectorFactory.Create(
             new ZlinkStreamConnectorOptions
             {
@@ -3526,14 +3523,6 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
             }
         );
-        _ = connector.OnDisconnected(
-            (closed, _) =>
-            {
-                disconnected.TrySetResult(closed.CloseReason);
-                return ValueTask.CompletedTask;
-            }
-        );
-
         await Assert.ThrowsAsync<ZlinkStreamException>(async () => await connector.Connect.Async());
         await host.StopAsync();
     }

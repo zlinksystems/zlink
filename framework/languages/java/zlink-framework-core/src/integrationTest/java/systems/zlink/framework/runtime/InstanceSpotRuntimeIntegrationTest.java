@@ -855,6 +855,12 @@ final class InstanceSpotRuntimeIntegrationTest {
                 EchoInstanceSpot.closingFailure = null;
                 diagnosticLogger.removeHandler(diagnosticHandler);
                 if (requestFlowCapture != null) requestFlowCapture.close();
+                // The released scenario ends while both hosts serve; an unanswered request would
+                // hold the host close.
+                SourceEntrySpot.reply
+                        .handle((value, failure) -> null)
+                        .completeOnTimeout(null, 10, TimeUnit.SECONDS)
+                        .join();
             }
         }
     }

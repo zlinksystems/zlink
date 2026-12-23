@@ -1010,6 +1010,33 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({"provider", "memory"})
+    void liveTargetAllowsMembershipCommit(String backend) {
+        var fixture =
+                fixture(
+                        backend,
+                        ZLinkPlacementObjectKind.USER_SPOT,
+                        ZLinkServiceAuthorityPayloadCodec.State.READY);
+        var actor = member(fixture, "live", false);
+        var before =
+                (ZLinkAuthoritySnapshot)
+                        fixture.store
+                                .read(actor.authorityKey(), () -> false)
+                                .toCompletableFuture()
+                                .join();
+        assertInstanceOf(
+                ZLinkAuthorityStored.class,
+                fixture.store
+                        .compareExchange(
+                                actor.authorityKey(),
+                                new ZLinkAuthorityExpectFound(before.storeVersion()),
+                                new ZLinkAuthorityPut(memberPayload(fixture, "live", true)),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"provider", "memory"})
     void instanceRecoveryPointerDoesNotPermitRecreation(String backend) {
         var fixture =
                 fixture(

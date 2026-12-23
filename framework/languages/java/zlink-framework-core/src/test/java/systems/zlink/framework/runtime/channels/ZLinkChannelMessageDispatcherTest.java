@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
@@ -276,6 +277,50 @@ final class ZLinkChannelMessageDispatcherTest {
             probe.releaseFirst.complete("first-reply");
             workers.shutdown();
             assertTrue(workers.awaitTermination(2, TimeUnit.SECONDS));
+            gateProbe = null;
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void asyncFilterEntryIsFifoWhileBodyEntryMayOvertake(boolean route) throws Exception {
+        var probe = new GateProbe();
+        gateProbe = probe;
+        var workers = new ZLinkManualDispatchExecutor();
+        var activations = new ZLinkTrackingHandlerActivator();
+        var registry = requestRegistry(route, workers);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        new ZLinkDispatchOptionsRegistration(), activations, Runnable::run);
+        var reporter = new ZLinkChannelDispatchReporter(errors, null);
+        var invoker = invoker(activations, List.of(WaitingFilter.class));
+        var client = new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+        var mesh =
+                new ZLinkChannelRouteDispatcher(
+                        null, registry, invoker, reporter, errors.flow(), null, ignored -> null);
+        try {
+            dispatch(route, client, mesh, "orders", "Request", "first", probe.firstReply);
+            dispatch(route, client, mesh, "orders", "Request", "second", probe.laterReply);
+            workers.drain();
+            probe.laterReply.get(2, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2), probe.filterStarts);
+            assertEquals(List.of("second"), probe.starts);
+            awaitClosed(activations, 1);
+            assertFalse(probe.firstEntered.isDone());
+            registry.sealClosingAdmission();
+            var closing = registry.awaitQuiescence().toCompletableFuture();
+            assertFalse(closing.isDone());
+            probe.filterRelease.complete(null);
+            probe.firstEntered.get(2, TimeUnit.SECONDS);
+            assertEquals(List.of("second", "first"), probe.starts);
+            assertFalse(closing.isDone());
+            probe.releaseFirst.complete("first-reply");
+            closing.get(2, TimeUnit.SECONDS);
+            awaitClosed(activations, 2);
+        } finally {
+            probe.filterRelease.complete(null);
+            probe.releaseFirst.complete("first-reply");
+            workers.drain();
             gateProbe = null;
         }
     }
@@ -663,7 +708,7 @@ final class ZLinkChannelMessageDispatcherTest {
                 Map.of(
                         "Send",
                         new ChannelSendHandlerRegistration(
-                                AllocationSendHandler.class, String.class, "Send", List.of())),
+                                RecordingSendHandler.class, String.class, "Send", List.of())),
                 Map.of(
                         "Request",
                         new ChannelRequestHandlerRegistration(
@@ -678,7 +723,7 @@ final class ZLinkChannelMessageDispatcherTest {
                         invoker(),
                         new ZLinkChannelDispatchReporter(errors, null),
                         errors.flow());
-        AllocationSendHandler.calls = 0;
+        RecordingSendHandler.messages.clear();
 
         java.nio.file.Path jfrFile = java.nio.file.Files.createTempFile("zlink-rid-exc-", ".jfr");
         long malformedExceptions = 0L;
@@ -704,6 +749,10 @@ final class ZLinkChannelMessageDispatcherTest {
                                         () -> {});
                         dispatcher.dispatchClientServerRaw(
                                 "orders", ZLinkTestReceived.fromBackend(send), null);
+                        // A send has no reply, so its handler is the only sign that it ran.
+                        assertEquals(
+                                "send-" + index,
+                                RecordingSendHandler.messages.poll(10, TimeUnit.SECONDS));
 
                         CompletableFuture<Boolean> replied = new CompletableFuture<>();
                         ZLinkBackendReceived request =
@@ -724,6 +773,8 @@ final class ZLinkChannelMessageDispatcherTest {
                                 "orders", ZLinkTestReceived.fromBackend(request), null);
                         assertTrue(replied.get(2, TimeUnit.SECONDS));
                     }
+                    // A dispatch still has work left after its handler or its reply.
+                    registry.awaitQuiescence().toCompletableFuture().get(10, TimeUnit.SECONDS);
                 } finally {
                     recording.stop();
                     recording.dump(jfrFile);
@@ -749,7 +800,7 @@ final class ZLinkChannelMessageDispatcherTest {
                 0L,
                 malformedExceptions,
                 "binary RoutingId must not trigger MalformedInputException on happy path");
-        assertEquals(50, AllocationSendHandler.calls);
+        assertTrue(RecordingSendHandler.messages.isEmpty(), "each send runs its handler once");
     }
 
     @Test
@@ -849,6 +900,16 @@ final class ZLinkChannelMessageDispatcherTest {
             assertTrue(allocated > 0L);
             System.out.println(
                     "Off typed Channel invoker allocation: " + allocated + " bytes / 20000 sends.");
+        }
+    }
+
+    public static final class RecordingSendHandler implements ZLinkSendHandler<String> {
+        private static final LinkedBlockingQueue<String> messages = new LinkedBlockingQueue<>();
+
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            messages.add(message);
+            return CompletableFuture.completedFuture(null);
         }
     }
 

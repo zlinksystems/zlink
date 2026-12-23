@@ -1725,6 +1725,17 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void wireFailureCodeMapsInternalFailureToTheClosestDefinedWireCode() {
+        assertEquals(
+                FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
+                ZLinkCanonicalRelocationStateMachine.wireFailureCode(
+                        new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                        .INTERNAL_FAILURE,
+                                "Capture/factory/restore/staging failed internally")));
+    }
+
+    @Test
     void wireFailureCodeTreatsAnUnclassifiedThrowableAsOpaqueRequestFailure() {
         assertEquals(
                 FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,

@@ -553,7 +553,9 @@ final class ZLinkStreamContractTest {
             //  awaited rather than read at the instant the wait ended.
             TcpStreamConnectorTestServer.awaitCondition(
                     () -> connector.state() == ZLinkStreamConnectionState.RECONNECTING);
-            assertFalse(server.hasAdditionalConnection(Duration.ZERO));
+            assertFalse(
+                    server.hasUnusedConnection(Duration.ofMillis(100)),
+                    "the reconnect already happened");
         } finally {
             ConnectorTestAwait.await(connector.close());
             server.close();

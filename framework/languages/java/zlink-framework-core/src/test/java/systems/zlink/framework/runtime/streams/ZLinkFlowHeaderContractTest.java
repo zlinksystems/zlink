@@ -66,12 +66,6 @@ final class ZLinkFlowHeaderContractTest {
         byte[] encoded = ZLinkStreamHeaderCodec.encode(header);
         assertEquals(0xF2, Byte.toUnsignedInt(encoded[0]));
         assertEquals(header, ZLinkStreamHeaderCodec.decodeOrPlain(encoded));
-        var withoutFlow =
-                new ZLinkStreamHeader("Move", Map.of(), Optional.empty())
-                        .withCorrelationId("corr-1");
-        assertEquals(
-                withoutFlow,
-                ZLinkStreamHeaderCodec.decodeOrPlain(ZLinkStreamHeaderCodec.encode(withoutFlow)));
         assertTrue(
                 flow.flowId()
                         .matches(

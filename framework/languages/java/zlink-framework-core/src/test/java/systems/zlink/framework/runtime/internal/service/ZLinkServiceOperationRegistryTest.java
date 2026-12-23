@@ -256,6 +256,9 @@ final class ZLinkServiceOperationRegistryTest {
                         ZLinkCompletionBridge.await(
                                 registry.register(Duration.ofMillis(10_000 + request)));
                 assertTrue(registry.complete(operation.id(), request));
+                // One call visits every slot, so the later half is left for the next rotation.
+                if (request == 499)
+                    assertEquals(0, ZLinkCompletionBridge.await(registry.expire(clock.get())));
             }
             assertEquals(0, registry.pendingCount());
             clock.set(TimeUnit.MILLISECONDS.toNanos(256));
@@ -1432,6 +1435,7 @@ final class ZLinkServiceOperationRegistryTest {
                 assertTrue(first.complete(running.id(), "reply"));
                 assertTrue(callbackEntered.await(1, TimeUnit.SECONDS));
                 pending.add(ZLinkCompletionBridge.await(second.register(Duration.ofHours(1))).id());
+                assertEquals(4_097, second.pendingCount());
                 pending.forEach(id -> assertTrue(second.discard(id)));
                 pending.clear();
             } finally {

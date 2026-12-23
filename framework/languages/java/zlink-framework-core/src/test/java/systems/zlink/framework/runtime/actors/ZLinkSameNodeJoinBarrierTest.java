@@ -131,7 +131,7 @@ final class ZLinkSameNodeJoinBarrierTest {
                 //  released below.
                 String early;
                 try {
-                    early = probe.get(2, TimeUnit.SECONDS);
+                    early = probe.get(300, TimeUnit.MILLISECONDS);
                 } catch (TimeoutException heldBehindJoin) {
                     early = null;
                 }

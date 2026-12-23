@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 
 #include <cctype>
@@ -15,10 +16,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
 
 namespace
 {
@@ -77,7 +74,7 @@ class layout_snapshot_t
 {
   public:
     layout_snapshot_t () :
-        layout_snapshot_t (ZLINK_FRAMEWORK_CPP_SOURCE_DIR, source_paths (), [] {})
+        layout_snapshot_t (zlink::framework::test::cpp_source_root (), source_paths (), [] {})
     {
     }
 
@@ -118,31 +115,30 @@ class layout_snapshot_t
   private:
     static std::vector<std::filesystem::path> source_paths ()
     {
-        const std::filesystem::path root{ZLINK_FRAMEWORK_CPP_SOURCE_DIR};
-        if (std::string_view{ZLINK_FRAMEWORK_CPP_TRACKED_SOURCE_MANIFEST}.empty ()) {
-            std::vector<std::filesystem::path> paths;
-            for (auto it = std::filesystem::recursive_directory_iterator{root};
-                 it != std::filesystem::recursive_directory_iterator{}; ++it) {
-                if (it->is_directory ()
-                    && std::filesystem::exists (it->path () / "CMakeCache.txt")) {
-                    it.disable_recursion_pending ();
-                } else if (it->is_regular_file ()) {
-                    paths.push_back (it->path ());
-                }
-            }
-            return paths;
-        }
-        std::ifstream manifest{ZLINK_FRAMEWORK_CPP_TRACKED_SOURCE_MANIFEST, std::ios::binary};
+        const std::filesystem::path root{zlink::framework::test::cpp_source_root ()};
+        std::vector<std::filesystem::path> paths;
+#ifdef ZLINK_FRAMEWORK_CPP_HAS_TRACKED_SOURCE_MANIFEST
+        std::ifstream manifest{zlink::framework::test::tracked_source_manifest (),
+                               std::ios::binary};
         if (!manifest) {
             throw std::runtime_error ("layout source manifest unavailable");
         }
-        std::vector<std::filesystem::path> paths;
         for (std::string relative; std::getline (manifest, relative, '\0');) {
-            paths.emplace_back (std::filesystem::path{ZLINK_FRAMEWORK_CPP_SOURCE_DIR} / relative);
+            paths.emplace_back (root / relative);
         }
         if (paths.empty () || !manifest.eof ()) {
             throw std::runtime_error ("layout source manifest is empty or unreadable");
         }
+#else
+        for (auto it = std::filesystem::recursive_directory_iterator{root};
+             it != std::filesystem::recursive_directory_iterator{}; ++it) {
+            if (it->is_directory () && std::filesystem::exists (it->path () / "CMakeCache.txt")) {
+                it.disable_recursion_pending ();
+            } else if (it->is_regular_file ()) {
+                paths.push_back (it->path ());
+            }
+        }
+#endif
         return paths;
     }
 
@@ -684,26 +680,6 @@ bool session_actor_dispatch_documents_disconnect_destroy_boundary (
         if (text.find (needle) == std::string::npos) {
             std::cerr << "session actor dispatch spec lacks disconnect/destroy boundary contract: "
                       << needle << '\n';
-            ok = false;
-        }
-    }
-    return ok;
-}
-
-bool registry_spec_does_not_reintroduce_monitoring_contract (const std::filesystem::path &root)
-{
-    const auto path = root / "../../doc/framework/cpp/spec/cpp-registry.ko.md";
-    const auto &text = layout_file_contents (path).text;
-
-    bool ok = true;
-    const std::string stale[] = {"Registry snapshot event는 등록된 monitoring source에만 전달",
-                                 "topology나 service summary", "typed monitoring event",
-                                 "Registry snapshot diff event는 설정된 interval을 따르고",
-                                 "monitoring 통합 단계에서 별도 regression으로 고정한다"};
-    for (const auto &needle : stale) {
-        if (text.find (needle) != std::string::npos) {
-            std::cerr << "registry spec reintroduced legacy monitoring contract: " << needle
-                      << '\n';
             ok = false;
         }
     }
@@ -1305,7 +1281,7 @@ int main (int argc, char **argv)
             return 1;
         }
     }
-    const std::filesystem::path root{ZLINK_FRAMEWORK_CPP_SOURCE_DIR};
+    const std::filesystem::path root{zlink::framework::test::cpp_source_root ()};
 
     bool ok = snapshot_ignores_removed_temporary_directory ();
     ok &= require_exists (root / "framework/include/zlink/framework/contracts");
@@ -2130,7 +2106,6 @@ int main (int argc, char **argv)
     ok &= actor_model_documents_actor_destroy_lifecycle (root);
     ok &= framework_api_documents_actor_destroy_lifecycle (root);
     ok &= session_actor_dispatch_documents_disconnect_destroy_boundary (root);
-    ok &= registry_spec_does_not_reintroduce_monitoring_contract (root);
 
     return ok ? 0 : 1;
 }

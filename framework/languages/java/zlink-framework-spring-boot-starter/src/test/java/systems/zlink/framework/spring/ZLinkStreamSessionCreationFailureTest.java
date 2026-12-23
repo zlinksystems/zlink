@@ -38,7 +38,9 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 final class ZLinkStreamSessionCreationFailureTest {
-    private static final Duration DEADLINE = Duration.ofSeconds(2);
+    // The first WebSocket of a JVM also sets up the JDK HTTP client and TLS. On Windows CI the
+    // first test here took up to 1.2 seconds, the second 0.1.
+    private static final Duration DEADLINE = Duration.ofSeconds(10);
     private static final String NODE = "creation-failure-gateway";
     private static final String FAILURE = "session constructor failed for this peer";
     private static final String PACKET = "CreationFailureProbe";

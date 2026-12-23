@@ -287,6 +287,69 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     }
 
     @Test
+    void conditionalBatchIsAtomicAndScanKeepsItsSnapshot() throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var first = new ZLinkStoreKey("a/1");
+        var second = new ZLinkStoreKey("a/2");
+        var applied =
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        store.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(new ZLinkStoreMissingCondition(first)),
+                                                List.of(
+                                                        new ZLinkStorePut(
+                                                                first, new byte[] {1}, null),
+                                                        new ZLinkStorePut(
+                                                                second, new byte[] {2}, null))),
+                                        ACTIVE)
+                                .toCompletableFuture()
+                                .get());
+
+        var page =
+                ((ZLinkStoreScanPageResult)
+                                store.scan(new ZLinkStoreScanRequest("a/", null, 1), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertEquals(List.of(first), page.items().stream().map(ZLinkStoreScanItem::key).toList());
+
+        assertInstanceOf(
+                ZLinkStoreWriteConflict.class,
+                store.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(
+                                                new ZLinkStoreVersionCondition(
+                                                        first, new ZLinkStoreVersion("wrong"))),
+                                        List.of(new ZLinkStoreDelete(second))),
+                                ACTIVE)
+                        .toCompletableFuture()
+                        .get());
+        assertInstanceOf(
+                ZLinkStoreReadFound.class, store.read(second, ACTIVE).toCompletableFuture().get());
+
+        store.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStoreDelete(second))),
+                        ACTIVE)
+                .toCompletableFuture()
+                .get();
+        var snapshotTail =
+                ((ZLinkStoreScanPageResult)
+                                store.scan(
+                                                new ZLinkStoreScanRequest(
+                                                        "a/", page.nextCursor(), 1),
+                                                ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertEquals(
+                List.of(second),
+                snapshotTail.items().stream().map(ZLinkStoreScanItem::key).toList());
+        assertEquals(2, applied.putVersions().size());
+    }
+
+    @Test
     void scanSnapshotExpiresAndReleasesItsActiveSlot() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-07-29T00:00:00Z"));
         var store = new ZLinkInMemoryProviderLocationStore(clock);

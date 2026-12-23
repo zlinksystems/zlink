@@ -56,22 +56,14 @@ assert_failure() {
     }
 }
 
-write_node_package() {
-    local relative=$1 name=$2 directory=$3
-    mkdir -p "$TEST_ROOT/repo/$(dirname "$relative")"
-    cat >"$TEST_ROOT/repo/$relative" <<EOF
-{
-  "name": "$name",
-  "version": "1.2.3",
-  "license": "$(case "$name" in *framework*|*nestjs*) printf Elastic-2.0 ;; *) printf Apache-2.0 ;; esac)",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/zlinksystems/zlink.git",
-    "directory": "$directory"
-  },
-  "homepage": "https://zlink.systems/"
-}
-EOF
+# The fixture takes the packages from the real tree, so adding one does not break it.
+copy_manifests() {
+    local source relative
+    for source in "$@"; do
+        relative=${source#"$SOURCE_ROOT/"}
+        mkdir -p "$TEST_ROOT/repo/$(dirname "$relative")"
+        sed -E 's/^(  "version": )"[^"]*"/\1"1.2.3"/' "$source" >"$TEST_ROOT/repo/$relative"
+    done
 }
 
 write_cpp_metadata() {
@@ -144,7 +136,7 @@ EOF
 }
 
 make_fixture() {
-    local package project package_id
+    local packable published
     mkdir -p \
         "$TEST_ROOT/repo/scripts/dev" \
         "$TEST_ROOT/repo/scripts/local-package" \
@@ -183,20 +175,14 @@ EOF
         done
     done
 
-    write_node_package bindings/node/package.json @zlink-systems/zlink bindings/node
+    copy_manifests "$SOURCE_ROOT"/bindings/node/package.json \
+        "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json
     printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
     cp "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
         "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
     mkdir -p "$TEST_ROOT/repo/framework/languages/node/packages/stream-connector/dist/browser"
     printf 'fixture browser bundle\n' \
         >"$TEST_ROOT/repo/framework/languages/node/packages/stream-connector/dist/browser/index.global.js"
-    for package in stream-wire stream-connector framework framework-codec-protobuf \
-        framework-codec-msgpack framework-locations-etcd framework-locations-redis http-client nestjs; do
-        write_node_package \
-            "framework/languages/node/packages/$package/package.json" \
-            "@zlink-systems/$package" \
-            "framework/languages/node/packages/$package"
-    done
 
     cat >"$TEST_ROOT/repo/bindings/dotnet/src/Zlink/Zlink.csproj" <<'EOF'
 <Project><PropertyGroup>
@@ -226,24 +212,9 @@ EOF
     printf 'Elastic License 2.0\n' >"$TEST_ROOT/repo/framework/LICENSE"
     printf '<Project><PropertyGroup><PackageId>Zlink.NetworkSync.Server</PackageId><Description>network sync</Description></PropertyGroup></Project>\n' \
         >"$TEST_ROOT/repo/plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj"
-    for project in Systems.Zlink.Stream.Connector Zlink.Framework.AspNetCore \
-        Zlink.Framework.Codecs.MessagePack Zlink.Framework.Codecs.Protobuf \
-        Zlink.Framework.Contracts Zlink.Framework.Locations.Etcd Zlink.Framework.Locations.Redis \
-        Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin \
-        Zlink.Framework.Provider.Abstractions Zlink.Framework Zlink.HttpClient; do
-        mkdir -p "$TEST_ROOT/repo/framework/languages/dotnet/src/$project"
-        package_id=""
-        [[ "$project" != Systems.Zlink.Stream.Connector ]] \
-            || package_id='<PackageId>Zlink.Stream.Connector</PackageId>'
-        [[ "$project" != Zlink.Framework.Locations.Postgresql.Admin ]] \
-            || package_id='<PackageId>zlink-location-postgresql-admin</PackageId>'
-        license=""
-        [[ "$project" != Systems.Zlink.Stream.Connector && "$project" != Zlink.HttpClient ]] \
-            || license='<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>'
-        cat >"$TEST_ROOT/repo/framework/languages/dotnet/src/$project/$project.csproj" <<EOF
-<Project><PropertyGroup><IsPackable>true</IsPackable><Description>$project</Description>$package_id$license</PropertyGroup></Project>
-EOF
-    done
+    mapfile -t packable < <(grep -l '<IsPackable>true</IsPackable>' \
+        "$SOURCE_ROOT"/framework/languages/dotnet/src/*/*.csproj)
+    copy_manifests "${packable[@]}"
 
     cat >"$TEST_ROOT/repo/bindings/java/build.gradle" <<'EOF'
 group = 'systems.zlink'
@@ -288,18 +259,9 @@ java_root="framework/languages/java"
 version="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' "$java_root/VERSION")"
 bundle="zlink-framework-java-$version-central-bundle.zip"
 EOF
-    for package in zlink-framework-binding-internal zlink-framework-codec-msgpack \
-        zlink-framework-codec-protobuf zlink-framework-core zlink-framework-json-internal \
-        zlink-framework-kotlin zlink-framework-locations-redis zlink-framework-locations-etcd zlink-framework-locations-postgresql \
-        zlink-framework-provider-abstractions zlink-framework-spring-boot-starter \
-        zlink-framework-testkit zlink-http-client zlink-http-client-kotlin \
-        zlink-stream-connector; do
-        mkdir -p "$TEST_ROOT/repo/framework/languages/java/$package"
-        cat >"$TEST_ROOT/repo/framework/languages/java/$package/build.gradle.kts" <<EOF
-plugins { \`maven-publish\` }
-description = "$package"
-EOF
-    done
+    mapfile -t published < <(grep -l '`maven-publish`' \
+        "$SOURCE_ROOT"/framework/languages/java/zlink-*/build.gradle.kts)
+    copy_manifests "${published[@]}"
 
     write_cpp_metadata core zlink core/packaging/conan core/v1.2.3 zlink-1.2.3-source.tar.gz
     write_cpp_metadata bindings zlink-cpp bindings/cpp/packaging/conan cpp/v1.2.3 zlink-cpp-1.2.3.tar.gz

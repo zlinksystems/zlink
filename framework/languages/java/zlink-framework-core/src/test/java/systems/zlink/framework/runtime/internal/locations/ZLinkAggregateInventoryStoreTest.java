@@ -708,7 +708,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var backing = new ZLinkInMemoryProviderLocationStore();
         var provider = new ScanLimitProvider(backing);
         var participants = new ArrayList<ZLinkAggregateParticipant>();
-        for (int index = 0; index < 100; index++) {
+        for (int index = 0; index < 1_001; index++) {
             participants.add(
                     new ZLinkAggregateParticipant(
                             ZLinkAuthorityKeyCodec.actor("page-%03d".formatted(index)),
@@ -726,7 +726,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         participants,
                         new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                         1,
-                        ZLinkPlacementCapacityBundle.actor(100),
+                        ZLinkPlacementCapacityBundle.actor(1_001),
                         new ZLinkLocationOwnerToken("owner-b", 1));
         var fence = new ZLinkAggregateFence(request.aggregateId(), 3);
         var store = new ZLinkAggregateInventoryStore(provider);

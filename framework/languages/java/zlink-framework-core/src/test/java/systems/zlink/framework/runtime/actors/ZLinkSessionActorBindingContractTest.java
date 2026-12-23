@@ -504,7 +504,6 @@ final class ZLinkSessionActorBindingContractTest {
         }
         assertEquals(
                 1 + MIXED_RELAY_ATTEMPTS * MIXED_PARALLEL_RELAYS, stream.relaySequences.size());
-        assertEquals(List.of("actor-1"), stream.binds);
         for (int index = 0; index < stream.relaySequences.size(); index++) {
             assertEquals((long) index + 1, stream.relaySequences.get(index));
         }
@@ -645,6 +644,7 @@ final class ZLinkSessionActorBindingContractTest {
         }
         if (terminal.equals("success")) {
             actor.notifyDisconnected().toCompletableFuture().join();
+            assertEquals(0, stream.disconnectedPeers);
         } else {
             var failure =
                     assertThrows(
@@ -788,6 +788,31 @@ final class ZLinkSessionActorBindingContractTest {
         }
     }
 
+    @Test
+    void relayUsesTheStoredBindingWithoutHiddenRebind() {
+        FakeStream stream = new FakeStream();
+        ZLinkSessionActorsRuntime runtime = runtime(stream);
+        ZLinkSessionActor actor =
+                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        assertEquals(1, stream.binds.size());
+
+        runtime.enterRelayDispatch(header("Play"));
+        try {
+            actor.relay(
+                            ZLinkMessage.fromEncoded(
+                                    ZLinkEncodedPayload.from(
+                                            "payload".getBytes(StandardCharsets.UTF_8)),
+                                    new RawSerializer()))
+                    .toCompletableFuture()
+                    .join();
+        } finally {
+            runtime.exitRelayDispatch();
+        }
+
+        assertEquals(List.of("actor-1"), stream.binds);
+        assertEquals(1, stream.relays.size());
+    }
+
     private static final RoutingId SESSION = RoutingId.from("session-a");
     private static final RoutingId NODE_A = RoutingId.from("actor-node-a");
     private static final RoutingId NODE_B = RoutingId.from("actor-node-b");
@@ -802,6 +827,10 @@ final class ZLinkSessionActorBindingContractTest {
 
         ZLinkSessionActor first =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        assertEquals(
+                List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
         ZLinkSessionActor same =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
         runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_B)).toCompletableFuture().join();
@@ -831,8 +860,6 @@ final class ZLinkSessionActorBindingContractTest {
                         "publish-visible:actor-2",
                         "publish:actor-2"),
                 stream.bindingEvents);
-        org.junit.jupiter.api.Assertions.assertArrayEquals(
-                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
         assertEquals(1, stream.controlSlot(0));
         assertEquals(1, stream.controlSlot(1));
         assertEquals(2, stream.controlSlot(2));
@@ -975,6 +1002,7 @@ final class ZLinkSessionActorBindingContractTest {
         ZLinkSessionActor replacement =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B)).toCompletableFuture().join();
         assertEquals(2, stream.binds.size());
+        assertEquals(List.of(replacement), runtime.bound());
 
         oldBinding.notifyDisconnected().toCompletableFuture().join();
         assertTrue(stream.unbinds.isEmpty());

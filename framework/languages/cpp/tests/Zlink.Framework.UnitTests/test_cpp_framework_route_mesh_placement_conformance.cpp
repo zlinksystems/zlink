@@ -11,6 +11,8 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "../support/cpp_source_root.hpp"
+#include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -43,10 +45,6 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
-
-#ifndef ZLINK_ROUTE_MESH_PLACEMENT_CONFORMANCE_PATH
-#error "RouteMesh placement conformance fixture path is required"
-#endif
 
 namespace zlink::framework::detail
 {
@@ -496,12 +494,14 @@ class reservation_response_gate_store_t final : public fw::location_store_t
 bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
-    while (std::chrono::steady_clock::now () < deadline) {
-        if (host.app.is_ready ())
-            return true;
+    while (!host.app.is_ready () && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
-    }
-    return host.app.is_ready ();
+    if (!host.app.is_ready ())
+        return false;
+    auto services = host.app.advanced ().services ().build_provider ();
+    fw::location_reclaim_test_access_t::restore_steady_clock (
+      services.get_required<fw::location_repository_t> ());
+    return true;
 }
 
 void configure_host (host_t &host,
@@ -570,6 +570,12 @@ void configure_host (host_t &host,
 
 void start_host (host_t &host)
 {
+    // Applying the configuration creates the repository whose clock the startup claim reads.
+    host.app.add_zlink_framework ([] (auto &) {});
+    auto services = host.app.advanced ().services ().build_provider ();
+    fw::location_reclaim_test_access_t clock;
+    clock.bind (services.get_required<fw::location_repository_t> (),
+                [clock] { clock.advance (std::chrono::seconds (15)); });
     host.thread = std::thread ([&host] {
         char program[] = "route-mesh-placement-conformance";
         char *arguments[] = {program, nullptr};
@@ -1542,21 +1548,15 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
         std::this_thread::sleep_until (latest_deadline);
     }
     store->release.complete (fw::result_t<void>::success ());
-    std::thread delayed_abort_release;
-    if (hold_handoff) {
-        if (abort_started.wait_for (operation_timeout) != std::future_status::ready) {
-            std::cerr << "[6065] delayed abort was not submitted\n";
-            return false;
-        }
-        delayed_abort_release = std::thread ([store] {
-            std::this_thread::sleep_for (2s);
-            store->abort_release.complete (fw::result_t<void>::success ());
-        });
+    if (hold_handoff && abort_started.wait_for (operation_timeout) != std::future_status::ready) {
+        std::cerr << "[6065] delayed abort was not submitted\n";
+        return false;
     }
+    // The abort stays held until the caller returns, so the caller cannot have waited for it.
     const auto expired = pending.result_for (operation_timeout);
     const auto returned_after = std::chrono::steady_clock::now () - submitted_at;
-    if (delayed_abort_release.joinable ())
-        delayed_abort_release.join ();
+    if (hold_handoff)
+        store->abort_release.complete (fw::result_t<void>::success ());
     const bool abort_completed =
       !hold_handoff || abort_finished.wait_for (operation_timeout) == std::future_status::ready;
     std::this_thread::sleep_for (500ms);
@@ -1608,7 +1608,8 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease)
 
 int main (int argc, char **argv)
 {
-    std::ifstream input (ZLINK_ROUTE_MESH_PLACEMENT_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/route-mesh-placement-v1.json"));
     if (!input) {
         std::cerr << "RouteMesh placement conformance fixture could not be opened\n";
         return 1;

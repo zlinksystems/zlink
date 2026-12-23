@@ -344,6 +344,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
+        assertEquals(fixture.source.ownerId(), current(fixture).ownerId());
         assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
         assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
         assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));

@@ -122,6 +122,23 @@ final class ZLinkClientServerReadyWaitTest {
     }
 
     @Test
+    void readinessConsumesRequestBudget() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            ZLinkRequestCall call =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("late"))
+                            .timeout(Duration.ofMillis(400));
+            CompletableFuture<Reply> reply = call.submit(Reply.class).toCompletableFuture();
+            assertFalse(reply.isDone());
+            fixture.time.advanceBy(Duration.ofMillis(150).toNanos());
+            fixture.admit();
+
+            assertEquals(new Reply("reply"), reply.get(2, TimeUnit.SECONDS));
+            assertEquals(1, fixture.businessRequests.get());
+        }
+    }
+
+    @Test
     void replyUsesBudgetRemainingAfterReadiness() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
             fixture.replyImmediately = false;

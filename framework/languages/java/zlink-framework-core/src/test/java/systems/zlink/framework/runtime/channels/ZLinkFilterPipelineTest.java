@@ -211,6 +211,24 @@ final class ZLinkFilterPipelineTest {
     }
 
     @Test
+    void reportsWhenFilterDoesNotInvokeNext() {
+        ShortCircuitFilter filter = new ShortCircuitFilter();
+        try (var owner = owner(filter)) {
+            ZLinkFilterPipeline.Result<String> result =
+                    ZLinkFilterPipeline.invoke(
+                                    List.of(ShortCircuitFilter.class),
+                                    owner,
+                                    filterContext(ZLinkHandlerDispatchKind.NODE_DIRECT_REQUEST),
+                                    () -> CompletableFuture.completedFuture("handler"))
+                            .toCompletableFuture()
+                            .join();
+
+            assertFalse(result.handlerInvoked());
+            assertEquals(null, result.value());
+        }
+    }
+
+    @Test
     void atomicallyRejectsDuplicateNextWithoutRunningHandlerTwice() {
         AtomicInteger handlerCalls = new AtomicInteger();
         DuplicateNextFilter filter = new DuplicateNextFilter();
