@@ -36,7 +36,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     private readonly ZLinkSpotPacketRegistry _packets = new();
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly AsyncServiceScope _scope;
-    private ZLinkSerialExecutionQueue _serial = null!;
+    internal ZLinkSerialExecutionQueue _serial = null!;
     private readonly CancellationTokenSource _stopSource = new();
     private readonly ZLinkSpotSubscriptionRegistry _subscriptions = new();
     private readonly ZLinkSpotTimerRegistry _timers;
@@ -124,8 +124,15 @@ internal sealed partial class ZLinkEntrySpotActivation
                 )
             )
         );
-        cancellation.GetAwaiter().GetResult();
-        _serial?.NotifyReadiness();
+        try
+        {
+            cancellation.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            // Work held by a pause ends with its execution, even when a stop callback failed.
+            _serial?.NotifyReadiness();
+        }
     }
 
     internal void RequestStop()
