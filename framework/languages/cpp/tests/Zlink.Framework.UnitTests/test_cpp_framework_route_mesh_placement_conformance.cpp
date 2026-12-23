@@ -45,8 +45,6 @@
 #include <string>
 #include <thread>
 #include <latch>
-#include <map>
-#include <typeindex>
 #include <utility>
 #include <vector>
 

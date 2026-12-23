@@ -226,7 +226,7 @@ int main ()
     const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const auto include_root = root / "framework/include";
 
-    for (const auto &required : {include_root, root / "framework/src"}) {
+    for (const auto &required : {include_root, root / "framework/src", root / "tests"}) {
         if (!std::filesystem::exists (required)) {
             std::cerr << "source scan root is missing: " << required << '\n';
             return 1;
