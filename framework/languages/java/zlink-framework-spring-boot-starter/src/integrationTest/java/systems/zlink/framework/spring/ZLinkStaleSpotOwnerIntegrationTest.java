@@ -177,7 +177,14 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 ZLinkLocationStore store, ZLinkRedisRelocationStore relocationStore) {
             return options -> {
                 options.addLocationStore(store);
-                renewInterval = options.configureLocations().ownerLeaseRenewInterval();
+                // The test waits for the lease and the release in real time. A short lease keeps the
+                // rules between the values (location runtime §5).
+                var locations = options.configureLocations();
+                locations.setOwnerLeaseRenewInterval(Duration.ofSeconds(1));
+                locations.setOwnerLeaseRenewTimeout(Duration.ofSeconds(1));
+                locations.setOwnerLeaseFencingMargin(Duration.ofSeconds(2));
+                locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
+                renewInterval = locations.ownerLeaseRenewInterval();
                 options.addRelocationStore(relocationStore);
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var server =

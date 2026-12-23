@@ -55,9 +55,15 @@ public class ZLinkEndedActorOwnerIntegrationTest {
         public ZLinkFrameworkConfigurer framework(ZLinkRedisLocationStore store) {
             return options -> {
                 options.addLocationStore(store);
-                System.out.println(
-                        "LEASE_TTL_MS=" + options.configureLocations().ownerLeaseTtl().toMillis());
-                renewInterval = options.configureLocations().ownerLeaseRenewInterval();
+                // The test waits for the lease and the release in real time. A short lease keeps the
+                // rules between the values (location runtime §5).
+                var locations = options.configureLocations();
+                locations.setOwnerLeaseRenewInterval(Duration.ofSeconds(1));
+                locations.setOwnerLeaseRenewTimeout(Duration.ofSeconds(1));
+                locations.setOwnerLeaseFencingMargin(Duration.ofSeconds(2));
+                locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
+                System.out.println("LEASE_TTL_MS=" + locations.ownerLeaseTtl().toMillis());
+                renewInterval = locations.ownerLeaseRenewInterval();
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var node = options.addRouteMesh("probe");
                 // Each process uses a fresh MeshNode identity for the Actor recovery scenario.
