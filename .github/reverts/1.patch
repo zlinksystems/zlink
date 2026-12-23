@@ -1,0 +1,23 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
+@@ -1639,14 +1639,17 @@
+         // this node, and a native Spot original has none.
+         std::uint64_t order = 0;
+         for (const auto &record : frozen.pending_application) {
++            if (record.sequence == 0 || record.sequence <= order)
++                throw protocol::service_wire_error_t ("saved work has no increasing sequence");
++            order = record.sequence;
+             if (record.frozen_record)
+-                envelope.saved_work.push_back ({participant_id, ++order, *record.frozen_record});
++                envelope.saved_work.push_back ({participant_id, order, *record.frozen_record});
+             else if (record.application_record)
+                 envelope.saved_work.push_back (
+-                  {participant_id, ++order,
++                  {participant_id, order,
+                    protocol::freeze_saved_record (*record.application_record)});
+             else if (!record.payload.empty ())
+-                envelope.saved_work.push_back ({participant_id, ++order, record.payload});
++                envelope.saved_work.push_back ({participant_id, order, record.payload});
+         }
+ 
+         std::vector<std::pair<std::string, const logical_timer_t *>> timers;
