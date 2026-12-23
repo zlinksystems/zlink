@@ -179,6 +179,7 @@ class Job:
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
             "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
+            "inputs.full && '1' || '0'": os.environ.get("ZLINK_TEST_FULL", "0"),
             "startsWith(matrix.target.name, 'linux-') && '1' || ''": "1",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",

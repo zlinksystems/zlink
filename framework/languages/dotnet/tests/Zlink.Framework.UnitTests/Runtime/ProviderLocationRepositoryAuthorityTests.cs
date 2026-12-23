@@ -10331,14 +10331,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
     }
 
-    private static void SetJsonString(JsonObject json, string propertyName, string value)
-    {
-        var key = json.First(pair =>
-            string.Equals(pair.Key, propertyName, StringComparison.OrdinalIgnoreCase)
-        ).Key;
-        json[key] = value;
-    }
-
     private static void SetJsonNumber(JsonObject json, string propertyName, long value)
     {
         var key = json.First(pair =>

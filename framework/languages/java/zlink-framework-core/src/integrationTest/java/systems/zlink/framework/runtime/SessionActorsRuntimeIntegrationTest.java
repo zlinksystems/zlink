@@ -30,6 +30,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -209,6 +210,8 @@ final class SessionActorsRuntimeIntegrationTest {
                             @Override
                             public void close() {}
                         };
+                // The JVM logs asynchronously: leave no record of an earlier test for this handler.
+                ZLinkTelemetryTestFence.awaitIdle();
                 logger.addHandler(handler);
                 try {
                     var destroyed = owner.actorManager().destroy(created.actor());
@@ -225,6 +228,7 @@ final class SessionActorsRuntimeIntegrationTest {
                                     .destroy(created.actor())
                                     .toCompletableFuture()
                                     .get(3, TimeUnit.SECONDS));
+                    ZLinkTelemetryTestFence.awaitIdle();
                     assertEquals(List.of(), errors);
                 } finally {
                     actor.disconnectCompletion.complete(null);

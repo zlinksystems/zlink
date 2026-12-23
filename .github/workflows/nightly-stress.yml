@@ -24,6 +24,7 @@ jobs:
     with:
       concurrency_key: nightly-stress-framework-dotnet
       single_worker: true
+      full: true
 
   framework-java:
     name: Framework Java one-worker tests
