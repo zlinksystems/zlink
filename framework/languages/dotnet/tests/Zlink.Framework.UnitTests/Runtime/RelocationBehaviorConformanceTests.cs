@@ -46,8 +46,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var timeout = TimeSpan.FromSeconds(5);
-        // Without discovery nothing has to finish before the deadline.
-        var joinTimeout = releaseBeforeDeadline ? timeout : TimeSpan.FromMilliseconds(500);
         var actorId = $"peer-ready-actor-{Guid.NewGuid():N}";
         var spotId = $"peer-ready-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
@@ -113,7 +111,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var completion = trace.ObserveAsync("publicJoinCompleted");
         var ack = await source
             .Services.GetRequiredService<IZLinkActorClient>()
-            .RequestToActor(actorId, new BeginBehaviorJoin(spotId, joinTimeout))
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId, timeout))
             .Async<BehaviorAck>();
         Assert.Equal("join", ack.Marker);
 

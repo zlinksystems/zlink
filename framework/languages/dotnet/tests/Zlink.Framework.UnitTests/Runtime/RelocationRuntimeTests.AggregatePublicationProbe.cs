@@ -10,15 +10,10 @@ public sealed partial class RelocationRuntimeTests
     public async Task AggregatePublicationProbeIsBoundedAndParallelForTenThousandParticipants()
     {
         var relocation = new RecordingRelocationStore();
-        // Reads have to overlap to show the bound. Four times the largest allowed bound is enough.
-        var delayedReads = 256;
         var authority = new RecordingAuthorityStore
         {
             AggregatePrepareResult = new ZLinkAggregatePrepareResult.Conflict(),
-            BeforeRead = token =>
-                Interlocked.Decrement(ref delayedReads) >= 0
-                    ? Task.Delay(TimeSpan.FromMilliseconds(1), token)
-                    : Task.CompletedTask,
+            BeforeRead = static token => Task.Delay(TimeSpan.FromMilliseconds(1), token),
         };
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new AuditRuntimeFailureReporter(),

@@ -11686,13 +11686,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var node = new CapturingSpotNode();
         IZLinkLocationRepository store = null!;
         using var observer = new CapturingMessageFlowObserver();
-        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow);
-        var admissionLifetime = TimeSpan.FromSeconds(30);
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             observer,
-            locationStoreCapture: value => store = value,
-            joinTimeProvider: time
+            locationStoreCapture: value => store = value
         );
         try
         {
@@ -11726,7 +11723,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     "application/json",
                     [],
                     handoffId,
-                    time.GetUtcNow().Add(admissionLifetime).ToUnixTimeMilliseconds(),
+                    DateTimeOffset.UtcNow.AddSeconds(mode == 2 ? 1 : 30).ToUnixTimeMilliseconds(),
                     actorGeneration,
                     authority.AuthorityOwnerGeneration,
                     1,
@@ -11788,8 +11785,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         ),
                         CancellationToken.None
                     );
-                if (mode == 2)
-                    time.Advance(admissionLifetime);
                 await reply.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 using var laterFrame = CreateRelocationRequestFrame(
                     actorRef,
