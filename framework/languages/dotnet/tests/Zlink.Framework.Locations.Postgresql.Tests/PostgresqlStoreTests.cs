@@ -5,6 +5,7 @@ using Xunit;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Locations.Postgresql;
 using Zlink.Framework.Tests;
+using Zlink.Framework.UnitTests;
 
 namespace Zlink.Framework.Locations.Postgresql.Tests;
 
@@ -580,13 +581,13 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
     }
 
     [PostgresqlFact]
-    [Trait("Postgresql", "Long")]
     public async Task SnapshotExpiresAfterFiveMinutesAndClosesTransaction()
     {
         var options = Options();
         var application = "snapshot-expiry-" + Guid.NewGuid().ToString("N");
         options.ConnectionString += ";Application Name=" + application;
-        await using var store = new ZLinkPostgresqlLocationStore(options);
+        var clock = new ControllableTimeProvider();
+        await using var store = new ZLinkPostgresqlLocationStore(options, clock: clock);
         var prefix = "five-minute/" + Guid.NewGuid().ToString("N") + "/";
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
@@ -595,26 +596,44 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
                     [
                         new ZLinkStoreMutation.Put(new(prefix + "a"), "a"u8.ToArray(), null),
                         new ZLinkStoreMutation.Put(new(prefix + "b"), "b"u8.ToArray(), null),
+                        new ZLinkStoreMutation.Put(new(prefix + "c"), "c"u8.ToArray(), null),
                     ]
                 )
             )
         );
-        var page = Assert
+        var first = Assert
             .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, null, 1)))
             .Value;
-        Assert.NotNull(page.NextCursor);
-        await Task.Delay(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(2));
-        Assert.IsType<ZLinkStoreScanResult.Expired>(
-            await store.ScanAsync(new(prefix, page.NextCursor, 1))
-        );
+        Assert.NotNull(first.NextCursor);
         await using var connection = new NpgsqlConnection(Options().ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name=@name AND state='idle in transaction'",
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name=@name AND xact_start IS NOT NULL",
             connection
         );
         command.Parameters.AddWithValue("name", application);
-        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync() ?? -1L));
+        async Task<long> OpenTransactions() => (long)(await command.ExecuteScalarAsync() ?? -1L);
+        Assert.Equal(1L, await OpenTransactions());
+
+        var lastSecond = TimeSpan.FromSeconds(1);
+        clock.AdvanceMonotonic(TimeSpan.FromMinutes(5) - lastSecond);
+        Assert.Equal(1L, await OpenTransactions());
+        // One row is still unread, so this page keeps the snapshot open.
+        var second = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(prefix, first.NextCursor, 1))
+            )
+            .Value;
+        Assert.NotNull(second.NextCursor);
+
+        clock.AdvanceMonotonic(lastSecond);
+        var waited = Stopwatch.StartNew();
+        while (await OpenTransactions() != 0 && waited.Elapsed < TimeSpan.FromSeconds(10))
+            await Task.Delay(TimeSpan.FromMilliseconds(20));
+        Assert.Equal(0L, await OpenTransactions());
+        Assert.IsType<ZLinkStoreScanResult.Expired>(
+            await store.ScanAsync(new(prefix, second.NextCursor, 1))
+        );
     }
 
     [PostgresqlFact]
