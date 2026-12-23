@@ -658,38 +658,39 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
+# Build and run the quickstart against the unpacked archive, as a consumer does.
+archive_verify_dir="$work_dir/unpacked"
+archive_prefix="$archive_verify_dir/$(basename "$prefix")"
+quickstart_build="$work_dir/quickstart-build"
+mkdir -p "$archive_verify_dir"
+"$tar_command" -xzf "$archive" -C "$archive_verify_dir"
 if [[ "$platform" == macos-arm64 ]]; then
-  archive_verify_dir="$work_dir/archive-verify"
-  archive_prefix="$archive_verify_dir/$(basename "$prefix")"
-  quickstart_build="$work_dir/quickstart-build"
-  mkdir -p "$archive_verify_dir"
-  "$tar_command" -xzf "$archive" -C "$archive_verify_dir"
   while IFS= read -r binary; do
     codesign --verify --deep --strict "$binary"
   done < <(find "$archive_prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
-  cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_COMPILER="$cxx_compiler" \
-    -DCMAKE_PREFIX_PATH="$archive_prefix" \
-    -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
-  cmake --build "$quickstart_build" --parallel "$build_jobs"
-  "$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
-  quickstart_server_pid=$!
-  "$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
-  quickstart_client_pid=$!
-  quickstart_answer=""
-  for _ in $(seq 1 60); do
-    quickstart_answer="$(curl -sf http://127.0.0.1:5083/hello/world || true)"
-    [[ "$quickstart_answer" == *'"hello, world"'* ]] && break
-    sleep 1
-  done
-  kill "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-  wait "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-  if [[ "$quickstart_answer" != *'"hello, world"'* ]]; then
-    cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
-    echo "quickstart failed against the unpacked macOS archive" >&2
-    exit 1
-  fi
+fi
+cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER="$cxx_compiler" \
+  -DCMAKE_PREFIX_PATH="$archive_prefix" \
+  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
+cmake --build "$quickstart_build" --parallel "$build_jobs"
+"$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
+quickstart_server_pid=$!
+"$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
+quickstart_client_pid=$!
+quickstart_answer=""
+for _ in $(seq 1 60); do
+  quickstart_answer="$(curl -sf http://127.0.0.1:5083/hello/world || true)"
+  [[ "$quickstart_answer" == *'"hello, world"'* ]] && break
+  sleep 1
+done
+kill "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
+wait "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
+if [[ "$quickstart_answer" != *'"hello, world"'* ]]; then
+  cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
+  echo "quickstart failed against the unpacked $platform archive" >&2
+  exit 1
 fi
 (
   cd "$output_dir"
