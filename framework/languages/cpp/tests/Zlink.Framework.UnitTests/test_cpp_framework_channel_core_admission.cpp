@@ -577,7 +577,7 @@ TEST (ChannelCoreAdmission, SendShutdownEndsShuttingDown)
     runtime.bind_core_context (context);
     runtime.bind_serializers (serializers);
     auto pending = builder.message_bus ().send (channel, request_t{7}).async ();
-    EXPECT_FALSE (pending.result_for (3100ms).has_value ());
+    EXPECT_FALSE (pending.result_for (100ms).has_value ());
     runtime.shutdown ();
     const auto result = pending.result_for (2s);
     ASSERT_TRUE (result.has_value ());

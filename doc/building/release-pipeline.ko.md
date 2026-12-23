@@ -5,7 +5,7 @@
 이 문서는 zlink의 각 구성 요소가 **어디서(GitHub Actions 워크플로우), 무엇으로(트리거·인증),
 어디로(공개 채널)** 빌드되고 배포되는지를 한 장에 정리한다. 절차 세부는
 [패키징 가이드](./packaging.ko.md), 계정·secret은 내부 문서(비공개 저장소 zlinksystems/docs의 `zlink/ops/release-accounts.ko.md`)를 본다.
-모든 배포는 GitHub Actions에서 수행하며 로컬 PC에서 publish하지 않는다.
+모든 배포는 GitHub Actions에서 수행하며 로컬 PC에서 publish하지 않는다. 새 npm 패키지의 첫 판만 예외다([4절](#4-채널별-동작-방식)).
 
 ## 1. 구성 요소별 배포 경로
 
@@ -37,8 +37,8 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | Bindings 7언어 | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows `build-windows.ps1`); 언어별 테스트 `bindings/<lang>/tests/run_tests.sh` | `bindings-release.yml`·`release-dotnet.yml` 각 job의 "Build and test" 단계 | `.artifacts/wsl/{npm,nuget,maven,install}/` |
 | Framework C++ | `framework/languages/cpp/CMakePresets.json` preset, Windows `build-windows.ps1`; 샘플 `samples/<name>/run_sample.sh` | `framework-release.yml`이 source archive와 linux-x64·linux-arm64·macos-arm64·windows-x64 shared prebuilt archive를 만든다 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (`ZLINK_LOCAL_PACKAGE_ROOT` 필요); 샘플 `samples/<name>/<name>.sln` | `framework-dotnet.yml`(검증), `release-dotnet.yml` target `framework`(pack·push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `release-java` | Maven Central |
-| Framework Node | `framework/languages/node`에서 `npm ci && npm run build`; http-client 로컬 tgz는 `scripts/local-package/http-client/build-wsl.sh node`; 게이트 `npm run verify:ci`, 릴리스 게이트 `verify:release` | `framework-node.yml`(검증), `framework-release.yml` `release-node`(pack·publish) | npm |
+| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java`(만들기), `publish-java`(서명·업로드) | Maven Central |
+| Framework Node | `framework/languages/node`에서 `npm ci && npm run build`; http-client 로컬 tgz는 `scripts/local-package/http-client/build-wsl.sh node`; 게이트 `npm run verify:ci`, 릴리스 게이트 `verify:release` | `framework-node.yml`(검증), `framework-release.yml` `build-node`(pack), `publish-node`(publish) | npm |
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우가 같은 범위를 플랫폼 matrix로 수행 | `zlink-work/gates/<tag>/` |
 | 성능 측정 | `scripts/perf/perf-ticket.sh submit …` (티켓 큐, `perf-queue-runner.sh`) | CI에서는 하지 않음 | `.artifacts/perf-queue/`, `doc/perf/perf/` |
@@ -114,19 +114,26 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 
 `framework-release.yml`과 `release-dotnet.yml`은 `publish_registry=true`를 주지 않으면 만들기까지만 돌고 아무것도
 게시하지 않는다. 태그 push는 언제나 게시한다. 게시하지 않는 실행도 .NET·Node·JVM Framework는 pin한 binding이
-레지스트리(nuget.org, npm, Maven Central)에 있어야 빌드된다. JVM은 Node binding도 npm에 있어야 한다.
+레지스트리(nuget.org, npm, Maven Central)에 있어야 빌드된다.
 
 ## 4. 채널별 동작 방식
 
 - **GitHub Release**: `softprops/action-gh-release`가 태그별 Release를 만들고 자산을 올린다.
   Core Release 노트는 `core/CHANGELOG.md`의 해당 절에서 자동 추출한다.
 - **npm**: 토큰 없이 OIDC로 게시한다(`npm publish --provenance --access public`). npmjs.com에서
-  패키지마다 Trusted Publisher(조직 `zlink-systems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
+  패키지마다 Trusted Publisher(GitHub 조직 `zlinksystems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
+  framework는 `build-node`가 만든 tarball을 `publish-node`가 그대로 게시한다.
+  Trusted Publishing은 이미 npm에 있는 패키지에만 된다. 그래서 새 패키지는 출시 전에 첫 판을 npm 계정으로
+  손으로 올리고 Trusted Publisher를 등록한다. 새로 등록한 것은 2일 안에 그것으로 한 번
+  게시에 성공해야 하고, 아니면 만료되어 다시 등록해야 한다([npm 문서](https://docs.npmjs.com/trusted-publishers)). `framework-release.yml`은 Node를
+  게시할 때 먼저 모든 패키지 이름이 npm에 있는지 본다. 없는 이름이 있거나 npm에 물어보지 못하면 그 실행의 어느
+  언어도 게시하지 않는다.
   `setup-node`의 `registry-url`은 쓰지 않는다(빈 `_authToken`이 생겨 404가 난다).
-- **Maven Central**: Gradle이 서명(in-memory GPG)·sources·javadoc을 포함한 bundle을 만들고
-  `*/scripts/upload-central-bundle.sh`가 Central Portal Publisher API에 `publishingType=AUTOMATIC`으로
-  올린다. 검증을 통과하면 사람 클릭 없이 공개된다. 상태는
+- **Maven Central**: sources·javadoc·서명을 포함한 bundle을 `*/scripts/upload-central-bundle.sh`가
+  Central Portal Publisher API에 `publishingType=AUTOMATIC`으로 올린다. binding은 Gradle이 서명(in-memory GPG)하고,
+  framework는 `build-java`가 서명 없이 만든 것을 `publish-java`에서 이 script가 `gpg`로 서명하고 묶는다.
+  검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
@@ -139,8 +146,10 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 
 게시 직후 레지스트리는 metadata를 먼저 보이고 실제 파일은 몇 분 뒤에 제공한다(npm tarball 약 3분,
 nuget flatcontainer는 validation 뒤). framework 워크플로우와 framework CI는 pin된 binding 버전의
-tarball/nupkg가 200이 될 때까지 1분 간격으로 최대 45분 기다린다. 이미 게시된 버전은 건너뛰므로
-일부 패키지만 실패했을 때 같은 버전으로 `publish_registry=true`를 주어 다시 dispatch하면 남은 것만 올라간다.
+tarball/nupkg가 200이 될 때까지 1분 간격으로 최대 45분 기다린다. nuget.org와
+Framework의 npm 게시는 이미 있는 버전을 건너뛰므로, 일부 패키지만 실패했을 때 같은 버전으로
+`publish_registry=true`를 주어 다시 dispatch하면 남은 것만 올라간다. Maven Central은 모든 artifact를 묶음
+하나로 올리고, C++의 GitHub Release는 다시 올린 파일로 바뀐다.
 
 ## 6. 배포 후 확인
 
@@ -227,7 +236,7 @@ Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타�
 
 - 로컬: 버전 갱신(`sync-version.py`), CHANGELOG·릴리스 노트 작성, 태그 push, dispatch, 결과 확인,
   Conan/vcpkg 레시피 갱신과 로컬 빌드 검증(`conan create`, `vcpkg install`).
-- 하지 않음: `npm publish`, `dotnet nuget push`, Central 업로드, 서명. 모두 워크플로우에서만 한다.
+- 하지 않음: `npm publish`, `dotnet nuget push`, Central 업로드, 서명. 모두 워크플로우에서만 한다. 새 npm 패키지의 첫 판만 손으로 올린다.
   secret 값은 GitHub repository secret에만 있고 문서·로그에는 이름만 적는다.
 
 ## 10. 관련 기록

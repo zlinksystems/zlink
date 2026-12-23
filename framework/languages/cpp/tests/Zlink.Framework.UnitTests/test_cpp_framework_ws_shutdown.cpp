@@ -91,7 +91,8 @@ int ws_session_shutdown (bool force)
 {
     using namespace zlink::framework;
     using namespace std::chrono_literals;
-    constexpr auto deadline = 2s;
+    // Only the forced case runs to its deadline.
+    const std::chrono::milliseconds deadline = force ? 300ms : 2000ms;
     auto probe = std::make_shared<ws_shutdown_probe_t> ();
     auto entered = probe->entered.get_future ();
     auto app = std::make_unique<app_t> (app_t::create ());
@@ -189,7 +190,8 @@ int ws_session_shutdown (bool force)
     const bool sink_waiting = shutdown_log_delivered.wait_for (0ms) == std::future_status::timeout;
     resume_delivery.set_value ();
     if (!result) {
-        std::cerr << "WS shutdown still pending after watchdog (deadline=2000 ms)\n";
+        std::cerr << "WS shutdown still pending after watchdog (deadline=" << deadline.count ()
+                  << " ms)\n";
         probe->release.complete (result_t<void>::success ());
         return 2;
     }

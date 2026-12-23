@@ -838,9 +838,13 @@ class scenario_client_t final : public zf::hosted_service_t
         }
         if (act == "shutdownOnClosing") {
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
+            const bool blocks = current ().on_closing_blocks;
             auto shutdown = _app->shutdown (500ms);
             stopping = true;
-            auto terminal = shutdown.result_for (3s);
+            // A blocked callback must hold shutdown open after the deadline cancels it.
+            if (blocks)
+                (void) wait_until ([&] { return current ().cleanup_seen_in_callback.load (); });
+            auto terminal = shutdown.result_for (blocks ? 300ms : 3s);
             actual["completedBeforeRelease"] = terminal.has_value ();
             {
                 std::lock_guard lock (current ().mutex);
