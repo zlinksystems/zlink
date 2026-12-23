@@ -35,7 +35,7 @@ cmake -S "${C_DIR}" -B "${BUILD_DIR}" \
   -DZLINK_BUILD_BENCH_ROUTER_COMPARE=OFF
 
 cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure -L contract
+ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error -L contract
 ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error \
   -L '^perf-(metric|regression)$'
 python3 "${C_DIR}/perf/single/tests/test_run_comparison_policy.py"

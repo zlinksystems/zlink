@@ -527,7 +527,9 @@ rule, and is not crash failover.
 If the bound-session route update is not applied within the seal timeout during relocation, the
 Framework closes the physical connection. The client's observable result is a WebSocket close;
 the client reconnects and performs JoinWorld again (rebinding to the existing Actor with the same
-PlayerId). This failure path is observed by a §9.1 self-check item.
+PlayerId). This sample's self-check does not include this failure path; the Framework test
+[ST-E1C](../../e2e/config-10-spot-actor-relocation.en.md#st-e1c-session-route-update-and-seal-timeout)
+verifies it.
 
 "Crash replacement" means starting a **new process (new transport RID)** under the same NodeId
 so that new objects can be hosted. It is not automatic restoration or re-creation of the objects
@@ -709,7 +711,6 @@ to the Gateway".
 | ZW-B5 | B2 | one-way probe to the old owner route | processed exactly once at the committed target (Follow), no resubmission |
 | ZW-B6 | B2 | request probe to the old owner route | operation id/generation/payload/reply route preserved, no source Store re-read or hidden retry |
 | ZW-B7 | B2 | move back to the original owner (A→B→A) | same identity and binding kept |
-| ZW-B8 | B2-capable state | runner delays/blocks the session route-update delivery beyond the seal timeout (injection), then a border move | the Framework closes the physical connection (WebSocket close observed); the client reconnects and performs JoinWorld again, rebinding to the existing Actor with the same PlayerId (§7.5) |
 | ZW-C1 | base | Ops WatchNodesReq | Registered and Connected each accurate for both ZoneNodes |
 | ZW-C2 | C1 | graceful ZoneNode shutdown | Connected=false observed (runtime event, not polling) |
 | ZW-C3 | C2 | 15-second report TTL passes | Registered=false observed (§2.2 TTL rule) |

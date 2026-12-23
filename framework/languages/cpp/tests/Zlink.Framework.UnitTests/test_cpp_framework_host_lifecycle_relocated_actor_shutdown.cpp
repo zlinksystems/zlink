@@ -36,17 +36,7 @@
 #include "../support/host_lifecycle_actor_fixture.hpp"
 
 #include "../support/host_lifecycle_wait.hpp"
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static void erase_actor_reference (public_host_runtime_t &host, const std::string &id)
-    {
-        host._spot_actor_index_lane.run ([&] { host._actors.erase (id); }).get ();
-    }
-};
-}
+#include "../support/public_host_runtime_test_access.hpp"
 
 namespace zlink::framework::test::host_lifecycle
 {

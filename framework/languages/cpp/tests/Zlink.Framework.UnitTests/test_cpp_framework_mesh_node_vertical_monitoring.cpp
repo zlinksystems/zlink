@@ -43,49 +43,10 @@
 
 #include "../support/host_lifecycle_remote_create_spot.hpp"
 #include "../support/host_lifecycle_wait.hpp"
+#include "../support/route_mesh_runtime_service_test_access.hpp"
+#include "../support/spot_node_runtime_test_access.hpp"
 
 using namespace framework_mesh_node_vertical_fixture;
-
-namespace zlink::framework::runtime
-{
-// Reaches the two steps of one status query so a test can order two queries between them.
-struct route_mesh_runtime_service_test_access_t
-{
-    static route_mesh_snapshot_projection_t
-    query_projection (const route_mesh_runtime_service_t &runtime, const std::string &mesh_name)
-    {
-        return runtime.query_projection (mesh_name);
-    }
-
-    template <typename Inspect>
-    static void inspect_projection (const route_mesh_runtime_service_t &runtime,
-                                    const std::string &mesh_name,
-                                    Inspect inspect)
-    {
-        inspect (runtime.query_projection (mesh_name).value ());
-    }
-
-    static std::shared_ptr<const mesh_node_snapshot_t>
-    complete_query (const route_mesh_runtime_service_t &runtime,
-                    const std::string &mesh_name,
-                    route_mesh_snapshot_projection_t projection)
-    {
-        return runtime.complete_query (mesh_name, std::move (projection));
-    }
-};
-} // namespace zlink::framework::runtime
-
-namespace zlink::framework::detail
-{
-struct spot_node_runtime_test_access_t
-{
-    static void filter (const spot_node_builder_state_t &state,
-                        std::vector<runtime::stateful::object_inventory_t> &inventory)
-    {
-        spot_node_runtime_t::filter_local_actor_inventory_on_lane (state, inventory);
-    }
-};
-} // namespace zlink::framework::detail
 
 using namespace std::chrono_literals;
 

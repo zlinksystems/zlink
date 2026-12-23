@@ -487,23 +487,29 @@ void run_router_multipart_pipe_termination_does_not_join_next_peer_record (
     } else {
         const zlink_routing_id_t *aborted_source_rid = NULL;
         uint64_t aborted_request_seq = 0;
-        zlink_msg_t *aborted_parts = NULL;
+        zlink::socket_reqrep_internal::request_reply_frame_buffer_t
+          aborted_record;
+        zlink_msg_t aborted_parts[2];
         size_t aborted_part_count = 0;
         TEST_ASSERT_EQUAL_INT (
           -1, zlink::socket_reqrep_internal::recv_router_record (
-                router_pin, &aborted_source_rid, &aborted_request_seq,
-                &aborted_parts, &aborted_part_count, ZLINK_DONTWAIT));
+                router_pin, &aborted_record, &aborted_source_rid,
+                &aborted_request_seq, aborted_parts, 2, &aborted_part_count,
+                ZLINK_DONTWAIT));
         TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+        TEST_ASSERT_TRUE (aborted_record.empty ());
     }
 
     const zlink_routing_id_t *next_source_rid = NULL;
     uint64_t request_seq = 0;
-    zlink_msg_t *parts = NULL;
+    zlink::socket_reqrep_internal::request_reply_frame_buffer_t record;
+    zlink_msg_t parts[2];
     size_t part_count = 0;
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink::socket_reqrep_internal::recv_router_record (
-        router_pin, &next_source_rid, &request_seq, &parts, &part_count,
-        ZLINK_DONTWAIT));
+        router_pin, &record, &next_source_rid, &request_seq, parts, 2,
+        &part_count, ZLINK_DONTWAIT));
+    TEST_ASSERT_TRUE (record.empty ());
     TEST_ASSERT_NOT_NULL (next_source_rid);
     TEST_ASSERT_EQUAL_UINT8 (6, next_source_rid->size);
     TEST_ASSERT_EQUAL_MEMORY ("peer-B", next_source_rid->data,

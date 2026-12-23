@@ -126,7 +126,7 @@ jobs:
           }
           $env:PATH = "$testBin;$opensslBin;$env:PATH"
           ctest --test-dir build-win-x64-test-config -C Release `
-            --output-on-failure `
+            --output-on-failure --no-tests=error `
             -R '^(test_zmp_metadata|test_asio_ws)$'
 
       - name: Build libzlink
@@ -363,7 +363,7 @@ jobs:
             echo "TLS-disabled libzlink unexpectedly links OpenSSL" >&2
             exit 1
           fi
-          ctest --test-dir build-linux-x64-no-tls --output-on-failure \
+          ctest --test-dir build-linux-x64-no-tls --output-on-failure --no-tests=error \
             -R '^(test_capabilities|test_asio_ws)$'
           cmake -S core -B build-linux-x64-static-only-no-tls \
             -DCMAKE_BUILD_TYPE=Release \
@@ -555,65 +555,28 @@ jobs:
           path: core/dist/linux-arm64/
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-  # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel label
-  # (macos-15-intel, x86_64, Xcode 16.4) is assigned and cannot execute arm64 binaries. So the macOS code paths
-  # are tested here on x86_64, and the arm64 package is cross built on the Intel runner (build-macos-arm64
-  # below) and only checked by architecture and symbols. arm64 execution tests (memory ordering etc.) stay with
-  # build-linux-arm64 (Linux ARM64). Return both jobs to macos-15 (arm64 build + tests) once it is assigned again.
-  test-macos-x86_64:
-    name: Test macOS x86_64 (Intel runner)
-    runs-on: macos-15-intel
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          brew install \
-            cmake \
-            pkg-config \
-            openssl@3
-
-      - name: Build libzlink and the UDP client, then test libzlink
-        # MACOS_INTEL_BUILD_TEST_TIMEOUT: bounds build + ctest only, not the Homebrew install before
-        # it (83 min on a slow day, run 49138777834). Normal build + test is about 18 min (run
-        # 49116722160) and the slow day took 52 min, so 75 min ends a stalled test without failing
-        # a slow runner.
-        timeout-minutes: 75
-        run: |
-          # Intel Homebrew (x86_64) lives under /usr/local
-          export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
-          echo "Using OpenSSL from $OPENSSL_ROOT_DIR"
-          export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
-          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
-          export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
-          export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
-          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window)$'
-          chmod +x ./core/builds/macos/build.sh
-          ./core/builds/macos/build.sh \
-            x86_64 \
-            "ON"
-
   build-macos-arm64:
-    name: Build macOS ARM64 (Apple Silicon, cross build on the Intel runner)
-    # See test-macos-x86_64 above for why this runs on macos-15-intel; return to macos-15 once it is assigned again.
-    runs-on: macos-15-intel
+    name: Build macOS ARM64 (Apple Silicon)
+    runs-on: macos-15
     needs: read-versions
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install build dependencies
+      # The runner image has the build tools. A plain `brew install` also upgrades them, and compiles
+      # them from source when there is no bottle (39 min in run 51391155553), so only add what is missing.
+      - name: Install missing build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
-          brew install \
-            cmake \
-            pkg-config
+          command -v cmake || brew install cmake
+          cmake --version
 
-      # The arm64 package links and bundles OpenSSL, which must be arm64; the
-      # Intel Homebrew OpenSSL (/usr/local) is x86_64 and cannot be linked into it.
-      # Build the pinned OpenSSL release from source for arm64. build.sh copies
-      # both libraries into lib/ and rewrites their install names to @loader_path.
+      # The package bundles OpenSSL. Build the pinned release from source so that the shipped version
+      # does not follow the runner image. build.sh copies both libraries into lib/ and rewrites their
+      # install names to @loader_path.
       - name: Build arm64 OpenSSL 3
         run: |
           set -euo pipefail
@@ -639,17 +602,22 @@ jobs:
           test "$(lipo -archs "$prefix/lib/libcrypto.3.dylib")" = "arm64"
           echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
 
-      - name: Cross build libzlink and the UDP client for arm64 (not run)
+      - name: Build libzlink and the UDP client, then test libzlink
+        # MACOS_BUILD_TEST_TIMEOUT: bounds build, ctest and packaging, not the tool and OpenSSL steps
+        # before it. They take about 12 min (run 51405395105). A slow day took the earlier Intel runner
+        # three times its normal, so 45 min ends a stalled test without failing a slow runner.
+        timeout-minutes: 45
         run: |
-          # build.sh refuses an OpenSSL whose arch is not arm64, and skips the
-          # tests and the clean-consumer run (an Intel host cannot execute arm64).
           export OPENSSL_ROOT_DIR="$ZLINK_ARM64_OPENSSL_ROOT"
           echo "Using arm64 OpenSSL from $OPENSSL_ROOT_DIR"
           export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
+          # Left out on macOS since April. test_reconnect_options still fails now and then
+          # (run 51409167405); each comes back once it passes repeated runs.
+          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression)$'
           chmod +x ./core/builds/macos/build.sh
           ./core/builds/macos/build.sh \
             arm64 \
-            "OFF"
+            "ON"
 
       - name: Verify the packaged libraries are arm64
         run: |
@@ -737,11 +705,21 @@ jobs:
 
   build-ios:
     name: Build iOS ARM64 UDP client
-    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
-    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
+
+      # Same as build-macos-arm64: never upgrade what the image has.
+      - name: Install missing build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          command -v cmake || brew install cmake
+          command -v ninja || brew install ninja
+          cmake --version
+          ninja --version
 
       - name: Build, check ABI, and install the UDP client
         run: |
@@ -793,7 +771,6 @@ jobs:
       - build-windows
       - build-linux
       - build-linux-arm64
-      - test-macos-x86_64
       - build-macos-arm64
       - build-ios
       - build-android

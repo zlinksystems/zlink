@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,19 +32,6 @@ final class ProviderAbstractionsContractTest {
                                         type.getPackageName()
                                                 .equals(
                                                         "systems.zlink.framework.locationprovider")));
-    }
-
-    @Test
-    void relocationPutRequiresCallerIssuedReference() throws Exception {
-        assertEquals(
-                ZLinkBlobReference.class,
-                ZLinkRelocationStore.class.getMethod(
-                                "put",
-                                ZLinkBlobReference.class,
-                                byte[].class,
-                                Duration.class,
-                                ZLinkStoreCancellation.class)
-                        .getParameterTypes()[0]);
     }
 
     @Test

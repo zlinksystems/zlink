@@ -7,11 +7,7 @@ namespace Zlink.Framework.UnitTests;
 public sealed partial class ClientServerChannelRuntimeTests
 {
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientSendWaitsBeyondThreeDefaultTimeoutsAndCompletesAfterServerStarts(
         int iteration
     )

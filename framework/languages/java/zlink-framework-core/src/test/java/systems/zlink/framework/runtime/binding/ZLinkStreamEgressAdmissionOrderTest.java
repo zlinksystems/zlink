@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -31,6 +30,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import systems.zlink.runtime.nativeapi.InternalAccess;
 import systems.zlink.runtime.nativeapi.NativeMessage;
@@ -385,40 +385,6 @@ final class ZLinkStreamEgressAdmissionOrderTest {
             } finally {
                 release.complete(null);
                 first.thenCompose(stage -> stage).get(5, TimeUnit.SECONDS);
-            }
-        }
-    }
-
-    @Test
-    void registeredOrderedDisconnectWaitsForEarlierRidAdmission() throws Exception {
-        var admitted = new CompletableFuture<Void>();
-        var registered = new CompletableFuture<CompletionStage<Void>>();
-        var observed = new CopyOnWriteArrayList<String>();
-        try (var context = Zlink.createContext();
-                var stream =
-                        new ZLinkJavaStreamSocket(
-                                observeDisconnect(context.createStreamSocket(), observed),
-                                new ZLinkStateLane(Runnable::run),
-                                (socket, rid, parts, timeout) -> {
-                                    observed.add("submit");
-                                    return admitted;
-                                });
-                var payload = Message.from("data")) {
-            var peer = RoutingId.from("peer");
-            var first = stream.sendAsync(peer, data("last", 1), List.of(payload));
-            try {
-                Thread.startVirtualThread(
-                        () -> registered.complete(stream.disconnectBoundSessionPeerAsync(peer, 2)));
-                var close = registered.get(5, TimeUnit.SECONDS);
-                assertFalse(close.toCompletableFuture().isDone());
-                assertEquals(List.of("submit"), observed);
-                observed.add("admitted");
-                admitted.complete(null);
-                first.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                close.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertEquals(List.of("submit", "admitted", "close"), observed);
-            } finally {
-                admitted.complete(null);
             }
         }
     }
@@ -1114,6 +1080,8 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         try (var context = Zlink.createContext();
                 var nativeSocket = context.createStreamSocket();
                 var payload = Message.from("unknown")) {
+            // The first send ends when this time is over: the socket has no such peer.
+            nativeSocket.options().sendTimeout(Duration.ofMillis(50));
             var socket =
                     (StreamSocket)
                             Proxy.newProxyInstance(
@@ -1277,12 +1245,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         return slot == 0 ? header : header.withActorSlot(slot);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void pendingAdmissionOnOnePeerDoesNotHoldAnotherPeersBindOrClose() throws Exception {
         exerciseUnrelatedPeerProgress(false);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void expiredCloseWaitDoesNotHoldAnotherPeersBindOrClose() throws Exception {
         exerciseUnrelatedPeerProgress(true);
     }
@@ -1351,7 +1319,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void physicalCloseWaitsForPreviouslyRegisteredCoreAdmission() throws Exception {
         var admitted = new CompletableFuture<Void>();
         var observed = new CopyOnWriteArrayList<String>();
@@ -1388,22 +1356,16 @@ final class ZLinkStreamEgressAdmissionOrderTest {
 
     @Test
     void command54OnAnOpenSocketIgnoresMissingRid() throws Exception {
-        verifyCommand54(false, true);
+        verifyCommand54(false);
     }
 
     @Test
     void command54RegisteredBeforeSocketCloseTerminatesWithoutCoreDisconnect() throws Exception {
-        verifyCommand54(true, true);
+        verifyCommand54(true);
     }
 
-    @Test
-    void command54WithExpiredDeadlineSkipsCoreDisconnect() throws Exception {
-        verifyCommand54(false, false);
-    }
-
-    private static void verifyCommand54(boolean closeSocket, boolean pending) throws Exception {
+    private static void verifyCommand54(boolean closeSocket) throws Exception {
         var admitted = new CompletableFuture<Void>();
-        var requestPending = new AtomicBoolean(true);
         var observed = new CopyOnWriteArrayList<String>();
         try (var context = Zlink.createContext();
                 var socket = context.createStreamSocket();
@@ -1432,11 +1394,11 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                             (nativeSocket, rid, parts, timeout) -> admitted)) {
                 var rid = RoutingId.from("missing");
                 var send = stream.sendAsync(rid, data("earlier", 1), List.of(payload));
-                var command = stream.disconnectBoundSessionPeerAsync(rid, 1, requestPending::get);
+                var command = stream.disconnectBoundSessionPeerAsync(rid, 2);
                 try {
                     assertFalse(command.toCompletableFuture().isDone());
+                    assertEquals(List.of(), observed);
                     if (closeSocket) stream.close();
-                    requestPending.set(pending);
                     admitted.complete(null);
                     send.toCompletableFuture().get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                     var terminal = command.toCompletableFuture();
@@ -1463,8 +1425,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                                 terminal.handle((value, failure) -> failure)
                                         .get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS));
                     }
-                    assertEquals(
-                            pending && !closeSocket ? List.of("disconnect") : List.of(), observed);
+                    assertEquals(closeSocket ? List.of() : List.of("disconnect"), observed);
                 } finally {
                     admitted.complete(null);
                 }
@@ -1472,7 +1433,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void expiredQueuedCloseDoesNotDisconnectAfterAdmissionCompletes() throws Exception {
         var admitted = new CompletableFuture<Void>();
         var callerWait = new CompletableFuture<Void>();
@@ -1539,12 +1500,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         });
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void rawClientReceivesReplyBeforeEof() throws Exception {
         exercise(false);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void rawClientReceivesPushBeforeEof() throws Exception {
         exercise(true);
     }

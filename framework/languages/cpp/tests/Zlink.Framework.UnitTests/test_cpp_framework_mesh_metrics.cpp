@@ -934,7 +934,7 @@ void verify_public_host_local_spot_and_actor_requests ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     try {

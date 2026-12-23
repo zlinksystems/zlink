@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/cpp_source_root.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/stream_wire_peer.hpp"
@@ -881,13 +882,14 @@ void verify_settings ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     std::string scenario_name = "load login admission fixture";
     try {
         const fw::completion_owner_t completion_owner;
         detail::configure_stream_dispatch_executor ();
-        std::ifstream file (ZLINK_LOGIN_ADMISSION_CONFORMANCE_PATH);
+        std::ifstream file (
+          zlink::framework::test::runtime_fixture ("conformance/login-admission-v1.json"));
         require (file.good (), "unable to open login admission fixture");
         const auto fixture = json::parse (file);
         require (fixture.at ("version") == 1, "unexpected login admission fixture version");

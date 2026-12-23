@@ -16,19 +16,6 @@
 namespace
 {
 
-bool unsubscribed_metrics_remain_disabled ()
-{
-    auto state = zlink::framework::test::runtime_failure_monitoring ();
-    const zlink::framework::runtime::runtime_metrics_t metrics (state);
-
-    for (std::size_t index = 0; index < 10'000; ++index) {
-        metrics.counter ("zlink.test.unsubscribed", "{operation}", 1, {{"operation", "request"}});
-    }
-
-    // The standard no-op MeterProvider never retains instrument or sample state.
-    return !metrics.enabled () && state->metric_instruments.empty ();
-}
-
 // OBS-B4: a no-op standard provider must not retain instrumentation storage.
 bool unsubscribed_metric_storage_unchanged ()
 {
@@ -205,12 +192,8 @@ bool public_spot_event_surface_reports_internal_timer_failure ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
-    if (!unsubscribed_metrics_remain_disabled ()) {
-        std::cerr << "unsubscribed metric emission unexpectedly became enabled\n";
-        return 1;
-    }
     if (!unsubscribed_metric_storage_unchanged ()) {
         return 1;
     }

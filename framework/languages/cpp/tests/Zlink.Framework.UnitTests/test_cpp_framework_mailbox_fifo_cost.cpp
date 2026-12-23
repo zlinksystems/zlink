@@ -109,7 +109,7 @@ void verify_cost ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
         verify_cost ();
@@ -122,6 +122,7 @@ int main ()
         std::cerr << error.what () << '\n';
         return 1;
     }
+    return 0;
 }
 
 #ifdef ZLINK_MAILBOX_FIFO_COST_DSO

@@ -1,37 +1,13 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "actor_maintenance_join_host_access.hpp"
-#include "stateful_object_lane_test_access.hpp"
+#include "public_host_runtime_test_access.hpp"
+#include "state_lane_test_access.hpp"
+#include "stateful_object_runtime_test_access.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <gtest/gtest.h>
 #include <utility>
-
-namespace zlink::framework::runtime::stateful
-{
-struct raw_stateful_dispatch_test_access_t
-{
-    static std::array<std::size_t, 3> spot_records (raw_stateful_dispatch_t &raw);
-};
-
-std::array<std::size_t, 3>
-raw_stateful_dispatch_test_access_t::spot_records (raw_stateful_dispatch_t &raw)
-{
-    std::lock_guard lock (raw._mutex);
-    std::array<std::size_t, 3> counts{};
-    for (const auto &[key, pending] : raw._pending) {
-        if (key.kind == object_kind_t::actor)
-            continue;
-        ++counts[0]; // A committed pending entry has an accepted frozen body.
-        ++counts[1]; // The same entry stores its frozen summary.
-    }
-    for (const auto &[key, next] : raw._next_sequence)
-        if (key.first != object_kind_t::actor)
-            counts[2] += next - 1;
-    return counts;
-}
-} // namespace zlink::framework::runtime::stateful
 
 namespace zlink::framework::runtime::host
 {
@@ -53,13 +29,6 @@ public_host_runtime_test_access_t::track_previous_target (public_host_runtime_t 
         attempt.terminal = std::make_shared<task_completion_source_t<void>> ();
         return std::pair{attempt.terminal, delivery};
     });
-}
-
-task_t<stateful::stateful_error_t>
-public_host_runtime_test_access_t::advance_authority (public_host_runtime_t &host,
-                                                      stateful::object_ref_t committed)
-{
-    return host.advance_local_actor_authority (std::move (committed));
 }
 
 std::future<std::optional<stateful::object_ref_t>>
@@ -89,7 +58,7 @@ std::promise<void> public_host_runtime_test_access_t::hold_objects (public_host_
 
 std::promise<void> public_host_runtime_test_access_t::hold_actor_index (public_host_runtime_t &host)
 {
-    return stateful::stateful_object_runtime_test_access_t::hold_lane (host._spot_actor_index_lane);
+    return state_lane_test_access_t::hold_lane (host._spot_actor_index_lane);
 }
 
 std::string public_host_runtime_test_access_t::entry_id (public_host_runtime_t &host)
@@ -99,8 +68,7 @@ std::string public_host_runtime_test_access_t::entry_id (public_host_runtime_t &
 
 std::promise<void> public_host_runtime_test_access_t::hold_dispatch (public_host_runtime_t &host)
 {
-    return stateful::stateful_object_runtime_test_access_t::hold_lane (
-      host._local_dispatch_completion_lane);
+    return state_lane_test_access_t::hold_lane (host._local_dispatch_completion_lane);
 }
 
 void public_host_runtime_test_access_t::lifecycle_turn (public_host_runtime_t &host,
@@ -239,27 +207,6 @@ public_host_runtime_test_access_t::join (actor_handle_t &actor,
                                          std::chrono::milliseconds timeout)
 {
     co_return co_await actor.join_spot (rid, spot, generation, {}, operation, timeout);
-}
-
-task_t<std::size_t> public_host_runtime_test_access_t::dispatch_claim (
-  public_host_runtime_t &host,
-  std::shared_ptr<mesh::service_mailbox_claim_t> claim,
-  const mesh::service_mailbox_t::application_dispatch_t &dispatch)
-{
-    return host.dispatch_application_claim (std::move (claim), dispatch);
-}
-
-task_t<void> public_host_runtime_test_access_t::ingest_cut (public_host_runtime_t &host,
-                                                            stateful::object_ref_t owner,
-                                                            mesh::service_mailbox_record_t original)
-{
-    return host.ingest_cut_original (std::move (owner), std::move (original));
-}
-
-std::array<std::size_t, 3>
-public_host_runtime_test_access_t::spot_records (public_host_runtime_t &host)
-{
-    return stateful::raw_stateful_dispatch_test_access_t::spot_records (*host._stateful_dispatch);
 }
 
 task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (

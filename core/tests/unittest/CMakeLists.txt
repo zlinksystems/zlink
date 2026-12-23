@@ -16,6 +16,7 @@ set(unittests
     unittest_core_receive_wake_paths
     unittest_core_send_structure
     unittest_core_recv_ledger_structure
+    unittest_recv_record_parts
     unittest_core_close_race_safety
     unittest_pipe_wake_delivery
     unittest_auto_hwm_physical_attempt
@@ -98,6 +99,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Count the existing epoch observation without instrumenting production Core.
   list(APPEND unittests unittest_request_writable_registration)
   list(APPEND unittests unittest_connect_io_thread_placement)
+  # Count msg_t moves on the receive path the same way.
+  list(APPEND unittests unittest_recv_part_moves)
 endif()
 
 # This binary contains several independent socket contracts whose aggregate
@@ -225,6 +228,12 @@ foreach(test ${unittests})
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
   endif()
+  if(test STREQUAL "unittest_recv_part_moves")
+    foreach(symbol _ZN5zlink5msg_t4moveERS0_ zlink_msg_adopt)
+      set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+        " -Wl,--wrap=${symbol}")
+    endforeach()
+  endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 
   if(RT_LIBRARY)
@@ -307,6 +316,16 @@ set_property(TARGET unittest_windows_fdpair PROPERTY INTERPROCEDURAL_OPTIMIZATIO
 add_test(NAME unittest_windows_fdpair COMMAND unittest_windows_fdpair)
 set_tests_properties(unittest_windows_fdpair PROPERTIES
   TIMEOUT 10 LABELS "unittest;parallel-safe")
+
+# Execution mode of the unit tests: parallel-safe unless listed here with the
+# time bound the test asserts (see the block in the parent CMakeLists.txt).
+set(SERIAL_UNIT_TESTS
+    unittest_core_receive_wake_paths # wake-up < 250 ms
+    unittest_core_send_structure # each refused send < 50 ms
+    unittest_inproc_unbind_peer_async # unbind < 100 ms
+    unittest_submit_retry) # SNDTIMEO 40 ms ends < 200 ms
+set_tests_properties(${SERIAL_UNIT_TESTS} PROPERTIES
+  RUN_SERIAL TRUE LABELS "unittest;serial")
 
 # UBSan's vptr check probes memory with pipe(), which fails once a test
 # exhausts RLIMIT_NOFILE and turns into a false invalid-vptr report (#4149).

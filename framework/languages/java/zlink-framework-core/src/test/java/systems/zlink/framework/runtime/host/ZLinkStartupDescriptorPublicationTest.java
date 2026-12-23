@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -42,6 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -256,7 +256,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void invalidDescriptorRequestRemainsAStartupError() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
@@ -300,7 +300,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void fixedRidWaitThenInvalidDescriptorRequestRemainsAStartupError() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
@@ -394,7 +394,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void servingFixedRidLeaseGenerationRecoveryStoresOnItsFirstRenew() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
@@ -413,12 +413,14 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
+            int writesBeforeRecovery = store.descriptorWrites.get();
 
             clock.advance(Duration.ofHours(1));
             assertTrue(renew(runtime));
 
             var recovered = descriptors(store).getFirst();
             assertEquals(0, store.appliedDescriptorDeletes.get());
+            assertEquals(writesBeforeRecovery + 1, store.descriptorWrites.get());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             assertTrue(runtime.isReady());
             assertEquals(previous.ownerId(), recovered.ownerId());
@@ -428,7 +430,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void servingFixedRidMissingDescriptorIsReclaimedAfterLeaseGenerationChange() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
@@ -446,6 +448,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
+            int writesBeforeRecovery = store.descriptorWrites.get();
 
             assertEquals(
                     ZLinkLocationWriteStatus.STORED,
@@ -470,10 +473,11 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertTrue(recovered.leaseGeneration() > previous.leaseGeneration());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, recovered.state());
             assertEquals(0, store.appliedDescriptorDeletes.get());
+            assertEquals(writesBeforeRecovery + 1, store.descriptorWrites.get());
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void preparingFixedRidLeaseGenerationReplacementKeepsTheNewClaimWait() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
@@ -501,6 +505,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             renew(runtime);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
             assertTrue(descriptors(store).isEmpty());
+            assertEquals(0, store.descriptorWrites.get());
 
             monotonicNanos.incrementAndGet();
             renew(runtime);
@@ -573,7 +578,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void expiredFixedRidLeaseLeavesStartupPreparingWithoutClaimingDescriptor() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
@@ -632,7 +637,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void normalFixedRidRestartAfterDescriptorRemovalWaitsFromMissingObservation() throws Exception {
         Duration margin = Duration.ofMillis(10);
         var monotonicNanos = new AtomicLong();
@@ -721,7 +726,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void automaticRidHostPublishesImmediatelyWhenDescriptorIsMissing() throws Exception {
         Duration margin = Duration.ofMillis(10);
         var monotonicNanos = new AtomicLong();

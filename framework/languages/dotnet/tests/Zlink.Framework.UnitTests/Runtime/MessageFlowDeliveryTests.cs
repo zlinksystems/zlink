@@ -678,19 +678,6 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
-    public async Task ProviderFailureAssertionsAreIndependentOfEarlierProviderFailure()
-    {
-        WaitForDelivery();
-        var owner = ZLinkMessageFlowDelivery.Shared;
-        var loggerBefore = owner.FailureCount(ZLinkTelemetryProviderRole.Logger);
-        var tracer = new ZLinkMessageFlowTracer(Options(), new ThrowingLogger());
-        tracer.Trace(Event("earlier-provider-failure"));
-        WaitForDelivery();
-        Assert.Equal(loggerBefore + 1, owner.FailureCount(ZLinkTelemetryProviderRole.Logger));
-        await ProviderFailuresAreRoleCountedAndFailedFallbackIsNeverRetried();
-    }
-
-    [Fact]
     public async Task ProviderFailureFallbackWritesMultilineMessageAsOneLine()
     {
         if (

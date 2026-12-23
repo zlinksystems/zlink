@@ -42,7 +42,7 @@ JAVA = (
     "Verify the packaged Java public contract and API snapshot",
     "Verify the packaged Kotlin public contract and API snapshot",
     JAVA_TEST,
-    "Compile the Java and Kotlin samples",
+    "Compile the Java and Kotlin samples and run their tests",
     "Verify and summarize executed tests",
 )
 DOTNET_CONTRACT = "Verify the packaged public contract"
@@ -179,6 +179,8 @@ class Job:
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
             "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
+            "inputs.full && '1' || '0'": os.environ.get("ZLINK_TEST_FULL", "0"),
+            "(inputs.full || inputs.single_worker) && '1' || '0'": os.environ.get("ZLINK_TEST_FULL", "0"),
             "startsWith(matrix.target.name, 'linux-') && '1' || ''": "1",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",

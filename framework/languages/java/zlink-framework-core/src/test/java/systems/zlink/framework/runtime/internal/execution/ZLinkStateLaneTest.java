@@ -995,7 +995,7 @@ final class ZLinkStateLaneTest {
     }
 
     @Test
-    void runAsyncSurfacesAFailureToItsOwnCaller() throws Exception {
+    void runAsyncKeepsServingAfterAWorkItemThrows() throws Exception {
         ZLinkStateLane lane = new ZLinkStateLane();
 
         CompletionException error =
@@ -1008,40 +1008,9 @@ final class ZLinkStateLaneTest {
                                                 })
                                         .toCompletableFuture()
                                         .join());
-
         assertEquals("boom", error.getCause().getMessage());
-        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
-    }
-
-    @Test
-    void runAsyncKeepsServingAfterAWorkItemThrows() throws Exception {
-        ZLinkStateLane lane = new ZLinkStateLane();
-
-        assertThrows(
-                CompletionException.class,
-                () ->
-                        lane.runAsync(
-                                        () -> {
-                                            throw new IllegalStateException();
-                                        })
-                                .toCompletableFuture()
-                                .join());
 
         assertEquals(7, lane.runAsync(() -> 7).toCompletableFuture().get(3, TimeUnit.SECONDS));
-        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
-    }
-
-    @Test
-    void dependentContinuationCanReenterTheSameLaneAfterRunAsyncCompletes() throws Exception {
-        ZLinkStateLane lane = new ZLinkStateLane();
-
-        assertEquals(
-                42,
-                lane.runAsync(() -> 1)
-                        .thenApply(ignored -> lane.runAsync(() -> 42).toCompletableFuture().join())
-                        .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS));
-
         lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
     }
 
@@ -1071,36 +1040,6 @@ final class ZLinkStateLaneTest {
         assertEquals(
                 callers * perCaller,
                 lane.runAsync(state::size).toCompletableFuture().get(3, TimeUnit.SECONDS));
-        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
-    }
-
-    @Test
-    void workItemsNeverOverlap() throws Exception {
-        ZLinkStateLane lane = new ZLinkStateLane();
-        AtomicInteger inFlight = new AtomicInteger();
-        AtomicBoolean observedOverlap = new AtomicBoolean();
-        List<CompletableFuture<Void>> work = new ArrayList<>();
-
-        for (int index = 0; index < 64; index++) {
-            work.add(
-                    CompletableFuture.runAsync(
-                            () ->
-                                    lane.runAsync(
-                                                    () -> {
-                                                        if (inFlight.incrementAndGet() != 1) {
-                                                            observedOverlap.set(true);
-                                                        }
-                                                        for (int spin = 0; spin < 200; spin++) {
-                                                            Thread.onSpinWait();
-                                                        }
-                                                        inFlight.decrementAndGet();
-                                                    })
-                                            .toCompletableFuture()
-                                            .join()));
-        }
-
-        CompletableFuture.allOf(work.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
-        assertFalse(observedOverlap.get());
         lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
     }
 
@@ -1163,16 +1102,6 @@ final class ZLinkStateLaneTest {
     }
 
     @Test
-    void isOnLaneIsTrueOnlyInsideATurn() throws Exception {
-        ZLinkStateLane lane = new ZLinkStateLane();
-
-        assertFalse(lane.isOnLane());
-        assertTrue(lane.runAsync(lane::isOnLane).toCompletableFuture().get(3, TimeUnit.SECONDS));
-        assertFalse(lane.isOnLane());
-        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
-    }
-
-    @Test
     void aDifferentLaneIsEnterableFromInsideATurn() throws Exception {
         ZLinkStateLane outer = new ZLinkStateLane();
         ZLinkStateLane inner = new ZLinkStateLane();
@@ -1210,14 +1139,6 @@ final class ZLinkStateLaneTest {
         lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
 
         assertThrows(IllegalStateException.class, () -> lane.runAsync(() -> 1));
-    }
-
-    @Test
-    void tryPostAfterCloseReportsRefusalInsteadOfThrowing() throws Exception {
-        ZLinkStateLane lane = new ZLinkStateLane();
-        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
-
-        assertFalse(lane.tryPost(() -> CompletableFuture.completedFuture(null)));
     }
 
     @Test

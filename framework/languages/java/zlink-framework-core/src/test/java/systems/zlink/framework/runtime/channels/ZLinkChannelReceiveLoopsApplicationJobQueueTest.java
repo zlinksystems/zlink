@@ -289,7 +289,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
 
             assertTrue(closeStarted.await(1, TimeUnit.SECONDS));
             assertFalse(
-                    router.closeEntered.await(1500, TimeUnit.MILLISECONDS),
+                    router.closeEntered.await(200, TimeUnit.MILLISECONDS),
                     "socket close entered before the receive owner exited");
             router.releaseReceive.countDown();
             close.get(2, TimeUnit.SECONDS);

@@ -1258,11 +1258,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientRequestStartedBeforeServerUsesRequestBudgetForAdmission(int iteration)
     {
         var flowPath = Path.Combine(
@@ -1309,11 +1305,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientRequestExpiresAtRequestDeadlineBeforeLateServerStarts(int iteration)
     {
         using var reservation = ReserveBoundTcpPort();
@@ -1360,11 +1352,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientSendStartedBeforeServerWaitsForAdmission(int iteration)
     {
         using var reservation = ReserveBoundTcpPort();
@@ -2680,7 +2668,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var locationProvider = new ZLinkInMemoryProviderLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var server = CreateAutomaticServer(locationProvider, "restart");
-        await using var client = CreateAutomaticClient(locationProvider);
+        await using var client = CreateAutomaticClient(
+            locationProvider,
+            TimeSpan.FromMilliseconds(10)
+        );
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
         var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
@@ -2729,10 +2720,14 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.Equal(first.Endpoint, second.Endpoint);
             Assert.Equal(1UL, second.DescriptorRevision);
 
-            await Task.Delay(TimeSpan.FromSeconds(2));
             await WaitUntilAsync(
                 clientTransport,
-                () => clientTransport.ReadyCount == 1,
+                () =>
+                    clientTransport
+                        .SnapshotConnections()
+                        .Where(static connection => connection.Ready)
+                        .Select(static connection => connection.LifecycleGeneration)
+                        .SequenceEqual([second.LifecycleGeneration]),
                 TimeSpan.FromSeconds(5)
             );
             var reply = await client
@@ -3399,12 +3394,17 @@ public sealed partial class ClientServerChannelRuntimeTests(
         return services.BuildServiceProvider();
     }
 
-    private static ServiceProvider CreateAutomaticClient(IZLinkLocationStore store)
+    private static ServiceProvider CreateAutomaticClient(
+        IZLinkLocationStore store,
+        TimeSpan? pollingInterval = null
+    )
     {
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
+            if (pollingInterval is { } interval)
+                options.ConfigureLocations().PollingInterval = interval;
             options.AddClientServerChannel("work").Client();
         });
         return services.BuildServiceProvider();
@@ -3422,6 +3422,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options.AddClientServerChannel("work").Client();
             options
                 .AddClientServerChannel("work")

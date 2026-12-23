@@ -15,7 +15,8 @@ import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import java.time.Duration;
 
 final class ZLinkJavaRawMeshNodeHandshakeTest {
-    private static final Duration OBSERVATION_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration OBSERVATION_TIMEOUT = Duration.ofMillis(500);
 
     @Test
     void sealedSelectedRouteDoesNotReceiveHello() {
@@ -31,6 +32,11 @@ final class ZLinkJavaRawMeshNodeHandshakeTest {
             local.start();
             RoutingId remoteRid = RoutingId.from("java-1156-sealed-peer");
             local.connectPeer(endpoint, remoteRid);
+            // HELLO follows the transport connection, so the observation starts there.
+            long deadline = System.nanoTime() + CONNECT_TIMEOUT.toNanos();
+            while (!local.isPeerTransportConnected(remoteRid) && System.nanoTime() < deadline)
+                Thread.onSpinWait();
+            assertTrue(local.isPeerTransportConnected(remoteRid));
             assertNull(receiveCommand(port, peer), "sealed HELLO must not be submitted");
             assertTrue(local.isPeerTransportConnected(remoteRid));
         }

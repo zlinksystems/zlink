@@ -150,7 +150,7 @@ bool verify_ready_await_stays_in_same_turn ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     const bool pending = verify_two_calls (false);

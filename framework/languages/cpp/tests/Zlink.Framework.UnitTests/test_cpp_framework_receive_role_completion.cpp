@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/offload_executor_test_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -96,50 +97,6 @@ extern "C" receive_wait_result_t wrapped_receive_wait (receive_wait_host_t *host
 }
 #endif
 
-namespace zlink::framework::runtime
-{
-struct offload_executor_test_access_t
-{
-    static std::size_t assign_and_wake (offload_executor_t &pool, offload_executor_t::turns_t work)
-    {
-        // Declared before the lock so that retired workers join outside the mutex.
-        offload_executor_t::retired_worker_joiner_t retired;
-        std::lock_guard lock (pool._mutex);
-        pool.push_batch_locked (work, retired.workers);
-        std::size_t woken = 0;
-        while (auto worker = pool.assign_worker_locked (nullptr)) {
-            worker->ready.notify_one ();
-            ++woken;
-        }
-        return woken;
-    }
-
-    static void verify_work_after_reserved_batch (offload_executor_t &pool)
-    {
-        offload_executor_t::retired_worker_joiner_t retired;
-        std::lock_guard lock (pool._mutex);
-        offload_executor_t::turns_t work;
-        work.emplace_back ([] {});
-        pool.push_batch_locked (work, retired.workers);
-        auto batch_worker = pool.assign_worker_locked (nullptr);
-        assert (batch_worker);
-        pool._queue.push_back ({std::function<void ()> ([] {}), std::nullopt, true});
-        auto following_worker = pool.assign_worker_locked (nullptr);
-        assert (following_worker);
-        assert (
-          std::holds_alternative<std::function<void ()>> (following_worker->assignment->work));
-        batch_worker->ready.notify_one ();
-        following_worker->ready.notify_one ();
-    }
-
-    static bool all_idle (offload_executor_t &pool, std::size_t workers)
-    {
-        std::lock_guard lock (pool._mutex);
-        return pool.idle_workers_exceed_locked (workers - 1);
-    }
-};
-}
-
 void verify_batch_wake_limit ()
 {
     using namespace zlink::framework::runtime;
@@ -172,7 +129,11 @@ void verify_batch_wake_limit ()
             assert (std::chrono::steady_clock::now () < deadline);
             std::this_thread::yield ();
         }
-        offload_executor_test_access_t::verify_work_after_reserved_batch (pool);
+        const auto assigned =
+          offload_executor_test_access_t::assign_work_after_reserved_batch (pool);
+        assert (assigned.batch_worker);
+        assert (assigned.following_worker);
+        assert (assigned.following_runs_single_work);
         pool.drain ();
     }
 }

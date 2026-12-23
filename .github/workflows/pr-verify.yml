@@ -5,40 +5,39 @@ name: PR Verify
 # framework .NET·Node는 framework-dotnet.yml·framework-node.yml이 이미 PR을 받는다.
 # framework C++은 hiredis·redis++ 소스 빌드와 cpp binding package가 선행이라 별도로 낸다.
 #
-# GitHub의 paths 필터는 workflow 단위라 job별로 다르게 줄 수 없다. union을 필터로 두고
-# changes job이 base와의 diff로 어느 job을 돌릴지 정한다. 외부 action을 쓰지 않는다.
+# scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
+# 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
 
+# On 2026-12-24 the user approved running this workflow on every push to main: merged changes were
+# checked only when someone started it. The user's decision of 2026-09-14 (0b8d1c30a1) still holds for
+# everything else: a branch or a PR runs only when it is requested, so do not add pull_request.
 on:
-#   pull_request:
-#     branches:
-#       - main
-#     # 운영 코드만. 문서·계획·bench·sample은 이 워크플로우를 시작하지 않는다.
-#     paths:
-#       - ".github/workflows/pr-verify.yml"
-#       - "VERSION"
-#       - "core/include/**"
-#       - "core/src/**"
-#       - "core/tests/**"
-#       - "core/CMakeLists.txt"
-#       - "core/cmake/**"
-#       - "bindings/c/**"
-#       - "bindings/cpp/**"
-#       - "bindings/java/**"
-#       - "bindings/python/**"
-#       - "bindings/tools/**"
-#       # mirror 대조 대상. go·rust는 헤더 미러만 본다.
-#       - "bindings/go/include/**"
-#       - "bindings/rust/include/**"
-#       - "framework/languages/java/**"
-#       - "framework/runtime/**"
-#       # Terminator inventory and §16 source affect both JVM and .NET contract gates.
-#       - "framework/doc/contract-inventory/terminators.json"
-#       - "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md"
+  push:
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every job instead of the ones that use a changed file.
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # On main a run finishes, and of the runs that wait behind it GitHub keeps only the newest. Canceling
+  # instead would leave main unchecked, and its cache unsaved, for as long as merges keep coming.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# The jobs that build Core compile it through sccache. Only a run on main saves the outputs. The Java job
+# only reads what core-bindings saved.
+# The ubuntu-24.04 image has the compiler, cmake, libssl-dev and python3-venv, so nothing is installed: the
+# package server once took 14 minutes to send newer copies of them.
+env:
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+  SCCACHE_CACHE_SIZE: 1G
+  SCCACHE_GHA_ENABLED: "false"
+  SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
 
 jobs:
   changes:
@@ -50,6 +49,8 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.base }}
       core: ${{ steps.select.outputs.core }}
+      core_static: ${{ steps.select.outputs.core_static }}
+      core_bindings: ${{ steps.select.outputs.core_bindings }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
       framework_format: ${{ steps.select.outputs.framework_format }}
@@ -57,6 +58,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          # Every other job waits for this one. The comparison needs commits, not old file contents.
+          filter: blob:none
 
       # The PR base is the comparison base for every check. A dispatch on a PR head branch
       # uses that PR's base; a dispatch before any PR exists compares against main.
@@ -67,7 +70,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${BASE}" ]; then
+          if [ "${GITHUB_REF}" = refs/heads/main ]; then
+            BASE=main
+          elif [ -z "${BASE}" ]; then
             bases="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${GITHUB_REF_NAME}" --state open --json baseRefName --jq '.[].baseRefName')"
             case "$(printf '%s' "${bases}" | grep -c . || true)" in
               0) BASE=main ;;
@@ -81,37 +86,56 @@ jobs:
         id: select
         env:
           BASE: ${{ steps.base.outputs.base }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "${EVENT}" != "pull_request" ]; then
-            # 손으로 돌릴 때는 전부 돈다.
-            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\nframework_format=true\n' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          changed_file="${RUNNER_TEMP}/pr-verify-changed.txt"
-          git diff --name-only "origin/${BASE}...HEAD" > "${changed_file}"
-          printf '변경 파일:\n'
-          cat "${changed_file}"
-          emit() {
-            # 목록을 파일로 받아 grep이 직접 읽는다. printf | grep -q는 grep이 첫
-            # 매치에서 즉시 종료해 printf가 SIGPIPE로 죽고, pipefail이 그 종료코드를
-            # 파이프라인 상태로 채택해 매치가 있어도 이 if가 조용히 false로 흐른다
-            # (issue #403).
-            if grep -qE "$2" "${changed_file}"; then
-              echo "$1=true" >> "${GITHUB_OUTPUT}"
-            else
-              echo "$1=false" >> "${GITHUB_OUTPUT}"
-            fi
-          }
-          emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
-          # Terminator inventory and §16 source changes run both language gates.
-          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
-          # format.sh owns the formatted roots; this job only adds the two workflow files.
-          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
-          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          FULL: ${{ inputs.full }}
+        run: python3 scripts/ci/pr_verify_select.py --base "${BASE}" --ref "${GITHUB_REF}" --full "${FULL}"
+
+  # Builds nothing, so it runs without selecting on the changed files.
+  scripts:
+    name: CI and release script tests
+    needs: changes
+    # Also when the selection failed: these checks do not depend on it.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          # The whitespace check needs the merge base and only the contents of the changed files.
+          filter: blob:none
+
+      - name: Release check script
+        run: bash scripts/dev/tests/release-check-test.sh
+
+      - name: Release result script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_release_result.py
+
+      - name: Maven Central signing script
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/tests/upload-central-bundle-test.sh
+
+      - name: Actions cache prune script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_actions_cache_prune.py
+
+      - name: Gradle test watchdog script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_gradle_test_watchdog.py
+
+      - name: PR Verify job selection script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_pr_verify_select.py
+
+      - name: Framework license headers
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/check-spdx-licenses.sh
+
+      - name: Whitespace check
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ needs.changes.outputs.base || 'main' }}
+        run: git diff --check "$(git merge-base HEAD "origin/${BASE}")"
 
   framework-format:
     name: Framework source format
@@ -134,20 +158,28 @@ jobs:
         run: .\bindings\tools\verify-windows-x64-contract.ps1
 
   core:
-    name: Core ctest and binding smoke
+    name: Core ctest
     needs: changes
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.22.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
+          save: 'false'
 
       # CONTRIBUTING §1의 명령과 같다. LTO는 끈다 — PR 검증은 동작을 보는 것이고
       # LTO 링크가 느리다. hotpath_gate는 valgrind가 있을 때만 등록되므로 여기서는
@@ -161,30 +193,19 @@ jobs:
             -DBUILD_TESTS=ON \
             -DBUILD_BENCHMARKS=OFF \
             -DWITH_DOCS=OFF
-          cmake --build core/build --parallel 2
+          cmake --build core/build --parallel "$(nproc)"
+          sccache --show-stats || true
 
-      # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
-      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
-      - name: Verify static archive exports only the public C ABI
-        run: |
-          cmake -S core -B core/build-static-check \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=OFF \
-            -DBUILD_STATIC=ON \
-            -DBUILD_TESTS=OFF \
-            -DZLINK_BUILD_TESTS=OFF \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF
-          cmake --build core/build-static-check --parallel 2 --target libzlink-static
-          bash core/tools/check_static_archive_exports.sh \
-            core/build-static-check/lib/libzlink.a core/src/libzlink.vers
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # CONTRIBUTING §6: 부하로 깨진 테스트는 단독 재실행 1회로 판정한다. 허용치를
-      # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
+      # CONTRIBUTING §6: 부하에서 깨지는 테스트는 테스트나 제품의 결함이다. 다시 돌려
+      # 통과한 것은 판정이 아니므로 한 번 실패하면 red다. 허용치나 TIMEOUT을 늘리지 않는다.
       - name: ctest
-        run: |
-          ctest --test-dir core/build -j2 --output-on-failure \
-            || ctest --test-dir core/build --rerun-failed --output-on-failure
+        run: ctest --test-dir core/build -j"$(nproc)" --output-on-failure --no-tests=error
 
       # 러너에서만 나는 실패를 다음 조사가 쫓을 수 있게 환경을 남긴다.
       - name: Runner environment on failure
@@ -200,11 +221,11 @@ jobs:
             printf '%s = ' "$k"; sysctl -n "$k" 2>/dev/null || echo '(없음)'
           done
 
-      # 알려진 load flake는 단독 재실행 1회로 판정한다(CONTRIBUTING §5).
+      # CONTRIBUTING §6: single-lane 테스트는 두 번 돌리고, 두 번 모두 통과해야 한다.
       - name: Single-lane suite twice
         run: |
-          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure
-          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure
+          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
 
       # raw header mirror가 어긋나면 바인딩이 조용히 옛 계약을 쓴다.
       - name: Verify raw header mirrors
@@ -221,15 +242,96 @@ jobs:
           done
           exit "${status}"
 
-      - name: Whitespace check
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
+  core-static:
+    name: Core static archive surface
+    needs: changes
+    if: needs.changes.outputs.core_static == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.22.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
+          save: 'false'
+
+      # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
+      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
+      - name: Verify static archive exports only the public C ABI
         run: |
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          git diff --check "$(git merge-base HEAD "origin/${BASE}")"
+          cmake -S core -B core/build-static-check \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED=OFF \
+            -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build-static-check --parallel "$(nproc)" --target libzlink-static
+          bash core/tools/check_static_archive_exports.sh \
+            core/build-static-check/lib/libzlink.a core/src/libzlink.vers
+
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  core-bindings:
+    name: Core C++ and Python binding smoke
+    needs: changes
+    if: needs.changes.outputs.core_bindings == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.22.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
+          save: 'false'
+
+      # The same library the ctest job builds, without the tests.
+      - name: Build libzlink
+        run: |
+          cmake -S core -B core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LTO=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build --parallel "$(nproc)"
 
       - name: C++ binding smoke
         run: bash bindings/cpp/tests/run_tests.sh
+
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # run_tests.sh는 이미 빌드된 native extension을 전제한다. in-place로 먼저 만든다.
       - name: Python binding smoke
@@ -256,14 +358,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.framework_java == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev
 
       - uses: actions/setup-java@v4
         with:
@@ -294,6 +393,20 @@ jobs:
           mkdir -p "${GRADLE_USER_HOME}/init.d"
           cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.22.0
+
+      # The core-bindings job builds the same library with the same options and saves its outputs.
+      - name: Restore compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
+          save: 'false'
+
       # 체크아웃의 Core를 소스에서 빌드한다. 릴리스 자산에 의존하지 않으므로
       # VERSION을 올리는 PR도 검증된다. 테스트는 core job이 돌리므로 여기서는 끈다.
       - name: Build the checkout Core runtime
@@ -305,7 +418,8 @@ jobs:
             -DBUILD_TESTS=OFF \
             -DBUILD_BENCHMARKS=OFF \
             -DWITH_DOCS=OFF
-          cmake --build core/build --parallel 2 --target libzlink
+          cmake --build core/build --parallel "$(nproc)" --target libzlink
+          sccache --show-stats || true
 
       # 공유 Maven에 아직 없는 binding 버전이어도 되도록 binding 소스를 includeBuild
       # 한다(doc/building/local-core-bindings.ko.md).
@@ -323,7 +437,9 @@ jobs:
           # integrationTest는 실제 socket을 쓰므로 2-core 러너에서 돌리지 않는다. 그러나
           # 컴파일은 한다 — G4 이후 `.submit().reply()`로 바뀌지 않은 호출부가 이 source set에
           # 남아 있다가 PR #169에서야 드러났다. API drift는 컴파일만으로 잡힌다.
-          ./gradlew --no-daemon --max-workers=2 \
+          # A test process without a test event for ten minutes is stuck: its thread dump goes to this log.
+          bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 600 "${RUNNER_TEMP}/thread-dumps" \
+            ./gradlew --no-daemon --max-workers="$(nproc)" \
             :zlink-framework-core:test \
             :zlink-framework-kotlin:test \
             contractTest \

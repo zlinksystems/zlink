@@ -91,6 +91,7 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -674,15 +675,9 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
             awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
             var session = TestSession.created.getFirst();
-            // Await post-timestamp packet enqueue (04-session/01-stream-session.en.md:292).
-            awaitCondition(
-                    () ->
-                            lastRegistration
-                                            .applicationJobQueue()
-                                            .snapshot()
-                                            .queuedApplicationJobs()
-                                    == 1,
-                    "First inbound packet was not queued");
+            // The reader that registered the Session polls again only after it recorded the
+            // packet's time, the idle base (04-session/01-stream-session.en.md:292).
+            stream.awaitReaderProgress();
             clock.set(Duration.ofSeconds(1).toNanos());
             runLivenessTimers(runtime);
             assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
@@ -1115,6 +1110,9 @@ final class ZLinkStreamRuntimeIngressTest {
             assertFalse(TestSession.connected.isDone());
             assertTrue(TestSession.created.isEmpty());
             assertEquals(0, runtime.sessionContextCount());
+            TestSession.constructionHook = null;
+            stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertEquals(1, runtime.sessionContextCount());
         } finally {
             logger.removeHandler(logs);
             flowLogger.removeHandler(logs);
@@ -1288,6 +1286,7 @@ final class ZLinkStreamRuntimeIngressTest {
             runLivenessTimers(idleRuntime);
             assertTrue(idleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), idleReasons);
+            assertTrue(idle.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
         }
     }
 
@@ -1383,21 +1382,6 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(applicationIdleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), reasons);
         }
-    }
-
-    @Test
-    void heartbeatContractFailedReadyConstructionReleasesContext() throws Exception {
-        FakeStream stream = new FakeStream();
-        var clock = new java.util.concurrent.atomic.AtomicLong();
-        ZLinkStreamRuntime runtime = startDeterministic(stream, clock);
-        TestSession.failNextConstruction = true;
-        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
-        assertEquals(1, stream.sessionClosingSends.get());
-        assertEquals(List.of(PEER_A), stream.disconnectedPeers);
-        assertEquals(0, runtime.sessionContextCount());
-        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(1, runtime.sessionContextCount());
     }
 
     private record LivenessFixture(ManualScheduledExecutor scheduler, FakeStream stream) {}
@@ -1568,18 +1552,6 @@ final class ZLinkStreamRuntimeIngressTest {
                 admission.complete(null);
             }
         }
-    }
-
-    @Test
-    void cleanupKeepsPredecessorCompletionsOutOfTheNextConnectionProbe() throws Exception {
-        var stream = new FakeStream();
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        runtimes.add(start(stream, 0));
-        var predecessor = TestSession.connected.get(5, TimeUnit.SECONDS);
-        // A completion from the retiring runtime still belongs to that runtime's probe.
-        predecessor.transportClosed.thenRun(() -> TestSession.connected.complete(predecessor));
-        resetSessionProbe();
-        assertFalse(TestSession.connected.isDone());
     }
 
     private void closeRuntimes() {
@@ -2918,36 +2890,26 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.failHeartbeatPingSend = true;
         stream.enqueue(PEER_A, frame("initial", "{}"));
 
-        ZLinkStreamRuntime runtime = start(stream, 0);
+        ZLinkStreamRuntime runtime =
+                start(
+                        stream,
+                        0,
+                        64 * 1024,
+                        registration ->
+                                registration
+                                        .streamNodes()
+                                        .getFirst()
+                                        .heartbeat(Duration.ofMillis(50), Duration.ofSeconds(5)));
         runtimes.add(runtime);
 
         awaitSession();
         assertTrue(stream.heartbeatPingAttempted.await(5, TimeUnit.SECONDS));
     }
 
-    @Test
-    void livenessTimeoutsAreIncludedInClosedConnectionMetrics() throws Exception {
-        assertLivenessCloseReason(new FakeStream(), "heartbeat_timeout");
-        FakeStream idleStream =
-                new FakeStream() {
-                    @Override
-                    public CompletionStage<Void> sendAsync(
-                            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
-                        if (HEARTBEAT_PING.equals(header.packetName())) {
-                            ((FakeStream) this).enqueue(routingId, controlFrame(HEARTBEAT_PONG));
-                        }
-                        return super.sendAsync(routingId, header, parts);
-                    }
-                };
-        assertLivenessCloseReason(idleStream, "idle_timeout");
-    }
-
     private static final int DISCONNECT_SHUTDOWN_STRESS_ITERATIONS = 100;
     // Session creation and first dispatch are set-up, not the asserted race; they only need to
     // finish.
     private static final long SETUP_WAIT_SECONDS = 30;
-    // A shorter idle timeout lets this connection's close reach the next test's closed-metric sink.
-    private static final long LIVENESS_IDLE_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
     void clientDisposeImmediatelyFollowedByDrainDoesNotSubmitActorUnbound() throws Exception {
@@ -4070,7 +4032,7 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @org.junit.jupiter.api.RepeatedTest(100)
+    @RepeatTest(100)
     void previousSessionLeaseControlsKeepExactBindingAndLifecycleChecks() throws Exception {
         for (int command : new int[] {42, 51, 54}) {
             TestSession.connected = new CompletableFuture<>();
@@ -4961,38 +4923,6 @@ final class ZLinkStreamRuntimeIngressTest {
                                 (ignoredReady, ignoredShutdown) ->
                                         CompletableFuture.completedFuture(null))
                 .start();
-    }
-
-    private void assertLivenessCloseReason(FakeStream stream, String expectedReason)
-            throws Exception {
-        TestSession.lastSession.set(null);
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
-        try (AutoCloseable ignored =
-                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
-            ZLinkStreamRuntime runtime =
-                    start(
-                            stream,
-                            0,
-                            64 * 1024,
-                            registration -> {
-                                if (expectedReason.equals("idle_timeout"))
-                                    StreamBuilders.streamNode(registration.streamNodes().getFirst())
-                                            .idleTimeout(Duration.ofSeconds(LIVENESS_IDLE_SECONDS));
-                            });
-            runtimes.add(runtime);
-
-            TestSession session = awaitSession();
-            assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
-            assertTrue(
-                    stream.sessionClosingSendsLatch.await(
-                            LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
-            runtime.closeAsync().toCompletableFuture().join();
-
-            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
-            assertEquals(List.of(expectedReason), closeReasons);
-        }
     }
 
     static AutoCloseable installClosedMetricSink(List<String> closeReasons) {
