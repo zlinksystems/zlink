@@ -224,8 +224,8 @@ TicTacToe·ZoneWorld)은 CI와 배포에서 실행하지 않는다. 언어에 �
 
 `pr-verify.yml`은 PR의 base(PR이 없으면 main)와 견줘 바뀐 파일을 쓰는 job만 돌린다. CI와 릴리스 script의 시험은
 늘 돈다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
-없으면 모든 job이 돈다. `pr-verify.yml` 자체가 바뀌어도 모두 돈다. Core의 컴파일 결과는
-main에서 돈 실행만 cache에 저장하므로, Core가 바뀐 병합 뒤에는 main에서 한 번 띄운다.
+없으면 모든 job이 돈다. `pr-verify.yml` 자체가 바뀌어도 모두 돈다. main에 push되면 저절로 돌고, 브랜치와 PR은
+요청할 때만 돈다. Core의 컴파일 결과는 main에서 돈 실행만 cache에 저장한다.
 
 네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는
 Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework 테스트는 ubuntu job에서만
@@ -235,7 +235,8 @@ Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework
 다룬다.
 
 CI 워크플로우는 ref별 `concurrency`로 같은 브랜치의 새 실행이 진행 중인 run을 취소한다(matrix job
-누적과 릴리스 runner 기아 방지). 릴리스 워크플로우는 취소하지 않는다.
+누적과 릴리스 runner 기아 방지). 릴리스 워크플로우는 취소하지 않는다. main의 `pr-verify.yml`도 취소하지 않는다. 도는
+것을 끝내고, 그동안 기다린 것 가운데 가장 새 것 하나만 돌린다.
 Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타임 없음)로 잡는다.
 .NET 테스트는 `scripts/ci/dotnet-test.sh`가 한 번 실행하며, 실패한 테스트를 재실행하지 않는다.
 Framework 단위 테스트의 대부분은 여러 프로세스가 나눠 돌린다. 나누는 규칙은 `scripts/ci/dotnet-test-parts.py`가 정하며,

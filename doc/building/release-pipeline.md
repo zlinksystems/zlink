@@ -220,8 +220,8 @@ not run in CI or releases; for some languages, such as Java and Kotlin, CI compi
 use a changed file. The tests of the CI and release scripts always run. `scripts/ci/pr_verify_select.py` defines the files each job uses, and the run summary lists the selected and
 skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
 the changed files cannot be determined, and also when `pr-verify.yml` itself
-changed. Only a run on main saves the compiled Core outputs to the cache, so start it on main once after a merge
-that changes Core.
+changed. It starts by itself on a push to main; a branch or a PR runs only on request. Only a run on main saves
+the compiled Core outputs to the cache.
 
 The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
 `framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`
@@ -232,7 +232,8 @@ paths, sample runner inventory); it builds and tests nothing. Closing that gap i
 
 The CI workflows use a per-ref `concurrency` group, so a newer run on the same branch cancels the
 run in progress (no matrix pile-up, no runner starvation for releases). Release workflows are never
-cancelled.
+cancelled. Neither is `pr-verify.yml` on main: the run in progress finishes, and only the newest of the
+runs that waited behind it follows.
 Windows jobs set up MSVC through `.github/actions/msvc-env` (composite, no Node runtime). .NET tests
 run once through `scripts/ci/dotnet-test.sh`, and failed tests are not rerun: one failure is a
 defect to fix. Several processes share most of the Framework unit tests. `scripts/ci/dotnet-test-parts.py`
