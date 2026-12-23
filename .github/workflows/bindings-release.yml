@@ -663,7 +663,7 @@ jobs:
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
           cmake --build build_cpp_release --parallel 2
-          ctest --test-dir build_cpp_release --output-on-failure -R test_cpp_
+          ctest --test-dir build_cpp_release --output-on-failure --no-tests=error -R test_cpp_
 
       - name: Run C++ perf regressions
         run: bash bindings/cpp/tests/run_perf_tests.sh build_cpp_release
