@@ -1,0 +1,28 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+index 564ca58..2250f0e 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+@@ -840,8 +840,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
+                           || sealed->second.seal.session_owner_id != route.session_owner_id
+                           || sealed->second.seal.session_owner_lease_generation
+                                != route.session_owner_lease_generation
+-                          || sealed->second.seal.session_routing_id != route.session_routing_id
+-                          || sealed->second.seal.binding_generation != route.binding_generation)
++                          || sealed->second.seal.session_routing_id != route.session_routing_id)
+                           return false;
+                       return true;
+                   });
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp b/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
+index 3460184..55504c5 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
+@@ -949,8 +949,7 @@ stream_session_registry_t::commit_remote_route (const std::string &connection_id
+           const auto connection = _connections.find (connection_id);
+           auto *aggregate = current_aggregate_unlocked (actor_id);
+           if (connection == _connections.end () || aggregate == nullptr
+-              || aggregate->binding.connection != connection->second.connection
+-              || aggregate->binding.binding_generation != binding_generation) {
++              || aggregate->binding.connection != connection->second.connection) {
+               return {stateful_error_t::not_found, std::nullopt, 0};
+           }
+           const auto last_sequence = aggregate->next_inbound_sequence - 1;

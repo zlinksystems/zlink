@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp b/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
+index 3460184..5efdbe8 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp
+@@ -743,8 +743,6 @@ bool stream_session_registry_t::close_remote_route_seal (const stream_barrier_t
+     if (!closed)
+         return false;
+     settle_held_relays (std::move (discarded), message_flow_reason_t::target_closed);
+-    if (close_connection)
+-        close_connection ();
+     return true;
+ }
+ 

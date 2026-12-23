@@ -1,0 +1,29 @@
+diff --git a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
+index 7d0575e85d..54247f5e49 100644
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
+@@ -126,24 +126,6 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
+       route->binding_generation,
+       owner_rid,
+       owner_generation};
+-    auto seal_reply = std::make_shared<std::promise<std::optional<seal_result_t>>> ();
+-    auto seal_replied = seal_reply->get_future ();
+-    ASSERT_TRUE (owner_node
+-                   ->seal_session_remote (
+-                     route->node_rid, seal, wait_limit,
+-                     std::chrono::steady_clock::now () + wait_limit,
+-                     [seal] { return protocol::encode_session_relocation_seal (seal); },
+-                     [seal_reply] (terminal_t terminal, std::optional<seal_result_t> result) {
+-                         if (terminal != terminal_t::completed)
+-                             result.reset ();
+-                         seal_reply->set_value (std::move (result));
+-                     })
+-                   .result ()
+-                   .value ());
+-    ASSERT_EQ (seal_replied.wait_for (wait_limit), std::future_status::ready);
+-    const auto sealed = seal_replied.get ();
+-    ASSERT_TRUE (sealed);
+-    ASSERT_EQ (sealed->sealed.seal_result, protocol::pb::SESSION_SEAL_RESULT_SEALED);
+     ASSERT_TRUE (first.wait_closed (wait_limit));
+     EXPECT_FALSE (sessions.current_binding (actor_id));
+     // The Actor handles the push before the request, so its push has met the closed binding.
