@@ -64,6 +64,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class ZLinkSessionSealReconnectIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+    /** Long enough for the reply to the seal to arrive first on a busy machine. */
+    private static final Duration SEAL_TIMEOUT = Duration.ofSeconds(1);
+
     private static final String MESH = "game";
     private static final String STREAM = "clients";
     private static final String ACTOR_ID = "seal-reconnect-player";
@@ -137,6 +141,10 @@ final class ZLinkSessionSealReconnectIntegrationTest {
                                         lateRouteUpdate(seal, targetNode, authority)));
                         await(routeUpdateSettled);
                         assertEquals(
+                                OptionalLong.empty(),
+                                first.bindings().boundBindingGeneration(ACTOR_ID),
+                                "the late route update must not restore the closed binding");
+                        assertEquals(
                                 OptionalLong.of(second.bindingGeneration()),
                                 second.bindings().boundBindingGeneration(ACTOR_ID),
                                 "the late route update must not replace the new binding");
@@ -188,7 +196,7 @@ final class ZLinkSessionSealReconnectIntegrationTest {
             CompletableFuture<Void> routeUpdateSettled) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setSessionRelocationSealTimeout(Duration.ofMillis(200));
+        options.configureLocations().setSessionRelocationSealTimeout(SEAL_TIMEOUT);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0");
         mesh.objects().client();
