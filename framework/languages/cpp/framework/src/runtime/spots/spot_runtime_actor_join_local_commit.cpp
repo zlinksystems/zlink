@@ -102,6 +102,20 @@ void order_bound_session_handoff (std::vector<detail::handoff_packet_t> &backlog
     }
 }
 
+namespace
+{
+
+// Stores the creation callback's result where the Spot turn and the commit share it. A
+// failed callback ends the turn normally; the commit reports the failure.
+task_t<void>
+store_create_result (task_t<actor_create_response_t> pending,
+                     std::shared_ptr<std::optional<result_t<actor_create_response_t>>> outcome)
+{
+    outcome->emplace (co_await runtime::await_result (std::move (pending)));
+}
+
+} // namespace
+
 task_t<std::function<void (std::function<void (result_t<void>)>)>>
 spot_node_runtime_t::commit_accepted_actor_join (
   const std::string &key,
@@ -173,13 +187,13 @@ spot_node_runtime_t::commit_accepted_actor_join (
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "spot create actor requires a serializer registry");
         }
-        result_t<actor_create_response_t> create_result =
-          result_t<actor_create_response_t>::failure (
-            framework_error_kind_t::internal_failure,
-            "Entry Spot actor creation callback did not complete");
-        auto create_actor = [&] () -> task_t<void> {
-            create_result = co_await runtime::await_result (admission.on_create_actor (
-              plan.target_spot_instance.get (), actor, create_request, *plan.serializers));
+        const auto create_result =
+          std::make_shared<std::optional<result_t<actor_create_response_t>>> ();
+        const auto create_actor = [&] {
+            return store_create_result (admission.on_create_actor (plan.target_spot_instance.get (),
+                                                                   actor, create_request,
+                                                                   *plan.serializers),
+                                        create_result);
         };
         const bool caller_owns_target_turn =
           caller_owns_source_turn && plan.previous_context->_state.get () == context._state.get ();
@@ -187,7 +201,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
             co_await create_actor ();
         else
             co_await target_state.run_serial_task ("spot-actor-create", create_actor);
-        if (!create_result.value ().accepted)
+        if (!create_result->value ().value ().accepted)
             throw framework_exception_t (framework_error_kind_t::rejected,
                                          "Entry Spot rejected Actor creation");
         created_entry_actor =

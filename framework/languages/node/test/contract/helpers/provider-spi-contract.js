@@ -605,7 +605,9 @@ function relocationContract(name, fixture) {
         writer.put(reference, bytes, 60000, controller?.signal),
         cancel
           ? undefined
-          : (error) => isStoreFailure(error) && performance.now() - started >= timeoutMs - 1
+          : // A timer counts from the event loop's cached time, so it can fire before timeoutMs
+            // passed on this clock. A failure that did not wait for the timeout comes much earlier.
+            (error) => isStoreFailure(error) && performance.now() - started >= timeoutMs / 2
       );
       try {
         await waitFor(proxy.responseHeld);

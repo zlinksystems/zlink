@@ -28,4 +28,17 @@ void start_owned_task (std::shared_ptr<std::function<task_t<T> ()>> work, TCallb
                   const result_t<T> &result) mutable { on_terminal (result); });
 }
 
+/* The same ownership for an observer that runs as an ordinary continuation: it
+ * is scheduled in the execution context of this call. What `on_completion`
+ * owns is released after the work object. */
+template <typename T, typename TCallback>
+void start_owned_task_continuation (std::shared_ptr<std::function<task_t<T> ()>> work,
+                                    TCallback on_completion)
+{
+    auto running = std::make_shared<task_t<T>> ((*work) ());
+    detail::observe_task_completion (
+      *running, [on_completion = std::move (on_completion), work = std::move (work),
+                 running] (const result_t<T> &result) mutable { on_completion (result); });
+}
+
 } // namespace zlink::framework::runtime

@@ -11,7 +11,6 @@ import {
 
 import type { Message } from '../../contracts/Common/Message';
 import { ZLINK_MESSAGE_FOLLOW_MAX_HOPS } from '../../contracts/Configuration/InternalDefaults';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { zlinkDefaultLocationOptions } from '../../contracts/Locations/Options';
 import { releaseApplicationJobPermitForDurableHandoff } from '../application-jobs/application-job-queue-scope';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
@@ -260,7 +259,7 @@ export interface ZLinkActorHandoffCoordinatorOptions {
     requestOperation?: PendingOperation<unknown>
   ) => Promise<unknown>;
   readonly messageFollowDurationMs?: number;
-  readonly requestTimeoutMs?: number;
+  readonly requestTimeoutMs: number;
   readonly onMarker?: (
     marker: string,
     actorId: string,
@@ -1832,7 +1831,7 @@ export class ZLinkActorHandoffCoordinator {
       resolve(undefined);
       return;
     }
-    const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const timeoutMs = this.options.requestTimeoutMs;
     const requestOperation = packet.requestOperation ?? this.requests.begin(timeoutMs);
     if (packet.requestOperation === undefined) {
       // The existing business result delivers failures from this entry alias.
