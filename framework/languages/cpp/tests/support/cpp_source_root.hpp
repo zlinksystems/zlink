@@ -26,10 +26,11 @@ inline std::filesystem::path cpp_source_root ()
     return test_directory ("ZLINK_CPP_SOURCE_ROOT");
 }
 
-// The one place that knows cpp_source_root () is <repo>/framework/languages/cpp.
+// ZLINK_FRAMEWORK_CPP_REPO_ROOT can name a checkout other than the one around
+// cpp_source_root (), so this does not derive from it.
 inline std::filesystem::path repository_root ()
 {
-    return cpp_source_root ().parent_path ().parent_path ().parent_path ();
+    return test_directory ("ZLINK_CPP_REPOSITORY_ROOT");
 }
 
 // Shared runtime inputs. ZLINK_FRAMEWORK_CPP_RUNTIME_DIR can place them outside the

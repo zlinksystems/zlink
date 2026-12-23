@@ -755,7 +755,9 @@ function(zlink_framework_cpp_add_test)
   # Tests locate their files through these directories (tests/support/cpp_source_root.hpp),
   # never through a compile definition (an absolute path there keeps sccache from sharing
   # objects between work trees) or __FILE__ (ccache CCACHE_BASEDIR rewrites it).
+  get_filename_component(repository_root "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}" ABSOLUTE)
   list(APPEND test_environment
+    "ZLINK_CPP_REPOSITORY_ROOT=${repository_root}"
     "ZLINK_CPP_SOURCE_ROOT=${zlink_framework_cpp_SOURCE_DIR}"
     "ZLINK_CPP_RUNTIME_ROOT=${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}"
     "ZLINK_CPP_BUILD_ROOT=${zlink_framework_cpp_BINARY_DIR}")

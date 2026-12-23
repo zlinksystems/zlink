@@ -35,6 +35,7 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
     "project(windows_test_path NONE)\n"
     "enable_testing()\n"
     "set(WIN32 TRUE)\n"
+    "set(ZLINK_FRAMEWORK_CPP_REPO_ROOT [==[${fixture_root}/repo/a/..]==])\n"
     "set(zlink_framework_cpp_SOURCE_DIR [==[${fixture_root}/cpp]==])\n"
     "set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR [==[${fixture_root}/runtime]==])\n"
     "set(zlink_framework_cpp_BINARY_DIR [==[${fixture_root}/build]==])\n"
@@ -62,10 +63,11 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
   list(GET test_environment 1 custom_environment)
   list(LENGTH test_environment environment_count)
   list(SUBLIST test_environment 2 -1 directory_environment)
-  if(NOT environment_count EQUAL 5 OR NOT custom_environment STREQUAL "PROBE=value")
+  if(NOT environment_count EQUAL 6 OR NOT custom_environment STREQUAL "PROBE=value")
     message(FATAL_ERROR "${case}: custom test environment was not preserved")
   endif()
   set(expected_directories
+    "ZLINK_CPP_REPOSITORY_ROOT=${fixture_root}/repo"
     "ZLINK_CPP_SOURCE_ROOT=${fixture_root}/cpp"
     "ZLINK_CPP_RUNTIME_ROOT=${fixture_root}/runtime"
     "ZLINK_CPP_BUILD_ROOT=${fixture_root}/build")
