@@ -402,7 +402,7 @@ jobs:
           ZLINK_REQUIRE_PG: "1"
           ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_CPP_POSTGRESQL_CONNECTION_STRING }}
           # The engine e2e and connector package tests run in releases and nightly stress (#5865).
-          ZLINK_TEST_FULL: ${{ inputs.full || inputs.single_worker }}
+          ZLINK_TEST_FULL: ${{ (inputs.full || inputs.single_worker) && '1' || '0' }}
           # Dispatch-only repeat of chosen tests; empty on every other trigger.
           ZLINK_CPP_TEST_REGEX: ${{ inputs.linux_test_regex }}
           ZLINK_CPP_TEST_REPEAT: ${{ inputs.linux_test_repeat }}
@@ -776,8 +776,8 @@ jobs:
           if ('${{ inputs.windows_test_regex }}' -ne '') {
             $selections = @(, @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}"))
           } elseif ('${{ inputs.full }}' -eq 'true') {
-            # The rest that need neither Redis nor Docker. The example jobs run the samples.
-            $selections += , @('-R', '^(test_cpp_framework_entry_spot_admission_burst|test_cpp_framework_stream_framework|connector_perf_smoke|test_unreal_stream_connector|test_unreal_adapter_push|test_cpp_stream_connector_install_consumer|test_unreal_stream_connector_package_contract)$')
+            # Every other test, except those that need Redis and the samples, which need Docker.
+            $selections += , @('-LE', '^(unit|contract)$', '-E', '(_redis$|^sample_)')
           }
           # Every set runs even when an earlier one fails, so one failure does not hide the rest.
           $failed = $false
