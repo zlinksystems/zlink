@@ -363,6 +363,7 @@ jobs:
         uses: ./.github/actions/test-redis
 
       - name: Start PostgreSQL for PostgreSQL-backed tests
+        id: test-postgres
         if: ${{ !inputs.skip_tests }}
         uses: ./.github/actions/test-postgres
 
@@ -384,7 +385,8 @@ jobs:
 
       - name: Verify PostgreSQL failover
         continue-on-error: ${{ inputs.warm_cache == true }}
-        if: ${{ !inputs.skip_tests }}
+        # Runs after a failed test step too, like the test sets inside that step.
+        if: ${{ !cancelled() && !inputs.skip_tests && steps.framework-cpp-build.outcome == 'success' && steps.test-postgres.outcome == 'success' }}
         working-directory: framework/languages/cpp
         run: |
           bash extensions/framework-locations-postgresql/tests/failover.sh \
