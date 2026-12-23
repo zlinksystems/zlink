@@ -2852,6 +2852,568 @@ void test_dealer_dontwait_request_multipart_hwm_bypass_and_ownership ()
     test_context_socket_close (router_a);
     test_context_socket_close (router_b);
 }
+
+// Two pipes driven directly under one owner thread, so a test can compare the
+// complete-record write with the per-part write and read the pipe ledger.
+class record_pipe_pair_t
+{
+  public:
+    explicit record_pipe_pair_t (uint64_t hwm_) : _owner (test_context_socket (ZLINK_SOCKET_PAIR))
+    {
+        zlink::object_t *const parent =
+          static_cast<zlink::object_t *> (as_socket_handle (_owner).socket);
+        zlink::object_t *parents[] = {parent, parent};
+        const uint64_t hwms[] = {hwm_, hwm_};
+        const bool conflates[] = {false, false};
+        TEST_ASSERT_EQUAL_INT (0, zlink::pipepair (parents, _pipes, hwms, conflates));
+        _pipes[0]->set_event_sink (&_sink);
+        _pipes[1]->set_event_sink (&_sink);
+    }
+
+    void close ()
+    {
+        _pipes[0]->terminate (false);
+        _pipes[1]->terminate (false);
+        int events = 0;
+        size_t events_size = sizeof (events);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_get_option (_owner, ZLINK_OPT_EVENTS, &events, &events_size));
+        TEST_ASSERT_EQUAL_INT (2, _sink.terminated_count);
+        test_context_socket_close_zero_linger (_owner);
+    }
+
+    zlink::pipe_t *writer () const { return _pipes[0]; }
+    zlink::pipe_t *reader () const { return _pipes[1]; }
+
+  private:
+    void *_owner;
+    zlink::pipe_t *_pipes[2];
+    lb_pipe_cleanup_sink_t _sink;
+};
+
+typedef std::vector<size_t> record_shape_t;
+
+void init_record (std::vector<zlink::msg_t> *parts_, const record_shape_t &shape_, char fill_)
+{
+    parts_->resize (shape_.size ());
+    for (size_t i = 0; i != shape_.size (); ++i) {
+        zlink::msg_t &part = (*parts_)[i];
+        TEST_ASSERT_EQUAL_INT (0, part.init_size (shape_[i]));
+        memset (part.data (), fill_ + static_cast<int> (i % 16), shape_[i]);
+        if (i + 1 != shape_.size ())
+            part.set_flags (zlink::msg_t::more);
+    }
+}
+
+void close_record (std::vector<zlink::msg_t> *parts_)
+{
+    for (size_t i = 0; i != parts_->size (); ++i)
+        TEST_ASSERT_EQUAL_INT (0, (*parts_)[i].close ());
+}
+
+// Writes with the complete-record path. Ownership moves only on success.
+bool write_whole (zlink::pipe_t *pipe_, const record_shape_t &shape_, char fill_)
+{
+    std::vector<zlink::msg_t> parts;
+    init_record (&parts, shape_, fill_);
+    const bool written = pipe_->try_write_complete_record_and_flush (&parts[0], parts.size ());
+    if (!written)
+        close_record (&parts);
+    return written;
+}
+
+// Writes the same record one part at a time, as the generic path does.
+bool write_by_part (zlink::pipe_t *pipe_,
+                    const record_shape_t &shape_,
+                    char fill_,
+                    zlink::pipe_message_admission_t *admission_out_ = NULL)
+{
+    std::vector<zlink::msg_t> parts;
+    init_record (&parts, shape_, fill_);
+    for (size_t i = 0; i != parts.size (); ++i) {
+        const bool written =
+          i + 1 != parts.size ()
+            ? pipe_->write (&parts[i], admission_out_, zlink::pipe_write_complete_record)
+            : pipe_->write_and_flush (&parts[i], admission_out_, zlink::pipe_write_complete_record);
+        if (!written) {
+            pipe_->rollback ();
+            for (size_t j = i; j != parts.size (); ++j)
+                TEST_ASSERT_EQUAL_INT (0, parts[j].close ());
+            return false;
+        }
+        TEST_ASSERT_EQUAL_INT (0, parts[i].init ());
+    }
+    return true;
+}
+
+void read_record (zlink::pipe_t *pipe_, const record_shape_t &shape_, char fill_)
+{
+    for (size_t i = 0; i != shape_.size (); ++i) {
+        zlink::msg_t part;
+        TEST_ASSERT_EQUAL_INT (0, part.init ());
+        TEST_ASSERT_TRUE (pipe_->read (&part));
+        TEST_ASSERT_EQUAL_UINT64 (shape_[i], part.size ());
+        TEST_ASSERT_EQUAL_INT (i + 1 != shape_.size (), (part.flags () & zlink::msg_t::more) != 0);
+        const char expected = fill_ + static_cast<int> (i % 16);
+        if (shape_[i] != 0) {
+            TEST_ASSERT_EQUAL_INT (expected, *static_cast<const char *> (part.data ()));
+            TEST_ASSERT_EQUAL_INT (expected,
+                                   static_cast<const char *> (part.data ())[shape_[i] - 1]);
+        }
+        TEST_ASSERT_EQUAL_INT (0, part.close ());
+    }
+}
+
+uint64_t record_charge (const record_shape_t &shape_)
+{
+    uint64_t bytes = 0;
+    for (size_t i = 0; i != shape_.size (); ++i)
+        bytes += sizeof (zlink::msg_t) + shape_[i];
+    return bytes;
+}
+
+struct pipe_ledger_t
+{
+    explicit pipe_ledger_t (const record_pipe_pair_t &pair_)
+    {
+        zlink::pipe_t *const writer = pair_.writer ();
+        value[0] = writer->get_msgs_written ();
+        value[1] = writer->get_bytes_written ();
+        // The pending snapshot uses the credit the writer last sampled.
+        writer->get_pending_snapshot (&value[2], &value[3], &value[4], &value[5]);
+        writer->test_snapshot_outbound_queue_accounting (pair_.reader (), &value[6], &value[7]);
+        value[8] = writer->check_write_room ();
+        value[9] = writer->get_oversize_message_admission_count ();
+        value[10] = writer->get_oversize_message_admission_max_bytes ();
+    }
+
+    uint64_t value[11];
+};
+
+void assert_same_ledger (const record_pipe_pair_t &whole_, const record_pipe_pair_t &by_part_)
+{
+    const pipe_ledger_t whole (whole_);
+    const pipe_ledger_t by_part (by_part_);
+    TEST_ASSERT_EQUAL_UINT64_ARRAY (by_part.value, whole.value, 11);
+    // No unfinished record remains visible after either write.
+    TEST_ASSERT_EQUAL_UINT64 (0, whole.value[6]);
+}
+
+// A complete-record write leaves the same ledger, credit snapshot, and bytes
+// on the queue as writing its parts one at a time, before and after reads.
+void test_complete_record_ledger_matches_per_part_write ()
+{
+    std::vector<record_shape_t> shapes;
+    shapes.push_back (record_shape_t{10, 20});
+    shapes.push_back (record_shape_t{64, 0});
+    shapes.push_back (record_shape_t{0, 0, 0});
+    shapes.push_back (record_shape_t{1, 2, 3, 4, 5, 6, 7});
+    shapes.push_back (record_shape_t{8, 200000, 8});
+    shapes.push_back (record_shape_t{100000, 1, 70000, 0});
+    shapes.push_back (record_shape_t (300, 5));
+
+    const uint64_t hwms[] = {large_hwm, 0};
+    for (size_t h = 0; h != 2; ++h) {
+        record_pipe_pair_t whole (hwms[h]);
+        record_pipe_pair_t by_part (hwms[h]);
+        uint64_t expected_bytes = 0;
+        size_t read_index = 0;
+        for (size_t i = 0; i != 2 * shapes.size (); ++i) {
+            const record_shape_t &shape = shapes[i % shapes.size ()];
+            const char fill = static_cast<char> ('A' + i);
+            TEST_ASSERT_TRUE (write_whole (whole.writer (), shape, fill));
+            TEST_ASSERT_TRUE (write_by_part (by_part.writer (), shape, fill));
+            expected_bytes += record_charge (shape);
+            TEST_ASSERT_EQUAL_UINT64 (i + 1, whole.writer ()->get_msgs_written ());
+            TEST_ASSERT_EQUAL_UINT64 (expected_bytes, whole.writer ()->get_bytes_written ());
+            assert_same_ledger (whole, by_part);
+
+            // Every second record is read, so later writes meet returned
+            // credit that no command has delivered to the writer.
+            if (i % 2 == 1) {
+                const record_shape_t &oldest = shapes[read_index % shapes.size ()];
+                const char oldest_fill = static_cast<char> ('A' + read_index);
+                read_record (whole.reader (), oldest, oldest_fill);
+                read_record (by_part.reader (), oldest, oldest_fill);
+                ++read_index;
+                assert_same_ledger (whole, by_part);
+            }
+        }
+        for (; read_index != 2 * shapes.size (); ++read_index) {
+            const record_shape_t &shape = shapes[read_index % shapes.size ()];
+            const char fill = static_cast<char> ('A' + read_index);
+            read_record (whole.reader (), shape, fill);
+            read_record (by_part.reader (), shape, fill);
+        }
+        TEST_ASSERT_FALSE (whole.reader ()->check_read ());
+        TEST_ASSERT_FALSE (by_part.reader ()->check_read ());
+        assert_same_ledger (whole, by_part);
+        whole.close ();
+        by_part.close ();
+    }
+}
+
+// The record that exactly fills the byte HWM is written; one more byte leaves
+// the pipe untouched for the generic path, which alone arms the credit wait.
+void test_complete_record_hwm_and_max_size_boundaries ()
+{
+    const record_shape_t queued{40, 60};
+    const record_shape_t fits{100, 28, 72};
+    const record_shape_t too_big{100, 28, 73};
+    const uint64_t hwm = record_charge (queued) + record_charge (fits);
+
+    record_pipe_pair_t pair (hwm);
+    zlink::pipe_t *const writer = pair.writer ();
+    TEST_ASSERT_TRUE (write_whole (writer, queued, 'q'));
+
+    const uint64_t publications = writer->test_outbound_ledger_publish_count ();
+    TEST_ASSERT_FALSE (write_whole (writer, too_big, 'x'));
+    TEST_ASSERT_EQUAL_UINT64 (publications, writer->test_outbound_ledger_publish_count ());
+    TEST_ASSERT_EQUAL_UINT64 (record_charge (queued), writer->get_bytes_written ());
+    TEST_ASSERT_FALSE (writer->rollback_incomplete ());
+    bool active = false;
+    bool waiter = true;
+    writer->test_flow_probe (&active, NULL, NULL, &waiter, NULL);
+    TEST_ASSERT_TRUE (active);
+    TEST_ASSERT_FALSE (waiter);
+
+    TEST_ASSERT_TRUE (write_whole (writer, fits, 'f'));
+    TEST_ASSERT_EQUAL_UINT64 (hwm, writer->get_bytes_written ());
+
+    // The generic path makes the same decision on the now full pipe, and only
+    // it arms the wait.
+    TEST_ASSERT_FALSE (write_whole (writer, queued, 'x'));
+    zlink::pipe_message_admission_t admission = zlink::pipe_message_admission_ready;
+    TEST_ASSERT_FALSE (write_by_part (writer, queued, 'x', &admission));
+    TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_hwm_full, admission);
+    writer->test_flow_probe (&active, NULL, NULL, &waiter, NULL);
+    TEST_ASSERT_FALSE (active);
+    TEST_ASSERT_TRUE (waiter);
+    read_record (pair.reader (), queued, 'q');
+    read_record (pair.reader (), fits, 'f');
+    TEST_ASSERT_FALSE (pair.reader ()->check_read ());
+    pair.close ();
+
+    // An empty pipe takes a record of exactly the HWM. One byte more is the
+    // empty-pipe exception, which stays with the generic path.
+    record_pipe_pair_t empty (record_charge (fits));
+    TEST_ASSERT_FALSE (write_whole (empty.writer (), too_big, 'x'));
+    TEST_ASSERT_EQUAL_UINT64 (0, empty.writer ()->get_oversize_message_admission_count ());
+    TEST_ASSERT_TRUE (write_by_part (empty.writer (), too_big, 'o'));
+    TEST_ASSERT_EQUAL_UINT64 (1, empty.writer ()->get_oversize_message_admission_count ());
+    read_record (empty.reader (), too_big, 'o');
+    TEST_ASSERT_TRUE (write_whole (empty.writer (), fits, 'e'));
+    TEST_ASSERT_EQUAL_UINT64 (1, empty.writer ()->get_oversize_message_admission_count ());
+    read_record (empty.reader (), fits, 'e');
+    empty.close ();
+
+    // The maximum message size bounds the payload sum of all parts.
+    record_pipe_pair_t bounded (large_hwm);
+    bounded.writer ()->set_max_message_bytes (200);
+    TEST_ASSERT_TRUE (write_whole (bounded.writer (), fits, 'm'));
+    TEST_ASSERT_FALSE (write_whole (bounded.writer (), too_big, 'x'));
+    TEST_ASSERT_FALSE (write_by_part (bounded.writer (), too_big, 'x', &admission));
+    TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_too_large, admission);
+    TEST_ASSERT_EQUAL_UINT64 (1, bounded.writer ()->get_msgs_written ());
+    read_record (bounded.reader (), fits, 'm');
+    TEST_ASSERT_FALSE (bounded.reader ()->check_read ());
+    bounded.close ();
+}
+
+struct shrink_during_record_t
+{
+    zlink::pipe_t *writer;
+    uint64_t hwm;
+    int calls;
+};
+
+void shrink_hwm_after_first_part (zlink::pipe_t *pipe_, bool more_, void *userdata_)
+{
+    shrink_during_record_t *const shrink = static_cast<shrink_during_record_t *> (userdata_);
+    if (pipe_ != shrink->writer || !more_ || shrink->calls++ != 0)
+        return;
+    pipe_->set_hwms (shrink->hwm, shrink->hwm);
+}
+
+// A smaller HWM that arrives while an admitted record is being queued applies
+// from the next record. The admitted record is neither cut nor refused.
+void test_complete_record_commits_when_hwm_shrinks_after_admission ()
+{
+    const record_shape_t first{16, 16};
+    const record_shape_t record{100, 200, 300};
+    const uint64_t shrunk_hwm = record_charge (first);
+
+    record_pipe_pair_t pair (large_hwm);
+    TEST_ASSERT_TRUE (write_whole (pair.writer (), first, 'a'));
+
+    shrink_during_record_t shrink = {pair.writer (), shrunk_hwm, 0};
+    zlink::test_set_pipe_write_commit_hook (&shrink_hwm_after_first_part, &shrink);
+    const bool written = write_whole (pair.writer (), record, 'b');
+    zlink::test_set_pipe_write_commit_hook (NULL, NULL);
+
+    TEST_ASSERT_TRUE (written);
+    TEST_ASSERT_EQUAL_INT (2, shrink.calls);
+    TEST_ASSERT_EQUAL_UINT64 (2, pair.writer ()->get_msgs_written ());
+    TEST_ASSERT_EQUAL_UINT64 (record_charge (first) + record_charge (record),
+                              pair.writer ()->get_bytes_written ());
+    TEST_ASSERT_EQUAL_UINT64 (0, pair.writer ()->get_oversize_message_admission_count ());
+    TEST_ASSERT_FALSE (write_whole (pair.writer (), first, 'x'));
+
+    read_record (pair.reader (), first, 'a');
+    read_record (pair.reader (), record, 'b');
+    TEST_ASSERT_FALSE (pair.reader ()->check_read ());
+    TEST_ASSERT_TRUE (write_whole (pair.writer (), first, 'c'));
+    TEST_ASSERT_FALSE (write_whole (pair.writer (), first, 'x'));
+    read_record (pair.reader (), first, 'c');
+    pair.close ();
+}
+
+// An unfinished record owns the queue tail, so a complete record must not be
+// appended to it. The same holds for a message start the owner already took.
+void test_complete_record_refused_while_a_record_is_unfinished ()
+{
+    const record_shape_t record{8, 9, 10};
+    record_pipe_pair_t pair (large_hwm);
+    zlink::pipe_t *const writer = pair.writer ();
+
+    zlink::msg_t prefix;
+    TEST_ASSERT_EQUAL_INT (0, prefix.init_size (4));
+    memset (prefix.data (), 'p', 4);
+    prefix.set_flags (zlink::msg_t::more);
+    TEST_ASSERT_TRUE (writer->write (&prefix));
+    TEST_ASSERT_EQUAL_INT (0, prefix.init ());
+    TEST_ASSERT_FALSE (write_whole (writer, record, 'x'));
+    TEST_ASSERT_EQUAL_UINT64 (0, writer->get_msgs_written ());
+
+    zlink::msg_t final_part;
+    TEST_ASSERT_EQUAL_INT (0, final_part.init_size (4));
+    memset (final_part.data (), 'q', 4);
+    TEST_ASSERT_TRUE (writer->write_and_flush (&final_part));
+    TEST_ASSERT_EQUAL_INT (0, final_part.init ());
+    TEST_ASSERT_TRUE (write_whole (writer, record, 'r'));
+    read_record (pair.reader (), record_shape_t{4, 4}, 'p');
+    read_record (pair.reader (), record, 'r');
+
+    TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_ready,
+                           writer->admit_owner_message_start ());
+    TEST_ASSERT_FALSE (write_whole (writer, record, 'x'));
+    TEST_ASSERT_TRUE (writer->rollback_incomplete ());
+    TEST_ASSERT_TRUE (write_whole (writer, record, 's'));
+    read_record (pair.reader (), record, 's');
+    TEST_ASSERT_FALSE (pair.reader ()->check_read ());
+    pair.close ();
+}
+
+// Each complete record publishes the outbound ledger once and never publishes
+// provisional bytes, whatever its part count. Writing its parts through the
+// generic frame writer publishes provisional bytes once per part instead.
+void test_complete_record_publishes_its_ledger_once ()
+{
+    const size_t part_counts[] = {2, 3, 16};
+    record_pipe_pair_t pair (large_hwm);
+    for (size_t i = 0; i != 3; ++i) {
+        const record_shape_t shape (part_counts[i], 32);
+        const uint64_t ledger = pair.writer ()->test_outbound_ledger_publish_count ();
+        const uint64_t provisional = pair.writer ()->test_outbound_provisional_publish_count ();
+        TEST_ASSERT_TRUE (write_whole (pair.writer (), shape, 'a'));
+        TEST_ASSERT_EQUAL_UINT64 (ledger + 1,
+                                  pair.writer ()->test_outbound_ledger_publish_count ());
+        TEST_ASSERT_EQUAL_UINT64 (provisional,
+                                  pair.writer ()->test_outbound_provisional_publish_count ());
+        read_record (pair.reader (), shape, 'a');
+    }
+    pair.close ();
+}
+
+struct record_end_observation_t
+{
+    zlink::pipe_t *writer;
+    zlink::pipe_t *reader;
+    int ends;
+    uint64_t publications;
+    zlink::pipe_normalized_head_kind_t head;
+};
+
+// Runs between the last part of a record entering the queue and the flush that
+// shows the record to the reader. Asserts nothing: a hook must return.
+void observe_record_end (zlink::pipe_t *pipe_, bool more_, void *userdata_)
+{
+    record_end_observation_t *const seen = static_cast<record_end_observation_t *> (userdata_);
+    if (pipe_ != seen->writer || more_)
+        return;
+    ++seen->ends;
+    seen->publications = pipe_->test_outbound_ledger_publish_count ();
+    seen->head = seen->reader->probe_normalized_head_kind ();
+}
+
+// The writer publishes a record's bytes before the reader can see the record.
+// In the other order a reader could publish more bytes read than were written.
+void test_complete_record_ledger_precedes_its_visibility ()
+{
+    const record_shape_t shape{64, 200, 32};
+    record_pipe_pair_t pair (large_hwm);
+    for (int round = 0; round != 3; ++round) {
+        const uint64_t before = pair.writer ()->test_outbound_ledger_publish_count ();
+        record_end_observation_t seen = {pair.writer (), pair.reader (), 0, 0,
+                                         zlink::pipe_head_invalid};
+        zlink::test_set_pipe_write_commit_hook (&observe_record_end, &seen);
+        const bool written = write_whole (pair.writer (), shape, 'a');
+        zlink::test_set_pipe_write_commit_hook (NULL, NULL);
+        TEST_ASSERT_TRUE (written);
+        TEST_ASSERT_EQUAL_INT (1, seen.ends);
+        TEST_ASSERT_EQUAL_UINT64 (before + 1, seen.publications);
+        TEST_ASSERT_EQUAL_INT (zlink::pipe_head_empty, seen.head);
+        TEST_ASSERT_EQUAL_INT (zlink::pipe_head_data,
+                               pair.reader ()->probe_normalized_head_kind ());
+        read_record (pair.reader (), shape, 'a');
+    }
+    pair.close ();
+}
+
+void send_public_record (void *socket_, const zlink_routing_id_t *target_, size_t part_count_)
+{
+    std::vector<zlink_msg_t> parts (part_count_);
+    for (size_t i = 0; i != part_count_; ++i)
+        init_msg_str (&parts[i], "part");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      target_ ? zlink_send_rid (socket_, target_, &parts[0], part_count_, ZLINK_SEND_FLAGS_NONE,
+                                NULL, NULL)
+              : zlink_send (socket_, &parts[0], part_count_, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+}
+
+// Every public sender of a complete record reaches the pipe with one ledger
+// publication: PAIR, DEALER, and ROUTER, with one or several parts.
+void test_public_sends_publish_one_ledger_update_per_record ()
+{
+    const int types[][2] = {{ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},
+                            {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_ROUTER},
+                            {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_DEALER}};
+    for (size_t t = 0; t != 3; ++t) {
+        const bool routed = types[t][0] == ZLINK_SOCKET_ROUTER;
+        void *const sender = test_context_socket (types[t][0]);
+        void *const receiver = test_context_socket (types[t][1]);
+        configure_basic_socket (sender);
+        configure_basic_socket (receiver);
+        zlink_routing_id_t target;
+        memset (&target, 0, sizeof (target));
+        target.size = 1;
+        target.data[0] = 'R';
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (receiver, "R", 1));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                               zlink_bind (sender, "inproc://one_ledger_per_record"));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                               zlink_connect (receiver, "inproc://one_ledger_per_record"));
+        // The first record completes the connection before counting starts.
+        send_public_record (sender, routed ? &target : NULL, 1);
+
+        std::vector<zlink::pipe_t *> pipes;
+        snapshot_socket_attached_pipes (as_socket_handle (sender).socket, &pipes);
+        TEST_ASSERT_EQUAL_UINT (1, pipes.size ());
+        const size_t part_counts[] = {1, 2, 5};
+        for (size_t i = 0; i != 3; ++i) {
+            const uint64_t ledger = pipes[0]->test_outbound_ledger_publish_count ();
+            const uint64_t provisional = pipes[0]->test_outbound_provisional_publish_count ();
+            send_public_record (sender, routed ? &target : NULL, part_counts[i]);
+            TEST_ASSERT_EQUAL_UINT64 (ledger + 1, pipes[0]->test_outbound_ledger_publish_count ());
+            TEST_ASSERT_EQUAL_UINT64 (provisional,
+                                      pipes[0]->test_outbound_provisional_publish_count ());
+        }
+        test_context_socket_close (receiver);
+        test_context_socket_close (sender);
+    }
+}
+
+// Records keep flowing while the peer reads: a sender that fills the pipe is
+// parked by the generic path, returned credit wakes it, and it goes back to
+// the complete-record write without losing or reordering a record.
+void test_complete_record_sender_resumes_on_credit_from_a_reading_peer ()
+{
+    const uint32_t record_count = 3000;
+    const uint64_t half_hwm = 1024;
+    const int send_timeout_ms = 30000;
+    void *const sender = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *const receiver = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (sender);
+    configure_basic_socket (receiver);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_option (sender, ZLINK_OPT_SNDHWM, &half_hwm, sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_option (receiver, ZLINK_OPT_RCVHWM, &half_hwm, sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &send_timeout_ms, sizeof (send_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (receiver, ZLINK_OPT_RCVTIMEO, &send_timeout_ms, sizeof (send_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, "inproc://record_credit"));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, "inproc://record_credit"));
+    zlink::socket_base_t *const sender_core = as_socket_handle (sender).socket;
+    std::vector<zlink::pipe_t *> pipes;
+    snapshot_socket_attached_pipes (sender_core, &pipes);
+    TEST_ASSERT_EQUAL_UINT (1, pipes.size ());
+
+    std::atomic<int> send_failures (0);
+    std::thread sender_thread ([&] {
+        for (uint32_t i = 0; i != record_count; ++i) {
+            zlink_msg_t parts[3];
+            const size_t sizes[] = {sizeof (i), i % 97, sizeof (i)};
+            for (size_t j = 0; j != 3; ++j)
+                if (zlink_msg_init_size (&parts[j], sizes[j]) != ZLINK_CONFIG_OK)
+                    abort ();
+            memcpy (zlink_msg_data (&parts[0]), &i, sizeof (i));
+            memset (zlink_msg_data (&parts[1]), 'm', sizes[1]);
+            memcpy (zlink_msg_data (&parts[2]), &i, sizeof (i));
+            if (zlink_send (sender, parts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL)
+                != ZLINK_SUBMIT_OK) {
+                send_failures.fetch_add (1);
+                return;
+            }
+        }
+    });
+
+    // The peer starts reading only after the sender is parked on credit.
+    const bool parked = wait_until_condition (
+      [&] {
+          bool active = true;
+          bool waiter = false;
+          pipes[0]->test_flow_probe (&active, NULL, NULL, &waiter, NULL);
+          return !active && waiter;
+      },
+      test_condition_timeout_ms);
+    const uint64_t fast_while_parked = sender_core->test_complete_record_fast_count ();
+
+    uint32_t received = 0;
+    bool intact = true;
+    while (received != record_count) {
+        zlink_msg_t parts[4];
+        size_t count = 0;
+        if (zlink_recv (receiver, NULL, parts, 4, &count, ZLINK_RECV_FLAGS_NONE) != ZLINK_RECV_OK)
+            break;
+        uint32_t head = 0;
+        uint32_t tail = 0;
+        if (count == 3 && zlink_msg_size (&parts[0]) == sizeof (head)
+            && zlink_msg_size (&parts[2]) == sizeof (tail)) {
+            memcpy (&head, zlink_msg_data (&parts[0]), sizeof (head));
+            memcpy (&tail, zlink_msg_data (&parts[2]), sizeof (tail));
+            intact = intact && head == received && tail == received
+                     && zlink_msg_size (&parts[1]) == received % 97;
+        } else
+            intact = false;
+        zlink_multipart_close (parts, count);
+        ++received;
+    }
+    sender_thread.join ();
+
+    TEST_ASSERT_TRUE_MESSAGE (parked, "the sender never waited for credit");
+    TEST_ASSERT_EQUAL_INT (0, send_failures.load ());
+    TEST_ASSERT_EQUAL_UINT32 (record_count, received);
+    TEST_ASSERT_TRUE (intact);
+    TEST_ASSERT_TRUE (sender_core->test_complete_record_fast_count () > fast_while_parked);
+    TEST_ASSERT_EQUAL_UINT64 (record_count, pipes[0]->get_msgs_written ());
+    test_context_socket_close (sender);
+    test_context_socket_close (receiver);
+}
 } // namespace
 
 int main ()
@@ -2885,5 +3447,13 @@ int main ()
     RUN_TEST (test_dealer_multipart_maxmsgsize_refusal_preserves_errno);
     RUN_TEST (
       test_dealer_dontwait_request_multipart_hwm_bypass_and_ownership);
+    RUN_TEST (test_complete_record_ledger_matches_per_part_write);
+    RUN_TEST (test_complete_record_hwm_and_max_size_boundaries);
+    RUN_TEST (test_complete_record_commits_when_hwm_shrinks_after_admission);
+    RUN_TEST (test_complete_record_refused_while_a_record_is_unfinished);
+    RUN_TEST (test_complete_record_publishes_its_ledger_once);
+    RUN_TEST (test_complete_record_ledger_precedes_its_visibility);
+    RUN_TEST (test_public_sends_publish_one_ledger_update_per_record);
+    RUN_TEST (test_complete_record_sender_resumes_on_credit_from_a_reading_peer);
     return UNITY_END ();
 }

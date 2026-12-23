@@ -1,5 +1,4 @@
 using System.Data;
-using System.Diagnostics;
 using System.Text;
 using Npgsql;
 using Zlink.Framework.LocationProvider;
@@ -29,12 +28,13 @@ public sealed partial class ZLinkPostgresqlLocationStore
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal readonly CancellationTokenSource Expiration = new();
         internal bool Closed;
-
-        internal TimeSpan Remaining => SnapshotLifetime - Stopwatch.GetElapsedTime(Started);
     }
 
     private readonly Dictionary<string, Snapshot> snapshots = new();
     private readonly SemaphoreSlim scanGate = new(1, 1);
+
+    private TimeSpan Remaining(Snapshot snapshot) =>
+        SnapshotLifetime - clock.GetElapsedTime(snapshot.Started);
 
     public ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
@@ -59,7 +59,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
         CancellationToken token
     )
     {
-        var started = Stopwatch.GetTimestamp();
+        var started = clock.GetTimestamp();
         var last = Array.Empty<byte>();
         Snapshot? snapshot = null;
         string id;
@@ -99,7 +99,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
         {
             if (snapshot.Closed)
                 return new ZLinkStoreScanResult.Expired();
-            if (snapshot.Remaining <= TimeSpan.Zero)
+            if (Remaining(snapshot) <= TimeSpan.Zero)
             {
                 await Close(id, snapshot);
                 return new ZLinkStoreScanResult.Expired();
@@ -177,7 +177,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                 if (more || rows < request.Limit + 1)
                     break;
             }
-            if (snapshot.Remaining <= TimeSpan.Zero)
+            if (Remaining(snapshot) <= TimeSpan.Zero)
             {
                 await Close(id, snapshot);
                 return new ZLinkStoreScanResult.Expired();
@@ -227,7 +227,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
             await scanGate.WaitAsync(token);
             try
             {
-                stale = snapshots.FirstOrDefault(pair => pair.Value.Remaining <= TimeSpan.Zero);
+                stale = snapshots.FirstOrDefault(pair => Remaining(pair.Value) <= TimeSpan.Zero);
                 if (stale.Value is null)
                 {
                     if (snapshots.Count >= MaxOpenSnapshots)
@@ -275,9 +275,9 @@ public sealed partial class ZLinkPostgresqlLocationStore
         var token = snapshot.Expiration.Token;
         try
         {
-            var remaining = snapshot.Remaining;
+            var remaining = Remaining(snapshot);
             if (remaining > TimeSpan.Zero)
-                await Task.Delay(remaining, token);
+                await Task.Delay(remaining, clock, token);
             await CloseWithGate(id, snapshot, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

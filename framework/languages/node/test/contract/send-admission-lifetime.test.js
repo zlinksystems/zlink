@@ -3,6 +3,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
+const { idleTime } = require('../helpers/fixed-rid-host-clock');
 const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
 const {
   submitBindingPublish,
@@ -41,12 +42,13 @@ function pendingStream() {
   };
 }
 
-test('public STREAM send stays pending beyond three old timeouts and completes once on admission', async () => {
+test('public STREAM send stays pending beyond three old timeouts and completes once on admission', async (t) => {
+  const passTime = idleTime(t);
   const fixture = pendingStream();
   let terminals = 0;
   const call = fixture.context.client.send({ id: 1 }).packetName('Notice');
   const pending = call.submit().finally(() => { terminals += 1; });
-  await delay(OLD_SEND_TIMEOUT_MULTIPLE_MS);
+  await passTime(OLD_SEND_TIMEOUT_MULTIPLE_MS);
   assert.equal(terminals, 0);
   assert.equal(fixture.submissions, 1);
   fixture.resolve();

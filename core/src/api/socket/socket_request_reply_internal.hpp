@@ -536,37 +536,33 @@ struct socket_request_reply_state_t : public zlink::request_reply_runtime::seque
     bool closing;
 };
 
-// General whole-record ROUTER receive for both DATA and REQUEST records.
+// General whole-record receive. The parts go straight from the pipe into the
+// caller's slots. Only a record that does not fit parts_capacity_ goes into
+// record_, which must be empty, and the caller must then stage or close it: an
+// empty record_ on success means the record was delivered. On failure record_
+// is empty and parts_out_ is untouched.
+//
+// ROUTER: DATA and REQUEST records.
 int recv_router_record (const socket_handle_t &handle_,
-                                const zlink_routing_id_t **source_node_rid_out_,
-                                uint64_t *reply_token_out_,
-                                zlink_msg_t **parts_out_,
-                                size_t *part_count_out_,
-                                int flags_,
-                                zlink_msg_t *terminal_part_out_ = NULL,
-                                bool *terminal_part_returned_out_ = NULL,
-                                uint64_t *transport_pair_id_out_ = NULL,
-                                uint64_t *transport_pair_generation_out_ = NULL,
-                                uint64_t *route_generation_out_ = NULL,
-                                zlink::pipe_t **source_pipe_pin_out_ = NULL,
-                                zlink_msg_t *direct_parts_out_ = NULL,
-                                size_t direct_parts_capacity_ = 0,
-                                bool *direct_parts_adopted_out_ = NULL);
-// General whole-record DEALER receive for both DATA and REQUEST records.
+                        request_reply_frame_buffer_t *record_,
+                        const zlink_routing_id_t **source_node_rid_out_,
+                        uint64_t *reply_token_out_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        uint64_t *transport_pair_id_out_ = NULL,
+                        uint64_t *transport_pair_generation_out_ = NULL,
+                        uint64_t *route_generation_out_ = NULL,
+                        zlink::pipe_t **source_pipe_pin_out_ = NULL);
+// DEALER: an undelivered record carries the delivery hold out with it.
 int recv_dealer_record (const socket_handle_t &handle_,
-                                zlink_msg_t **parts_out_,
-                                size_t *part_count_out_,
-                                int flags_,
-                                zlink_msg_t *terminal_part_out_ = NULL,
-                                bool *terminal_part_returned_out_ = NULL,
-                                bool public_part_receive_ = false,
-                                bool *public_part_delivery_hold_out_ = NULL,
-                                zlink_msg_t *direct_parts_out_ = NULL,
-                                size_t direct_parts_capacity_ = 0,
-                                bool *direct_parts_adopted_out_ = NULL);
-#ifdef ZLINK_BUILD_TESTS
-uint64_t test_multipart_direct_adopt_count ();
-#endif
+                        request_reply_frame_buffer_t *record_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        bool *public_part_delivery_hold_out_);
 void forget_dealer_reply_targets_for_pipe (
   const std::shared_ptr<socket_request_reply_state_t> &state_,
   zlink::pipe_t *application_pipe_);
