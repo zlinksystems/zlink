@@ -5,38 +5,20 @@ name: PR Verify
 # framework .NET·Node는 framework-dotnet.yml·framework-node.yml이 이미 PR을 받는다.
 # framework C++은 hiredis·redis++ 소스 빌드와 cpp binding package가 선행이라 별도로 낸다.
 #
-# GitHub의 paths 필터는 workflow 단위라 job별로 다르게 줄 수 없다. union을 필터로 두고
-# changes job이 base와의 diff로 어느 job을 돌릴지 정한다. 외부 action을 쓰지 않는다.
+# scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
+# 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
 
 on:
 #   pull_request:
 #     branches:
 #       - main
-#     # 운영 코드만. 문서·계획·bench·sample은 이 워크플로우를 시작하지 않는다.
-#     paths:
-#       - ".github/workflows/**"
-#       - "scripts/ci/**"
-#       - "scripts/dev/**"
-#       - "VERSION"
-#       - "core/include/**"
-#       - "core/src/**"
-#       - "core/tests/**"
-#       - "core/CMakeLists.txt"
-#       - "core/cmake/**"
-#       - "bindings/c/**"
-#       - "bindings/cpp/**"
-#       - "bindings/java/**"
-#       - "bindings/python/**"
-#       - "bindings/tools/**"
-#       # mirror 대조 대상. go·rust는 헤더 미러만 본다.
-#       - "bindings/go/include/**"
-#       - "bindings/rust/include/**"
-#       - "framework/languages/java/**"
-#       - "framework/runtime/**"
-#       # Terminator inventory and §16 source affect both JVM and .NET contract gates.
-#       - "framework/doc/contract-inventory/terminators.json"
-#       - "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every job instead of the ones that use a changed file.
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -60,6 +42,8 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.base }}
       core: ${{ steps.select.outputs.core }}
+      core_static: ${{ steps.select.outputs.core_static }}
+      core_bindings: ${{ steps.select.outputs.core_bindings }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
       framework_format: ${{ steps.select.outputs.framework_format }}
@@ -93,45 +77,23 @@ jobs:
         id: select
         env:
           BASE: ${{ steps.base.outputs.base }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "${EVENT}" != "pull_request" ]; then
-            # 손으로 돌릴 때는 전부 돈다.
-            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\nframework_format=true\n' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          changed_file="${RUNNER_TEMP}/pr-verify-changed.txt"
-          git diff --name-only "origin/${BASE}...HEAD" > "${changed_file}"
-          printf '변경 파일:\n'
-          cat "${changed_file}"
-          emit() {
-            # 목록을 파일로 받아 grep이 직접 읽는다. printf | grep -q는 grep이 첫
-            # 매치에서 즉시 종료해 printf가 SIGPIPE로 죽고, pipefail이 그 종료코드를
-            # 파이프라인 상태로 채택해 매치가 있어도 이 if가 조용히 false로 흐른다
-            # (issue #403).
-            if grep -qE "$2" "${changed_file}"; then
-              echo "$1=true" >> "${GITHUB_OUTPUT}"
-            else
-              echo "$1=false" >> "${GITHUB_OUTPUT}"
-            fi
-          }
-          emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
-          # Terminator inventory and §16 source changes run both language gates.
-          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
-          # format.sh owns the formatted roots; this job only adds the two workflow files.
-          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
-          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          FULL: ${{ inputs.full }}
+        run: python3 scripts/ci/pr_verify_select.py --base "${BASE}" --ref "${GITHUB_REF}" --full "${FULL}"
 
   # Builds nothing, so it runs without selecting on the changed files.
   scripts:
     name: CI and release script tests
+    needs: changes
+    # Also when the selection failed: these checks do not depend on it.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          # The whitespace check needs the merge base and only the contents of the changed files.
+          filter: blob:none
 
       - name: Release check script
         run: bash scripts/dev/tests/release-check-test.sh
@@ -143,6 +105,20 @@ jobs:
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
+
+      - name: PR Verify job selection script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_pr_verify_select.py
+
+      - name: Framework license headers
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/check-spdx-licenses.sh
+
+      - name: Whitespace check
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ needs.changes.outputs.base || 'main' }}
+        run: git diff --check "$(git merge-base HEAD "origin/${BASE}")"
 
   framework-format:
     name: Framework source format
@@ -174,10 +150,6 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          # The whitespace check needs the merge base, not old file contents.
-          filter: blob:none
 
       - name: Install build dependencies
         run: |
@@ -219,19 +191,10 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # CONTRIBUTING §6: 부하로 깨진 테스트는 단독 재실행 1회로 판정한다. 허용치를
-      # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
+      # CONTRIBUTING §6: 부하에서 깨지는 테스트는 테스트나 제품의 결함이다. 다시 돌려
+      # 통과한 것은 판정이 아니므로 한 번 실패하면 red다. 허용치나 TIMEOUT을 늘리지 않는다.
       - name: ctest
-        run: |
-          ctest --test-dir core/build -j"$(nproc)" --output-on-failure --no-tests=error && exit 0
-          # A test that passes only when run again must stay visible.
-          log=core/build/Testing/Temporary/LastTestsFailed.log
-          [ -s "${log}" ] || { echo 'ctest failed without naming a failed test' >&2; exit 1; }
-          failed="$(cut -d: -f2 "${log}" | sort)"
-          echo "::warning::ctest failed first, now run again alone: ${failed//$'\n'/ }"
-          printf '### ctest: failed first, run again alone\n\n```\n%s\n```\n' "${failed}" >> "${GITHUB_STEP_SUMMARY}"
-          ctest --test-dir core/build --rerun-failed --output-on-failure --no-tests=error
-          echo 'All of them passed the second time.' >> "${GITHUB_STEP_SUMMARY}"
+        run: ctest --test-dir core/build -j"$(nproc)" --output-on-failure --no-tests=error
 
       # 러너에서만 나는 실패를 다음 조사가 쫓을 수 있게 환경을 남긴다.
       - name: Runner environment on failure
@@ -247,7 +210,7 @@ jobs:
             printf '%s = ' "$k"; sysctl -n "$k" 2>/dev/null || echo '(없음)'
           done
 
-      # 알려진 load flake는 단독 재실행 1회로 판정한다(CONTRIBUTING §5).
+      # CONTRIBUTING §6: single-lane 테스트는 두 번 돌리고, 두 번 모두 통과해야 한다.
       - name: Single-lane suite twice
         run: |
           ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
@@ -268,17 +231,10 @@ jobs:
           done
           exit "${status}"
 
-      - name: Whitespace check
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: |
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          git diff --check "$(git merge-base HEAD "origin/${BASE}")"
-
   core-static:
     name: Core static archive surface
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core_static == 'true'
     runs-on: ubuntu-24.04
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache
@@ -330,7 +286,7 @@ jobs:
   core-bindings:
     name: Core C++ and Python binding smoke
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core_bindings == 'true'
     runs-on: ubuntu-24.04
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache

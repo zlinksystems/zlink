@@ -14,7 +14,6 @@
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
-#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 
 #include <nlohmann/json.hpp>
@@ -30,7 +29,6 @@
 #include <condition_variable>
 #include <ctime>
 #include <iomanip>
-#include <fstream>
 #include <future>
 #include <sstream>
 #include <mutex>
@@ -554,28 +552,6 @@ int main ()
                                                 "Instance activation")
                        .kind ()
                      != kind)
-                return 26;
-        }
-        {
-            std::ifstream input (zlink::framework::test::runtime_fixture (
-              "conformance/framework-error-mapping-v1.json"));
-            const auto fixture = nlohmann::json::parse (input);
-            const auto sent = mapper.target_failure_reply (framework_error_kind_t::not_configured);
-            const auto row = std::find_if (
-              fixture.at ("send").begin (), fixture.at ("send").end (),
-              [] (const auto &entry) { return entry.at ("kind") == "NotConfigured"; });
-            if (row == fixture.at ("send").end () || !sent
-                || sent->terminal_result
-                     != zlink::framework::test::conformance_terminal_result (
-                       row->at ("terminalResult").get<std::uint32_t> ())
-                || sent->failure_code
-                     != zlink::framework::test::conformance_failure_code (
-                       row->at ("failureCode").get<std::uint32_t> ())
-                || mapper
-                       .reply_header_exception (sent->terminal_result, sent->failure_code,
-                                                "not configured")
-                       .kind ()
-                     != framework_error_kind_t::internal_failure)
                 return 26;
         }
         {

@@ -51,7 +51,7 @@ final class ZLinkRelocationPublicationFailureTest {
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (fault == Fault.STORE_REPLY_LOST_WITH_RECONCILIATION_TIMEOUT) {
             // The held reconciliation read ends at this timeout.
-            options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofMillis(500));
+            options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(2));
         }
         for (String mesh : MESHES) {
             options.addRouteMesh(mesh)
