@@ -586,7 +586,7 @@ Server evidence is emitted by the Play nodes and confirmed after the client scen
 | --- | --- | --- |
 | A reconnected client bound to the existing Actor | `tictactoe-lifecycle actor-bound actor=<ActorId>` | `player-x` 1 |
 | `LeaveGameMsg` handling completed | `tictactoe-lifecycle leave-completed actor=<ActorId>` | `player-x` 1, `player-o` 1 |
-| Actor destroy completed | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
+| The Actor was confirmed as being destroyed | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
 | The observer is not destroyed | `tictactoe-lifecycle actor-destroy-complete actor=observer` | 0 |
 
 `tictactoe-lifecycle` rows are counted across both Play node logs. Which player lands on which node
