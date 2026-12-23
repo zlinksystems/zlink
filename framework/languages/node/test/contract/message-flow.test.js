@@ -755,8 +755,10 @@ test('channel request completion owner records one terminal for failure, cancell
         };
       }
     });
-    await assert.rejects(() =>
-      operations.request('api', 'EchoRequest', { value: 'ping' }, 10, scenario.signal)
+    await assert.rejects(
+      () =>
+        operations.requestResult('api', 'EchoRequest', { value: 'ping' }, 10, scenario.signal)
+          .pending
     );
     const terminals = events.filter((event) => event.outcome === 'replyReceived');
     assert.equal(terminals.length, 1);
@@ -805,9 +807,10 @@ test('channel request completion owner records success and in-flight cancellatio
       }
     }
   );
-  assert.deepEqual(await success.request('api', 'EchoRequest', { value: 'ping' }, 100), {
-    ok: true
-  });
+  assert.deepEqual(
+    await success.requestResult('api', 'EchoRequest', { value: 'ping' }, 100).pending,
+    { ok: true }
+  );
   assert.deepEqual(
     successEvents.filter((event) => event.outcome === 'replyReceived').map((event) => event.result),
     ['succeeded']
@@ -846,13 +849,13 @@ test('channel request completion owner records success and in-flight cancellatio
       }
     }
   );
-  const operation = pending.request(
+  const operation = pending.requestResult(
     'api',
     'EchoRequest',
     { value: 'ping' },
     100,
     controller.signal
-  );
+  ).pending;
   controller.abort();
   await assert.rejects(operation, /aborted/i);
   assert.deepEqual(

@@ -360,7 +360,6 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
               options.signal,
               metadata,
               onAdmitted,
-              undefined,
               options.replyType
             );
           },
@@ -404,7 +403,6 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
                   options.signal,
                   metadata,
                   onAdmitted,
-                  undefined,
                   options.replyType
                 )
             };

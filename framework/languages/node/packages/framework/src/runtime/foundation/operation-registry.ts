@@ -1,6 +1,7 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createAbortError, NORMAL_COMPLETION } from '../abort';
+import { RequestCaller } from './request-caller';
 export interface OperationClock {
   now(): number;
 }
@@ -71,7 +72,10 @@ export interface OperationObserver<T, Context> {
   operationFailed(id: bigint, reason: unknown, context: Context | undefined): void;
 }
 
-class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObserver<T, Context> {
+class RegistryOperation<T, Context>
+  extends RequestCaller<T>
+  implements OperationHandle<T>, OperationObserver<T, Context>
+{
   declare deadlinePosition?: number;
   declare replyType?: Type<unknown>;
   declare nodeRequestStartedMs?: number;
@@ -82,21 +86,18 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   declare bindingAdmittedMs?: number;
   declare replyReceivedMs?: number;
   declare localDispatchMs?: number;
-  promise?: Promise<T>;
-  resolve?: (value: T | PromiseLike<T>) => void;
-  reject?: (reason: unknown) => void;
   observer?: OperationObserver<T, Context>;
   failureDispatcher?: (reason: unknown) => void;
   private stop?: AbortController;
-  private callerValue?: (value: unknown) => unknown;
-  private callerFailure?: (error: unknown) => unknown;
   constructor(
     private readonly registry: OperationRegistry<T, Context>,
-    readonly id: bigint,
+    id: bigint,
     readonly deadlineMs: number | undefined,
     public context: Context | undefined
-  ) {}
-  complete(value: T): boolean {
+  ) {
+    super(id);
+  }
+  override complete(value: T): boolean {
     if (this.promise !== undefined) this.observer = undefined;
     return this.registry.complete(this.id, value);
   }
@@ -122,48 +123,11 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     if (this.stop === undefined && !this.isPending()) return AbortSignal.abort(createAbortError());
     return (this.stop ??= new AbortController()).signal;
   }
-  setSignal(signal: AbortSignal | undefined): void {
-    if (signal?.aborted === true) this.fail(signal.reason ?? createAbortError());
-    else signal?.addEventListener('abort', this, { once: true, signal: this.signal });
-  }
-  handleEvent(event: Event): void {
-    this.fail((event.target as AbortSignal).reason ?? createAbortError());
-  }
   endAdmission(): void {
+    this.releaseSignal();
     this.stop?.abort(NORMAL_COMPLETION);
   }
-  mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean {
-    if (this.resolve === undefined || this.reject === undefined) return false;
-    const value = this.callerValue;
-    const failure = this.callerFailure;
-    this.callerValue =
-      value === undefined
-        ? onValue
-        : (reply) => {
-            let mapped;
-            try {
-              mapped = value(reply);
-            } catch (error) {
-              throw onFailure(error);
-            }
-            return onValue(mapped);
-          };
-    this.callerFailure =
-      failure === undefined
-        ? onFailure
-        : (error) => {
-            let mapped = error;
-            try {
-              mapped = failure(error);
-            } catch (reason) {
-              mapped = reason;
-            }
-            return onFailure(mapped);
-          };
-    return true;
-  }
-
-  fail(reason: unknown): boolean {
+  override fail(reason: unknown): boolean {
     return this.registry.fail(this.id, reason);
   }
   takeFailure(reason: unknown): boolean {
@@ -191,39 +155,6 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   }
   operationCompleted(): void {}
   operationFailed(): void {}
-  resolveCaller(value: T): boolean {
-    const resolve = this.resolve,
-      reject = this.reject,
-      map = this.callerValue;
-    this.resolve = undefined;
-    this.reject = undefined;
-    this.callerValue = undefined;
-    this.callerFailure = undefined;
-    if (resolve === undefined) return false;
-    try {
-      resolve(map === undefined ? value : (map(value) as T));
-    } catch (error) {
-      reject?.(error);
-    }
-    return true;
-  }
-  rejectCaller(reason: unknown): boolean {
-    const reject = this.reject,
-      map = this.callerFailure;
-    this.resolve = undefined;
-    this.reject = undefined;
-    this.callerValue = undefined;
-    this.callerFailure = undefined;
-    if (reject === undefined) return false;
-    let failure = reason;
-    try {
-      if (map !== undefined) failure = map(reason);
-    } catch (error) {
-      failure = error;
-    }
-    reject(failure);
-    return true;
-  }
 }
 type Entry<T, Context> = RegistryOperation<T, Context>;
 
@@ -268,10 +199,7 @@ export class OperationRegistry<T, Context = unknown> {
         ? (absoluteDeadlineMs ?? this.clock.now() + timeoutMs)
         : undefined;
     const entry = new RegistryOperation(this, id, deadlineMs, context);
-    entry.promise = new Promise<T>((resolve, reject) => {
-      entry.resolve = resolve;
-      entry.reject = reject;
-    });
+    entry.open();
     this.registerPending(entry);
     return entry as PendingOperation<T>;
   }

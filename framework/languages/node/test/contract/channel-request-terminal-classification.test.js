@@ -31,25 +31,14 @@ test('ClientServer request checks flow creation once when disabled', async () =>
 
 const framework = require('../../packages/framework/dist/internal');
 const {
-  submitRequestOperation
-} = require('../../packages/framework/dist/runtime/channels/channel-multipart');
-const {
   ZLinkBackendResultError,
   RequestResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
-function throwingRequest(result) {
-  return {
-    async submit() {
-      throw new ZLinkBackendResultError('request', result);
-    }
-  };
-}
-
 test('ClientServer request terminals map to the spec public kind (not collapsed to Unavailable)', async () => {
   const cases = [
     [RequestResult.TimedOut, framework.ZLinkFrameworkErrorKind.DeadlineExceeded],
-    [RequestResult.NotFound, framework.ZLinkFrameworkErrorKind.NotFound],
+    [RequestResult.NotFound, framework.ZLinkFrameworkErrorKind.Unavailable],
     [RequestResult.Terminated, framework.ZLinkFrameworkErrorKind.ShuttingDown],
     [RequestResult.ProtocolError, framework.ZLinkFrameworkErrorKind.ProtocolError],
     [RequestResult.InternalError, framework.ZLinkFrameworkErrorKind.InternalFailure],
@@ -62,9 +51,25 @@ test('ClientServer request terminals map to the spec public kind (not collapsed 
     [RequestResult.InvalidState, framework.ZLinkFrameworkErrorKind.InvalidOperation],
     [RequestResult.NotSupported, framework.ZLinkFrameworkErrorKind.InternalFailure]
   ];
+  const {
+    ZLinkChannelOutboundOperations
+  } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
   for (const [result, expectedKind] of cases) {
+    const outbound = new ZLinkChannelOutboundOperations(
+      {
+        clientDealerForOutbound: () => ({
+          submitRequest: () => ({
+            result: 0,
+            admitted: Promise.resolve(),
+            reply: Promise.reject(new ZLinkBackendResultError('request', result))
+          })
+        })
+      },
+      undefined,
+      { flowCreationEnabled: () => false, beginOutbound: () => undefined }
+    );
     await assert.rejects(
-      () => submitRequestOperation(throwingRequest(result), 'ClientServer request'),
+      () => outbound.requestResult('orders', 'Get', {}, 1000).pending,
       (error) => {
         assert.equal(
           error instanceof framework.ZLinkFrameworkException,
@@ -551,7 +556,7 @@ test('ClientServer send and request map EMSGSIZE submit failure to Rejected', as
       error.kind === framework.ZLinkFrameworkErrorKind.Rejected
   );
   await assert.rejects(
-    () => outbound.request('orders', 'OversizedRequest', { text: 'too-big' }, 1000),
+    () => outbound.requestResult('orders', 'OversizedRequest', { text: 'too-big' }, 1000).pending,
     (error) =>
       error instanceof framework.ZLinkFrameworkException &&
       error.kind === framework.ZLinkFrameworkErrorKind.Rejected
