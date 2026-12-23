@@ -16,7 +16,6 @@ public record SampleTopology(
         Boolean disableBots,
         Boolean allowEmptyZoneSet,
         String faultTickZone,
-        String meshAdvertiseHost,
         Integer zoneCapacity,
         String testZoneClaim,
         String testD1SourceLeaveFile) {

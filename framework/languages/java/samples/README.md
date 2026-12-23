@@ -37,10 +37,9 @@ The sample scripts have not been verified on macOS.
   running first.
 
 No Python is required. The Linux port-reservation helper
-(`runner-common.sh`'s `zlink_sample_reserve_ports_in_range`) and the Windows
-ZoneWorld ZW-B8 fault proxy (`Support/SessionRouteBlockProxy.java`)
-both run as JDK single-file source programs (`java <file>.java ...`), so the
-JDK 25 above is the only runtime either one needs.
+(`runner-common.sh`'s `zlink_sample_reserve_ports_in_range`) runs as a JDK
+single-file source program (`java <file>.java ...`), so the JDK 25 above is the
+only runtime it needs.
 
 ## Download and install
 
