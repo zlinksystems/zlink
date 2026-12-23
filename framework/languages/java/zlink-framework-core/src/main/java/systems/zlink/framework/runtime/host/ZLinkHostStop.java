@@ -179,12 +179,24 @@ final class ZLinkHostStop {
                                 ? started
                                 : new IllegalStateException("host teardown failed");
         if (!forced.complete(cause) || outcome.isDone()) return;
-        operations
-                .closeForced()
-                .thenAccept(
-                        closeFailure ->
+        closeForced()
+                .whenComplete(
+                        (closeFailure, broken) ->
                                 outcome.complete(
-                                        resolve(false, reason, firstForceFailure(closeFailure))));
+                                        resolve(
+                                                false,
+                                                reason,
+                                                firstForceFailure(
+                                                        broken != null ? broken : closeFailure))));
+    }
+
+    /** A close that throws ends the forced stop like one that reports its failure. */
+    private CompletionStage<Throwable> closeForced() {
+        try {
+            return operations.closeForced();
+        } catch (RuntimeException | Error failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     /**

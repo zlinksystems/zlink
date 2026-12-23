@@ -550,8 +550,8 @@ class ZLinkClientServerDrainOrderTest {
 
         @Override
         public void setSendTimeout(Duration timeout) {
-            replyWait = timeout;
             inner.setSendTimeout(timeout);
+            replyWait = timeout;
         }
 
         @Override

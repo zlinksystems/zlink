@@ -12,6 +12,7 @@ import systems.zlink.framework.testsupport.ZLinkHostServing;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Child JVM of {@link ZLinkBlockedCarrierShutdownTest}: a Spring host with every carrier held gets
@@ -57,12 +58,20 @@ public final class ZLinkSpringSigtermProbe {
                 () -> false,
                 () -> {
                     var stopped = new CompletableFuture<ZLinkFrameworkTerminationResult>();
-                    // A later shutdown() call shares the result of the one the hook starts.
+                    // A later shutdown() call shares the result of the one Spring's hooks start.
+                    // It must not be the first: then it would stop the host in their place.
                     Runtime.getRuntime()
                             .addShutdownHook(
                                     new Thread(
                                             () -> {
-                                                runtime.shutdown().thenAccept(stopped::complete);
+                                                if (awaitSpringStop(runtime))
+                                                    runtime.shutdown()
+                                                            .thenAccept(stopped::complete);
+                                                else
+                                                    stopped.completeExceptionally(
+                                                            new AssertionError(
+                                                                    "Spring did not stop the"
+                                                                            + " host"));
                                                 // The JVM halts once its hooks return.
                                                 awaitReport(reported);
                                             }));
@@ -81,6 +90,18 @@ public final class ZLinkSpringSigtermProbe {
         reported.countDown();
         // The JVM ends with the exit code of the signal.
         Thread.sleep(Long.MAX_VALUE);
+    }
+
+    /**
+     * Reads a flag of the stop owner; the public status waits for a lane, which needs a carrier.
+     */
+    private static boolean awaitSpringStop(ZLinkFrameworkRuntime runtime) {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!runtime.hostStop.draining()) {
+            if (System.nanoTime() - limit > 0) return false;
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        return true;
     }
 
     private static void awaitReport(CountDownLatch reported) {

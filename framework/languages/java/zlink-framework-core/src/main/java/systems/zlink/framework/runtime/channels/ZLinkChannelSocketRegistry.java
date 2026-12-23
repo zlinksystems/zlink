@@ -125,7 +125,12 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
-    void setClientServerSendTimeout(Duration timeout) {
+    /**
+     * Lowers the reply wait; it never raises one that is already shorter. One thread at a time
+     * compares and writes, so a late drain step cannot restore a wait the forced stop ended. This
+     * is not a lane turn: the forced stop must not wait for a carrier.
+     */
+    synchronized void setClientServerSendTimeout(Duration timeout) {
         Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
         for (ZLinkBackendRouterSocket router : servers.values()) {
             Duration current = router.sendTimeout();

@@ -41,7 +41,7 @@ final class ZLinkCloseGate {
                                     ownershipCleanup.completeExceptionally(failure);
                                 }
                             });
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             ownershipCleanup.completeExceptionally(failure);
         }
         return ownershipCleanup;

@@ -98,6 +98,51 @@ final class ZLinkHostStopTest {
     }
 
     @Test
+    void closeThatEndsExceptionallyStillGivesTheResult() throws Exception {
+        var failure = new AssertionError("injected close failure");
+        operations.closed.completeExceptionally(failure);
+
+        stop.start(SHORT, List.of());
+
+        var outcome = stop.result().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertEquals(ZLinkTerminationReason.DEADLINE_EXCEEDED, outcome.terminal().reason());
+        assertSame(failure, outcome.failure());
+    }
+
+    @Test
+    void closeThatThrowsAnErrorStillGivesTheResult() throws Exception {
+        operations.closeError = new AssertionError("injected close error");
+
+        stop.start(SHORT, List.of());
+
+        var outcome = stop.result().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertEquals(ZLinkTerminationReason.DEADLINE_EXCEEDED, outcome.terminal().reason());
+        assertSame(operations.closeError, outcome.failure());
+    }
+
+    @Test
+    void errorInTheDrainedCloseReachesEveryWaiterOfTheCloseGate() throws Exception {
+        var gate = new ZLinkCloseGate();
+        var failure = new AssertionError("injected cleanup error");
+        try {
+            gate.close(
+                    () -> {
+                        throw failure;
+                    });
+        } catch (AssertionError thrown) {
+            assertSame(failure, thrown);
+        }
+        operations.closeStage =
+                gate.close(() -> CompletableFuture.completedFuture(null))
+                        .handle((closed, closeFailure) -> closeFailure);
+
+        stop.start(SHORT, List.of());
+
+        var outcome = stop.result().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertSame(failure, outcome.failure());
+    }
+
+    @Test
     void failedDrainStaysTheFirstFailureOfTheForcedStop() throws Exception {
         var failure = new IllegalStateException("injected drain failure");
         operations.releaseFailure = new IllegalStateException("injected release failure");
@@ -115,6 +160,8 @@ final class ZLinkHostStopTest {
     void storesStillExpireAtTheDeadlineAfterAnEarlierForcedStop() throws Exception {
         stop.start(SHORT, List.of(() -> stop.requestForce(new IllegalStateException("early"))));
 
+        // Either thread may force the stop first, depending on when the stop thread runs.
+        operations.closing.get(WAIT_SECONDS, TimeUnit.SECONDS);
         operations.expired.get(WAIT_SECONDS, TimeUnit.SECONDS);
         assertEquals(1, operations.calls.stream().filter("close"::equals).count());
         operations.closed.complete(null);
@@ -202,6 +249,8 @@ final class ZLinkHostStopTest {
         final CompletableFuture<Throwable> closed = new CompletableFuture<>();
         volatile RuntimeException expireFailure;
         volatile RuntimeException releaseFailure;
+        volatile Error closeError;
+        volatile CompletionStage<Throwable> closeStage = closed;
 
         @Override
         public void expireStores() {
@@ -225,7 +274,8 @@ final class ZLinkHostStopTest {
         public CompletionStage<Throwable> closeForced() {
             calls.add("close");
             closing.complete(null);
-            return closed;
+            if (closeError != null) throw closeError;
+            return closeStage;
         }
     }
 }
