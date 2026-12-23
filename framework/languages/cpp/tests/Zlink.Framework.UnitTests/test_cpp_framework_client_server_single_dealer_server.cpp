@@ -658,6 +658,72 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     server.close ();
 }
 
+// Spec 03 §9: a request on a new connection gets its reply while the Server still holds the old
+// connection of the same Client RID, on both Store and Manual Servers.
+TEST (ClientServerSingleDealer, SameRidClientGetsReplyWhileServerHoldsOldConnection)
+{
+    for (const bool use_store : {true, false}) {
+        SCOPED_TRACE (use_store ? "store-server" : "manual-server");
+        auto state = std::make_shared<tagged_server_state_t> ();
+        state->tag = "same-rid";
+
+        auto srv = fw::app_t::create ();
+        srv.add_zlink_framework ([use_store, state] (fw::zlink_framework_options_t &options) {
+            if (use_store)
+                options.add_location_store (
+                  std::make_shared<fw::runtime::in_memory_location_store_t> ());
+            options.services ().add_factory<tagged_server_state_t> (
+              [state] (fw::service_provider_t &) { return state; },
+              fw::service_lifetime_t::singleton);
+            options.add_client_server_channel ("same-rid")
+              .server ()
+              .listen ()
+              .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+        });
+        auto prov = srv.advanced ().services ().build_provider ();
+        running_app_t run_srv (srv);
+        ASSERT_TRUE (run_srv.wait_ready ());
+        const auto ep = prov.get_required<fw::framework_runtime_t> ()
+                          .listener_status (fw::listener_kind_t::client_server, "same-rid")
+                          .endpoint;
+
+        const auto connect_and_request = [&ep] (zlink::dealer_socket_t &dealer,
+                                                const std::string &correlation_id) -> void {
+            dealer.options ().linger (0ms);
+            dealer.set_routing_id (zlink::routing_id_t::from ("same-rid-client"));
+            auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready);
+            fw::test::completion_poller_driver_t completions (dealer);
+            dealer.connect (ep);
+            ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
+            auto req = make_channel_record (messaging::message_kind_t::request, "same-rid",
+                                            cs_echo_request_t::packet_name,
+                                            R"({"seq":1,"payload":"x"})", correlation_id);
+            const auto reply =
+              await_raw_reply (dealer.request ().message (req).timeout (3s).async ().reply)
+                .result ();
+            ASSERT_TRUE (reply) << correlation_id << " received no reply";
+            const auto wire =
+              protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+            const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
+            ASSERT_TRUE (header);
+            EXPECT_EQ (messaging::message_kind_t::response, header.value ().kind);
+            EXPECT_EQ (correlation_id, std::string_view (header.value ().correlation_id));
+        };
+
+        // The first reply proves that the Server admitted the RID on the old connection. That
+        // DEALER stays open, so the Server still holds it when the second one connects.
+        zlink::context_t ctx;
+        zlink::dealer_socket_t old_connection (ctx);
+        zlink::dealer_socket_t new_connection (ctx);
+        ASSERT_NO_FATAL_FAILURE (connect_and_request (old_connection, "old-connection"));
+        ASSERT_NO_FATAL_FAILURE (connect_and_request (new_connection, "new-connection"));
+        EXPECT_EQ (2, state->request_count.load ());
+
+        new_connection.close ();
+        old_connection.close ();
+    }
+}
+
 // S2: Manual inbound wrong-channel lookup must NOT drain/steal queued socket monitor events.
 TEST (ClientServerSingleDealer, ManualWrongChannelDoesNotStealMonitorSocketEvents)
 {

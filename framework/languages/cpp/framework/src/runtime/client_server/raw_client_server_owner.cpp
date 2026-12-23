@@ -176,6 +176,9 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
 
         _router = std::make_unique<zlink::router_socket_t> (*_context);
         detail::apply_client_server_tcp_liveness_options (*_router);
+        // Spec 03-client-server-channel.ko.md §3.1: a reconnecting Client takes over its RID
+        // on manual and automatic Servers alike.
+        _router->options ().handover (true);
         if (manual_options) {
             detail::apply_weighted_channel_socket_options (*_router, *manual_options);
             if (!manual_options->peer_weight) {
@@ -184,7 +187,6 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
                 _router->options ().peer_weight (zlink::peer_weight_t::value (initial_weight));
             }
         } else {
-            _router->options ().handover (true);
             _router->options ().mandatory (true);
             _router->options ().linger (std::chrono::milliseconds (0));
             _router->options ().max_message_size (
