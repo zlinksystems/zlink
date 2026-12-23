@@ -810,6 +810,7 @@ test('switching same-process Server local endpoint to manual disconnects old bef
 /**
  * ClientServer client over a fake DEALER. `attempts` holds Core's one row per connect registration,
  * which connect adds and disconnect removes. `events` holds monitor events not drained yet.
+ * `hooks.beforeSnapshot` runs when the runtime reads the rows.
  */
 function startFakeCoreClient(endpoint) {
   const registration = framework.createFrameworkRegistration({
@@ -817,6 +818,7 @@ function startFakeCoreClient(endpoint) {
   });
   const attempts = new Map();
   const events = [];
+  const hooks = { beforeSnapshot() {} };
   let emitMonitor;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
@@ -827,8 +829,10 @@ function startFakeCoreClient(endpoint) {
         setRoutingId() {},
         connect: (address) => attempts.set(address, ConnectionAttemptState.Connecting),
         disconnect: (address) => attempts.delete(address),
-        connectionAttemptsSnapshot: () =>
-          [...attempts].map(([address, state]) => ({ endpoint: address, state })),
+        connectionAttemptsSnapshot: () => {
+          hooks.beforeSnapshot();
+          return [...attempts].map(([address, state]) => ({ endpoint: address, state }));
+        },
         async dispose() {}
       })
     },
@@ -853,6 +857,7 @@ function startFakeCoreClient(endpoint) {
   return {
     attempts,
     events,
+    hooks,
     connections,
     targets: () => sockets.clientServerActiveTargets('orders'),
     dispose: () => sockets.dispose()
@@ -946,6 +951,28 @@ test('a Server restarted on the same endpoint is Ready only under the RID of the
     } finally {
       await client.dispose();
     }
+  }
+});
+
+test('a Server restarted while its row is read is not Ready under the RID of the stopped one', async () => {
+  const { ConnectionReady, Disconnected } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9980';
+  const client = startFakeCoreClient(endpoint);
+  try {
+    client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+    client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-old', 1n));
+    assert.equal(client.targets()[0].state, 'serving');
+
+    // Core lost the old connection and connected the new Server just before the rows are read.
+    client.hooks.beforeSnapshot = () => {
+      client.hooks.beforeSnapshot = () => {};
+      client.events.push(monitorEvent(Disconnected, endpoint, 'srv-old', 1n, 0n));
+    };
+    assert.deepEqual(client.targets(), [
+      { serverRoutingId: 'srv-old', weight: 100, state: 'preparing' }
+    ]);
+  } finally {
+    await client.dispose();
   }
 });
 

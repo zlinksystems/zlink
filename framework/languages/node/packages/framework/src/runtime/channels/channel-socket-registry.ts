@@ -1002,11 +1002,13 @@ export class ZLinkChannelSocketRegistry {
     const clientChannel = this.clientServerClients.get(channelName);
     if (channel?.client !== undefined) {
       if (clientChannel === undefined) return [];
-      drainMonitor(clientChannel.monitor);
+      // The rows are read first: an event that Core queued before it connected again is then
+      // applied before its row is judged, and cannot leave the old RID on the new connection.
       const attemptStates = new Map<string, number>();
       for (const attempt of clientChannel.dealer.connectionAttemptsSnapshot()) {
         attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
       }
+      drainMonitor(clientChannel.monitor);
       const byRid = new Map<string, ClientServerTargetProjection>();
       const endpoints = new Set<string>([
         ...clientChannel.connectedEndpoints,
