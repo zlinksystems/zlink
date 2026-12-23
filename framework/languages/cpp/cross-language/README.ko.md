@@ -48,6 +48,20 @@ user-spot-join 12칸 행렬은 원격 Actor 생성 경로를 지나가지 않는
 변경에서 기본 실행으로 옮기고 `QUARANTINED_CELLS` 목록에서 지워야 한다. 목록의 각 항목은
 무엇을 기다리는지 issue 번호로 적어 둔다.
 
+## Actor destroy 셀 (`actor-destroy`, 기본 실행에서 제외)
+
+```bash
+(cd ../../node && npm ci && npm run build)
+ZLINK_CPP_CROSS_LANGUAGE_STAGE=actor-destroy ./run_cross_language_smoke.sh
+# 셀 하나: ZLINK_CPP_CROSS_ACTOR_DESTROY_CELL=cpp:dotnet
+# 시나리오 하나: ZLINK_CPP_CROSS_ACTOR_DESTROY_SCENARIO=a
+```
+
+두 node 사이의 전송은 `actor_destroy_wire.cjs`가 중계하며 관찰한다. Service record는 Node Framework의
+해독 함수로 읽으므로, Node host가 없는 셀에도 Node workspace의 빌드 결과(`packages/*/dist`)가 필요하다.
+`run_cross_language_smoke.sh`는 이것을 만들지 않으며, 없으면 단계가 시작할 때 실패한다. 해독하지 못한
+record가 있으면 그 시나리오는 실패한다.
+
 ## 검증하는 행
 
 | feature | producer | consumer | 확인 marker |
