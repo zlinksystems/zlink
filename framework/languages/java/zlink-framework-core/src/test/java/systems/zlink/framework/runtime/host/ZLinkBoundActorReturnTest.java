@@ -19,6 +19,7 @@ import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.net.Socket;
 import java.net.URI;
@@ -44,7 +45,7 @@ final class ZLinkBoundActorReturnTest {
             new CompletableFuture<>();
     private static final CompletableFuture<String> relayed = new CompletableFuture<>();
 
-    @org.junit.jupiter.api.RepeatedTest(40)
+    @RepeatTest(40)
     void existingActorJoinsEntrySpotOnAnotherNode() throws Exception {
         joined = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();

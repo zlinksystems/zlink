@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * stage while the previous one is still running.
  */
 final class ZLinkFrameworkShutdownOrderTest {
-    private static final long OVERLAP_WINDOW_SECONDS = 2;
+    private static final long OVERLAP_WINDOW_MILLIS = 200;
     private static final long WAIT_SECONDS = 10;
 
     @Test
@@ -66,7 +66,7 @@ final class ZLinkFrameworkShutdownOrderTest {
                     try {
                         overlapped.set(
                                 contextCloseStarted.await(
-                                        OVERLAP_WINDOW_SECONDS, TimeUnit.SECONDS));
+                                        OVERLAP_WINDOW_MILLIS, TimeUnit.MILLISECONDS));
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                     }

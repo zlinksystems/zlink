@@ -271,7 +271,7 @@ public sealed partial class SessionActorCoordinatorTests
     public async Task Expired_close_deadline_releases_host_state_lane_and_skips_close()
     {
         var failures = new List<string>();
-        for (var iteration = 0; iteration < 40; iteration++)
+        for (var iteration = 0; iteration < TestRepeat.Count(40); iteration++)
         {
             var runtime = CreateRuntime();
             var owner = RoutingId.From("ordered-owner");

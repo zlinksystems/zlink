@@ -1,22 +1,51 @@
 [CmdletBinding()]
 param(
+    # summarize: the results of one machine; -InputPath is framework/languages/java.
+    # merge:     the results of every machine of -Platform; -InputPath holds the downloaded
+    #            framework-java-results-<platform>-<group> artifacts.
+    # compare:   the merged Linux and Windows summaries under -InputPath.
     [Parameter(Mandatory = $true)]
-    [ValidateSet("summarize", "compare")]
+    [ValidateSet("summarize", "merge", "compare")]
     [string]$Mode,
 
     [Parameter(Mandatory = $true)]
-    [string[]]$InputPath,
+    [string]$InputPath,
 
     [Parameter(Mandatory = $true)]
     [string]$OutputPath,
 
     [string]$Platform = "",
 
-    [int]$MinimumTests = 1
+    # The group (scripts/ci/framework-java-test.sh) whose results summarize reads.
+    [string]$Group = "all",
+
+    [int]$MinimumTests = 1,
+
+    # What must have results, as "<group> :<module>:<task>" (framework-java-test.sh --tasks).
+    # Without it, only the counts are written.
+    [string[]]$ExpectedTasks = @()
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# An empty list means the caller failed to list the tasks, and would skip every completeness check.
+if ($ExpectedTasks.Count -eq 0 -and ($Mode -eq "merge" -or $PSBoundParameters.ContainsKey("ExpectedTasks"))) {
+    throw "-ExpectedTasks is empty"
+}
+
+# Gradle counts a skipped test as a pass. Linux CI provides the UDP issuer and PostgreSQL, so
+# these suites must run there without a skip (task, class, exact test count or 0).
+$requiredLinuxSuites = @(
+    @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenOptionsTest", 0),
+    @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSettlementTest", 0),
+    @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSpentKeyTest", 0),
+    @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenValidationTest", 0),
+    @("zlink-framework-core:integrationTest", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 0),
+    @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlFailoverTest", 5),
+    @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlSnapshotLifetimeTest", 0)
+)
+$noSkipLinuxTasks = @("zlink-framework-locations-postgresql:test")
 
 function Write-Utf8File([string]$Path, [string[]]$Lines) {
     $parent = Split-Path -Parent $Path
@@ -38,39 +67,108 @@ function Get-TestIdentity($TestCase) {
     return "$className.$testName"
 }
 
-function Write-Summary {
+# One entry per JUnit XML below <Root>/<module>/build/test-results/<task>. The class comes from the
+# XML: Gradle shortens long file names.
+function Read-Suites([string]$Root, [string]$Group) {
+    $resultRoots = @(Get-ChildItem -Path (Join-Path $Root "*/build/test-results") -Directory -ErrorAction SilentlyContinue)
+    foreach ($resultRoot in $resultRoots) {
+        $module = $resultRoot.Parent.Parent.Name
+        foreach ($xmlFile in @(Get-ChildItem -LiteralPath $resultRoot.FullName -Filter "*.xml" -File -Recurse -Force)) {
+            [xml]$document = Get-Content -LiteralPath $xmlFile.FullName -Raw
+            $suite = $document.SelectSingleNode("/testsuite")
+            if ($null -eq $suite) {
+                throw "JUnit XML does not have a testsuite root: $($xmlFile.FullName)"
+            }
+            $start = [DateTimeOffset]::Parse(
+                $suite.GetAttribute("timestamp"),
+                [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::AssumeUniversal)
+            $seconds = [double]::Parse($suite.GetAttribute("time"), [Globalization.CultureInfo]::InvariantCulture)
+            [pscustomobject]@{
+                Group = $Group
+                Task = "${module}:$($xmlFile.Directory.Name)"
+                Class = $suite.GetAttribute("name")
+                Tests = [int]$suite.GetAttribute("tests")
+                Failures = [int]$suite.GetAttribute("failures") + [int]$suite.GetAttribute("errors")
+                Skipped = [int]$suite.GetAttribute("skipped")
+                Start = $start
+                End = $start.AddSeconds($seconds)
+                FailedTests = @($suite.SelectNodes("testcase[failure or error]") | ForEach-Object { Get-TestIdentity $_ })
+            }
+        }
+    }
+}
+
+# What is wrong with a complete set of results, as messages.
+function Find-Problems([object[]]$Suites) {
+    foreach ($repeated in @($Suites | Group-Object { "$($_.Task) $($_.Class)" } | Where-Object Count -gt 1)) {
+        "$($repeated.Name) has results from more than one machine: $(($repeated.Group.Group | Sort-Object) -join ', ')"
+    }
+
+    foreach ($expected in $ExpectedTasks) {
+        $group, $task = $expected.Split(" ")
+        $task = $task.TrimStart(":")
+        if (@($Suites | Where-Object { $_.Group -eq $group -and $_.Task -eq $task }).Count -eq 0) {
+            "$task has no results from group $group"
+        }
+    }
+
+    if ($Platform -like "linux-*") {
+        foreach ($required in $requiredLinuxSuites) {
+            $task, $class, $tests = $required
+            $suite = @($Suites | Where-Object { $_.Task -eq $task -and $_.Class -eq $class })
+            if ($suite.Count -eq 0) {
+                "$class did not run"
+            }
+            elseif ($suite[0].Skipped -ne 0) {
+                "$class skipped $($suite[0].Skipped) tests"
+            }
+            elseif ($tests -ne 0 -and $suite[0].Tests -ne $tests) {
+                "$class ran $($suite[0].Tests) tests; expected $tests"
+            }
+        }
+        foreach ($suite in @($Suites | Where-Object { $_.Task -in $noSkipLinuxTasks -and $_.Skipped -ne 0 })) {
+            "$($suite.Class) skipped $($suite.Skipped) tests"
+        }
+    }
+}
+
+function Write-Summary([object[]]$Suites) {
     if ([string]::IsNullOrWhiteSpace($Platform)) {
-        throw "-Platform is required in summarize mode"
+        throw "-Platform is required in $Mode mode"
     }
     if ($MinimumTests -lt 1) {
         throw "-MinimumTests must be at least 1"
     }
 
-    $xmlFiles = @(Get-ChildItem -LiteralPath $InputPath -Filter "*.xml" -File -Recurse -Force -ErrorAction SilentlyContinue)
-    $testCount = 0
-    $failureCount = 0
-    $failedTests = [Collections.Generic.List[string]]::new()
-
-    foreach ($xmlFile in $xmlFiles) {
-        [xml]$document = Get-Content -LiteralPath $xmlFile.FullName -Raw
-        $suite = $document.testsuite
-        if ($null -eq $suite) {
-            throw "JUnit XML does not have a testsuite root: $($xmlFile.FullName)"
-        }
-        $testCount += [int]$suite.GetAttribute("tests")
-        $failureCount += [int]$suite.GetAttribute("failures") + [int]$suite.GetAttribute("errors")
-        foreach ($testCase in @($suite.testcase)) {
-            if ($null -ne $testCase.SelectSingleNode("failure | error")) {
-                $failedTests.Add((Get-TestIdentity $testCase))
-            }
-        }
+    if ($Suites.Count -eq 0) {
+        throw "No Framework Java test results for $Platform below $InputPath"
     }
 
-    $failedTests = @($failedTests | Sort-Object -Unique)
+    $testCount = [int]($Suites | Measure-Object Tests -Sum).Sum
+    $failureCount = [int]($Suites | Measure-Object Failures -Sum).Sum
+    $skippedCount = [int]($Suites | Measure-Object Skipped -Sum).Sum
+    $failedTests = @($Suites | ForEach-Object { $_.FailedTests } | Sort-Object -Unique)
+    $groups = @($Suites | Group-Object Group | Sort-Object Name | ForEach-Object {
+        $span = ($_.Group | Measure-Object End -Maximum).Maximum - ($_.Group | Measure-Object Start -Minimum).Minimum
+        [ordered]@{
+            group = $_.Name
+            tests = [int]($_.Group | Measure-Object Tests -Sum).Sum
+            skipped = [int]($_.Group | Measure-Object Skipped -Sum).Sum
+            seconds = [int]$span.TotalSeconds
+        }
+    })
+    $problems = @(if ($ExpectedTasks.Count -gt 0) { Find-Problems $Suites })
+    if ($testCount -lt $MinimumTests) {
+        $problems += "$Platform executed $testCount tests; expected at least $MinimumTests"
+    }
+
     $summary = [ordered]@{
         platform = $Platform
         tests = $testCount
         failures = $failureCount
+        skipped = $skippedCount
+        groups = $groups
         failedTests = $failedTests
     }
     $summaryJson = ($summary | ConvertTo-Json -Depth 4) + [Environment]::NewLine
@@ -80,15 +178,38 @@ function Write-Summary {
         "platform=$Platform",
         "tests=$testCount",
         "failures=$failureCount",
-        "minimum_tests=$MinimumTests",
-        "failed_tests:"
-    ) + @($failedTests | ForEach-Object { "- $_" })
+        "skipped=$skippedCount",
+        "minimum_tests=$MinimumTests"
+    ) + @($groups | ForEach-Object {
+        "group=$($_.group) tests=$($_.tests) skipped=$($_.skipped) first_start_to_last_end_seconds=$($_.seconds)"
+    }) + @("failed_tests:") + @($failedTests | ForEach-Object { "- $_" }) `
+        + @("problems:") + @($problems | ForEach-Object { "- $_" })
     Write-Utf8File -Path (Join-Path $OutputPath "results.txt") -Lines $report
+    $report | ForEach-Object { Write-Host $_ }
 
-    Write-Host "${Platform}: tests=$testCount failures=$failureCount"
-    if ($testCount -lt $MinimumTests) {
-        throw "$Platform executed $testCount tests; expected at least $MinimumTests"
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+        $table = @(
+            "### Framework Java $Platform",
+            "",
+            "| Group | Tests | Skipped | First test start to last end |",
+            "| --- | ---: | ---: | ---: |"
+        ) + @($groups | ForEach-Object {
+            "| $($_.group) | $($_.tests) | $($_.skipped) | $([Math]::Round($_.seconds / 60, 1)) min |"
+        }) + @("| total | $testCount | $skippedCount | |", "", "Failures: $failureCount") `
+            + @($problems | ForEach-Object { "- $_" }) + @("")
+        [IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, [string[]]$table)
     }
+    if ($problems.Count -gt 0) {
+        throw ($problems -join [Environment]::NewLine)
+    }
+}
+
+function Merge-Groups {
+    $prefix = "framework-java-results-$Platform-"
+    $suites = @(Get-ChildItem -LiteralPath $InputPath -Directory -Filter "$prefix*" | ForEach-Object {
+        Read-Suites (Join-Path $_.FullName "framework/languages/java") $_.Name.Substring($prefix.Length)
+    })
+    Write-Summary $suites
 }
 
 function Compare-Summaries {
@@ -139,6 +260,7 @@ function Compare-Summaries {
 }
 
 switch ($Mode) {
-    "summarize" { Write-Summary }
+    "summarize" { Write-Summary @(Read-Suites $InputPath $Group) }
+    "merge" { Merge-Groups }
     "compare" { Compare-Summaries }
 }

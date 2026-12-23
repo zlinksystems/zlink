@@ -13,24 +13,28 @@ fi
 readme="$1"; section="$2"; platform="$3"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-err_file="$(mktemp)"
-trap 'rm -f "${err_file}"' EXIT
-
-block="$(python3 "${script_dir}/extract_readme_step.py" "${readme}" "${section}" "${platform}" 2>"${err_file}")" && status=0 || status=$?
-if [ "${status}" -eq 3 ]; then
-  echo "README extraction: $(cat "${err_file}")"
-  exit 0
-fi
-if [ "${status}" -ne 0 ]; then
-  echo "README extraction failed: $(cat "${err_file}")" >&2
-  exit 1
-fi
+block="$(python3 "${script_dir}/extract_readme_step.py" "${readme}" "${section}" "${platform}")"
 
 echo "README extraction: running the '${section}' (${platform}) block from ${readme} verbatim"
 if [ "${platform}" = "windows" ]; then
   # A "windows"-titled block is PowerShell (the README convention pairs
   # platform=windows with a ```powershell fence); linux blocks are bash.
-  pwsh -NoProfile -Command "${block}"
+  # `-Command` reports only the last command, so stop after the first top-level
+  # statement that leaves $? false: a cmdlet, a native command, or a script
+  # that ends with `exit 1`. $PSNativeCommandUseErrorActionPreference misses
+  # the script, and the sample scripts would inherit it and abort on a taskkill
+  # or docker failure they allow.
+  pwsh -NoProfile -Command "
+\$ErrorActionPreference = 'Stop'
+\$block = [scriptblock]::Create(@'
+${block}
+'@)
+\$checked = \$block.Ast.EndBlock.Statements | ForEach-Object {
+  \$_.Extent.Text
+  'if (-not \$?) { throw \"README block failed at line ' + \$_.Extent.StartLineNumber + '\" }'
+}
+. ([scriptblock]::Create(\$checked -join [Environment]::NewLine))
+"
 else
   # A README run block may leave server/client processes in the background for
   # the following verify step. Give the block its own process group and retain
@@ -41,7 +45,10 @@ else
   # group from outside right after the fork is a race: until setsid(2) has
   # taken effect ps still reports this script's group, and retaining that
   # would make the workflow's cleanup step kill the runner itself (exit 143).
-  setsid bash -c 'ps -o pgid= -p "$$" | tr -d " " >> "$1"; shift; exec bash -c "$1"' \
+  # -e: a block lists several commands, for example one sample per line. Without it only the
+  # last one decides the result, and a sample that crashed was reported as success.
+  # pipefail: the same for a sample whose output is piped to tee or grep.
+  setsid bash -c 'ps -o pgid= -p "$$" | tr -d " " >> "$1"; shift; exec bash -eo pipefail -c "$1"' \
     _ "${pid_file}" "${block}" &
   block_pid=$!
   wait "${block_pid}"

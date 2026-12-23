@@ -77,6 +77,7 @@ import systems.zlink.framework.spots.ZLinkSpotKind;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -99,12 +100,12 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class EntrySpotActorDispatchTests {
-    @org.junit.jupiter.api.RepeatedTest(40)
+    @RepeatTest(40)
     void sessionBoundCallbackWaitsForActiveHandler() throws Exception {
         bindingWaitsForActorGateOnlyWhenInvokingCallback("bound-first");
     }
 
-    @org.junit.jupiter.api.RepeatedTest(40)
+    @RepeatTest(40)
     void sessionBoundQueuedBindsDecideAgainstCommittedCurrent() throws Exception {
         var backend = startBackend();
         try (var runtime = startRuntime(backend)) {

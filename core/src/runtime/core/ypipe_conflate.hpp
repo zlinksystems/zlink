@@ -87,6 +87,11 @@ template <typename T> class ypipe_conflate_t ZLINK_FINAL : public ypipe_base_t<T
         return dbuffer.probe_if_published (fn_, userdata_);
     }
 
+    bool visit_prefetched (bool (*fn_) (const T &, void *), void *userdata_)
+    {
+        return dbuffer.visit_started (fn_, userdata_);
+    }
+
     ypipe_read_result_t
     read_if (T *value_, bool (*fn_) (const T &, void *), void *userdata_,
              bool *prefetched_batch_exhausted_ = NULL)

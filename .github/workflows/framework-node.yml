@@ -259,6 +259,13 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-postgres
 
+      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
+      - name: Install OpenSSL for the Core UDP issuer (Windows)
+        if: matrix.target.name == 'win-x64'
+        uses: ./.github/actions/vcpkg-openssl
+        with:
+          triplet: x64-windows-static-md
+
       # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
       # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
       # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the

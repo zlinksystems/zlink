@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -53,6 +52,7 @@ import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -95,12 +95,12 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         TestActor.joinCompletions.clear();
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void twoSealedActorBindingsFollowParticipantOrderThroughReadyAndCommit() throws Exception {
         exerciseSessionRoutes(false, false);
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void boundSessionRoutesAreReleasedBeforeProgressClearCompletes() throws Exception {
         exerciseSessionRoutes(true, false);
     }
