@@ -271,7 +271,7 @@ subscription을 등록하면 location을 `Ready`로 바꾸기 전에 activation�
 실패하거나 Instance Spot이 닫힐 때 한 번만 정리한다.
 
 Spot direct fluent call의 Instance intent만 global [Spot ID](../../00-foundation/02-glossary.ko.md#spot-id), stable type과 최초 Mesh를 durable creation intent로
-기록한다. Stable type을 생략하면 선택한 Mesh의 serving descriptor에 distinct Instance type이 하나일 때 자동
+기록한다. Authority가 Missing이고 stable type을 생략하면 선택한 Mesh의 serving descriptor에 distinct Instance type이 하나일 때 자동
 선택하고 여러 type이면 caller가 stable type을 명시한다. Marker가 없는 일반 message는 Spot ID만 받으며
 missing RID에 intent를 만들거나 factory를 시작하지 않는다. Application은 target node, owner token, generation
 또는 retry option을 전달하지 않는다.
