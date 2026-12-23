@@ -332,6 +332,12 @@ The handler turn returns without waiting for this completion.
 `DestroyActorAsync` (`IZLinkEntrySpotContext` only) destroys the Actor entirely —
 unlike `LeaveActorAsync`, it does not just release membership, it removes the Actor itself.
 
+**When `DestroyActorAsync` returns.** Called in an Entry Spot callback, handler, or timer, it returns once the Actor is
+confirmed as being destroyed. The remaining cleanup continues after that callback, handler, or timer ends, and its
+failure is not visible through this call. Do not create an Actor with the same ID again there: the Actor manager's
+`Create` fails at once with `AlreadyExists`, and `GetOrCreate` with `InvalidOperation`
+([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
+
 **When to use it.** Use `LeaveActorAsync` to remove a member Actor from this Spot without
 moving it elsewhere, `CloseAsync` to close the Spot itself, and `DestroyActorAsync` to
 permanently remove an Actor the Entry Spot no longer needs.

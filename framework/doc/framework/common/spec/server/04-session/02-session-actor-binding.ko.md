@@ -446,7 +446,7 @@ Actor gate를 쓰는지는 callback을 호출하는지 하나로 정한다.
 
 **Actor가 bind 통지 callback을 정의했으면 Actor owner는 bind를 확정하는 같은 Actor handler 순서 안에서 그 callback을 한 번
 호출한다.** 인자는 확정한 binding identity다. Callback은 bind 결과를 바꾸지 않는다. 이 bind는 callback을 호출하므로 Actor gate를
-사용하고, callback이 없으면 지금처럼 gate를 기다리지 않는다. Actor가 자기 차례에서 destroy를 시작한 뒤 도착한 bind는 §12의
+사용하고, callback이 없으면 지금처럼 gate를 기다리지 않는다. Actor의 destroy가 수락된 뒤 도착한 bind는 §12의
 결과로 끝난다. 기본 구현은 아무것도 하지 않는다.
 
 Callback은 bind를 확정한 뒤 실행되므로 그 실패는 bind 결과와 incoming bind reply를 바꾸지 않는다. Callback이 예외로 끝나면

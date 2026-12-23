@@ -459,6 +459,13 @@ authority가 없어지면 남은 deadline 안에서 새 incarnation의 생성을
 [reservation](../00-foundation/02-glossary.ko.md#reservation-id) CAS에 성공한 caller만 생성 실행을
 소유한다.
 
+**Destroy를 호출한 turn에서는 같은 ActorId를 다시 만들 수 없다.** [§6.8](#68-종료와-destroy)의 두 turn에서 호출한
+destroy가 수락됐고 아직 끝나지 않았으면, 그 turn에서 같은 ActorId로 호출한 `GetOrCreate`는 destroy가 끝나기를
+기다리지 않고 제출 전에 `InvalidOperation`으로 끝난다. 그 destroy가 끝나는 데 현재 turn의 종료가 필요할 수 있기
+때문이다. 진행 중이던 destroy에 합류한 호출에도 똑같이 적용한다. `Create`는 다른 자리에서와 같이 `AlreadyExists`로
+끝난다. 두 오류의 메시지에는 이 turn에서 destroy한 Actor이며 turn이 끝난 뒤에 만들 수 있다는 것을 적는다. 다른
+turn에서 호출한 `GetOrCreate`는 위의 규칙대로 destroy가 끝나기를 기다린다.
+
 `Created`·`Rejected`·`Failed`·`Existing` 각 상태의
 의미, 동시 생성 경쟁에서 나중 operation이 어떻게 합류하는지, 그리고 `OperationId` 재전송이
 terminal record를 얼마나 보존하는지는
@@ -506,16 +513,26 @@ Framework는 다음 순서로 destroy를 진행한다.
 | 상태 | Destroy 결과 |
 |---|---|
 | 같은 incarnation이 이미 없다. | Idempotent `false`를 반환한다. |
-| 같은 incarnation의 destroy가 진행 중이다. | Owner node에서 호출했으면 진행 중인 destroy의 terminal에 합류해 같은 결과를 받는다. 다른 node에서 호출했으면 아래 결과 관찰 표를 따른다. |
+| 같은 incarnation의 destroy가 진행 중이다. | 아래의 두 turn에서 호출했으면 진행 중인 `Closing` CAS의 결과를 받는다. Owner node의 그 밖의 자리에서 호출했으면 진행 중인 destroy의 terminal에 합류해 같은 결과를 받는다. 다른 node에서 호출했으면 아래 결과 관찰 표를 따른다. |
 | 같은 ActorId의 다른 generation이 있다. | `InvalidOperation`으로 끝난다. |
 | Actor가 이동을 위한 seal 상태다. | `Unavailable`로 끝난다. |
 
 Framework는 current `ActorRef`를 다시 찾아 새 incarnation을 종료하지 않는다.
 
-**Actor가 자신의 handler turn에서 자기 destroy를 호출하면, 그 incarnation의 종료 요청이 수락된 시점(1단계의
-`Closing` CAS 성공)에 반환한다.** 남은 2~4단계는 그 turn이 끝난 뒤 owner가 진행한다. 같은 turn이 자기 turn의
-종료를 기다리는 순환을 막기 위해서다. 2~4단계의 성공·실패는 owner가 그 incarnation의 destroy terminal에
-확정하고, 같은 incarnation에 대한 이후 destroy 호출은 위 표대로 그 terminal에 합류해 결과를 받는다. 남은
+**다음 두 turn에서 호출한 destroy는 그 incarnation의 종료 요청이 수락된 시점(1단계의 `Closing` CAS 성공)에
+반환한다.** 이 호출이 시작한 destroy의 남은 2~4단계는 그 turn이 끝난 뒤 owner가 진행한다.
+
+- Actor가 자신의 handler turn에서 호출한 자기 destroy
+- Entry Spot의 Spot handler·timer·lifecycle callback에서 호출한, 그 Entry Spot에 있는 Actor의 destroy
+
+남은 단계에는 그 Actor의 turn이 필요하고, 그 Actor의 진행 중인 lifecycle callback은
+[Entry Spot의 Spot gate](../01-execution/02-handler-turn-and-execution-gate.ko.md#execution-gate)를 필요로 할 수 있다.
+호출한 turn이 destroy의 끝까지 기다리면 자기 turn의 종료를 기다리는 순환이 된다. Entry Spot context의 destroy와
+Actor manager의 `Destroy`에 똑같이 적용하고, 이 두 turn 밖에서 호출하면 destroy의 terminal까지 기다린다. 두 turn은
+언제나 그 Actor의 owner node에 있다. 다른 node에 있는 Actor의 destroy는 아래 결과 관찰 표를 따른다.
+
+1단계의 실패는 호출한 turn이 받는다. 2~4단계의 성공·실패는 owner가 그 incarnation의 destroy terminal에
+확정하고, 이 두 turn 밖에서 같은 incarnation에 대해 호출한 이후의 destroy는 위 표대로 그 terminal에 합류해 결과를 받는다. 남은
 단계가 실패해도 authority는 `Closing`으로 남아 새 작업을 받지 않으며, record 해제는
 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)이 정한다.
 
@@ -668,6 +685,15 @@ Gate·Yield·Actor claim과 self-request의 관찰은
 - Deferred join과 remote transaction wrapper를 거친 호출은 감싼 operation의 terminal과 같은
   종류·같은 시점에 끝나며, admission 대기 중 wrapper가 먼저 timeout을 만들지 않는다.
 - Destroy가 같은 generation만 인정하고 새 incarnation으로 다시 지정하지 않는다.
+- Entry Spot의 Spot handler·timer·lifecycle callback 각각에서 그 Entry Spot에 있는 Actor의 destroy를 호출하면
+  `Closing` CAS가 성공한 때에 반환한다. 그 Actor의 다른 lifecycle callback이 같은 Spot gate를 기다리고 있어도
+  반환하며, 호출한 turn이 끝난 뒤 그 callback과 destroy terminal이 모두 끝난다.
+- `Closing` CAS가 실패하면 그 turn의 호출이 같은 실패를 받고 Actor는 새 작업을 계속 받는다.
+- 두 turn에서 진행 중인 destroy에 합류하면 `Closing` CAS의 결과까지만 기다리고, CAS가 실패하면 같은 실패를 받는다.
+- 두 turn 밖에서 호출한 destroy는 terminal에서 반환한다.
+- 두 turn에서 호출한 destroy가 수락됐고 아직 끝나지 않은 동안, 같은 turn에서 같은 ActorId로 호출한 `Create`는 `AlreadyExists`로,
+  `GetOrCreate`는 기다리지 않고 `InvalidOperation`으로 끝난다. 다른 turn의 `GetOrCreate`는 destroy가 끝나기를
+  기다린 뒤 새 incarnation의 생성을 경쟁한다.
 
 ---
 
