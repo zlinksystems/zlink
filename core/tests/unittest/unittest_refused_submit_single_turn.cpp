@@ -7,9 +7,12 @@
 
 #include "../testutil.hpp"
 #include "../testutil_unity.hpp"
+#include "runtime/core/pipe.hpp"
 #include "runtime/sockets/common/socket_runtime.hpp"
 
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <string.h>
 #include <thread>
 #include <unity.h>
@@ -236,6 +239,58 @@ void test_request_correlation_refusal_takes_one_turn ()
 namespace
 {
 const int race_messages = 20000;
+const int race_round = 1000;
+
+// How fast the peer drains is up to the scheduler: a peer that keeps up leaves
+// the sender without a single refusal. So the peer stops in front of every
+// race_round-th message until the sender runs into the full queue. In even
+// rounds it goes on once a refusal is waiting for its wake, which makes at
+// least one refusal per even round certain. In odd rounds it goes on as soon as
+// the refused attempt announces that it waits for credit, so its reads race the
+// token registration. Between the stops both sides run freely.
+class race_gate_t
+{
+  public:
+    race_gate_t () : _armed (false), _refused (false), _finished (false) {}
+
+    // Peer: returns once the sender cannot go on without it.
+    void stop (int message_)
+    {
+        if (message_ % race_round != 0)
+            return;
+        const bool early = message_ / race_round % 2 != 0;
+        std::unique_lock<std::mutex> lock (_sync);
+        _armed = false;
+        _changed.wait (lock, [&] {
+            return _refused || _finished || (early && _armed);
+        });
+    }
+
+    // Sender thread, inside its admission attempt.
+    static void credit_wait_armed (void *gate_)
+    {
+        race_gate_t *const gate = static_cast<race_gate_t *> (gate_);
+        gate->set (&gate->_armed, true);
+    }
+    void set_refused (bool refused_) { set (&_refused, refused_); }
+    void finish () { set (&_finished, true); }
+
+  private:
+    void set (bool *flag_, bool value_)
+    {
+        {
+            std::lock_guard<std::mutex> lock (_sync);
+            *flag_ = value_;
+        }
+        _changed.notify_one ();
+    }
+
+    std::mutex _sync;
+    std::condition_variable _changed;
+    bool _armed;
+    bool _refused;
+    bool _finished;
+};
 
 // Waits for the WRITABLE wake of one refused token. REQUEST completions that
 // arrive meanwhile are counted. A lost wake times out and fails.
@@ -262,14 +317,16 @@ bool wait_writable (void *dealer_, void *context_, int *request_completions_)
     }
 }
 
-// The peer drains on its own thread while the sender keeps refusing, so
-// credit (and, for REQUEST, correlation) recovery races every registration.
+// The peer drains on its own thread while the sender runs into refusals, so
+// credit (and, for REQUEST, correlation) recovery races their registration.
 void run_refusal_race (submit_kind_t kind_, const char *endpoint_)
 {
     const pair_t pair = connect_pair (endpoint_);
     std::atomic<int> received (0);
+    race_gate_t gate;
     std::thread peer ([&] {
         for (int i = 0; i != race_messages; ++i) {
+            gate.stop (i);
             zlink_msg_t parts[2];
             const zlink_routing_id_t *source = NULL;
             zlink_reply_token_t token = 0;
@@ -299,6 +356,8 @@ void run_refusal_race (submit_kind_t kind_, const char *endpoint_)
     int request_completions = 0;
     bool woken = true;
     zlink_submit_result_t unexpected = ZLINK_SUBMIT_OK;
+    zlink::test_set_pipe_credit_wait_hook (&race_gate_t::credit_wait_armed,
+                                           &gate);
     while (sent != race_messages && woken
            && unexpected == ZLINK_SUBMIT_OK) {
         const attempt_t attempt =
@@ -310,10 +369,14 @@ void run_refusal_race (submit_kind_t kind_, const char *endpoint_)
             unexpected = attempt.result;
         else {
             ++refusals;
+            gate.set_refused (true);
             woken = wait_writable (pair.dealer, &context,
                                    &request_completions);
+            gate.set_refused (false);
         }
     }
+    zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+    gate.finish ();
     bool completed = true;
     while (woken && kind_ == submit_request
            && request_completions != sent && completed) {
@@ -338,7 +401,8 @@ void run_refusal_race (submit_kind_t kind_, const char *endpoint_)
     TEST_ASSERT_TRUE (completed);
     TEST_ASSERT_EQUAL_INT (race_messages, sent);
     TEST_ASSERT_EQUAL_INT (race_messages, received.load ());
-    TEST_ASSERT_GREATER_THAN_INT (0, refusals);
+    // One per even round at least; without them the test saw nothing.
+    TEST_ASSERT_GREATER_OR_EQUAL_INT (race_messages / race_round / 2, refusals);
     close_pair (pair);
 }
 }

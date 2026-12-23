@@ -484,6 +484,18 @@ int zlink::router_t::xrecv_routed (msg_t *msg_,
     return 0;
 }
 
+zlink::pipe_t *zlink::router_t::xopen_record_source ()
+{
+    return _fq.open_record_source ();
+}
+
+void zlink::router_t::xend_record ()
+{
+    _more_in = false;
+    _fq.end_record ();
+    finish_current_in_record ();
+}
+
 bool zlink::router_t::xhas_in ()
 {
     if (_more_in)

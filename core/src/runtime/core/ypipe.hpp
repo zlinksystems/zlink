@@ -158,6 +158,11 @@ template <typename T, int N> class ypipe_t ZLINK_FINAL : public ypipe_base_t<T>
         return true;
     }
 
+    bool visit_prefetched (bool (*fn_) (const T &, void *), void *userdata_)
+    {
+        return _r && _queue.visit (_r, fn_, userdata_);
+    }
+
     ypipe_read_result_t
     read_if (T *value_, bool (*fn_) (const T &, void *), void *userdata_,
              bool *prefetched_batch_exhausted_ = NULL)

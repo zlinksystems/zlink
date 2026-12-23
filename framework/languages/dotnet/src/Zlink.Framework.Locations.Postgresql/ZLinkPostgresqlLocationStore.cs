@@ -12,20 +12,21 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
 {
     private readonly PostgresqlStore store;
     private readonly Func<ZLinkStoreKey, long>? lockNumber;
+    private readonly TimeProvider clock;
 
     public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options)
-    {
-        store = new(options);
-        store.BeforeDispose = CloseSnapshots;
-    }
+        : this(options, lockNumber: null) { }
 
     internal ZLinkPostgresqlLocationStore(
         ZLinkPostgresqlLocationOptions options,
-        Func<ZLinkStoreKey, long> lockNumber
+        Func<ZLinkStoreKey, long>? lockNumber = null,
+        TimeProvider? clock = null
     )
-        : this(options)
     {
+        store = new(options);
+        store.BeforeDispose = CloseSnapshots;
         this.lockNumber = lockNumber;
+        this.clock = clock ?? TimeProvider.System;
     }
 
     public ValueTask DisposeAsync() => store.DisposeAsync();
