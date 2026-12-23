@@ -160,14 +160,14 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       - name: Cache compiler outputs
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
           save: 'false'
 
       # CONTRIBUTING §1의 명령과 같다. LTO는 끈다 — PR 검증은 동작을 보는 것이고
@@ -189,7 +189,7 @@ jobs:
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # CONTRIBUTING §6: 부하에서 깨지는 테스트는 테스트나 제품의 결함이다. 다시 돌려
       # 통과한 것은 판정이 아니므로 한 번 실패하면 red다. 허용치나 TIMEOUT을 늘리지 않는다.
@@ -245,14 +245,14 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       - name: Cache compiler outputs
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
           save: 'false'
 
       # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
@@ -275,7 +275,7 @@ jobs:
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   core-bindings:
     name: Core C++ and Python binding smoke
@@ -291,14 +291,14 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       - name: Cache compiler outputs
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
           save: 'false'
 
       # The same library the ctest job builds, without the tests.
@@ -320,7 +320,7 @@ jobs:
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # run_tests.sh는 이미 빌드된 native extension을 전제한다. in-place로 먼저 만든다.
       - name: Python binding smoke
@@ -385,15 +385,15 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
+          version: v0.22.0
 
       # The core-bindings job builds the same library with the same options and saves its outputs.
       - name: Restore compiler outputs
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
           save: 'false'
 
       # 체크아웃의 Core를 소스에서 빌드한다. 릴리스 자산에 의존하지 않으므로
