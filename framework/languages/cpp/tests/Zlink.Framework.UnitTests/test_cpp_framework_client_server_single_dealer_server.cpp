@@ -1115,8 +1115,8 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
     record.replace_parts (std::move (parts));
     ASSERT_TRUE (owner->mailbox ().try_enqueue (std::move (record)));
 
-    auto drain_task =
-      cs::client_server_location_runtime_test_access_t::drain (cs_runtime, owner, "p5-race");
+    auto drain_task = cs::client_server_location_runtime_test_access_t::drain_on_handler_executor (
+      cs_runtime, owner, "p5-race");
     ASSERT_EQ (std::future_status::ready, gap_entered.wait_for (2s));
 
     // While paused between try_claim_owner and dispatch, wait_for_accepted_callbacks_until MUST NOT

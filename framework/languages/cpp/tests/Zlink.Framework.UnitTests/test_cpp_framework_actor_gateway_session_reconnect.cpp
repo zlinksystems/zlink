@@ -12,6 +12,7 @@
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/state_lane_test_access.hpp"
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
@@ -25,18 +26,6 @@
 #include <thread>
 #include <utility>
 #include "runtime/streams/stream_runtime.hpp"
-
-namespace zlink::framework::runtime
-{
-struct state_lane_test_access_t
-{
-    static bool has_pending (state_lane_t &lane)
-    {
-        const std::lock_guard lock (lane._mailbox_mutex);
-        return !lane._mailbox.empty ();
-    }
-};
-}
 
 namespace zlink::framework::test::actor_gateway
 {
@@ -584,7 +573,7 @@ int binding_context_uses_gateway_state_lane ()
     });
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     bool queued = false;
-    while (!(queued = runtime::state_lane_test_access_t::has_pending (state->lane))
+    while (!(queued = runtime::state_lane_test_access_t::has_pending_work (state->lane))
            && !returned.load (std::memory_order_acquire)
            && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();

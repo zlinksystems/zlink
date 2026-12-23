@@ -3803,7 +3803,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/actor_maintenance_join_location_store_fixtures.cpp
       tests/support/actor_maintenance_join_native_fixture.cpp
       tests/support/actor_maintenance_join_placement.cpp
-      tests/support/actor_maintenance_join_replay_access.cpp
       tests/support/actor_maintenance_join_stream_fixture.cpp
       tests/support/actor_maintenance_join_suffix_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp

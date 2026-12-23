@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/location_reclaim_clock.hpp"
+#include "../support/in_memory_location_repository_test_access.hpp"
+#include "../support/in_memory_store_continuation_test_access.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_record_fields.hpp"
@@ -11,36 +13,6 @@
 #include <functional>
 #include <span>
 #include <string_view>
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static void expire (in_memory_location_repository_t &repository, const std::string &owner)
-    {
-        repository._lane.run ([&] { repository._leases.at (owner).lease_expires_at = {}; }).get ();
-    }
-
-    static void advance_descriptor_generation (in_memory_location_repository_t &repository)
-    {
-        repository._lane.run ([&] { ++repository._mesh_nodes.begin ()->second.lease_generation; })
-          .get ();
-    }
-};
-
-struct in_memory_store_continuation_test_access_t
-{
-    static void expire (in_memory_location_store_t &store, const std::string &owner)
-    {
-        store._lane
-          .run ([&] {
-              const auto key = std::string ("owner-lease") + '\0' + owner;
-              store._values.at (key).expires_at = std::chrono::system_clock::time_point{};
-          })
-          .get ();
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {

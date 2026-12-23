@@ -9,6 +9,7 @@
 #include "../support/scope_exit.hpp"
 #include "../support/service_control_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
+#include "../support/client_server_location_runtime_test_access.hpp"
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
@@ -53,36 +54,6 @@
 #include <vector>
 
 #include "runtime/client_server/client_server_location_runtime_worker.hpp"
-
-namespace zlink::framework::runtime::client_server
-{
-// Reaches the two steps of one status query so a test can order two queries between them.
-struct client_server_location_runtime_test_access_t
-{
-    // Deleted verify_selection_republication per 03-client-server-channel.ko.md §3.1, §4:
-    // ClientServer uses one DEALER socket per ChannelName and delegates selection to Core.
-
-    static task_t<void> drain (client_server_location_runtime_t &runtime,
-                               std::shared_ptr<raw_client_server_server_t> server)
-    {
-        return handler_coroutine_executor ().submit<void> (
-          [&runtime, server] { return runtime.drain_server_owner (server, "overlap"); });
-    }
-
-    static client_server_channel_snapshot_t
-    query_projection (const client_server_location_runtime_t &runtime, std::string channel_name)
-    {
-        return runtime.query_projection_task (std::move (channel_name)).result ().value ();
-    }
-
-    static client_server_channel_snapshot_t
-    complete_query (const client_server_location_runtime_t &runtime,
-                    client_server_channel_snapshot_t projection)
-    {
-        return runtime.complete_query_task (std::move (projection)).result ().value ();
-    }
-};
-} // namespace zlink::framework::runtime::client_server
 
 namespace client_server = zlink::framework::runtime::client_server;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -981,8 +952,8 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         const auto drain = [&] (std::size_t count) {
                             batch.receive (count);
                             auto turn =
-                              client_server::client_server_location_runtime_test_access_t::drain (
-                                implementation, batch.server);
+                              client_server::client_server_location_runtime_test_access_t::
+                                drain_on_handler_executor (implementation, batch.server, "overlap");
                             const auto drained = turn.result_for (5s);
                             assert (drained && *drained);
                             assert (batch.server->mailbox ().pending_messages (

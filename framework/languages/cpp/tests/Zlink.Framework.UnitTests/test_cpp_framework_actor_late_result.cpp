@@ -15,6 +15,8 @@
 #include <gtest/gtest.h>
 #include "creation_counter.hpp"
 #include "../support/cpp_source_root.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include <zlink/Contracts/Core/context.hpp>
 #include <array>
 #include <atomic>
@@ -36,126 +38,36 @@ foundation::operation_registry_t::clock_t::time_point registry_now ()
 {
     return injected_registry_now;
 }
+
+void reset_registry_clock ()
+{
+    injected_registry_now =
+      foundation::operation_registry_t::clock_t::now () + std::chrono::hours (1);
 }
 
-struct raw_mesh_node_owner_test_access_t
+void inject_registry_clock (raw_mesh_node_owner_t &owner)
 {
-    static void close_registry (raw_mesh_node_owner_t &owner) { owner._operations->shutdown (); }
-    static void observe_registration (raw_mesh_node_owner_t &owner, std::atomic_bool &registered)
-    {
-        owner._operations = std::make_shared<foundation::operation_registry_t> (
-          owner._lane, &foundation::operation_registry_t::clock_t::now, [&owner, &registered] {
-              if (owner._operations->size () != 0)
-                  registered = true;
-          });
-    }
-    static void fail_publication (raw_mesh_node_owner_t &owner, std::atomic_bool &registered)
-    {
-        owner._operations = std::make_shared<foundation::operation_registry_t> (
-          &foundation::operation_registry_t::clock_t::now, [&owner, &registered] {
-              if (owner._operations->size () != 0)
-                  registered = true;
-              throw std::bad_alloc ();
-          });
-    }
-
-    static void inject_registry_clock (raw_mesh_node_owner_t &owner)
-    {
-        injected_registry_now =
-          foundation::operation_registry_t::clock_t::now () + std::chrono::hours (1);
-        owner._operations =
-          std::make_shared<foundation::operation_registry_t> (owner._lane, &registry_now);
-    }
-    static void reset_registry_clock ()
-    {
-        injected_registry_now =
-          foundation::operation_registry_t::clock_t::now () + std::chrono::hours (1);
-    }
-    static void schedule_registry (raw_mesh_node_owner_t &owner)
-    {
-        owner._operations = foundation::operation_registry_t::create_scheduled (owner._lane);
-    }
-    static task_t<bool>
-    submit_unadmitted (raw_mesh_node_owner_t &owner,
-                       std::shared_ptr<foundation::operation_registry_t> registry,
-                       foundation::operation_registry_t::callback_t callback,
-                       raw_mesh_node_owner_t::physical_receiver_t receiver,
-                       bool expired_deadline)
-    {
-        owner._operations = std::move (registry);
-        auto expected = owner._options.descriptor;
-        expected.node_routing_id = {'n'};
-        expected.advertised_endpoint = "tcp://127.0.0.1:1";
-        owner.expect_peer (std::move (expected));
-        const std::array<std::uint8_t, 1> target{'n'};
-        const protocol::application_payload_t application{
-          "request", "application/json", {123, 125}};
-        return owner.request_with_header (
-          target,
-          [application] (std::uint64_t correlation, std::size_t payload_size) {
-              return protocol::encode_route_mesh_actor (
-                {{1, correlation}, 0, correlation, {}, {"actor", 3, {'n'}, 5, 7, 11}}, application,
-                payload_size);
-          },
-          protocol::service_command_t::kActorRequest, application,
-          foundation::operation_registry_t::clock_t::now ()
-            + (expired_deadline ? -std::chrono::hours (1) : std::chrono::hours (1)),
-          std::move (callback), 17, true, {}, {}, {}, std::move (receiver));
-    }
-    static void end_local (raw_mesh_node_owner_t &owner,
-                           foundation::call_id_t id,
-                           foundation::operation_terminal_t terminal)
-    {
-        if (terminal == foundation::operation_terminal_t::cancelled)
-            EXPECT_TRUE (owner._operations->cancel (id));
-        else if (terminal == foundation::operation_terminal_t::timed_out) {
-            auto indexed = owner._lane.run ([] {});
-            ASSERT_EQ (indexed.wait_for (std::chrono::seconds (2)), std::future_status::ready);
-            indexed.get ();
-            const auto deadline = owner._operations->next_deadline ();
-            ASSERT_TRUE (deadline);
-            EXPECT_EQ (owner._operations->expire (*deadline).result ().value (), 1);
-        } else
-            EXPECT_TRUE (owner.fail_local_operation (id, terminal));
-    }
-    static void deliver (std::shared_ptr<foundation::operation_registry_t> registry,
-                         foundation::call_id_t operation,
-                         result_t<detail::backend::raw_request_completion_t> result,
-                         raw_mesh_node_owner_t::physical_receiver_t receiver)
-    {
-        raw_mesh_node_owner_t::observe_request (
-          std::move (registry), operation, 17, std::move (result),
-          protocol::service_command_t::kActorRequest, std::move (receiver));
-    }
-};
+    reset_registry_clock ();
+    raw_mesh_node_owner_test_access_t::set_registry_clock (owner, &registry_now);
 }
 
-namespace zlink::framework::runtime::host
+void end_local (raw_mesh_node_owner_t &owner,
+                foundation::call_id_t id,
+                foundation::operation_terminal_t terminal)
 {
-struct public_host_runtime_test_access_t
-{
-    static void complete (public_host_runtime_t &host,
-                          const pending_operation_t &operation,
-                          foundation::operation_terminal_t terminal,
-                          foundation::completion_payload_t payload)
-    {
-        auto record = host.decode_operation_record (operation.id, operation_kind_t::none, terminal,
-                                                    payload.reply_status ());
-        operation.completion->complete (
-          record ? result_t<operation_completion_t>::success ({record.value (), {}})
-                 : detail::result_access_t::failure<operation_completion_t> (record.exception ()));
-    }
-    static void receive (public_host_runtime_t &host,
-                         const pending_operation_t &operation,
-                         foundation::operation_terminal_t terminal,
-                         foundation::completion_payload_t payload,
-                         bool claimed)
-    {
-        operation.receive (host.decode_operation_completion (operation, operation_kind_t::none,
-                                                             terminal, std::move (payload)),
-                           claimed);
-    }
-};
+    if (terminal == foundation::operation_terminal_t::cancelled)
+        EXPECT_TRUE (owner.operation_registry ()->cancel (id));
+    else if (terminal == foundation::operation_terminal_t::timed_out) {
+        auto indexed = auto_connect_owner_lane (owner).run ([] {});
+        ASSERT_EQ (indexed.wait_for (std::chrono::seconds (2)), std::future_status::ready);
+        indexed.get ();
+        const auto deadline = owner.operation_registry ()->next_deadline ();
+        ASSERT_TRUE (deadline);
+        EXPECT_EQ (owner.operation_registry ()->expire (*deadline).result ().value (), 1);
+    } else
+        EXPECT_TRUE (owner.fail_local_operation (id, terminal));
+}
+}
 }
 
 namespace zlink::framework::detail::test_creation_probe
@@ -648,8 +560,7 @@ class local_actor_receiver_t : public testing::Test
                 {"owner", 1, query.source_node_routing_id, query.source_node_generation}, 1};
           });
         runtime->start ().result ().value ();
-        rt::mesh::raw_mesh_node_owner_test_access_t::inject_registry_clock (
-          runtime->native_node ().transport ());
+        rt::mesh::inject_registry_clock (runtime->native_node ().transport ());
         const auto actor = runtime->create_actor ("late-result", "actor");
         fence = {"actor",
                  actor.ref ().object_generation (),
@@ -692,8 +603,7 @@ class local_actor_receiver_t : public testing::Test
 
     void end (terminal_t terminal)
     {
-        rt::mesh::raw_mesh_node_owner_test_access_t::end_local (
-          runtime->native_node ().transport (), request->operation_id, terminal);
+        rt::mesh::end_local (runtime->native_node ().transport (), request->operation_id, terminal);
     }
 
     void expect_released (const std::weak_ptr<fw::actor_client_t> &retained)
@@ -950,7 +860,7 @@ TEST_F (local_actor_receiver_t, PublicRequestReleasesClientAfterNoReply)
 
 TEST_F (local_actor_receiver_t, PublicRequestReleasesClientAfterTimeout)
 {
-    rt::mesh::raw_mesh_node_owner_test_access_t::reset_registry_clock ();
+    rt::mesh::reset_registry_clock ();
     auto pending = client->request (fw::actor_id_t ("actor"), std::string ("request"))
                      .timeout (1h)
                      .async<std::string> ();
@@ -999,8 +909,7 @@ TEST_F (local_actor_receiver_t, LocalRegistryTerminalsReachPreparedReceiverOnce)
           fw::node_rid_t::from_string (runtime->status ().routing_id ().to_string ()),
           "late-result", "actor", fence.object_generation);
         std::vector<zlink::message_t> parts{zlink::message_t::from (std::string ("request"))};
-        rt::mesh::raw_mesh_node_owner_test_access_t::inject_registry_clock (
-          runtime->native_node ().transport ());
+        rt::mesh::inject_registry_clock (runtime->native_node ().transport ());
         auto submitted = runtime->request_to_actor (actor, parts, operation, 1h);
         const auto submit_result = submitted.result_for (2s);
         ASSERT_TRUE (submit_result && *submit_result);
