@@ -852,7 +852,8 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   cache로 계속 처리한다. Mesh peer의 수·연결 여부는 실행권 조건이 아니다. 보존 객체끼리의
   같은 node 내 메시징도 포함한다. 새 route 조회, 객체 생성, factory·restore 확정, 새 relocation과
   수용 공간 변경은 제외한다. 기존 queue·timer·binding·지연 completion을 그대로 유지한다.
-- `T`에 의한 폐기는 Store 통신 실패를 관측한 host에만 적용한다. 통신 실패가 없으면 admission 기한이
+- `T`에 의한 폐기는 Store 통신 실패로 시작한 장애가 끝나기 전에만 적용한다. 장애는 lease를 다시 확보하고
+  (같은 token의 갱신이나 새 claim) 모든 보존 객체의 확인이 끝나면 끝난다. 장애가 아니면 admission 기한이
   지나도 §5의 잠시 닫힘이고, 같은 token의 갱신이 성공하면 다시 연다.
   `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
   판정을 미루지 않는다. 기존 execution gate는 이 기록으로 이전 객체의 새 실행을 막는다.
@@ -884,8 +885,8 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   `ObjectGeneration`·`AuthorityOwnerGeneration`·owner token·node lifecycle 및 미폐기 상태를 확인한다.
   장애 중 admission 기한이 지난 적이 없으면 gate를 닫지 않고 확인하며, 실행권 상실이 확정된 객체만
   폐기한다. 확인 도중 기한이 지나면 그때 gate를 닫는다. 기한이 지난 적이 있으면 gate를 닫고 확인한다.
-  기존 token이 아직 유효하면 같은 token의 renew로 admission 기한을 갱신하고 token 교체 CAS 없이,
-  닫은 gate가 있으면 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
+  보존을 껐으면 그 기한이 `T`이므로 닫는 대신 폐기한다. 기존 token이 아직 유효하면 같은 token의 renew로
+  admission 기한을 갱신한다. 닫은 gate는 이 갱신과 객체 확인이 모두 끝난 뒤 token 교체 CAS 없이 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
   객체별 token 교체 CAS를 수행한다. 새 claim이 성공하면 §5의 첫 갱신과 같이 admission 기한을
   다시 계산하고, 객체별 교체 CAS 제출 전에 새 `LeaseGeneration`을 기록한 descriptor를 §4의
   Revision 증가와 §5의 게시 규칙(`Renew` intent)으로 다시 게시한다. 게시가 Store에 반영됐다는 확인은 기존 비동기
@@ -2086,7 +2087,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - `2^63-1` 다음 세대 발급은 항상 `GenerationExhausted`이며 Store를 변경하지 않는다.
 - 모든 Location host가 startup에서 §5의 시간 관계를 검사하며, 위반하면 startup error다.
 - Admission 기한 뒤 descriptor 게시·새 객체·relocation 변경은 막힌다. Store 통신 실패 중
-  보존 message·timer만 `T` 미만에서 허용한다. `T` 시각에 turn 없이도 폐기를 기록하며 peer만
+  보존 message·timer만 `T` 미만에서 허용한다. 장애가 끝나기 전에 `T`가 되면 turn 없이도 폐기를 기록하며 peer만
   복구되어도 다시 열지 않는다. 미지원 host가 있는 domain은 보존을 admission 기한으로 제한한다.
 - Domain은 같은 namespace의 전역 authority에 접근하는 모든 host를 포함한다. `StoreOutageRetention`은
   기본 `false`이며 `T`는 독립 설정이 아니다. Domain 전체의 동일 margin은 운영 요구로서
@@ -2097,12 +2098,15 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 재claim 시점에 실행 중이던 callback이 끝난 뒤 옛 token으로 제출한 Store 변경은 거절되고, 재claim은 그
   callback의 종료를 기다리지 않고 진행한다.
 - Admission 기한이 지나지 않은 장애에서는 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
-  기한이 지나면 그때 닫는다.
+  기한이 지나면 그때 닫는다. 보존을 껐으면 닫는 대신 폐기한다.
+- Store 통신 실패 없이 갱신만 늦어 admission 기한이 지나면 객체를 폐기하지 않는다. 같은 token의 갱신이
+  성공하면 보류한 작업을 한 번 실행한다.
 - 같은 token의 갱신이 성공한 뒤 객체 확인이 끝나기 전에 Store가 다시 끊기면, gate가 열려 있는 객체는
   확인 여부와 관계없이 새 장애의 `T`까지 실행을 잇는다. 확인하지 못한 객체는 다음 복구 때 확인하고, 앞 장애에서 닫은 gate는 그 전에 열지 않는다.
 - 만료 전 복구는 검증·renew 뒤 닫은 gate가 있으면 같은 token으로 다시 열고, 정상 만료 뒤에만 교체 CAS를
   한다.
-  교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 claim은 admission 기한을
+  교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 token을 갱신한 뒤 다시 끊겨도 이 `T`는
+  늘어나지 않는다. 새 claim은 admission 기한을
   다시 계산하고, gate 재개는 교체 CAS 성공과 새 descriptor의 Store 반영을 원래 `T` 전에 모두
   확인해야 한다. 게시 지연·불확정·확정 거절에서도 기존 폐기·정리 규칙을 검사한다.
   `T` 이상 시각에 성공을 확인하면
