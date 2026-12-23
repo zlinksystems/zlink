@@ -601,8 +601,9 @@ esac
 # The Framework configs' consumer dependencies are exactly zlink, zlink_cpp,
 # Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each other).
 # Protobuf is public because the built-in codec takes the application's generated
-# messages. No other third-party library the shared libraries embed is linked by an
-# exported target.
+# messages (common/spec/server/languages/cpp/interfaces/01-common-runtime: the installed
+# package exports it). A new entry needs such a clause. No other third-party library the
+# shared libraries embed is linked by an exported target.
 for config in "$prefix"/lib/cmake/zlink_framework*/*Config.cmake \
     "$prefix"/lib/cmake/zlink_http_client_cpp/*Config.cmake \
     "$prefix"/lib/cmake/zlink_stream_connector_cpp/*Config.cmake; do
