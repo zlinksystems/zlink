@@ -75,21 +75,20 @@ final class SampleRunnerTerminationContractTest {
     @Test
     void restartChecksCurrentProcessAndExcludesOnlyTheIntentionalCrash() throws Exception {
         requirePosixShell();
-        Path logs =
-                writeRoleLog(
-                        "restarted",
-                        "ZLINK_FRAMEWORK_READY\n"
-                                + "ZLINK_FRAMEWORK_READY\n"
-                                + "ZLINK_FRAMEWORK_TERMINATION outcome=FORCE_STOPPED"
-                                + " reason=TEARDOWN_FAILED\n");
+        // The first process was killed on purpose, so it left READY and no termination.
+        Path logs = writeRoleLog("restarted", "ZLINK_FRAMEWORK_READY\n");
         Process process =
                 new ProcessBuilder(
                                 "bash",
                                 "-c",
                                 """
+                                set -euo pipefail
                                 source "$1"
-                                ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="role.log"
-                                declare -A ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS=([role.log]=2)
+                                zlink_sample_init_framework_roles
+                                zlink_sample_register_framework_role "$2" "role.log"
+                                printf '%s\\n' "ZLINK_FRAMEWORK_READY" \\
+                                  "ZLINK_FRAMEWORK_TERMINATION outcome=FORCE_STOPPED reason=TEARDOWN_FAILED" \\
+                                  >>"$2/role.log"
                                 zlink_sample_verify_framework_termination "$2"
                                 """,
                                 "restart",
@@ -153,14 +152,17 @@ final class SampleRunnerTerminationContractTest {
         Path commonRunner = samplesRoot().resolve("runner-common.sh");
         String script =
                 """
+                set -euo pipefail
                 source "$1"
                 %s="$2"
                 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="role.log"
                 ZLINK_SAMPLE_FAILURE_LOG_ROOT="$3"
                 ZLINK_SAMPLE_FAILURE_LOG_PREFIX="termination-contract"
-                pids=()
+                sleep 30 >/dev/null 2>&1 &
+                pids=("$!")
                 true
                 cleanup
+                ! kill -0 "${pids[0]}" 2>/dev/null
                 """
                         .formatted(variableName);
         Process process =
