@@ -169,9 +169,10 @@ int reliable_bound_session_push_waits_for_source_admission (
                   return admission->task ();
               }))
             return 1;
-        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("local-node"),
-                                                 zlink::routing_id_t::from ("client"), 11, 13, 17,
-                                                 19, 0, 0))
+        const auto session_owner =
+          zlink::routing_id_t::from (local ? "local-node" : "session-owner");
+        if (!gateway.record_bound_session_route (
+              actor, session_owner, zlink::routing_id_t::from ("client"), 11, 13, 17, 19, 0, 0))
             return 2;
         if (local)
             state->sync ([&] {
@@ -184,14 +185,12 @@ int reliable_bound_session_push_waits_for_source_admission (
               auto completion = std::make_shared<task_completion_source_t<void>> ();
               auto task = completion->task ();
               if (!submit (
-                    [closes, completion] () -> task_t<bool> {
+                    [closes] () -> task_t<bool> {
                         ++*closes;
-                        completion->complete (result_t<void>::success ());
                         co_return true;
                     },
                     [completion] (result_t<void> terminal) {
-                        if (!terminal)
-                            completion->complete (std::move (terminal));
+                        completion->complete (std::move (terminal));
                     }))
                   completion->complete (result_t<void>::failure (
                     framework_error_kind_t::unavailable, "close was not queued"));
@@ -205,7 +204,11 @@ int reliable_bound_session_push_waits_for_source_admission (
         }
         const bool completed_before_admission = sent.await_ready ();
         auto closed = session.disconnect ();
-        const bool overtaken = closes->load () != 0 || closed.await_ready ();
+        // A close that skips the push queue runs on another thread, so give it time once.
+        const bool closed_early =
+          iteration == 0 ? closed.result_for (std::chrono::milliseconds (50)).has_value ()
+                         : closed.await_ready ();
+        const bool overtaken = closed_early || closes->load () != 0;
         admission->complete (error ? result_t<void>::failure (*error, "admission failed")
                                    : result_t<void>::success ());
         const auto sent_terminal = sent.result_for (std::chrono::seconds (2));

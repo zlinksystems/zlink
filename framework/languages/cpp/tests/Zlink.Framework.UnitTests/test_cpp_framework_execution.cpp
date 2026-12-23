@@ -31,10 +31,6 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "--throwing-timer-callback-default-policy")
         return verify_throwing_timer_callback_preserves_default_policy () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;
-    if (argc == 2 && std::string_view (argv[1]) == "--session-control-priority")
-        return verify_session_control_lifecycle_priority () ? 0 : 1;
-    if (argc == 2 && std::string_view (argv[1]) == "--fanout-state-owner")
-        return verify_fanout_snapshot_state_owner () ? 0 : 1;
     if (argc == 1
         && (!verify_session_control_lifecycle_priority ()
             || !verify_fanout_snapshot_state_owner ()))

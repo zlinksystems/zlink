@@ -108,35 +108,29 @@ int main ()
         return 1;
     }
     std::cout << "PASS a: first inbound absent heartbeat_timeout\n";
-    for (const bool core_transport : {false, true}) {
-        for (const bool application_data : {false, true}) {
-            session_liveness_t active (established);
-            for (int cycle = 1; cycle <= 5; ++cycle) {
-                const auto received = established + cycle * 4999ms;
-                active.record_inbound (received, application_data);
-                if (active.evaluate (received + 1ms) == decision::heartbeat_timeout) {
-                    std::cerr << "FAIL b: inbound must refresh heartbeat\n";
-                    return 1;
-                }
-                if (application_data && active.last_application_inbound != received)
-                    return 1;
+    for (const bool application_data : {false, true}) {
+        session_liveness_t active (established);
+        for (int cycle = 1; cycle <= 5; ++cycle) {
+            const auto received = established + cycle * 4999ms;
+            active.record_inbound (received, application_data);
+            if (active.evaluate (received + 1ms) == decision::heartbeat_timeout) {
+                std::cerr << "FAIL b: inbound must refresh heartbeat\n";
+                return 1;
             }
-            std::cout << "PASS b: " << (core_transport ? "Core " : "raw ")
-                      << (application_data ? "data" : "pong") << " inbound refreshes heartbeat\n";
+            if (application_data && active.last_application_inbound != received)
+                return 1;
         }
+        std::cout << "PASS b: " << (application_data ? "data" : "pong")
+                  << " inbound refreshes heartbeat\n";
     }
     session_liveness_t delayed_factory (established, established + 10s);
     delayed_factory.record_inbound (established + 1s);
     if (delayed_factory.evaluate (established + 6s) != decision::heartbeat_timeout)
         return 1;
-    session_liveness_t core_data_idle (established);
-    core_data_idle.record_inbound (established + 30s, true);
-    if (core_data_idle.evaluate (established + 30s) == decision::idle_timeout)
-        return 1;
-    session_liveness_t raw_data_idle (established);
-    raw_data_idle.record_inbound (established + 30s, true);
-    if (raw_data_idle.evaluate (established + 30s) == decision::idle_timeout
-        || raw_data_idle.last_application_inbound != established + 30s)
+    session_liveness_t data_idle (established);
+    data_idle.record_inbound (established + 30s, true);
+    if (data_idle.evaluate (established + 30s) == decision::idle_timeout
+        || data_idle.last_application_inbound != established + 30s)
         return 1;
     session_liveness_t early (established);
     session_liveness_t late (established + 400ms);

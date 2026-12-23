@@ -19,13 +19,6 @@ file(READ "${presets_file}" presets_text)
 file(READ "${vcpkg_file}" vcpkg_text)
 
 foreach(required
-    "\"linux-ninja-debug\""
-    "\"linux-ninja-release\""
-    "\"linux-ninja-vcpkg-debug\""
-    "\"macos-ninja-debug\""
-    "\"windows-msvc-debug\""
-    "\"windows-msvc-release\""
-    "\"windows-msvc-vcpkg-debug\""
     "\"Visual Studio 17 2022\""
     "\"CMAKE_CXX_STANDARD\": \"20\""
     "\"CMAKE_EXPORT_COMPILE_COMMANDS\": \"ON\""
@@ -60,13 +53,13 @@ if(NOT list_result EQUAL 0)
 endif()
 
 foreach(required
-    "linux-ninja-debug"
-    "linux-ninja-release"
-    "linux-ninja-vcpkg-debug"
-    "macos-ninja-debug"
-    "windows-msvc-debug"
-    "windows-msvc-release"
-    "windows-msvc-vcpkg-debug")
+    "\"linux-ninja-debug\""
+    "\"linux-ninja-release\""
+    "\"linux-ninja-vcpkg-debug\""
+    "\"macos-ninja-debug\""
+    "\"windows-msvc-debug\""
+    "\"windows-msvc-release\""
+    "\"windows-msvc-vcpkg-debug\"")
   if(NOT list_output MATCHES "${required}")
     message(FATAL_ERROR "cmake --list-presets=all did not list ${required}")
   endif()
