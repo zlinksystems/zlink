@@ -81,7 +81,7 @@ configuration.
 
 | Test Case | Pass Criteria |
 |---------------|-----------|
-| `HostTest.host_startsAndStops_frameworkRuntimeContext` | The Spring lifecycle and framework context creation/cleanup work together. |
+| `ZLinkFrameworkAutoConfigurationTest.autoConfigurationAppliesCustomizersBeforeRuntimeStarts` | The Spring lifecycle and framework context creation/cleanup work together. |
 | `ZLinkFrameworkAutoConfigurationTest.autoConfigurationStartsFrameworkLifecycleAndExposesClientBean` | Auto-configuration connects the lifecycle to the public client bean. |
 | `ZLinkFrameworkAutoConfigurationTest.exposesSingleRuntimeAndTopologyRuntimeBeans` | `ZLinkFrameworkRuntime` and the three topology view beans are provided as singletons, and each bean matches the facade accessor's return value via `assertSame`. |
 | `HostTest.smartLifecycleStartsAndStopsTheSameFrameworkRuntimeBean` | The `SmartLifecycle` adapter starts/shuts down the injected runtime bean without replacing it. |

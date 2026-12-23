@@ -34,7 +34,7 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
-#include "../support/relocation_seal_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 
@@ -251,7 +251,7 @@ TEST (FrameworkRelocationSealContract, seal_cut_saves_each_unstarted_original_on
           co_return stateful::accepted_record_authority_t{fence, 3};
       });
     auto &objects = host->objects ();
-    auto &dispatch = access_t::dispatch (*host);
+    auto &dispatch = access_t::stateful_dispatch (*host);
     auto &mailbox = host->transport ().mailbox ();
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "cut-spot", 1, 1, "mesh", "source"};
@@ -331,7 +331,7 @@ TEST (FrameworkRelocationSealContract, seal_conversion_failure_restores_fifo_onc
           co_return stateful::accepted_record_authority_t{fence, 3};
       });
     auto &objects = host->objects ();
-    auto &dispatch = access_t::dispatch (*host);
+    auto &dispatch = access_t::stateful_dispatch (*host);
     auto &mailbox = host->transport ().mailbox ();
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "restore-spot", 1, 1, "mesh", "source"};

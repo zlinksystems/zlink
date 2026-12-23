@@ -54,34 +54,7 @@
 #include <vector>
 #include "../support/store_location_resolver_repository_fixture.hpp"
 #include "../support/store_location_resolver_user_spot_fixture.hpp"
-
-namespace zlink::framework::runtime
-{
-struct auto_connect_cache_test_access_t
-{
-    static std::chrono::steady_clock::time_point
-    cache_expiry (store_location_resolvers_t &resolver,
-                  std::string key,
-                  spot_address_t address,
-                  std::chrono::steady_clock::time_point owner_admission_deadline)
-    {
-        const auto route_key = key;
-        resolver
-          .cache_ready_route (resolver._spot_routes, std::move (key), std::move (address),
-                              owner_admission_deadline)
-          .result ();
-        return resolver._spot_routes.at (route_key).expires_at;
-    }
-
-    // Expires the cached route now and returns the expiry it was stored with.
-    static std::chrono::steady_clock::time_point
-    expire_spot_route (store_location_resolvers_t &resolver, const std::string &key)
-    {
-        return std::exchange (resolver._spot_routes.at (key).expires_at,
-                              std::chrono::steady_clock::now ());
-    }
-};
-} // namespace zlink::framework::runtime
+#include "../support/auto_connect_cache_test_access.hpp"
 
 namespace
 {

@@ -4,11 +4,12 @@
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
-#include "../support/m6b_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/host/app_internal.hpp"
 #include "runtime/host/bound_session_bind.hpp"
@@ -45,27 +46,6 @@ namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
 namespace stateful = zlink::framework::runtime::stateful;
 namespace host = zlink::framework::runtime::host;
-
-namespace zlink::framework::runtime::mesh
-{
-struct raw_mesh_node_owner_test_access_t
-{
-    static task_t<zlink::submit_result_t> push (raw_mesh_node_owner_t &source,
-                                                const std::vector<std::uint8_t> &target,
-                                                zlink::message_t head,
-                                                const protocol::application_payload_t &payload,
-                                                bool extra_body_part)
-    {
-        std::vector<zlink::message_t> parts;
-        parts.reserve (extra_body_part ? 2 : 1);
-        parts.push_back (protocol::encode_service_application_record (
-          payload, [&] (std::size_t) { return std::move (head); }));
-        if (extra_body_part)
-            parts.push_back (protocol::encode_service_payload_frame (payload));
-        return source.submit_owned_send_result (target, parts, {});
-    }
-};
-}
 
 namespace zlink::framework::test::m6b
 {

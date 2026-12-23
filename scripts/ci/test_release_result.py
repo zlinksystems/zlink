@@ -16,8 +16,8 @@ spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
-NODE = ["build-node-udp-issuer-windows", "release-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
-CPP_BUILD = ["release-cpp", "prebuilt-cpp", "publish-prebuilt-cpp"]
+NODE = ["build-node-udp-issuer-windows", "build-node", "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+CPP_BUILD = ["source-cpp", "prebuilt-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
@@ -33,8 +33,8 @@ def problems(workflow, succeeded, target, publishing=True, tag_push=True, **othe
 class RulesTest(unittest.TestCase):
     def test_a_failed_or_cancelled_job_fails_the_release_even_outside_the_target(self):
         run = ["resolve", "check-mirror-access", *NODE, "release-unity"]
-        self.assertEqual(["release-java: failure"],
-                         problems("framework-release", run, "node", release_java="failure"))
+        self.assertEqual(["build-java: failure"],
+                         problems("framework-release", run, "node", build_java="failure"))
         self.assertEqual(["mirror-node: cancelled"],
                          problems("framework-release", run, "node", mirror_node="cancelled"))
 
@@ -56,11 +56,24 @@ class RulesTest(unittest.TestCase):
     def test_a_run_that_does_not_publish_may_skip_only_what_follows_a_publication(self):
         run = ["resolve", *NODE[:2]]
         self.assertEqual([], problems("framework-release", run, "node", publishing=False, tag_push=False))
-        self.assertEqual(["release-node: skipped, but this release needs it (node, every run)"],
+        self.assertEqual(["build-node: skipped, but this release needs it (node, every run)"],
                          problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
 
+    def test_each_language_is_published_only_by_a_publishing_run(self):
+        for language in release.targets("framework-release"):
+            with self.subTest(language):
+                jobs = {job for job, (owner, when) in release.JOBS["framework-release"].items()
+                        if owner in (release.ANY, language) and when != release.TAG_PUSH}
+                build = {job for job in jobs
+                         if release.JOBS["framework-release"][job][1] == release.EVERY_RUN}
+                self.assertEqual([], problems("framework-release", build, language,
+                                              publishing=False, tag_push=False))
+                self.assertEqual(
+                    [f"publish-{language}: skipped, but this release needs it ({language}, publishing runs)"],
+                    problems("framework-release", jobs - {f"publish-{language}"}, language, tag_push=False))
+
     def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
-        run = ["resolve", "check-mirror-access", *CPP_BUILD]
+        run = ["resolve", "check-mirror-access", *CPP_BUILD, "publish-cpp"]
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))

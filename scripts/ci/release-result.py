@@ -12,7 +12,7 @@ import sys
 
 # When a job has to run, once its target is selected.
 EVERY_RUN = "every run"
-PUBLISHING_RUN = "publishing runs"  # What follows a publication: there is nothing to verify without one.
+PUBLISHING_RUN = "publishing runs"  # What only publishes, guards a publication or follows one.
 TAG_PUSH = "tag pushes"  # What works on the GitHub Release of the pushed tag.
 
 ANY = "any target"
@@ -23,20 +23,22 @@ JOBS = {
         "resolve": (ANY, EVERY_RUN),
         "check-mirror-access": (ANY, PUBLISHING_RUN),
         "build-node-udp-issuer-windows": ("node", EVERY_RUN),
-        "release-node": ("node", EVERY_RUN),
+        "build-node": ("node", EVERY_RUN),
+        "publish-node": ("node", PUBLISHING_RUN),
         "wait-tutorial-node": ("node", PUBLISHING_RUN),
         "tutorial-node": ("node", PUBLISHING_RUN),
         "mirror-node": ("node", PUBLISHING_RUN),
         "release-unity": ("node", TAG_PUSH),
         "build-java-udp-issuer-windows": ("java", EVERY_RUN),
-        "release-java": ("java", EVERY_RUN),
+        "build-java": ("java", EVERY_RUN),
+        "publish-java": ("java", PUBLISHING_RUN),
         "wait-tutorial-java": ("java", PUBLISHING_RUN),
         "tutorial-java": ("java", PUBLISHING_RUN),
         "mirror-java": ("java", PUBLISHING_RUN),
         "mirror-kotlin": ("java", PUBLISHING_RUN),
-        "release-cpp": ("cpp", EVERY_RUN),
+        "source-cpp": ("cpp", EVERY_RUN),
         "prebuilt-cpp": ("cpp", EVERY_RUN),
-        "publish-prebuilt-cpp": ("cpp", EVERY_RUN),
+        "publish-cpp": ("cpp", PUBLISHING_RUN),
         "wait-tutorial-cpp": ("cpp", TAG_PUSH),
         "tutorial-cpp": ("cpp", TAG_PUSH),
         "mirror-cpp": ("cpp", TAG_PUSH),

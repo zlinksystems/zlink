@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "spot_authority_fixture.hpp"
 #include "location_runtime_mesh_host_test_access.hpp"
+#include "public_host_runtime_test_access.hpp"
+#include "spot_node_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/location_runtime_test_access.hpp"
 #include "../support/location_reclaim_clock.hpp"
@@ -42,46 +44,6 @@
 #include <stop_token>
 #include <thread>
 #include "location_runtime_outage_fixture.hpp"
-
-namespace zlink::framework::detail
-{
-struct spot_node_runtime_test_access_t
-{
-    static task_t<void> commit_membership (spot_node_runtime_t &owner,
-                                           spot_context_t &context,
-                                           const actor_ref_t &actor)
-    {
-        bool committed = false;
-        spot_actor_admission_callbacks_t callbacks;
-        co_await owner.commit_accepted_actor_join ("player:early", context, actor, typeid (int),
-                                                   nullptr, callbacks, false, {}, {}, committed,
-                                                   {});
-        EXPECT_TRUE (committed);
-    }
-};
-}
-
-namespace zlink::framework::runtime
-{
-namespace host
-{
-struct public_host_runtime_test_access_t
-{
-    template <class Host, class Publication>
-    static task_t<stateful::stateful_error_t> adopt (Host &host, const Publication &published)
-    {
-        if constexpr (requires {
-                          host.advance_local_actor_authority (published.current->target,
-                                                              published.current->ready);
-                      })
-            return host.advance_local_actor_authority (published.current->target,
-                                                       published.current->ready);
-        else
-            return host.advance_local_actor_authority (published.current->target);
-    }
-};
-}
-} // namespace zlink::framework::runtime
 
 namespace zlink::framework::runtime
 {
@@ -520,10 +482,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         location.actor_ref = actor;
         EXPECT_EQ (location_write_status_t::stored, lifecycle.claim_actor (location).status);
         const auto before = ready_snapshots.at ("early").store_version;
-        detail::spot_node_runtime_test_access_t::commit_membership (
-          owner, node->spot_contexts_by_id.at ("next-spot"), actor)
-          .result ()
-          .value ();
+        EXPECT_TRUE (detail::spot_node_runtime_test_access_t::commit_membership (
+                       owner, "player:early", node->spot_contexts_by_id.at ("next-spot"), actor)
+                       .result ()
+                       .value ());
         const auto changed = std::get<authority_snapshot_t> (
           store ().read_authority (actor_authority_key ("early")).result ().value ());
         EXPECT_NE (before, changed.store_version);
@@ -587,7 +549,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             ASSERT_EQ (stateful::authority_publish_status_t::published, published.status);
             ASSERT_TRUE (published.current);
             EXPECT_EQ (stateful::stateful_error_t::none,
-                       host::public_host_runtime_test_access_t::adopt (*native, published)
+                       host::public_host_runtime_test_access_t::advance_authority (
+                         *native, published.current->target, published.current->ready)
                          .result ()
                          .value ());
             const auto current =

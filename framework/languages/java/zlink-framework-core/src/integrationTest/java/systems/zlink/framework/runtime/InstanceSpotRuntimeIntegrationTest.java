@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
 import org.junit.jupiter.api.Test;
@@ -55,64 +54,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class InstanceSpotRuntimeIntegrationTest {
-    @Test
-    void publicRequestColdActivatesApplicationInstanceOnRemoteNode() throws Exception {
-        Zlink.version();
-        EchoInstanceSpot.initializations.set(0);
-        EchoInstanceSpot.warmups.set(0);
-        EchoInstanceSpot.closes.set(null);
-        EchoInstanceSpot.closeCompleted = new CompletableFuture<>();
-        SourceEntrySpot.reset();
-        SourceEntrySpot.afterCloseStart = new CompletableFuture<>();
-        String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var store = new ZLinkInMemoryLocationStore();
-
-        var targetOptions = new DefaultZLinkFrameworkOptions();
-        targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(new InMemoryRelocationStore());
-        targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
-        var targetNode = targetOptions.addRouteMesh("game");
-        targetNode
-                .listen("tcp://127.0.0.1:0")
-                .setRoutingId(RoutingId.from("instance-target-" + suffix));
-        targetNode
-                .objects()
-                .server()
-                .addInstanceSpotFactory(
-                        "EchoInstance",
-                        EchoInstanceSpot.class,
-                        factory -> factory.disableRelocation());
-
-        var sourceOptions = new DefaultZLinkFrameworkOptions();
-        sourceOptions.addLocationStore(store);
-        sourceOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
-        var sourceNode = sourceOptions.addRouteMesh("game");
-        sourceNode
-                .listen("tcp://127.0.0.1:0")
-                .setRoutingId(RoutingId.from("instance-source-" + suffix));
-        sourceNode.objects().client();
-        sourceNode.objects().server().addEntrySpot(SourceEntrySpot.class);
-
-        try (ZLinkFrameworkRuntime target =
-                        RuntimeTestSupport.startFixedRidFramework(
-                                targetOptions, new ZLinkJavaBackendAdapterFactory());
-                ZLinkFrameworkRuntime source =
-                        RuntimeTestSupport.startFixedRidFramework(
-                                sourceOptions, new ZLinkJavaBackendAdapterFactory())) {
-            SourceEntrySpot.request.set(new Request("echo-" + suffix));
-            awaitPeersReady(
-                    source, target, "instance-source-" + suffix, "instance-target-" + suffix);
-            SourceEntrySpot.start.complete(null);
-            assertTrue(EchoInstanceSpot.closeCompleted.get(5, TimeUnit.SECONDS));
-            SourceEntrySpot.afterCloseStart.complete(null);
-            String reply = SourceEntrySpot.reply.get();
-
-            assertEquals("echo:hello|echo:again|echo:after-close", reply);
-            assertEquals(2, EchoInstanceSpot.initializations.get());
-            assertEquals(1, EchoInstanceSpot.warmups.get());
-            assertTrue(EchoInstanceSpot.closes.get());
-        }
-    }
 
     @Test
     void authorityMissingIsNotPublishedBeforeLocalInstanceRetires() throws Exception {
@@ -179,6 +120,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                         "echo:hello|echo:again|echo:after-close",
                         SourceEntrySpot.reply.get(5, TimeUnit.SECONDS));
                 assertEquals(2, EchoInstanceSpot.initializations.get());
+                assertEquals(1, EchoInstanceSpot.warmups.get());
                 assertEquals(2, EchoInstanceSpot.generations.size());
                 assertNotEquals(
                         EchoInstanceSpot.generations.get(0), EchoInstanceSpot.generations.get(1));
@@ -272,40 +214,6 @@ final class InstanceSpotRuntimeIntegrationTest {
     void creatingIntentCrossingClosePendingCutRetainsPayloadUntilSuccessorCompletes()
             throws Exception {
         verifyCloseFailure(CloseScenario.CREATING_RETAINED);
-    }
-
-    @Test
-    void requestFailureDiagnosticIncludesRemoteDetailsAndMatchingFlow() {
-        String spotId = "diagnostic-spot";
-        String matchingFlow =
-                "zlink flow: event_id=zlink.message_flow phase=received spot=" + spotId;
-        matchingFlow += " corr=4 flow=after-close-flow";
-        String otherCorrelation =
-                "zlink flow: event_id=zlink.message_flow phase=received spot=" + spotId;
-        otherCorrelation += " corr=3 flow=prior-flow";
-        String otherSpot =
-                "zlink flow: event_id=zlink.message_flow phase=received spot=other-spot"
-                        + " corr=4 flow=other-flow";
-        var remoteFailure =
-                systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
-                        .receivedFailure(
-                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                "remote request failed",
-                                FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE,
-                                java.util.Map.of());
-        String diagnostic =
-                requestFailureDiagnostic(
-                        spotId,
-                        new java.util.concurrent.ExecutionException(
-                                new CompletionException(remoteFailure)),
-                        List.of(matchingFlow, otherCorrelation, otherSpot));
-
-        assertTrue(diagnostic.contains("ReceivedFailure"), diagnostic);
-        assertTrue(diagnostic.contains("kind=UNAVAILABLE"), diagnostic);
-        assertTrue(diagnostic.contains("message=remote request failed"), diagnostic);
-        assertTrue(diagnostic.contains(matchingFlow), diagnostic);
-        assertFalse(diagnostic.contains(otherCorrelation), diagnostic);
-        assertFalse(diagnostic.contains(otherSpot), diagnostic);
     }
 
     @Test

@@ -3,7 +3,7 @@
 #include "../support/actor_maintenance_join_observations.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_native_fixture.hpp"
-#include "../support/actor_maintenance_join_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
