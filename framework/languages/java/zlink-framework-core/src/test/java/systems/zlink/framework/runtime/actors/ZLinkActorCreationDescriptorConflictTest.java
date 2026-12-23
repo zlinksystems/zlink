@@ -119,13 +119,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
         objects.addActorFactory(
                 "1304-player", Player.class, Factory.class, factory -> factory.disableRelocation());
         try (ZLinkFrameworkRuntime runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
-            assertTrue(
-                    ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS));
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             assertInstanceOf(
                     ZLinkActorCreateResult.Created.class,
                     runtime.actorManager()
@@ -174,9 +168,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
         objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             var result =
                     actor
                             ? runtime.actorManager().create("player-1", "player").submit()
@@ -227,9 +219,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
         objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             var result =
                     actor
                             ? runtime.actorManager().create("player-1", "player").submit()
@@ -426,16 +416,8 @@ final class ZLinkActorCreationDescriptorConflictTest {
         objects.addActorFactory(
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
         objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
-        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
-        try {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
-            return runtime;
-        } catch (Exception failure) {
-            runtime.close();
-            throw failure;
-        }
+        return ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
+                ZLinkFrameworkRuntimeTestAccess.start(options));
     }
 
     private enum InvalidRequest {

@@ -17,6 +17,7 @@ const {
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const deferred = require('./helpers/deferred.cjs');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 async function until(predicate, signal, description) {
   const deadline = performance.now() + 8000;
@@ -33,6 +34,7 @@ test(
   { timeout: 30_000 },
   async (t) => {
     await telemetry.observed();
+    const hostClock = fixedRidHostClock(t);
     const mesh = `preserve-${randomUUID()}`;
     const sourceRid = 'source';
     const targetRid = 'target';
@@ -109,6 +111,7 @@ test(
         abortOnError: false
       });
       apps.push(app);
+      hostClock.passRidRelease(500);
       const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
       const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
       const descriptor = await until(

@@ -4421,29 +4421,6 @@ public sealed partial class RelocationRuntimeTests
         );
     }
 
-    private static ZLinkMeshNodeDescriptor SourceDescriptor(
-        RoutingId rid,
-        ulong lifecycleGeneration,
-        string ownerId,
-        long leaseGeneration
-    ) =>
-        new(
-            "mesh",
-            rid,
-            lifecycleGeneration,
-            1,
-            "tcp://127.0.0.1:5000",
-            new Dictionary<string, int>(),
-            "source-security",
-            ownerId,
-            leaseGeneration,
-            DateTimeOffset.UtcNow
-        )
-        {
-            State = ZLinkFrameworkRuntimeState.Serving,
-            ObjectRole = ZLinkMeshNodeObjectRole.Server,
-        };
-
     private static ZLinkRelocationPublicationRequest CreateRequest(
         ZLinkRelocationEnvelope envelope
     ) =>

@@ -37,21 +37,21 @@ local time = {math.floor(now / 1000), (now % 1000) * 1000}`
   return script;
 }
 
-async function waitForRedisTime(client, target) {
-  async function serverTime(timeout) {
-    const [seconds, microseconds] = await client.sendCommand(['TIME'], {
-      abortSignal: AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))
-    });
-    return Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
-  }
+async function redisTime(client, timeout = redisClockSlackMs) {
+  const [seconds, microseconds] = await client.sendCommand(['TIME'], {
+    abortSignal: AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))
+  });
+  return Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
+}
 
-  let now = await serverTime(redisClockSlackMs);
+async function waitForRedisTime(client, target) {
+  let now = await redisTime(client);
   const deadline = performance.now() + Math.max(0, target - now) + redisClockSlackMs;
   while (now < target) {
     await delay(Math.min(target - now, deadline - performance.now()));
     const remaining = deadline - performance.now();
     assert.ok(remaining > 0, 'Redis TIME did not reach the expiry target');
-    now = await serverTime(remaining);
+    now = await redisTime(client, remaining);
   }
 }
 
@@ -74,7 +74,10 @@ async function redisFixture(t) {
       keyPrefix,
       client: {
         isReady: true,
-        async sendCommand([command, script, ...args], options) {
+        async sendCommand(parts, options) {
+          const [command, script, ...args] = parts;
+          // Only the scripts read the clock.
+          if (command === 'DEL') return client.sendCommand(parts, options);
           const withClock = [...args, String(now), clockPoint];
           if (command === 'EVALSHA') {
             const known = clockScripts.get(script);
@@ -91,6 +94,20 @@ async function redisFixture(t) {
     });
     stores.push(store);
     return store;
+  }
+  let blobClockOffset = 0;
+  // Only the Redis TTL expires a relocation blob; the scripts never compare it with their clock.
+  async function moveBlobClockTo(now) {
+    const offset = now - (await redisTime(client));
+    const pattern = { MATCH: `${keyPrefix}:{zlink-relocation-v1}:blob:*` };
+    // SCAN may return a key twice; its expiry moves once.
+    const blobs = new Set();
+    for await (const page of client.scanIterator(pattern)) page.forEach((blob) => blobs.add(blob));
+    for (const blob of blobs) {
+      const expiresAt = (await client.pExpireTime(blob)) - (offset - blobClockOffset);
+      await client.pExpireAt(blob, expiresAt, 'XX');
+    }
+    blobClockOffset = offset;
   }
   t.after(async () => {
     try {
@@ -113,7 +130,8 @@ async function redisFixture(t) {
     endpoint: testRedisUrl,
     responseMarker: (payload) => payload,
     advanceClockTo: (target) => waitForRedisTime(client, target),
-    atStoreTime(now, apply) {
+    async atStoreTime(now, apply) {
+      await moveBlobClockTo(now);
       return apply({
         location: atScriptTime(ZLinkRedisLocationStore, now),
         relocation: atScriptTime(ZLinkRedisRelocationStore, now)
@@ -180,7 +198,6 @@ async function etcdFixture(t) {
       return apply({ location });
     },
     createLocation,
-    advanceClockTo,
     endpoint,
     responseMarker: (payload) => payload
   };

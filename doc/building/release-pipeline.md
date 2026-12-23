@@ -22,7 +22,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine.
 | Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework-node/v*` tag or `target=node` dispatch | npm Trusted Publishing (registered per package) |
 | Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag or `target=java` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag or dispatch | nuget Trusted Publishing |
-| Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | push to `main` (doc paths) | `GITHUB_TOKEN` |
+| Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
 | Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | five read-only repositories `zlinksystems/zlink-<lang>-examples`; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
 Python, Go, and Rust bindings have jobs in `bindings-release.yml` but are outside the public release
@@ -128,7 +128,7 @@ gh release view core/v0.17.5 --json assets -q '.assets[].name'
 ```
 
 After publishing the Framework, confirm that every language's templates build against the
-published packages and pass their e2e. Pull request and nightly template checks use packages
+published packages and pass their e2e. Template checks before a publish use packages
 built from the commit (`source=local`), so this step is the only check that main's templates,
 which follow the next release's API, match the published packages ([#5308](https://github.com/zlink-systems/zlink/issues/5308)).
 
@@ -160,10 +160,10 @@ binaries built from source on the runner are not byte-identical between runs.
 
 ## 8. CI (verification) workflows
 
-Verification runs separately from releases. **Most of them run only on `workflow_dispatch`.** The
-automatic runs are the language workflows' schedule, the
-`*-main-cache.yml` main pushes, and `framework-cpp-main-verify.yml`, which runs `framework-cpp.yml`
-once after a main push that changes C++ paths (#6699). Start one with `gh workflow run <file> --ref <branch>`. CI runs only when requested by dispatch, and a person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
+Verification runs separately from releases. **All but one run only on request (`workflow_dispatch`).**
+No verification starts from a schedule or a main push. The exception is
+`framework-cpp-terminators.yml`: it runs on a PR to main that changes anything listed in its
+`paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
 uses only the published binding packages and Core release archives, and includes only the
 `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
@@ -173,22 +173,22 @@ likewise outside the framework build, CI and releases; they are verified only by
 
 | Workflow | Scope | Matrix |
 | --- | --- | --- |
-| `framework-cpp.yml` | C++ framework unit and contract tests | ubuntu-24.04 |
-| `framework-cpp-main-verify.yml` | runs `framework-cpp.yml` (Linux) after a main push that changes C++ paths; a successful run also saves the main sccache and vcpkg caches | ubuntu-24.04 |
+| `framework-cpp.yml` | C++ framework unit and contract tests | Linux x64 and Windows x64; `queue_checks_only` runs Linux alone, `windows_only` runs Windows alone, and `queue_checks_only` wins when both are set |
+| `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest and binding smoke, Java framework unit and contract tests, Windows x64 static contracts | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
-| `framework-templates.yml` | genre template builds and Docker e2e. Pull requests (changed templates) and the nightly run (Node) use packages built from the commit (`source=local`); manual runs use `source=public` (post-release check, §6) or `local` | ubuntu-24.04, five languages |
-| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push and rerun daily on the newest framework tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
+| `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
+| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push, and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
 | `docs.yml` | documentation site build and deploy | ubuntu |
 
-The `framework-java-results-<platform>` artifact from `framework-java.yml` collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
+`framework-java.yml` splits the tests of each platform over several jobs (groups `a`, `b` and `c`). `layout` in `scripts/ci/framework-java-test.sh` defines what each group runs, and the `Compare Linux and Windows Java results` job merges the results of the groups and fails when a test task has no results or a test class ran in two groups. The `framework-java-results-<platform>-<group>` artifact of each group collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
 
-`framework-dotnet.yml` and `framework-node.yml` are the only two that build and test on Windows.
-`framework-cpp.yml` is ubuntu-only, and the Java framework tests run only in the ubuntu job of
-`pr-verify.yml`. The windows-2022 job in `pr-verify.yml` runs just the static contract check in
+The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
+`framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`
+run only in its ubuntu job. The windows-2022 job in `pr-verify.yml` runs just the static contract check in
 `bindings/tools/verify-windows-x64-contract.ps1` (PowerShell AST parse, version pins, x64 payload
 paths, sample runner inventory); it builds and tests nothing. Closing that gap is
 [#367](https://github.com/zlink-systems/zlink/issues/367).

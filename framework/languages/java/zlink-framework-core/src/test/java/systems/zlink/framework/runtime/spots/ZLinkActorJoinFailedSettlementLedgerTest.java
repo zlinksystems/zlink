@@ -98,12 +98,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                         ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
                 ZLinkFrameworkRuntime sourceHost =
                         ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(targetHost)
-                    .toCompletableFuture()
-                    .get();
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(sourceHost)
-                    .toCompletableFuture()
-                    .get();
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(targetHost);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(sourceHost);
             var sourceSpots = ZLinkFrameworkRuntimeTestAccess.spots(sourceHost);
             var sourceActors = ZLinkFrameworkRuntimeTestAccess.actors(sourceHost);
             targetHost

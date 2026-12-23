@@ -22,7 +22,7 @@ public sealed partial class SpotCloseConformanceTests
     [InlineData(true)]
     public async Task HeldClosing(bool self)
     {
-        for (var iteration = 0; iteration < 5; iteration++)
+        for (var iteration = 0; iteration < TestRepeat.Count(5); iteration++)
         {
             using var flow = ClosingFlow(nameof(HeldClosing), self, iteration);
             await using var host = await SpotCloseHost.StartAsync();
@@ -59,7 +59,7 @@ public sealed partial class SpotCloseConformanceTests
     [InlineData(true)]
     public async Task ExistingThenClosingJoin(bool self)
     {
-        for (var iteration = 0; iteration < 5; iteration++)
+        for (var iteration = 0; iteration < TestRepeat.Count(5); iteration++)
         {
             using var flow = ClosingFlow(nameof(ExistingThenClosingJoin), self, iteration);
             await using var host = await SpotCloseHost.StartAsync();
@@ -92,7 +92,7 @@ public sealed partial class SpotCloseConformanceTests
     [InlineData(true)]
     public async Task OldCloseAfterCompleted(bool self)
     {
-        for (var iteration = 0; iteration < 5; iteration++)
+        for (var iteration = 0; iteration < TestRepeat.Count(5); iteration++)
         {
             using var flow = ClosingFlow(nameof(OldCloseAfterCompleted), self, iteration);
             await using var host = await SpotCloseHost.StartAsync();
@@ -109,7 +109,7 @@ public sealed partial class SpotCloseConformanceTests
         bool self
     )
     {
-        for (var iteration = 0; iteration < 5; iteration++)
+        for (var iteration = 0; iteration < TestRepeat.Count(5); iteration++)
         {
             using var flow = ClosingFlow(
                 nameof(SecondCloseOfClosingIncarnationJoinsInProgressCloseWhileDeleteIsPending),
@@ -289,7 +289,7 @@ public sealed partial class SpotCloseConformanceTests
     public async Task CloseAfterRegistrationReleaseBeforeTerminal(bool remoteCaller)
     {
         var outcomes = new List<string>();
-        for (var iteration = 1; iteration <= 40; iteration++)
+        for (var iteration = 1; iteration <= TestRepeat.Count(40); iteration++)
         {
             await using var host = await SpotCloseHost.StartAsync();
             await using var peer = remoteCaller ? await StartPeerAsync(host) : null;

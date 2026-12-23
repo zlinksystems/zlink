@@ -163,12 +163,13 @@ async function createHarness({ noDrop, subscriberCount }) {
     createPublisherSocket(socketContext) {
       const socket = bindingAdapter.createPublisherSocket(socketContext);
       socket.nativeInstance.options.sendHwm = RECORD_HWM;
-      socket.nativeInstance.options.sendTimeout = 0;
       return socket;
     }
   };
   const registry = new ZLinkChannelSocketRegistry(registration, adapter, context);
   const publisher = registry.publisher('events').nativeInstance;
+  // The registry applies its default send timeout when it creates the publisher.
+  publisher.options.sendTimeout = 0;
   const subscribers = [];
 
   try {

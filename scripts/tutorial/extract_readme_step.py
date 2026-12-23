@@ -106,15 +106,13 @@ def main() -> int:
 
     block = extract(path.read_text(encoding="utf-8"), section, platform)
     if block is None:
-        # A section without a block for this platform means the README asks the
-        # reader to do nothing there (Node samples have no Linux build step; a
-        # tutorial may have nothing to install). Report the absence and let the
-        # caller continue; the verify step still has to observe a real response.
+        # A renamed heading or fence looks the same as a section that never had a
+        # block, so the caller only asks for blocks the README has.
         print(
-            f"no '{platform}'-titled block under '## {section}' in {readme_path}; nothing to run for this section",
+            f"::error::no '{platform}'-titled block under '## {section}' in {readme_path}",
             file=sys.stderr,
         )
-        return 3
+        return 2
 
     sys.stdout.write(block)
     return 0

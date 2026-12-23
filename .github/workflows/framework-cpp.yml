@@ -6,7 +6,9 @@ name: Framework C++ Verify
 on:
 # Verification moved to local unit tests before merge; CI runs on request
 # (user decision 2026-09-17). Uncomment the blocks below to restore the
-# automatic triggers.
+# automatic triggers. Before restoring pull_request, keep pull requests from forks off the
+# self-hosted runners: they share compiler outputs on disk with every branch, so code from
+# outside must neither run there nor write to that folder.
 #  push:
 #    branches:
 #      - main
@@ -44,6 +46,12 @@ on:
       queue_checks_only:
         # PR verification dispatch (ci-rules, 2026-11-27): Linux checks only, no Windows job.
         description: Run the checks used to admit a pull request (Linux only).
+        required: false
+        type: boolean
+        default: false
+      windows_only:
+        # Fills the main Windows caches without taking the self-hosted Linux runner.
+        description: Run only the Windows job. Ignored with queue_checks_only.
         required: false
         type: boolean
         default: false
@@ -93,8 +101,9 @@ on:
         default: false
       warm_cache:
         description: >-
-          Cache warming from main. Build and test failures do not fail the job,
-          because the main-cache action saves only after a successful job.
+          Cache warming from main. Build and test failures do not fail the job, because the
+          Linux caches are saved only after a successful job. The Windows job saves each cache
+          as soon as it is complete.
         required: false
         type: boolean
         default: false
@@ -121,24 +130,26 @@ env:
   # A compile whose sccache server stops answering mid-build compiles locally
   # instead of failing the gate (#3810: the server can stop after the setup check).
   SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-  # The self-hosted build PC has 20 cores shared by concurrent jobs. Each job's
+  # An upper limit for a self-hosted machine, which other jobs share. Each job's
   # first step turns this into BUILD_PARALLEL for the runner it got.
   BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
 jobs:
   framework-cpp:
     name: Framework C++ unit and contract tests
-    # A repository variable holding a JSON label list (for example
-    # ["self-hosted","linux","x64"]) moves this job to a self-hosted runner;
-    # without it the job stays on the GitHub-hosted image. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
+    # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
+    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
+    # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
+    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
     steps:
-      # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
-      # translation units take up to about 5.6 GB each, so the self-hosted value
-      # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
+      # faster there than two, and the self-hosted value once ran a hosted runner out
+      # of memory, so GitHub lost the runner (#5177).
       # A self-hosted machine also runs other work; its earlyoom killed cc1plus
-      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
-      # self-hosted value at one compile per 3 GiB available when the job starts.
+      # when the job's -j did not fit the memory left. The largest translation unit
+      # takes about 3.3 GiB. Cap the self-hosted value at one compile per 3 GiB
+      # available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash
         run: |
@@ -288,6 +299,17 @@ jobs:
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
 
+      # A self-hosted machine keeps every run's compiler outputs on its own disk, outside
+      # the checkout that actions/checkout cleans. Branch runs and failed runs keep theirs
+      # too, and the machine's runners share them. Hosted runners use the GitHub cache below.
+      - name: Keep compiler outputs on this machine's disk
+        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          dir="${HOME}/.cache/zlink/ci-sccache"
+          mkdir -p "${dir}"
+          { echo "SCCACHE_DIR=${dir}"; echo "SCCACHE_CACHE_SIZE=10G"; } | tee -a "${GITHUB_ENV}"
+
       # The cache key hashes absolute paths. A version bump moves the checkout packages'
       # install/<package>/<version> roots, and every translation unit that includes their
       # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
@@ -316,7 +338,7 @@ jobs:
         run: bash scripts/ci/setup-sccache.sh
 
       - name: Cache Framework C++ compiler outputs
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ !inputs.skip_tests && runner.environment == 'github-hosted' }}
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -485,17 +507,18 @@ jobs:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
     if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # Same rule as the Linux job, with its own variable.
+    # A repository variable (a JSON label list) can name a self-hosted runner.
     runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
     steps:
-      # Same memory limit as the Linux job: hosted runners get 2 parallel builds (#5177).
+      # A hosted Windows runner has 4 cores and 16 GB. One MSVC compile of this unoptimized test
+      # build peaks below 2 GB, unlike the GCC build of the Linux job (#5177), so use every core.
       - name: Choose build parallelism for this runner
         shell: pwsh
         run: |
-          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '2' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
+          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '4' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
           "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
 
       - name: Checkout repository
@@ -548,6 +571,7 @@ jobs:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
           key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+          save: 'false'
 
       - name: Install Framework C++ dependencies
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
@@ -567,6 +591,13 @@ jobs:
         run: |
           python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ dependency version check failed" }
+
+      - name: Save Framework C++ dependencies
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.VCPKG_INSTALLED_DIR }}
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
+          cache-hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}
 
       - name: Fetch the Core release package
         id: core
@@ -603,6 +634,7 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
+          save: 'false'
 
       # build-windows.ps1 owns the Visual Studio configuration. Its generator
       # ignores CMAKE_<LANG>_COMPILER_LAUNCHER, so use the MSBuild compiler hook.
@@ -632,6 +664,12 @@ jobs:
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
+
+      - name: Save Framework C++ compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Framework C++ tests are registered
         continue-on-error: ${{ inputs.warm_cache == true }}
@@ -715,3 +753,32 @@ jobs:
             ${{ github.workspace }}/.artifacts/windows/logs/**
           retention-days: 14
           if-no-files-found: warn
+
+  # A main job on a GitHub-hosted runner saves its compiler outputs under a key of its own and a restore reads only the
+  # newest, so the older ones just use up the repository cache limit. This deletes them after both
+  # jobs have saved. The vcpkg keys are not listed: they change only with the manifest or the
+  # runner image, and an older one is restored again while two image versions are in use.
+  # A caller of this workflow must grant actions: write as well.
+  prune-main-caches:
+    name: Delete superseded main caches
+    needs: [framework-cpp, framework-cpp-windows]
+    # The Windows job saves its caches before the tests, so a failed job may have saved one too.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.skip_tests }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # Prefixes are the sccache restore-keys above (scripts/ci/test_actions_cache_prune.py keeps them in step).
+      - name: Delete superseded compiler outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci/actions-cache-prune.py
+          --repo "$GITHUB_REPOSITORY" --ref refs/heads/main
+          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-
+          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-
