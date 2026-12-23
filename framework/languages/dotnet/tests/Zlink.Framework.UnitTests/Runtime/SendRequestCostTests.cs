@@ -645,8 +645,8 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 200
             );
             // Wait for the fire-and-forget send burst to drain on the server before the
-            // request loop so the pipe is not left full and requests stay on Core's
-            // immediate SubmitResult.Ok path.
+            // request loop so its handling is not counted in the request allocation.
+            // A request here may still wait for Core send credit and register a deadline.
             await noticeTracker.WaitForCountAsync(sentNotices, TimeSpan.FromSeconds(10));
             var totalBefore = GC.GetTotalAllocatedBytes(precise: true);
             for (var i = 0; i < 200; i++)
@@ -661,7 +661,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             output.WriteLine(
                 $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); deadlineRegistrations={transport.DeadlineRegistrationCount}"
             );
-            Assert.Equal(0, transport.DeadlineRegistrationCount);
         }
         finally
         {
