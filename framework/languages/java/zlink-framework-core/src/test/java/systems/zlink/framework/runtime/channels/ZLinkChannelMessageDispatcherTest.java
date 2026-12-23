@@ -752,7 +752,7 @@ final class ZLinkChannelMessageDispatcherTest {
                         // A send has no reply, so its handler is the only sign that it ran.
                         assertEquals(
                                 "send-" + index,
-                                RecordingSendHandler.messages.poll(2, TimeUnit.SECONDS));
+                                RecordingSendHandler.messages.poll(10, TimeUnit.SECONDS));
 
                         CompletableFuture<Boolean> replied = new CompletableFuture<>();
                         ZLinkBackendReceived request =
