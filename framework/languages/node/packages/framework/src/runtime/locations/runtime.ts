@@ -180,8 +180,8 @@ interface ZLinkStoreOutage {
   startedAtMs: number;
   lease: ZLinkSuccessfulLease;
   cutoffMs: number;
-  /** A lease replaced an admission deadline that had passed, so confirmation closes the objects. */
-  admissionExpired: boolean;
+  /** The last lease whose admission deadline passed. A later lease has to confirm its objects first. */
+  expiredLease?: ZLinkSuccessfulLease;
   discarded: boolean;
   readonly retained: Map<object, ZLinkRetainedExecution>;
   /** Confirmed under the current token. A new token has to replace theirs as well. */
@@ -229,7 +229,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private isolatedKeys: ReadonlySet<string> = new Set();
   private readonly isolationHost: IsolationHost;
   private readonly discardedExecutions = new WeakSet<object>();
-  /** Lost while their relocation, creation or close was in progress; discarded when they settle. */
+  /**
+   * Their relocation, creation or close is in progress and their record names a replaced token. They
+   * start no new work, and their record decides when they settle.
+   */
   private readonly lostExecutions = new WeakSet<object>();
   private readonly discardedAuthorities = new Map<
     ZLinkExecutionRecovery | { readonly key: ZLinkAuthorityKey },
@@ -278,14 +281,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       const key =
         execution.key?.value ?? execution.captureRecovery?.(new WeakRef(owner))?.key.value;
       if (key === undefined || !keys.has(key)) continue;
-      if (!execution.steadyReady()) {
-        // Admission ends immediately. Existing work must settle before disposal can be acknowledged.
-        this.discardedExecutions.add(owner);
-        this.wakeExecution();
-        pending = true;
-        continue;
-      }
-      this.discardExecution(owner);
+      // Admission ends immediately. Existing work must settle before disposal can be acknowledged.
+      if (!this.discardSteadyExecution(owner)) pending = true;
     }
     for (const [recovery, record] of this.discardedAuthorities) {
       if (!keys.has(recovery.key.value)) continue;
@@ -339,12 +336,13 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
   }
 
-  /** Discards the object now, or when it settles if another lifecycle still owns it. */
+  /** Ends the execution of the object now, and disposes it once no other lifecycle owns it. */
   discardSteadyExecution(owner: object): boolean {
     const execution = this.executions.get(owner);
     if (execution === undefined) return false;
     if (!execution.steadyReady()) {
-      this.lostExecutions.add(owner);
+      this.discardedExecutions.add(owner);
+      this.wakeExecution();
       return false;
     }
     this.discardExecution(owner);
@@ -352,12 +350,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   }
 
   /**
-   * Judges an object that settled on this host: its relocation returned it or brought it here, its
-   * creation ended, or its close was withdrawn. It must not run with the record of a replaced token.
+   * Judges an object that opens on this host: its relocation returned it or brought it here, its
+   * creation opened or ended, or its close was withdrawn. It must not run with the record of a
+   * replaced token. One that another lifecycle still owns only starts no new work until it settles.
    */
   settleExecution(owner: object): void {
-    if (this.executions.get(owner)?.steadyReady() === true && this.isExecutionLost(owner))
-      this.discardExecution(owner);
+    const execution = this.executions.get(owner);
+    if (execution === undefined) return;
+    if (!this.isExecutionLost(owner)) this.lostExecutions.delete(owner);
+    else if (execution.steadyReady()) this.discardExecution(owner);
+    else this.lostExecutions.add(owner);
   }
 
   /** The failure that ends the work of an object this host has lost, before or after it settles. */
@@ -366,7 +368,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   }
 
   private isExecutionLost(owner: object): boolean {
-    if (this.discardedExecutions.has(owner) || this.lostExecutions.has(owner)) return true;
+    if (this.discardedExecutions.has(owner)) return true;
     // A retained object is rebound to the current token or discarded by its recovery.
     if (!this.started || this.storeOutage?.retained.has(owner) === true) return false;
     const recorded = this.executions.get(owner)?.captureRecovery?.(new WeakRef(owner))?.incarnation;
@@ -378,8 +380,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   /**
    * Runs when this host drops its ended owner token, before it claims another one. Every record
    * names that token, so only the objects retained since before the outage stay, and recovery
-   * rebinds them (location runtime §5.1). An object that another lifecycle owns is judged when it
-   * settles.
+   * rebinds them (location runtime §5.1). An object that another lifecycle owns starts no new work
+   * and is judged when it settles. Without a record it is still being created.
    */
   private discardReplacedExecutions(): void {
     this.latchStoreOutage();
@@ -388,8 +390,12 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       for (const [owner, record] of outage.recovered) outage.retained.set(owner, record);
       outage.recovered.clear();
     }
-    for (const [owner, { steadyReady }] of this.executions)
-      if (outage?.retained.has(owner) !== true && steadyReady()) this.discardExecution(owner);
+    for (const [owner, { steadyReady, captureRecovery }] of this.executions) {
+      if (outage?.retained.has(owner) === true) continue;
+      if (steadyReady()) this.discardExecution(owner);
+      else if (captureRecovery?.(new WeakRef(owner)) !== undefined) this.lostExecutions.add(owner);
+    }
+    this.wakeExecution();
   }
 
   executionFailure() {
@@ -407,11 +413,20 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return decision === 'allowed';
   }
 
-  executionDecision(owner: object | undefined, wake?: () => void): ZLinkExecutionDecision {
+  /** `started` asks for a callback that yielded: a replaced token does not end what already runs. */
+  executionDecision(
+    owner: object | undefined,
+    wake?: () => void,
+    started = false
+  ): ZLinkExecutionDecision {
     if (!this.started) return 'lost';
     const outage = this.storeOutage;
     this.latchStoreOutage();
-    if (owner !== undefined && this.discardedExecutions.has(owner)) return 'lost';
+    if (
+      owner !== undefined &&
+      (this.discardedExecutions.has(owner) || (!started && this.lostExecutions.has(owner)))
+    )
+      return 'lost';
     const allowed =
       outage === undefined
         ? this.ownerToken !== undefined &&
@@ -426,11 +441,14 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   /** The only execution decision during an outage: one object, or the host without an owner. */
   private outageAllowsExecution(outage: ZLinkStoreOutage, owner: object | undefined): boolean {
     const admissionOpen = this.ownerAdmissionOpen;
-    if (admissionOpen && !outage.admissionExpired) return true;
+    const { expiredLease } = outage;
+    if (admissionOpen && expiredLease === undefined) return true;
     // Objects that await confirmation precede those that the current lease retained.
     const record =
       owner !== undefined ? outage.retained.get(owner) : outage.retained.values().next().value;
-    if (record !== undefined && record.lease !== this.lastSuccessfulLease) return false;
+    if (record !== undefined && record.lease !== this.lastSuccessfulLease)
+      // A deadline that passed before the last confirmation of the object does not close it again.
+      return admissionOpen && record.lease.startedAtMs > expiredLease!.startedAtMs;
     return (
       admissionOpen ||
       (record !== undefined && this.options.storeOutageRetention) ||
@@ -1332,7 +1350,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         startedAtMs,
         lease,
         cutoffMs,
-        admissionExpired: false,
         discarded: false,
         retained: new Map(),
         recovered: new Map()
@@ -1359,6 +1376,18 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         recover: captureRecovery?.(new WeakRef(owner)),
         lease: outage.lease
       });
+    }
+  }
+
+  /**
+   * An object that was moving when the outage began is not retained. Once it settled on this host,
+   * the next lease of the same token confirms it like the retained ones.
+   */
+  private confirmSettledExecutions(outage: ZLinkStoreOutage, lease: ZLinkSuccessfulLease): void {
+    for (const [owner, { steadyReady, captureRecovery }] of this.executions) {
+      if (outage.retained.has(owner) || outage.recovered.has(owner) || !steadyReady()) continue;
+      const recover = captureRecovery?.(new WeakRef(owner));
+      if (recover !== undefined) outage.retained.set(owner, { recover, lease });
     }
   }
 
@@ -1399,10 +1428,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     owner: ZLinkLocationOwnerToken,
     renewal: boolean
   ): void {
-    if (
-      this.lastSuccessfulLease === undefined ||
-      startedAtMs >= this.lastSuccessfulLease.startedAtMs
-    ) {
+    const previous = this.lastSuccessfulLease;
+    if (previous === undefined || startedAtMs >= previous.startedAtMs) {
       this.lastSuccessfulLease = {
         startedAtMs,
         admissionDeadlineMs: this.ownerLeaseDeadlineMs!,
@@ -1413,7 +1440,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.latchStoreOutage();
     const outage = this.storeOutage;
     if (renewal && outage?.discarded === false && sameOwnerToken(owner, outage.lease.owner)) {
-      outage.cutoffMs = this.retentionCutoffMs(this.lastSuccessfulLease);
+      outage.cutoffMs = this.retentionCutoffMs(this.lastSuccessfulLease!);
+      if (previous !== undefined) this.confirmSettledExecutions(outage, previous);
       this.scheduleOwnerDeadlines();
       this.endStoreOutage();
     }
@@ -1427,9 +1455,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     storeNow: Date
   ): void {
     // Before the next lease the passed deadline itself keeps the objects closed. This lease replaces
-    // the deadline, so the outage keeps the fact that it passed.
+    // the deadline, so the outage keeps the lease whose deadline passed.
     if (this.storeOutage !== undefined && !this.ownerLeaseUsable)
-      this.storeOutage.admissionExpired = true;
+      this.storeOutage.expiredLease = this.lastSuccessfulLease;
     const roundTripMs = Math.max(0, requestCompletedAtMs - requestStartedAtMs);
     const remainingTtlMs = Math.max(0, leaseExpiresAt.getTime() - storeNow.getTime());
     // The Store's remaining TTL is measured at an unknown point during the

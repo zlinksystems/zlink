@@ -648,13 +648,15 @@ export class ZLinkSerialExecutionQueue {
         | {
             executionPolicy?: ZLinkExecutionPolicy;
             executionOwner?: object;
+            isSuspended?: boolean;
             release?(): void;
           }
         | undefined;
       const policy = this.executionPolicy ?? context?.executionPolicy;
       const decision = policy?.executionDecision(
         applicationRecord.executionOwner ?? context?.executionOwner,
-        this.wakeExecution
+        this.wakeExecution,
+        context?.isSuspended
       );
       if (decision === 'paused') {
         applicationRecord = undefined;

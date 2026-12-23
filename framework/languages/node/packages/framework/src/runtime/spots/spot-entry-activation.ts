@@ -147,8 +147,8 @@ export class ZLinkEntrySpotActivation {
     );
     const executionAllowed = {
       executionFailure: () => options.admission!.executionFailure(),
-      executionDecision: (owner: object | undefined, wake?: () => void) =>
-        options.admission?.executionDecision(owner, wake)
+      executionDecision: (owner: object | undefined, wake?: () => void, started?: boolean) =>
+        options.admission?.executionDecision(owner, wake, started)
     };
     this.spotSerialExecutor.setActorExecutionPolicy(
       () => executionAllowed,

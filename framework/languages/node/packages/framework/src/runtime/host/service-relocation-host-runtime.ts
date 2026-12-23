@@ -6542,6 +6542,12 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         // No local execution uses this record. The stop of this host removes the committed authority
         // while it still names the current owner token; otherwise its expired lease releases it.
         this.options.forgetSpotAuthority?.(this.meshName, hidden.activation.spotId);
+        // The Actors that moved with the Spot have no other owner here (location runtime §5.1).
+        await this.requireActorManager()
+          .releaseSpotActorMembers(this.meshName, hidden.activation.spotId)
+          .catch((failure: unknown) => {
+            throw new AggregateError([error, failure], 'Relocated Spot members were not released.');
+          });
         throw error;
       }
       publishOwnedSpotRoutes(node, String(hidden.activation.spotId), authority);

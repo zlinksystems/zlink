@@ -489,14 +489,15 @@ export class DefaultZLinkSpotManager {
         const lifecycle = this.options.locationLifecycle;
         const executionAllowed = {
           executionFailure: () => this.options.admission!.executionFailure(),
-          executionDecision: (owner: object | undefined, wake?: () => void) => {
-            const spotAllowed = this.options.admission?.executionDecision(activation.spot, wake);
+          executionDecision: (owner: object | undefined, wake?: () => void, started?: boolean) => {
+            const { admission } = this.options;
+            const spotAllowed = admission?.executionDecision(activation.spot, wake, started);
             if (spotAllowed !== 'allowed') return spotAllowed;
             return owner === activation.spot
               ? ('allowed' as const)
               : owner === undefined
                 ? ('lost' as const)
-                : this.options.admission?.executionDecision(owner, wake);
+                : admission?.executionDecision(owner, wake, started);
           }
         };
         const actorOwner = (actorId: string) =>
@@ -669,6 +670,8 @@ export class DefaultZLinkSpotManager {
   }
 
   async completeRelocationSource(activation: ZLinkSpotActivation): Promise<void> {
+    // Its record names the target now, so a recovery of this host has nothing left to confirm.
+    this.options.locationLifecycle?.forgetExecution(activation.spot);
     this.activations.detachRelocated(activation.meshName, activation.spotId);
     await activation.nativeSpot?.dispose();
   }
@@ -950,7 +953,8 @@ export class DefaultZLinkSpotManager {
     }
     this.pendingInstanceTerminals.delete(key);
     this.pendingInstanceTerminalGenerations.delete(key);
-    // The recovery pointer that is left refuses a Close, so no authority release follows it.
+    // The recovery pointer that is left refuses an explicit or idle Close, so neither releases the
+    // authority after this.
     if (!recorded) return false;
     const pendingClose = this.closeOperations.get(key)?.ready;
     if (pendingClose !== undefined) {
@@ -2153,7 +2157,12 @@ export class DefaultZLinkSpotManager {
       );
     } catch (error) {
       // The pump does not end a record whose dispatch throws, but this message can never run.
-      await record.onTerminalCompletion?.();
+      // The task runner reports a failed completion, so the decode failure stays the thrown one.
+      const completion = (async () => {
+        await record.onTerminalCompletion?.();
+      })();
+      this.options.detachedTaskRunner.runDetached('Instance message completion', () => completion);
+      await completion.catch(() => undefined);
       throw error;
     }
     const inboundFlow = createInboundFlow(

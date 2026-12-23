@@ -7,9 +7,11 @@ import { ReceiveKind, type ReceiveRecord } from './foundation/service-runtime-co
 export type ZLinkExecutionDecision = 'allowed' | 'paused' | 'lost';
 
 export interface ZLinkExecutionPolicy {
+  /** `started` marks the continuation of a callback that already began. */
   executionDecision(
     owner: object | undefined,
-    wake?: () => void
+    wake?: () => void,
+    started?: boolean
   ): ZLinkExecutionDecision | undefined;
   executionFailure(): Error;
 }
@@ -61,7 +63,11 @@ export class ZLinkRuntimeAdmissionGate {
     | {
         readonly boundExecutionUsable: boolean;
         executionAllowed(owner: object | undefined): boolean;
-        executionDecision(owner: object | undefined, wake?: () => void): ZLinkExecutionDecision;
+        executionDecision(
+          owner: object | undefined,
+          wake?: () => void,
+          started?: boolean
+        ): ZLinkExecutionDecision;
         executionFailure(): Error;
       }
     | undefined;
@@ -76,10 +82,11 @@ export class ZLinkRuntimeAdmissionGate {
 
   executionDecision(
     owner: object | undefined,
-    wake?: () => void
+    wake?: () => void,
+    started?: boolean
   ): ZLinkExecutionDecision | undefined {
     const runtime = this.executionRuntime?.();
-    return runtime?.executionDecision(owner, wake);
+    return runtime?.executionDecision(owner, wake, started);
   }
 
   executionFailure(): Error {

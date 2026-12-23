@@ -1106,6 +1106,15 @@ async function decided(s, execution = s.execution) {
   while (s.runtime.executionDecision(execution) === 'paused') await new Promise(setImmediate);
 }
 
+/** A wait that never ends fails before the limit of the test, and says where it stopped. */
+async function reached(stage, condition) {
+  const until = Date.now() + 10_000;
+  while (!condition()) {
+    assert.ok(Date.now() < until, `stopped while waiting: ${stage}`);
+    await new Promise(setImmediate);
+  }
+}
+
 /** Holds the reply of the next authority read, of one key when given, after the Store answered. */
 function holdRead(t, store, key) {
   const read = store.readAuthority.bind(store);
@@ -1481,6 +1490,9 @@ for (const provider of [false, true]) {
       await s.lifecycle.reclaimOwnerRows();
       assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
       assert.equal(moving.discarded(), 0);
+      // It starts no new work with the record of the old token. A callback that yielded goes on.
+      assert.equal(s.runtime.executionDecision(moving.execution), 'lost');
+      assert.equal(s.runtime.executionDecision(moving.execution, undefined, true), 'allowed');
       const lost = recorded === 'the replaced';
       if (!lost)
         s.lifecycle.recordAuthorityWrite(moving.key, {
@@ -1562,6 +1574,69 @@ for (const provider of [false, true]) {
       await s.lifecycle.reclaimOwnerRows();
       assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
       assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
+    });
+
+  // The deadline at 1000 passes in the first outage, and the renewal at 1050 ends admission at 1950.
+  for (const [again, renewedAt, reopened] of [
+    ['before its own deadline', 1150, 'allowed'],
+    ['after its own deadline', 1960, 'paused']
+  ])
+    test(`a second outage that ends ${again} leaves a confirmed object ${reopened} (${provider})`, async (t) => {
+      const s = await fixture(t, provider);
+      const confirmed = await s.addActor('confirmed', provider ? 1n : 2n);
+      await s.outage();
+      // The other object waits for the reply of its own write, which keeps the outage.
+      const own = holdReply(t, s, changedPayload('actor', s.authority));
+      await own.applied;
+      assert.equal(await s.renew(false, 1050), true);
+      assert.equal(s.runtime.executionDecision(confirmed.execution), 'paused');
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(s.runtime.executionDecision(confirmed.execution), 'allowed');
+      await s.outage(1100);
+      assert.equal(await s.renew(false, renewedAt), true);
+      assert.equal(s.runtime.executionDecision(confirmed.execution), reopened);
+      // No confirmation reached this one, so it stays closed until one does.
+      assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+      assert.equal(s.runtime.boundExecutionUsable, false);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(s.runtime.executionDecision(confirmed.execution), 'allowed');
+      assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+      own.reply.resolve();
+      await own.write;
+      await s.lifecycle.reclaimOwnerRows();
+      await decided(s);
+      assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
+    });
+
+  // Location runtime §5.1: a source that stays the owner opens through the recovery confirmation.
+  for (const [content, renewedAt, confirming, settled] of [
+    ['its own record', 300, 'allowed', 'allowed'],
+    ['its own record after the deadline', 1050, 'paused', 'allowed'],
+    ['foreign content', 300, 'allowed', 'lost']
+  ])
+    test(`the next renewal confirms an object that settled during the outage with ${content} (${provider})`, async (t) => {
+      const s = await fixture(t, provider);
+      let steady = false;
+      const moving = await s.addActor('moving', provider ? 1n : 2n, () => steady);
+      await s.outage();
+      steady = true;
+      s.lifecycle.settleExecution(moving.execution);
+      if (content === 'foreign content') {
+        const { storeVersion, payload, objectGeneration } = await s.store.readAuthority(moving.key);
+        const foreign = await s.cas(moving.key, storeVersion, {
+          kind: 'put',
+          generationTransition: 'preserve',
+          payload: changedPayload('actor', { payload, objectGeneration })
+        });
+        assert.equal(foreign.kind, 'stored');
+      }
+      assert.equal(await s.renew(false, renewedAt), true);
+      assert.equal(s.runtime.executionDecision(moving.execution), confirming);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(s.runtime.executionDecision(moving.execution), settled);
+      assert.equal(moving.discarded(), settled === 'lost' ? 1 : 0);
+      assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
     });
 
   test(`a second outage does not wait for an object that the first one lost (${provider})`, async (t) => {
@@ -1862,6 +1937,7 @@ for (const provider of [false, true]) {
         s.tick(1300);
         assert.equal(s.discarded(), 1);
         assert.equal(moving.discarded(), 0);
+        assert.equal(s.runtime.executionDecision(moving.execution), 'lost');
         if (next) {
           assert.equal(await s.renew(false, 1310), true);
           await s.outage(1400);
@@ -3063,14 +3139,17 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     },
     /** Resolves when no object of `node` waits for its confirmation. */
     async confirmed({ host }) {
-      while (host.locationOwner.currentRuntime.ownerLeaseRecoveryRequired)
-        await new Promise(setImmediate);
+      const runtime = host.locationOwner.currentRuntime;
+      await reached('every object is confirmed', () => !runtime.ownerLeaseRecoveryRequired);
+    },
+    advance(elapsedMs) {
+      clock.advance(elapsedMs);
+      storeAdvanceMs += elapsedMs;
     },
     /** Lets the owner lease of a lone host end, `elapsedMs` after a renewal, and claims a token. */
     async claimAfter(node, elapsedMs) {
       const { leaseGeneration } = node.host.locationOwner.currentRuntime.currentOwnerToken;
-      clock.advance(elapsedMs);
-      storeAdvanceMs += elapsedMs;
+      this.advance(elapsedMs);
       await this.renew(node);
       const token = node.host.locationOwner.currentRuntime.currentOwnerToken;
       assert.ok(token.leaseGeneration > leaseGeneration);
@@ -3464,6 +3543,7 @@ test('recovery waits for a Join whose Store reply is late', { timeout: 15_000 },
   await applied.promise;
   await hosts.renew(node);
   assert.deepEqual(before.decisions(), { joins: 'allowed' });
+  assert.equal(node.host.locationOwner.currentRuntime.ownerLeaseRecoveryRequired, true);
   reply.resolve();
   // The late reply starts the confirmation again, without another renewal.
   await hosts.confirmed(node);
@@ -3482,6 +3562,8 @@ for (const unit of ['room', 'cell']) {
     );
     const key = encodeAuthorityKey(...objects[0]);
     assert.equal((await hosts.repository.readAuthority(key)).kind, 'snapshot');
+    // The member of the room ended with it.
+    assert.equal(target.host.actorManager.getState('member'), undefined);
     // Nothing is left to bind: another execution under this ID has no record to recover with.
     const lifecycle = target.host.locationOwner.currentLifecycle;
     const execution = {};
@@ -3707,7 +3789,8 @@ for (const [unit, lost] of [
         giveBack = () => assert.equal(activation.abortRelocation(capture), true);
       }
       await hosts.replaceToken(node);
-      assert.deepEqual(before.decisions(), everyObject(objects, 'allowed'));
+      // The seal or the hold keeps its work, and nothing else starts with the old record.
+      assert.deepEqual(before.decisions(), { ...everyObject(objects, 'allowed'), [unit]: 'lost' });
       await giveBack();
       assert.deepEqual(before.decisions(), {
         ...everyObject(objects, 'allowed'),
@@ -3795,13 +3878,13 @@ for (const [when, outage, elapsedMs, kept] of [
       const before = await countObjects(hosts, node, objects);
       const { currentRuntime: runtime, currentLifecycle: lifecycle } = node.host.locationOwner;
       const { actor } = node.host.actorManager.getState('entry');
-      const { scheduler } = node.host.spotNodeRuntime.entryActivations
+      const queue = node.host.spotNodeRuntime.entryActivations
         .get('retained')
         .spotSerialExecutor.actorExecutors.get('entry');
       const discard = runtime.discardExecution.bind(runtime);
       let closedWhenDiscarded;
       t.mock.method(runtime, 'discardExecution', (owner) => {
-        if (owner === actor) closedWhenDiscarded = scheduler.admissionClosed;
+        if (owner === actor) closedWhenDiscarded = queue.scheduler.admissionClosed;
         discard(owner);
       });
       const { authorityStore } = lifecycle;
@@ -3819,6 +3902,21 @@ for (const [when, outage, elapsedMs, kept] of [
       const ref = await manager.find('entry');
       assert.equal(await runtime.renewOwnerLeaseOnce(), true);
       if (outage === 'before') await hosts.failRenewal(node);
+      // One callback runs and one waits behind it when the close begins.
+      const [began, release] = [deferred(), deferred()];
+      const running = queue.execute(async () => {
+        began.resolve();
+        await release.promise;
+        return 'finished';
+      });
+      await began.promise;
+      let started = 0;
+      const waiting = assert.rejects(
+        queue.execute(() => {
+          started++;
+        }),
+        { kind: internal.ZLinkFrameworkErrorKind.NotFound }
+      );
       const destroyed = manager.destroy(ref).then(
         () => 'destroyed',
         () => 'refused'
@@ -3826,12 +3924,21 @@ for (const [when, outage, elapsedMs, kept] of [
       await submitted.promise;
       if (outage === 'after') await hosts.failRenewal(node);
       await hosts.claimAfter(node, elapsedMs);
-      // Its close still owns the Actor.
-      assert.notEqual(before.decisions().entry, 'lost');
+      // Its close still owns the Actor, which already starts nothing with the old record.
+      assert.equal(before.decisions().entry, 'lost');
+      assert.equal(closedWhenDiscarded, undefined);
+      release.resolve();
+      assert.equal(await running, 'finished');
+      await waiting;
+      assert.equal(started, 0);
       held.resolve();
       assert.equal(await destroyed, 'refused');
-      while (before.decisions().entry !== 'lost') await new Promise(setImmediate);
-      assert.equal(closedWhenDiscarded, true, 'the Actor settles before its queue admits work');
+      await reached(
+        'the refused close discards the Actor',
+        () => closedWhenDiscarded !== undefined
+      );
+      // Another close cannot begin while the queue still belongs to this one.
+      assert.equal(closedWhenDiscarded, false, 'the queue opens before the close is withdrawn');
       assert.deepEqual(
         before.decisions(),
         Object.fromEntries(objects.map(([, id]) => [id, kept.includes(id) ? 'allowed' : 'lost']))
@@ -3902,53 +4009,133 @@ test(
 );
 
 for (const outage of [false, true])
-  test(
-    `a token replaced ${outage ? 'after an outage ' : ''}while the first message runs discards its Instance Spot`,
-    { timeout: 15_000 },
-    async (t) => {
-      const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
-      const node = await hosts.start('node');
-      let stage = 'the first message reaches its handler';
-      let failure;
-      // A wait that never ends fails before the limit of the test, and says where it stopped.
-      const reached = async (condition) => {
-        const until = Date.now() + 10_000;
-        while (!condition()) {
-          if (failure !== undefined) throw failure;
-          assert.ok(Date.now() < until, `stopped while waiting: ${stage}`);
-          await new Promise(setImmediate);
-        }
-      };
-      const cells = [];
-      hosts.onCell(async (cell) => {
-        cells.push(cell);
-        try {
-          stage = 'the handler renews the owner lease';
-          assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-          if (outage) {
-            stage = 'the handler observes the outage';
-            await hosts.failRenewal(node);
-          }
-          stage = 'the host claims another token while the handler runs';
-          await hosts.claimAfter(node, 73_000);
-          stage = 'the end of the first message discards its Spot';
-        } catch (error) {
-          failure = error;
-          throw error;
-        }
-      });
-      // The clock passes the deadline of this request, so it can end with its reply or without.
-      let ended = false;
-      const end = () => {
-        ended = true;
-      };
-      void hosts.countCell(node, 'cell').then(end, end);
-      await reached(() => cells.length !== 0 && hosts.decision(node, cells[0]) === 'lost');
-      stage = 'the request of the first message ends';
-      await reached(() => ended);
-      assert.equal(cells.length, 1);
-    }
-  );
+  for (const phase of ['runs', 'yields'])
+    test(
+      `a token replaced ${outage ? 'after an outage ' : ''}while the first message ${phase} ends the work of its Instance Spot`,
+      { timeout: 15_000 },
+      async (t) => {
+        const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+        const node = await hosts.start('node');
+        const cell = () => node.host.spotManager.resolveRelocationActivation('retained', 'cell');
+        const replaced = deferred();
+        const cells = [];
+        let finished = false;
+        hosts.onCell(async (identity) => {
+          cells.push(identity);
+          if (phase === 'yields') await cell().serial.yieldPromise(replaced.promise);
+          else await replaced.promise;
+          finished = true;
+        });
+        assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+        // The clock passes the deadline of this request, so it can end with its reply or without.
+        let ended = false;
+        const end = () => {
+          ended = true;
+        };
+        void hosts.countCell(node, 'cell').then(end, end);
+        await reached('the first message reaches its handler', () => cells.length !== 0);
+        const activation = cell();
+        if (outage) await hosts.failRenewal(node);
+        await hosts.claimAfter(node, 73_000);
+        let started = 0;
+        const second = assert.rejects(
+          activation.serial.execute(() => {
+            started++;
+          }),
+          { kind: internal.ZLinkFrameworkErrorKind.NotFound }
+        );
+        // The turn is free while the first message yields, so the second one ends before it.
+        if (phase === 'yields') await second;
+        assert.equal(finished, false);
+        replaced.resolve();
+        await second;
+        await reached('the first message finishes', () => finished);
+        await reached('its end discards the Spot', () => activation.executionBarrier.isSealed);
+        await reached('the request of the first message ends', () => ended);
+        assert.equal(hosts.decision(node, cells[0]), 'lost');
+        assert.equal(started, 0);
+        assert.equal(cells.length, 1);
+      }
+    );
+
+test(
+  'an Instance Spot whose publication was refused runs nothing after its token was replaced',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+    const node = await hosts.start('node');
+    const { currentRuntime: runtime } = node.host.locationOwner;
+    const { spotManager } = node.host;
+    const publish = spotManager.publishInstance.bind(spotManager);
+    const refused = deferred();
+    let published;
+    t.mock.method(spotManager, 'publishInstance', (target, meshName) => {
+      if (published !== undefined) throw new Error('This test publishes the Spot again itself.');
+      published = target;
+      // Ready is stored, and the admission deadline passes before the gate opens.
+      hosts.advance(73_000);
+      try {
+        publish(target, meshName);
+      } catch (error) {
+        refused.resolve(error);
+        throw error;
+      }
+      refused.resolve(undefined);
+    });
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    void hosts.countCell(node, 'cell').catch(() => undefined);
+    assert.notEqual(await refused.promise, undefined);
+    const activation = spotManager.activations.activationForClose('retained', 'cell');
+    assert.equal(activation.executionBarrier.isSealed, true);
+    let started = 0;
+    const waiting = assert.rejects(
+      activation.serial.execute(() => {
+        started++;
+      }),
+      { kind: internal.ZLinkFrameworkErrorKind.NotFound }
+    );
+    await hosts.renew(node);
+    assert.equal(runtime.ownerAdmissionOpen, true);
+    // The next message for the same route opens the gate that the first one left closed.
+    publish(published, 'retained');
+    await waiting;
+    assert.equal(started, 0);
+    await activation.serialExecutor.finishPreparation();
+    assert.equal(activation.executionBarrier.isSealed, true);
+  }
+);
+
+test(
+  'a source that loses its token still hands its held messages to the target',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+    const node = await hosts.start('node');
+    const before = await countObjects(hosts, node, await hosts.populate(node, 'entry'));
+    const { actorTransferRuntime: transfer } = node.host;
+    const { actorHandoff } = transfer.options;
+    const failed = t.mock.method(actorHandoff, 'failReleasedPending');
+    const state = node.host.actorManager.getState('entry');
+    const { actor, nativeActorRef } = state;
+    const session = await transfer.prepareMaintenanceSession(actor, state);
+    assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    // The clock passes the deadline of this request; the hold keeps its message.
+    void hosts.countActor(node, 'entry').catch(() => undefined);
+    await reached('the source holds the message', () => actorHandoff.pendingCount('entry') === 1);
+    await hosts.claimAfter(node, 73_000);
+    assert.deepEqual(before.decisions(), { entry: 'lost' });
+    const relay = session.takeRelocationRelay();
+    assert.equal(relay.length, 1);
+    session.setReplayResults(relay.map(({ index }) => ({ index, ok: true })));
+    await session.commit(
+      { routerChannelId: 'retained', targetNodeRid: 'target', spotId: 'target' },
+      { ...nativeActorRef, nodeRid: 'target' },
+      null
+    );
+    assert.equal(failed.mock.callCount(), 0);
+    assert.equal(actorHandoff.isActive('entry'), false);
+  }
+);
 
 for (const unit of ['room', 'cell'])
   test(
@@ -3956,14 +4143,19 @@ for (const unit of ['room', 'cell'])
     { timeout: 15_000 },
     async (t) => {
       const hosts = await retainedHosts(t);
+      let discarded = false;
       const { target } = await relocated(hosts, [unit], (node) => {
         const spots = node.host.spotManager;
         const publish = spots.publishRelocationSpot.bind(spots);
         t.mock.method(spots, 'publishRelocationSpot', async (activation, ...rest) => {
           await publish(activation, ...rest);
           node.host.locationOwner.currentRuntime.discardExecution(activation.spot);
+          discarded = true;
         });
       });
+      assert.equal(discarded, true);
+      // The member of the room ended with it.
+      assert.equal(target.host.actorManager.getState('member'), undefined);
       const route = hosts.stateful(target)[inspectRuntime]().directSpotRoute(unit);
       assert.notEqual(String(route?.targetNodeRid), 'target');
     }

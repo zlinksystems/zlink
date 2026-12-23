@@ -415,15 +415,12 @@ export class ZLinkActorRuntimeState {
     const operation = start(this.nativeActorDestroyed ? undefined : actorRef);
     this.destroyTask = operation;
     void operation.accepted.catch(() => {
-      if (this.destroyTask === operation) this.withdrawDestroy();
+      if (this.destroyTask !== operation) return;
+      // The close was not accepted, so the Actor can run on this host again.
+      this.destroyTask = undefined;
+      this.onSettled?.();
     });
     return operation;
-  }
-
-  /** The close was not accepted, so the Actor can run on this host again. */
-  withdrawDestroy(): void {
-    this.destroyTask = undefined;
-    this.onSettled?.();
   }
 
   markNativeActorDestroyed(actorRef: ZLinkBackendActorRef): void {
