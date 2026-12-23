@@ -1417,12 +1417,30 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             ActivationRecovery = recovery with { ReplayCursor = recovery.InboxSequence },
         };
-        var advanced = await authorityStore
+        var completed = await PutReadyAuthorityAsync(
+                key,
+                readySnapshot,
+                advancedPayload,
+                "activation completion"
+            )
+            .ConfigureAwait(false);
+        await ClearRecoveryAsync(key, completed, advancedPayload, recoveryReference)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ZLinkAuthoritySnapshot> PutReadyAuthorityAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot current,
+        ZLinkInstanceSpotAuthorityPayload payload,
+        string step
+    )
+    {
+        var result = await authorityStore
             .CompareExchangeAuthorityAsync(
                 key,
-                readySnapshot.StoreVersion,
+                current.StoreVersion,
                 new ZLinkAuthorityMutation.Put(
-                    ZLinkInstanceSpotAuthorityPayloadCodec.Encode(advancedPayload),
+                    ZLinkInstanceSpotAuthorityPayloadCodec.Encode(payload),
                     ZLinkAuthorityGenerationTransition.Preserve,
                     null,
                     null
@@ -1430,14 +1448,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 CancellationToken.None
             )
             .ConfigureAwait(false);
-        if (advanced is not ZLinkAuthorityCompareExchangeResult.Stored stored)
+        if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                $"Instance Spot '{readyPayload.SpotId}' activation completion conflicted.",
+                $"Instance Spot '{payload.SpotId}' {step} conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
-        await ClearRecoveryAsync(key, stored.Snapshot, advancedPayload, recoveryReference)
-            .ConfigureAwait(false);
+        await catalog.RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
+        return stored.Snapshot;
     }
 
     private async ValueTask ClearRecoveryAsync(
@@ -1447,30 +1465,16 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         string recoveryReference
     )
     {
-        var cleared = await authorityStore
-            .CompareExchangeAuthorityAsync(
+        await PutReadyAuthorityAsync(
                 key,
-                completedSnapshot.StoreVersion,
-                new ZLinkAuthorityMutation.Put(
-                    ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
-                        completedPayload with
-                        {
-                            ActivationRecovery = null,
-                        }
-                    ),
-                    ZLinkAuthorityGenerationTransition.Preserve,
-                    null,
-                    null
-                ),
-                CancellationToken.None
+                completedSnapshot,
+                completedPayload with
+                {
+                    ActivationRecovery = null,
+                },
+                "activation recovery release"
             )
             .ConfigureAwait(false);
-        if (cleared is not ZLinkAuthorityCompareExchangeResult.Stored)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Instance Spot '{completedPayload.SpotId}' activation recovery release conflicted.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            );
         await DeleteStoredMessageAsync(recoveryReference).ConfigureAwait(false);
     }
 

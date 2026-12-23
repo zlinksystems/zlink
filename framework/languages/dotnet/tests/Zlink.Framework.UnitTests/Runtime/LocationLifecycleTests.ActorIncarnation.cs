@@ -406,6 +406,83 @@ public sealed partial class LocationLifecycleTests
         Assert.True(waited);
     }
 
+    /// <summary>
+    /// A relocation phase is stored after dispatch opened, so its answer can come back when the
+    /// host already closes. It is recorded in the same place as every other write of the Actor.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disposal_waits_for_the_late_answer_of_a_relocation_write(bool readsBack)
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actor = await ReadActorAsync(fixture);
+        await AdoptAsync(node, actor, new LossProbe());
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(ActorId);
+        var phase = new ZLinkAuthorityMutation.Put(
+            actor.Payload,
+            ZLinkAuthorityGenerationTransition.Preserve,
+            null,
+            null
+        );
+        var stored = NewSignal();
+        var answer = NewSignal();
+        controlled.BeforeRenew = async (_, cancellationToken) =>
+        {
+            var result = await fixture.Store.CompareExchangeAuthorityAsync(
+                key,
+                actor.StoreVersion,
+                phase,
+                cancellationToken
+            );
+            stored.SetResult();
+            await answer.Task;
+            return result;
+        };
+        controlled.AfterRead = async _ =>
+        {
+            stored.TrySetResult();
+            await answer.Task;
+        };
+
+        var write = readsBack ? ReadBackAsync() : WriteAsync();
+        await stored.Task.WaitAsync(TestTimeouts.Hang);
+        Task disposal;
+        bool waited;
+        try
+        {
+            disposal = node.ActorOwnership.DisposeAsync().AsTask();
+            await Task.WhenAny(disposal, Task.Delay(TimeSpan.FromMilliseconds(200)));
+            waited = !disposal.IsCompleted;
+        }
+        finally
+        {
+            answer.SetResult();
+        }
+
+        Assert.Null(await Record.ExceptionAsync(() => write));
+        await disposal.WaitAsync(TestTimeouts.Hang);
+        Assert.True(waited);
+
+        async Task WriteAsync() =>
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await node.Lifecycle.CompareExchangeAuthorityAsync(
+                    controlled,
+                    key,
+                    actor.StoreVersion,
+                    phase,
+                    CancellationToken.None
+                )
+            );
+
+        async Task ReadBackAsync() =>
+            Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await node.Lifecycle.ReadBackAuthorityAsync(controlled, key, CancellationToken.None)
+            );
+    }
+
     [Fact]
     public async Task Pausing_background_work_waits_for_a_release_of_a_replaced_record()
     {

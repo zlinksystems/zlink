@@ -1889,6 +1889,11 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
     }
 
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot stored
+    ) => lifecycle?.RecordAuthorityWriteAsync(key, stored) ?? ValueTask.CompletedTask;
+
     private async ValueTask ReleaseSpotLocationAsync(ZLinkSpotId spotId, bool hostShutdown = false)
     {
         if (lifecycle is not null)
@@ -2441,6 +2446,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Spot '{spotId}' Ready-to-Closing authority exchange failed."
             );
+        await RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
         return new CloseAuthority(CloseAuthorityState.Closing, key, stored.Snapshot.StoreVersion);
     }
 

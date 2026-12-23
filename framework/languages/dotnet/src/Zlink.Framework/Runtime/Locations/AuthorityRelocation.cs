@@ -106,6 +106,11 @@ internal sealed record ZLinkAuthoritySnapshot(
 )
 {
     internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+
+    internal bool HasSameOwnership(ZLinkAuthoritySnapshot other) =>
+        ObjectGeneration == other.ObjectGeneration
+        && AuthorityOwnerGeneration == other.AuthorityOwnerGeneration
+        && string.Equals(OwnerId, other.OwnerId, StringComparison.Ordinal);
 }
 
 internal abstract record ZLinkAuthorityReadResult

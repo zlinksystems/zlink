@@ -206,6 +206,7 @@ function fixture() {
     return { high: 1n, low: sequence };
   }
   const client = new framework.DefaultZLinkActorClient({
+    defaultRequestTimeoutMs: 30_000,
     nodeProvider: () => ({
       status: () => ({ routingId: 'source' }),
       sendToActor(_ref, parts, options) {

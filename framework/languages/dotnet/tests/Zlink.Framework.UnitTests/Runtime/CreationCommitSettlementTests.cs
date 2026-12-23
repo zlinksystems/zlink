@@ -364,6 +364,25 @@ public sealed class CreationCommitSettlementTests
         await host.WaitForReleasedAdmissionAsync();
     }
 
+    /// <summary>
+    /// Location runtime §7.1: only a reservation that may have been made keeps the stored message. A
+    /// request that is refused before that, here while the old lease is waited for, keeps nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_request_refused_before_its_reservation_leaves_no_stored_message()
+    {
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(Instance, time);
+        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        await host.AssertFirstMessageHandledOnceAsync();
+        await host.LoseLeaseAndReclaimAsync();
+        await host.DrainDiscardedAsync();
+
+        await host.BeginReleaseWaitAsync();
+
+        Assert.Equal(0, host.StoredFirstMessages);
+    }
+
     [Fact]
     public async Task A_request_cancelled_during_its_reservation_leaves_the_id_free()
     {
