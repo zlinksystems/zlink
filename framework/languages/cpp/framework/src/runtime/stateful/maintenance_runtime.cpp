@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/maintenance_runtime.hpp"
+#include <cstdio>
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -1162,6 +1163,9 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         failed.emplace (relocation_terminal_t::store_failed,
                         relocation_reason_t::store_write_failed);
     }
+    std::fprintf (stderr, "[reloc-diag] encode failed: terminal=%d reason=%d payload=%zu\n",
+                  static_cast<int> (failed->first), static_cast<int> (failed->second),
+                  state->payload.size ());
     (void) co_await abort_relocation_before_cutover (state, true);
     state->result.emplace (finish ({failed->first, failed->second, std::nullopt}));
     co_return false;
@@ -1414,6 +1418,8 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     catch (...) {
         target_prepare.reason = relocation_reason_t::restore_failed;
     }
+    std::fprintf (stderr, "[reloc-diag] target prepare: reason=%d chunks_sent=%d\n",
+                  static_cast<int> (target_prepare.reason), chunks_sent ? 1 : 0);
     if (target_prepare.reason != relocation_reason_t::none || !chunks_sent) {
         (void) co_await abort_relocation_before_cutover (state,
                                                          target_prepare.failure_code.has_value ());
@@ -1639,8 +1645,16 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
 
             std::uint64_t boundary = 0;
             for (const auto &record : frozen.pending_application) {
-                if (record.sequence == 0 || record.sequence <= boundary)
+                if (record.sequence == 0 || record.sequence <= boundary) {
+                    std::fprintf (stderr,
+                                  "[reloc-diag] encode rejects order: spot=%s sequence=%llu "
+                                  "previous=%llu pending=%zu\n",
+                                  frozen.owner.key.c_str (),
+                                  static_cast<unsigned long long> (record.sequence),
+                                  static_cast<unsigned long long> (boundary),
+                                  frozen.pending_application.size ());
                     return {};
+                }
                 boundary = record.sequence;
                 if (!record.frozen_record && !record.application_record && record.payload.empty ())
                     continue;

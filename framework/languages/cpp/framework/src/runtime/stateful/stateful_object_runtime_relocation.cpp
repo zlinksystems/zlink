@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
@@ -295,6 +296,10 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
             return aggregate_relocation_seal_attempt_t{
               stateful_error_t::none,
               aggregate_relocation_seal_t{plan.token, std::move (frozen_participants)}};
+        }
+        catch (const std::exception &error) {
+            std::fprintf (stderr, "[reloc-diag] seal capture failed: %s\n", error.what ());
+            return aggregate_relocation_seal_attempt_t{stateful_error_t::conflict, {}};
         }
         catch (...) {
             return aggregate_relocation_seal_attempt_t{stateful_error_t::conflict, {}};

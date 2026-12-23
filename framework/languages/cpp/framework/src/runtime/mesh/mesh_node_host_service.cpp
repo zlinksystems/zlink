@@ -28,6 +28,7 @@
 #include "runtime/utils/available_processor_count.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -222,6 +223,18 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
         _dispatch_gate_changed.wait_until (
           lock,
           std::min (deadline, std::chrono::steady_clock::now () + std::chrono::milliseconds (1)));
+    }
+    if (!settled ()) {
+        for (const auto &node : _nodes)
+            std::fprintf (
+              stderr,
+              "[reloc-diag] shutdown wait expired: direct=%llu pending=%llu active=%llu "
+              "transport=%llu waiters=%llu\n",
+              static_cast<unsigned long long> (_active_direct_dispatch),
+              static_cast<unsigned long long> (node->pending_application_callbacks ()),
+              static_cast<unsigned long long> (node->active_application_callbacks ()),
+              static_cast<unsigned long long> (node->pending_transport_operations ()),
+              static_cast<unsigned long long> (node->active_completion_waiters ()));
     }
     return settled ();
 }

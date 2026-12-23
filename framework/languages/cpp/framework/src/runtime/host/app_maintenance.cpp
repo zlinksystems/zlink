@@ -15,6 +15,7 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
+#include <cstdio>
 #include <algorithm>
 #include <cstdint>
 #include <exception>
@@ -1097,6 +1098,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                       deadline_at, state.termination_operation.deadline_at.value (),
                       state.termination_operation.cleanup_cancellation)) {
                     spots_closed = false;
+                    std::fprintf (stderr, "[reloc-diag] shutdown Spot teardown did not complete\n");
                     state.monitoring->diagnostics_logger.error (
                       "Host shutdown Spot teardown did not complete");
                     // A failed callback leaves the other MeshNodes' Spots to close.
