@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stream_connector_cases.hpp"
+#include "../support/test_exit_code.hpp"
 #include <string_view>
 
-int main (int argc, char **argv)
+namespace
+{
+int run (int argc, char **argv)
 {
     using namespace stream_connector_tests;
     if (argc == 2) {
@@ -36,4 +39,10 @@ int main (int argc, char **argv)
         return failure;
     // Each stage calls the next before its local fixtures are destroyed.
     return verify_typed_connection_setup ();
+}
+} // namespace
+
+int main (int argc, char **argv)
+{
+    return zlink::framework::test::exit_code (run (argc, argv));
 }
