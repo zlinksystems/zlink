@@ -3,11 +3,14 @@ set -eo pipefail
 prefix="${CORE_PREFIX}"
 if [ "${RUNNER_OS}" = "Windows" ]; then
   prefix=$(cygpath -u "${prefix}")
+  # node-gyp unpacks the 2,700 Node header files in TEMP first; the workspace drive is faster than C:.
+  TEMP=$(cygpath -w "${RUNNER_TEMP}")
+  export TEMP TMP="${TEMP}"
 fi
 mkdir -p .artifacts/wsl/npm
 (
   cd bindings/node
-  npm ci --ignore-scripts
+  npm ci --ignore-scripts --no-audit --no-fund
   npm run build
   npm rebuild --foreground-scripts
   # shellcheck disable=SC2016 # The template literal is evaluated by Node.
@@ -21,5 +24,6 @@ mkdir -p .artifacts/wsl/npm
     Linux) cp -L "${prefix}"/lib/libzlink.so.0 "${prebuild_dir}/" ;;
   esac
   cp "${prefix}/share/zlink/core-package-provenance.json" provenance/
-  npm pack --silent --pack-destination ../../.artifacts/wsl/npm
+  # Without --ignore-scripts npm pack runs the package's prepare script, which builds dist again.
+  npm pack --silent --ignore-scripts --pack-destination ../../.artifacts/wsl/npm
 )
