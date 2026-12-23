@@ -106,9 +106,9 @@ final class ZLinkClientServerServerState {
         }
         RoutingId rid = event.routingId().orElseThrow();
         switch (event.eventType()) {
-            case CONNECTION_READY, ACCEPTED -> {
+            case CONNECTION_READY -> {
                 String remote = event.remoteAddress();
-                if (remote != null && !remote.isBlank()) {
+                if (event.isReadyEdge() && remote != null && !remote.isBlank()) {
                     peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
                 }
             }
