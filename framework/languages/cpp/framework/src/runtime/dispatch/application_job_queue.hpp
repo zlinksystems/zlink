@@ -235,6 +235,38 @@ class application_job_queue_t
           permit_phase_t::released;
     };
 
+    /* A request's permit has two ends: the queued job and the terminal of its
+     * caller. Whichever comes first returns it, exactly once. */
+    class request_permit_t
+    {
+      public:
+        // The job keeps using permit; self and permit now end the same grant.
+        static void share (const std::shared_ptr<request_permit_t> &self, permit_t &permit)
+        {
+            self->_owner = permit._owner;
+            self->_phase.store (permit.phase ());
+            permit._phase = std::shared_ptr<std::atomic<permit_phase_t>> (self, &self->_phase);
+        }
+
+        void release () noexcept
+        {
+            auto owner = _owner.lock ();
+            if (!owner)
+                return;
+            auto phase = permit_phase_t::released;
+            {
+                std::lock_guard lock (owner->mutex);
+                phase = _phase.exchange (permit_phase_t::released);
+            }
+            if (phase != permit_phase_t::released)
+                application_job_queue_t::release_credits (std::move (owner), phase, 1);
+        }
+
+      private:
+        std::weak_ptr<state_t> _owner;
+        std::atomic<permit_phase_t> _phase{permit_phase_t::released};
+    };
+
     class permit_batch_t
     {
       public:
@@ -295,7 +327,10 @@ class application_job_queue_t
     enum class origin_t
     {
         remote,
-        local
+        local,
+        // The one waiter of a line of local jobs. The line reports its jobs
+        // through add_local_waiting.
+        local_line
     };
     using local_backlog_sink_t = std::function<void (std::uint64_t, std::uint32_t)>;
 
@@ -513,47 +548,26 @@ class application_job_queue_t
 
     supply_registration_t register_supply (supply_callback_t callback, origin_t origin)
     {
-        return register_single_supply (std::move (callback), origin, {});
-    }
-
-    supply_registration_t register_request_supply (supply_callback_t callback, origin_t origin)
-    {
-        return register_single_supply (
-          std::move (callback), origin,
-          std::make_shared<std::atomic<permit_phase_t>> (permit_phase_t::reserved));
-    }
-
-    supply_registration_t
-    register_single_supply (supply_callback_t callback,
-                            origin_t origin,
-                            std::shared_ptr<std::atomic<permit_phase_t>> grant)
-    {
         if (!callback)
             throw std::invalid_argument ("Application Job Queue waiter callback is required");
         return register_supply_batch (
-          [callback = std::move (callback), grant] (std::optional<permit_batch_t> budget) mutable {
+          [callback = std::move (callback)] (std::optional<permit_batch_t> budget) mutable {
               std::optional<permit_t> permit;
-              if (budget) {
+              if (budget)
                   permit.emplace (budget->take ());
-                  if (grant)
-                      permit->_phase = grant;
-              }
               callback (std::move (permit));
           },
-          origin, 1, grant);
+          origin, 1);
     }
 
-    supply_registration_t
-    register_supply_batch (batch_supply_callback_t callback,
-                           origin_t origin,
-                           std::uint32_t requested,
-                           std::shared_ptr<std::atomic<permit_phase_t>> grant = {})
+    supply_registration_t register_supply_batch (batch_supply_callback_t callback,
+                                                 origin_t origin,
+                                                 std::uint32_t requested)
     {
         if (!callback || requested == 0)
             throw std::invalid_argument ("Application Job Queue waiter callback is required");
 
         auto waiter = std::make_shared<waiter_state_t> (origin, requested);
-        waiter->grant = std::move (grant);
         waiter->callback = std::move (callback);
         std::optional<permit_batch_t> immediate;
         std::optional<pressure_transition_t> transition;
@@ -562,8 +576,6 @@ class application_job_queue_t
         {
             std::lock_guard lock (_state->mutex);
             if (_state->stopped) {
-                if (waiter->grant)
-                    waiter->grant->store (permit_phase_t::released);
                 waiter->terminal = true;
                 stopped = true;
             } else if (_state->waiters.empty ()
@@ -584,13 +596,22 @@ class application_job_queue_t
             }
         }
         dispatch_pressure_transition (_state, std::move (transition));
-        if (warning && _state->local_backlog_sink)
-            _state->local_backlog_sink (
-              *warning, _state->configuration.effective_max_queued_application_jobs);
+        report_local_backlog (warning);
         std::optional<std::optional<permit_batch_t>> supplied;
         if (immediate || stopped)
             supplied.emplace (std::move (immediate));
         return {waiter_t (_state, std::move (waiter)), std::move (supplied)};
+    }
+
+    // A line of local jobs registers one waiter; the backlog warning counts jobs.
+    void add_local_waiting (int delta)
+    {
+        std::optional<std::uint64_t> warning;
+        {
+            std::lock_guard lock (_state->mutex);
+            warning = update_local_waiters_locked (*_state, origin_t::local, delta);
+        }
+        report_local_backlog (warning);
     }
 
     void deliver_immediate (supply_registration_t &registration, const waiter_t &waiter)
@@ -751,8 +772,6 @@ class application_job_queue_t
                     continue;
                 waiter->terminal = true;
                 update_local_waiters_locked (*_state, waiter->origin, -1);
-                if (waiter->grant)
-                    waiter->grant->store (permit_phase_t::released);
                 callbacks.push_back (std::move (waiter->callback));
             }
             _state->waiters.clear ();
@@ -782,7 +801,6 @@ class application_job_queue_t
         const origin_t origin;
         const std::uint32_t requested;
         std::uint32_t granted = 0;
-        std::shared_ptr<std::atomic<permit_phase_t>> grant;
         batch_supply_callback_t callback;
         std::chrono::steady_clock::time_point started_at{};
         std::uint64_t measurement_epoch = 0;
@@ -987,6 +1005,13 @@ class application_job_queue_t
         return permit_batch_t (owner, count);
     }
 
+    void report_local_backlog (std::optional<std::uint64_t> waiting) const
+    {
+        if (waiting && _state->local_backlog_sink)
+            _state->local_backlog_sink (
+              *waiting, _state->configuration.effective_max_queued_application_jobs);
+    }
+
     static std::optional<std::uint64_t>
     update_local_waiters_locked (state_t &owner, origin_t origin, int delta) noexcept
     {
@@ -1161,34 +1186,19 @@ class application_job_queue_t
                                std::shared_ptr<waiter_state_t> waiter) noexcept
     {
         batch_supply_callback_t callback;
-        if (!waiter->grant && waiter->terminal.load (std::memory_order_acquire))
+        if (waiter->terminal.load (std::memory_order_acquire))
             return false;
-        auto phase = permit_phase_t::released;
         {
             std::lock_guard lock (owner->mutex);
-            if (waiter->terminal) {
-                if (waiter->grant)
-                    phase = waiter->grant->exchange (permit_phase_t::released);
-            } else {
-                const auto found =
-                  std::find (owner->waiters.begin (), owner->waiters.end (), waiter);
-                if (found == owner->waiters.end ())
-                    return false;
-                owner->waiters.erase (found);
-                waiter->terminal = true;
-                if (waiter->grant)
-                    waiter->grant->store (permit_phase_t::released);
-                publish_waiters_locked (*owner);
-                account_wait_locked (*owner, *waiter);
-                callback = std::move (waiter->callback);
-            }
+            const auto found = std::find (owner->waiters.begin (), owner->waiters.end (), waiter);
+            if (found == owner->waiters.end ())
+                return false;
+            owner->waiters.erase (found);
+            waiter->terminal = true;
+            publish_waiters_locked (*owner);
+            account_wait_locked (*owner, *waiter);
+            callback = std::move (waiter->callback);
         }
-        if (phase != permit_phase_t::released) {
-            release_credits (std::move (owner), phase, 1);
-            return true;
-        }
-        if (!callback)
-            return false;
         try {
             callback (std::nullopt);
         }

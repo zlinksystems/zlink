@@ -685,7 +685,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsDoNotPublishWithoutSharedP
                      .value ());
     }
     EXPECT_FALSE (native->next_dispatch_activity_async ().result ().value ().first);
-    EXPECT_EQ (8u, queue->snapshot ().capacity_waiters);
+    EXPECT_EQ (1u, queue->snapshot ().capacity_waiters);
     held.reset ();
     EXPECT_TRUE (native->next_dispatch_activity_async ().result ().value ().first);
     EXPECT_EQ (1u, queue->snapshot ().queued_application_jobs);
@@ -810,7 +810,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsPreserveSubmissionOrderAcr
                              .result ()
                              .value ());
         }
-        ASSERT_EQ (operations.size (), queue->snapshot ().capacity_waiters);
+        ASSERT_EQ (1u, queue->snapshot ().capacity_waiters);
         EXPECT_FALSE (native->next_dispatch_activity_async ().result ().value ().first);
         held.reset ();
         std::size_t received = 0;
@@ -933,58 +933,26 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalTerminalCleansAdmissionBeforeConti
     }
 }
 
-TEST (ZLinkFrameworkApplicationJobQueue, TerminalReturnsGrantWhilePublicationIsPending)
-{
-    auto queue = std::make_shared<queue_t> (limit_one_configuration ());
-    auto held = queue->try_reserve_supply ();
-    ASSERT_TRUE (held);
-    std::latch granted (1), publish (1);
-    auto registration = queue->register_request_supply (
-      [&] (auto permit) {
-          EXPECT_TRUE (permit);
-          granted.count_down ();
-          publish.wait ();
-          if (permit)
-              EXPECT_FALSE (static_cast<bool> (*permit));
-      },
-      queue_t::origin_t::local);
-    auto lifetime = std::move (registration.waiter);
-    std::thread grant ([&] { held.reset (); });
-    granted.wait ();
-    EXPECT_TRUE (lifetime.cancel ());
-    EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
-    EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
-    auto occupied = queue->try_reserve_supply ();
-    EXPECT_TRUE (occupied);
-    publish.count_down ();
-    grant.join ();
-    EXPECT_EQ (1u, queue->snapshot ().permits_in_use);
-    occupied.reset ();
-    EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
-}
-
 TEST (ZLinkFrameworkApplicationJobQueue, CallerReturnRacingQueueAdmissionDoesNotRestoreGrant)
 {
     auto queue = std::make_shared<queue_t> (limit_one_configuration ());
     for (unsigned i = 0; i != 128; ++i) {
-        std::optional<queue_t::permit_t> accepted;
-        auto registration = queue->register_request_supply (
-          [&] (auto permit) { accepted = std::move (permit); }, queue_t::origin_t::local);
-        auto lifetime = std::move (registration.waiter);
-        queue->deliver_immediate (registration, lifetime);
+        auto accepted = queue->try_reserve_supply ();
         ASSERT_TRUE (accepted);
+        auto lifetime = std::make_shared<queue_t::request_permit_t> ();
+        queue_t::request_permit_t::share (lifetime, *accepted);
         std::latch start (1);
         std::thread admission ([&] {
             start.wait ();
             accepted->mark_queued ();
         });
         start.count_down ();
-        EXPECT_TRUE (lifetime.cancel ());
+        lifetime->release ();
         admission.join ();
         EXPECT_FALSE (static_cast<bool> (*accepted));
         EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
-        EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
         accepted.reset ();
+        lifetime->release ();
         EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
     }
 }
@@ -1115,7 +1083,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestTerminalRemovesPermitWaiter
                     .value ();
             ASSERT_EQ (zlink::submit_result_t::ok, submitted);
         }
-        ASSERT_EQ (8u, queue->snapshot ().capacity_waiters);
+        ASSERT_EQ (1u, queue->snapshot ().capacity_waiters);
         if (cancel) {
             for (const auto &operation : operations)
                 ASSERT_TRUE (native->transport ().fail_local_operation (

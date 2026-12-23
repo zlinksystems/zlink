@@ -1085,9 +1085,9 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
     if (current)
         std::tie (error, membership) =
           co_await _objects.begin_membership_move_async (*current, std::move (target));
-    auto waiter = membership.value != 0 && _options.mesh.application_jobs
-                    ? std::make_shared<application_job_queue_t::waiter_t> ()
-                    : nullptr;
+    auto admission = membership.value != 0 && _options.mesh.application_jobs
+                       ? std::make_shared<local_request_admission_t> ()
+                       : nullptr;
     const auto reservation = co_await prepare_local_completion (operation);
     if (!reservation) {
         if (membership.value != 0)
@@ -1118,7 +1118,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                 operation_deadline = register_local_completion (
                   operation, *reservation, timeout, {},
                   [host = shared_from_this (), membership,
-                   cleanup = local_request_wait_cleanup (waiter)] () -> task_t<void> {
+                   cleanup = local_request_wait_cleanup (admission)] () -> task_t<void> {
                       return incomplete_join_t::run (host, membership, cleanup);
                   });
             }
@@ -1176,10 +1176,10 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                                                              result, reply);
               };
             dispatch = _local_dispatch_completion_lane.run_task (
-              [&, owner = std::move (owner), record = std::move (record), waiter] () mutable {
+              [&, owner = std::move (owner), record = std::move (record), admission] () mutable {
                   admit_local_application (
                     local_application_dispatch_t{std::move (owner), std::move (record), parts},
-                    waiter);
+                    admission);
                   _transport->signal_activity ();
                   return zlink::submit_result_t::ok;
               });
@@ -1281,25 +1281,29 @@ bool public_host_runtime_t::complete_local_actor_join (
 }
 
 std::function<task_t<void> ()> public_host_runtime_t::local_request_wait_cleanup (
-  const std::shared_ptr<application_job_queue_t::waiter_t> &waiter)
+  std::shared_ptr<local_request_admission_t> request)
 {
-    if (!waiter)
+    if (!request)
         return {};
     struct wait_cleanup_t
     {
         static task_t<void> run (std::weak_ptr<public_host_runtime_t> weak,
-                                 std::shared_ptr<application_job_queue_t::waiter_t> waiter)
+                                 std::shared_ptr<local_request_admission_t> request)
         {
-            const auto cancel = [waiter] { (void) waiter->cancel (); };
-            if (auto host = weak.lock ();
-                host && !host->_local_dispatch_completion_lane.is_on_lane ())
-                co_await host->_local_dispatch_completion_lane.run_task (cancel);
+            const auto host = weak.lock ();
+            if (!host) {
+                request->permit.release ();
+                co_return;
+            }
+            const auto withdraw = [host, request] { host->withdraw_local_request (*request); };
+            if (host->_local_dispatch_completion_lane.is_on_lane ())
+                withdraw ();
             else
-                cancel ();
+                co_await host->_local_dispatch_completion_lane.run_task (withdraw);
         }
     };
-    return [weak = weak_from_this (), waiter] () -> task_t<void> {
-        return wait_cleanup_t::run (weak, waiter);
+    return [weak = weak_from_this (), request = std::move (request)] () -> task_t<void> {
+        return wait_cleanup_t::run (weak, request);
     };
 }
 
@@ -1337,15 +1341,15 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
               source_binding_generation = bound_session_source->binding_generation;
               source_session_sequence = bound_session_source->session_sequence;
           }
-          auto waiter = operation && _options.mesh.application_jobs
-                          ? std::make_shared<application_job_queue_t::waiter_t> ()
-                          : nullptr;
+          auto admission = operation && _options.mesh.application_jobs
+                             ? std::make_shared<local_request_admission_t> ()
+                             : nullptr;
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
              owner_lease_generation, current = std::move (*current), actor = std::move (actor),
              source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
-             source_session_sequence, waiter = std::move (waiter)] (
+             source_session_sequence, admission = std::move (admission)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t> reservation,
               std::optional<std::uint64_t> sequence) mutable -> task_t<zlink::submit_result_t> {
               call_id_t operation_id;
@@ -1359,7 +1363,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
                      source_session_sequence, operation_id,
-                     waiter = std::move (waiter)] () mutable -> task_t<zlink::submit_result_t> {
+                     admission =
+                       std::move (admission)] () mutable -> task_t<zlink::submit_result_t> {
                         if (!_started || _closing)
                             return local_enqueue_result (zlink::submit_result_t::terminated);
                         reply_token_t reply_token;
@@ -1369,7 +1374,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               reservation.value_or (
                                 mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
                                   operation->id, {}}),
-                              timeout, {}, local_request_wait_cleanup (waiter),
+                              timeout, {}, local_request_wait_cleanup (admission),
                               mesh_request_surface_t::actor);
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
@@ -1388,7 +1393,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                            source_session_rid = std::move (source_session_rid),
                            source_binding_generation, source_session_sequence, operation_id,
                            reply_token = std::move (reply_token),
-                           waiter = std::move (waiter)] () mutable {
+                           admission = std::move (admission)] () mutable {
                               ready_record_t owner{.owner_kind = owner_kind_t::actor,
                                                    .domain = ready_domain_t::application,
                                                    .actor = std::move (actor)};
@@ -1417,7 +1422,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               admit_local_application (
                                 local_application_dispatch_t{std::move (owner), std::move (record),
                                                              parts},
-                                waiter);
+                                admission);
                               return zlink::submit_result_t::ok;
                           });
                     });
@@ -1532,13 +1537,13 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
               return local_enqueue_result (zlink::submit_result_t::not_found);
           auto source_node_rid = local.routing_id ();
           auto route = target;
-          auto waiter = _options.mesh.application_jobs
-                          ? std::make_shared<application_job_queue_t::waiter_t> ()
-                          : nullptr;
+          auto admission = _options.mesh.application_jobs
+                             ? std::make_shared<local_request_admission_t> ()
+                             : nullptr;
           return continue_task<zlink::submit_result_t> (
             prepare_local_completion (operation),
             [this, &parts, &operation, timeout, target = std::move (route),
-             source_node_rid = std::move (source_node_rid), waiter = std::move (waiter),
+             source_node_rid = std::move (source_node_rid), admission = std::move (admission),
              completion = std::move (completion), source_spot_id = std::move (source_spot_id)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t>
                 reservation) mutable -> task_t<zlink::submit_result_t> {
@@ -1548,14 +1553,14 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                     return _lifecycle_configuration_lane.run_task (
                       [this, &parts, &operation, timeout, reservation = std::move (*reservation),
                        target = std::move (target), source_node_rid = std::move (source_node_rid),
-                       waiter = std::move (waiter), completion = std::move (completion),
+                       admission = std::move (admission), completion = std::move (completion),
                        source_spot_id =
                          std::move (source_spot_id)] () mutable -> task_t<zlink::submit_result_t> {
                           if (!_started || _closing)
                               return local_enqueue_result (zlink::submit_result_t::terminated);
                           register_local_completion (
                             operation, reservation, timeout, std::move (completion),
-                            local_request_wait_cleanup (waiter), mesh_request_surface_t::spot);
+                            local_request_wait_cleanup (admission), mesh_request_surface_t::spot);
                           const auto operation_id = operation.id;
                           const auto reply_route_id = operation.id.low;
                           reply_token_t reply_token;
@@ -1570,7 +1575,7 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                             [this, &parts, target = std::move (target),
                              source_node_rid = std::move (source_node_rid), operation_id,
                              reply_route_id, reply_token = std::move (reply_token),
-                             waiter = std::move (waiter),
+                             admission = std::move (admission),
                              source_spot_id = std::move (source_spot_id)] () mutable {
                                 ready_record_t owner{.owner_kind = owner_kind_t::spot,
                                                      .domain = ready_domain_t::application,
@@ -1587,7 +1592,7 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                                   local_application_dispatch_t{std::move (owner),
                                                                std::move (record), parts,
                                                                std::move (source_spot_id)},
-                                  waiter);
+                                  admission);
                                 return zlink::submit_result_t::ok;
                             });
                       });
