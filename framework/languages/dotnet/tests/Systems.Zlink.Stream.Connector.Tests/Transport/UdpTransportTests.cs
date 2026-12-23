@@ -1120,11 +1120,11 @@ public sealed partial class StreamConnectorTests
     [InlineData(4, ZlinkStreamErrorCode.Disconnected)]
     [InlineData(5, null)]
     [InlineData(6, null)]
-    [InlineData(7, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(7, null)]
     [InlineData(8, ZlinkStreamErrorCode.Disconnected)]
-    [InlineData(9, ZlinkStreamErrorCode.ConnectTimeout)]
-    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed)]
-    [InlineData(42, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(9, null)]
+    [InlineData(10, null)]
+    [InlineData(42, null)]
     public async Task QuicPreConnectedReasonControlsFallback(
         int reason,
         ZlinkStreamErrorCode? error
@@ -1155,6 +1155,8 @@ public sealed partial class StreamConnectorTests
         {
             Assert.Same(secure, await connecting.WaitAsync(UdpTestTimeout));
             Assert.Equal(1, secureStarts);
+            // The connection carries the record that remembers this UDP failure.
+            Assert.NotNull(ZlinkStreamUdpFallback.AuthenticationFor(secure));
             await secure.CloseAsync(CancellationToken.None);
         }
         Assert.Equal(1, native.Disposals);
@@ -1351,11 +1353,7 @@ public sealed partial class StreamConnectorTests
     [InlineData(2, ZlinkStreamErrorCode.Disconnected)]
     [InlineData(3, ZlinkStreamErrorCode.Disconnected)]
     [InlineData(4, ZlinkStreamErrorCode.Disconnected)]
-    [InlineData(7, ZlinkStreamErrorCode.Disconnected)]
     [InlineData(8, ZlinkStreamErrorCode.Disconnected)]
-    [InlineData(9, ZlinkStreamErrorCode.ConnectTimeout)]
-    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed)]
-    [InlineData(42, ZlinkStreamErrorCode.Disconnected)]
     public async Task UdpDenialAfterFallbackStartsFailsTheAttemptAndClosesTls(
         int reason,
         ZlinkStreamErrorCode expected
@@ -1386,6 +1384,49 @@ public sealed partial class StreamConnectorTests
         {
             cancellation.Cancel();
         }
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(42)]
+    public async Task UdpFailureAfterFallbackStartsLeavesTlsToConnect(int reason)
+    {
+        var native = new FakeUdpClient();
+        var tls = new RecordingCloseConnection();
+        var tlsStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var tlsReady = new TaskCompletionSource<IZlinkStreamConnection>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var tlsStarts = 0;
+        var connecting = StartUdpFallback(
+            native,
+            _ =>
+            {
+                ++tlsStarts;
+                tlsStarted.TrySetResult();
+                return new ValueTask<IZlinkStreamConnection>(tlsReady.Task);
+            }
+        );
+        await tlsStarted.Task.WaitAsync(UdpTestTimeout);
+
+        native.EnqueueEvent(QuicDisconnected(reason));
+        await native.Disposed.Task.WaitAsync(UdpTestTimeout);
+        // An attempt that the UDP failure ended would complete here.
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            connecting.WaitAsync(TimeSpan.FromMilliseconds(200))
+        );
+
+        tlsReady.SetResult(tls);
+        Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
+        Assert.Equal(1, tlsStarts);
+        Assert.Equal(0, tls.CloseCount);
+        await tls.CloseAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -1521,16 +1562,22 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, failure.Error.Code);
     }
 
-    [Fact]
-    public async Task UdpWithoutFallbackReturnsItsOwnFailure()
+    [Theory]
+    [InlineData(5, ZlinkStreamErrorCode.ConnectTimeout)]
+    [InlineData(7, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed)]
+    public async Task UdpWithoutFallbackReturnsItsOwnFailure(
+        int reason,
+        ZlinkStreamErrorCode expected
+    )
     {
         var native = new FakeUdpClient();
-        native.EnqueueEvent(QuicDisconnected(5));
+        native.EnqueueEvent(QuicDisconnected(reason));
         await using var connector = CreateUdpConnector(UdpOptions(), native);
         var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
             connector.Connect.Async().AsTask()
         );
-        Assert.Equal(ZlinkStreamErrorCode.ConnectTimeout, failure.Error.Code);
+        Assert.Equal(expected, failure.Error.Code);
         Assert.Equal(1, native.Disposals);
     }
 
@@ -1603,8 +1650,12 @@ public sealed partial class StreamConnectorTests
         await tls.CloseAsync(CancellationToken.None);
     }
 
-    [Fact]
-    public async Task ExternalCancellationDuringUdpFallbackClosesTheSuccessfulConnection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExternalCancellationDuringUdpFallbackClosesTheSuccessfulConnection(
+        bool udpFailed
+    )
     {
         var native = new FakeUdpClient();
         var tls = new RecordingCloseConnection();
@@ -1614,6 +1665,11 @@ public sealed partial class StreamConnectorTests
             token => CompleteTlsOnCancellationAsync(tls, token),
             cancellationToken: cancellation.Token
         );
+        if (udpFailed)
+        {
+            native.EnqueueEvent(QuicDisconnected((int)ZlinkQuicDisconnectReason.ClosedByPeer));
+            await native.Disposed.Task.WaitAsync(UdpTestTimeout);
+        }
 
         cancellation.Cancel();
 

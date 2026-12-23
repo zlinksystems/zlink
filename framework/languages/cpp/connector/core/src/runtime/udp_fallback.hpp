@@ -93,9 +93,20 @@ class udp_fallback_t final : public std::enable_shared_from_this<udp_fallback_t>
         std::map<key_t, entry_t> _entries;
     };
 
+    // Whether a UDP attempt that ended before CONNECTED leaves the connection to TLS or WSS.
+    // Only the listed reasons end the whole attempt; a reason this version does not know does not.
     static bool permits_fallback (int reason) noexcept
     {
-        return reason == ZLINK_QUIC_TIMEOUT || reason == ZLINK_QUIC_NETWORK_ERROR;
+        switch (reason) {
+            case ZLINK_QUIC_CERT_VERIFY_FAILED:
+            case ZLINK_QUIC_ALPN_MISMATCH:
+            case ZLINK_QUIC_NO_DATAGRAM:
+            case ZLINK_QUIC_REFUSED:
+            case ZLINK_QUIC_CLOSED_BY_APP: // This connector cancelled the attempt.
+                return false;
+            default:
+                return true;
+        }
     }
 
     static void start (boost::asio::io_context &io,

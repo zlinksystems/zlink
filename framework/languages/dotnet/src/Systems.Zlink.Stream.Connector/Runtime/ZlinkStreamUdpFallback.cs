@@ -225,6 +225,19 @@ internal static class ZlinkStreamUdpFallback
             (ZlinkStreamRequestClock.System.Now - started).TotalMilliseconds
         );
 
+    // Whether a UDP attempt that ended before CONNECTED leaves the connection to TLS or WSS.
+    // Only the listed reasons end the whole attempt; a reason this version does not know does not.
+    // ClosedByApp means that this connector cancelled the attempt.
+    private static bool PermitsFallback(ZlinkQuicDisconnectReason reason) =>
+        reason
+            is not (
+                ZlinkQuicDisconnectReason.CertVerifyFailed
+                or ZlinkQuicDisconnectReason.AlpnMismatch
+                or ZlinkQuicDisconnectReason.NoDatagram
+                or ZlinkQuicDisconnectReason.Refused
+                or ZlinkQuicDisconnectReason.ClosedByApp
+            );
+
     private static IZlinkStreamConnection? GetUdpWinner(
         Attempt attempt,
         bool hasFallback,
@@ -242,11 +255,7 @@ internal static class ZlinkStreamUdpFallback
 
         if (error is ZlinkQuicDisconnect failure)
         {
-            if (
-                hasFallback
-                && failure.Reason
-                    is (ZlinkQuicDisconnectReason.Timeout or ZlinkQuicDisconnectReason.NetworkError)
-            )
+            if (hasFallback && PermitsFallback(failure.Reason))
             {
                 reason = failure.Reason.ToString();
                 return null;

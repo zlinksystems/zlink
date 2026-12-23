@@ -8,6 +8,7 @@
 
 #include <future>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -262,6 +263,12 @@ struct fixture_t
 
     void fail_udp (int reason) { fail_udp (detail::quic_disconnect_error (reason)); }
 
+    void fail_secure (error_code error)
+    {
+        std::exchange (secure, {}) (error, {});
+        drain ();
+    }
+
     void finish_udp (bool fail_close = false)
     {
         std::exchange (udp, {}) ({}, std::make_unique<connection_t> (udp_closed, fail_close));
@@ -284,10 +291,12 @@ struct fixture_t
     }
 };
 
-constexpr int forbidden[] = {
-  ZLINK_QUIC_CERT_VERIFY_FAILED, ZLINK_QUIC_ALPN_MISMATCH,  ZLINK_QUIC_REFUSED,
-  ZLINK_QUIC_NO_DATAGRAM,        ZLINK_QUIC_CLOSED_BY_PEER, ZLINK_QUIC_CLOSED_BY_APP,
-  ZLINK_QUIC_IDLE_TIMEOUT,       ZLINK_QUIC_PROTOCOL_ERROR, 42};
+constexpr int forbidden[] = {ZLINK_QUIC_CERT_VERIFY_FAILED, ZLINK_QUIC_ALPN_MISMATCH,
+                             ZLINK_QUIC_REFUSED, ZLINK_QUIC_NO_DATAGRAM, ZLINK_QUIC_CLOSED_BY_APP};
+// 42 stands for a reason that this connector does not know.
+constexpr int allowed[] = {ZLINK_QUIC_TIMEOUT,        ZLINK_QUIC_NETWORK_ERROR,
+                           ZLINK_QUIC_CLOSED_BY_PEER, ZLINK_QUIC_IDLE_TIMEOUT,
+                           ZLINK_QUIC_PROTOCOL_ERROR, 42};
 
 void check_forbidden ()
 {
@@ -319,7 +328,7 @@ void check_forbidden ()
 
 void check_immediate ()
 {
-    for (auto reason : {ZLINK_QUIC_TIMEOUT, ZLINK_QUIC_NETWORK_ERROR}) {
+    for (const auto reason : allowed) {
         fixture_t attempt;
         attempt.start (std::make_shared<fallback::memory_t> (), 1h);
         require (attempt.secure_starts == 0, "secure started before failure");
@@ -327,6 +336,26 @@ void check_immediate ()
         require (attempt.secure_starts == 1, "allowed error did not start secure immediately");
         attempt.finish_secure ();
         require (attempt.completed == 1 && attempt.selected, "secure did not succeed");
+        require (static_cast<bool> (attempt.selected->fallback_authenticated),
+                 "allowed error was left out of the failure memory");
+
+        fixture_t during;
+        during.start (std::make_shared<fallback::memory_t> (), 0ms);
+        during.fail_udp (reason);
+        require (during.completed == 0 && during.secure_starts == 1,
+                 "allowed error ended or restarted the secure dial that was already running");
+        during.finish_secure ();
+        require (during.completed == 1 && during.selected && !during.failure
+                   && during.secure_closed == 0,
+                 "secure did not succeed after an allowed error");
+
+        fixture_t both;
+        both.start (std::make_shared<fallback::memory_t> (), 0ms);
+        both.fail_udp (reason);
+        both.fail_secure (boost::asio::error::connection_refused);
+        require (both.completed == 1 && !both.selected
+                   && both.failure == boost::asio::error::connection_refused,
+                 "the last secure failure did not end the attempt");
     }
 }
 
@@ -379,16 +408,19 @@ void check_secure_race ()
 
 void check_late ()
 {
-    for (const auto reason : forbidden) {
-        fixture_t attempt;
-        attempt.start (std::make_shared<fallback::memory_t> (), 0ms);
-        attempt.finish_secure ();
-        auto *winner = attempt.selected.get ();
-        require (winner != nullptr, "secure did not win while UDP was pending");
-        attempt.fail_udp (reason);
-        require (attempt.selected.get () == winner && attempt.completed == 1
-                   && attempt.secure_closed == 0 && !attempt.failure,
-                 "late denial replaced winner");
+    for (const std::span<const int> reasons :
+         {std::span<const int> (forbidden), std::span<const int> (allowed)}) {
+        for (const auto reason : reasons) {
+            fixture_t attempt;
+            attempt.start (std::make_shared<fallback::memory_t> (), 0ms);
+            attempt.finish_secure ();
+            auto *winner = attempt.selected.get ();
+            require (winner != nullptr, "secure did not win while UDP was pending");
+            attempt.fail_udp (reason);
+            require (attempt.selected.get () == winner && attempt.completed == 1
+                       && attempt.secure_closed == 0 && !attempt.failure,
+                     "late UDP failure replaced winner");
+        }
     }
 }
 

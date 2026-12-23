@@ -68,7 +68,7 @@ on:
   workflow_dispatch:
     inputs:
       framework_quic:
-        description: Build and run the four Framework STREAM QUIC suites on Linux
+        description: Build and run the four Framework STREAM QUIC suites on Linux, as a push to main does
         required: false
         type: boolean
         default: false
@@ -83,7 +83,8 @@ permissions:
 
 concurrency:
   group: udp-linux-${{ github.ref }}
-  cancel-in-progress: true
+  # A later push to main must not cancel the only run of the Framework QUIC suites.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   udp-ctest:
@@ -126,9 +127,11 @@ jobs:
   quic-client:
     name: Standalone QUIC client
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) && 120 || 30 }}
+    timeout-minutes: 120
     env:
-      RUN_FRAMEWORK_CPP_QUIC: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) }}
+      # The .NET, Java and Node.js suites run on a push to main and on request; C++ also on a PR.
+      RUN_FRAMEWORK_QUIC: ${{ github.event_name == 'push' || inputs.framework_quic == true }}
+      RUN_FRAMEWORK_CPP_QUIC: ${{ github.event_name != 'workflow_dispatch' || inputs.framework_quic == true }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -178,20 +181,20 @@ jobs:
             --output-junit quic-connector-tests.xml -R "${filter}"
           python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (6, 0, 0, 0) else 1)' build-quic-connector/quic-connector-tests.xml
       - name: Set up Node.js for Framework QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Set up .NET for Framework QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: |
             8.0.x
             10.0.x
       - name: Set up Java for Framework QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -273,7 +276,7 @@ jobs:
         env:
           CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
       - name: Run Framework .NET QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         shell: bash
         env:
           ZLINK_STREAM_QUIC_TEST: '1'
@@ -315,7 +318,7 @@ jobs:
           exec {LISTENER[1]}>&-
           wait "${listener_pid}"
       - name: Run Framework Java QUIC and metadata tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         shell: bash
         working-directory: framework/languages/java
         env:
@@ -344,7 +347,7 @@ jobs:
                   raise SystemExit(f"Expected {expected} passing tests in {suffix}")
           PY
       - name: Build Node.js binding and Framework packages for QUIC
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -367,7 +370,7 @@ jobs:
           npm run use:bindings-source
           npm run build
       - name: Run Framework Node.js QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_QUIC == 'true'
         shell: bash
         working-directory: framework/languages/node
         env:
