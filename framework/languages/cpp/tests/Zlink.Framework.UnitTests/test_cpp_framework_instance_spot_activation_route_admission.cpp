@@ -103,7 +103,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
         options.configure_locations ().polling_interval = 10ms;
         options.add_location_store (opaque);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
