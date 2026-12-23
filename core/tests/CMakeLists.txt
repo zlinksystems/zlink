@@ -1149,7 +1149,11 @@ if(UNIX)
   string(FIND
     "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}"
     "-fsanitize=" zlink_core_sanitizer_flag)
-  if(VALGRIND_EXECUTABLE AND Python3_Interpreter_FOUND
+  # The reference counts come from a Release library linked with LTO. Without LTO
+  # the same source costs up to 1.3 times as much, so there is nothing to compare.
+  if(NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    message(STATUS "hotpath_gate not registered: it needs Release with ENABLE_LTO=ON")
+  elseif(VALGRIND_EXECUTABLE AND Python3_Interpreter_FOUND
       AND NOT ENABLE_ASAN AND NOT ENABLE_UBSAN AND NOT ENABLE_TSAN
       AND zlink_core_sanitizer_flag EQUAL -1)
     add_test(
