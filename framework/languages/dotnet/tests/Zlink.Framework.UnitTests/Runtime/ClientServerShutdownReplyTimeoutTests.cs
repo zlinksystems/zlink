@@ -156,6 +156,38 @@ public sealed class ClientServerShutdownReplyTimeoutTests
     }
 
     [Fact]
+    public async Task Force_stop_submits_no_reply_even_before_the_reply_gate_closes()
+    {
+        await using var held = await HeldRequests.StartAsync(1, TimeProvider.System);
+        var state = await held.Runtime.EnsureStartedStateAsync(CancellationToken.None);
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        // The forced stop cancels this token after it sealed admission and before its teardown,
+        // so the callback holds the stop while the reply gate is still open.
+        using var registration = state.BoundSessionStopTokenSource.Token.Register(() =>
+        {
+            stopping.TrySetResult();
+            resume.Wait();
+        });
+        var stop = Task.Run(() => held.Runtime.ForceStopAsync(CancellationToken.None).AsTask());
+        try
+        {
+            await stopping.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            held.Probe.Release.TrySetResult();
+            await held.WaitForAcceptedWorkAsync();
+
+            Assert.True(held.ReplyGate.TryInvoke(static () => { }));
+            Assert.Equal(0, await held.CountDeliveredRepliesAsync());
+            Assert.Equal(TimeSpan.Zero, held.ReplyGate.Remaining);
+        }
+        finally
+        {
+            resume.Set();
+            await stop.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    [Fact]
     public async Task ClientServer_drain_with_positive_send_timeout_delivers_live_client_reply()
     {
         var probe = new PingProbe { TargetCount = 1 };
