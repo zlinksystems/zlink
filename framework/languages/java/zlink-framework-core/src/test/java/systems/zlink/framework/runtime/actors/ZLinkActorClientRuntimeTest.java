@@ -963,9 +963,11 @@ final class ZLinkActorClientRuntimeTest {
         }
     }
 
-    @Test
-    void staleRequestInvalidatesCacheWithoutRetryingTheSameOperation() {
-        RequestFailingSpotNode node = new RequestFailingSpotNode(RequestResult.CONFLICT);
+    @ParameterizedTest
+    @CsvSource({"CONFLICT, UNAVAILABLE", "NOT_FOUND, NOT_FOUND"})
+    void staleRequestInvalidatesCacheWithoutRetryingTheSameOperation(
+            RequestResult result, ZLinkFrameworkErrorKind expected) {
+        RequestFailingSpotNode node = new RequestFailingSpotNode(result);
         ZLinkActorClientRuntime client =
                 new ZLinkActorClientRuntime(
                         () -> node,
@@ -986,7 +988,7 @@ final class ZLinkActorClientRuntimeTest {
                                         .join());
 
         ZLinkFrameworkException frameworkError = (ZLinkFrameworkException) error.getCause();
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, frameworkError.kind());
+        assertEquals(expected, frameworkError.kind());
         assertEquals(1, node.requestAttempts);
     }
 
@@ -1274,6 +1276,31 @@ final class ZLinkActorClientRuntimeTest {
 
             assertSame(failure, error.getCause(), token);
         }
+    }
+
+    @Test
+    void actorRequestMapsMalformedErrorEnvelopeToProtocolError() {
+        ZLinkActorClientRuntime client =
+                new ZLinkActorClientRuntime(
+                        () -> new RecordingSpotNode(errorReply("not-json")),
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(
+                                        storeWithActor("actor-1")),
+                                new ZLinkLocationOptions()),
+                        new ZLinkJsonMessageSerializer(),
+                        Duration.ofSeconds(5));
+
+        CompletionException error =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                client.requestToActor("actor-1", new Ping("hello"))
+                                        .submit(Pong.class)
+                                        .toCompletableFuture()
+                                        .join());
+
+        ZLinkFrameworkException frameworkError = (ZLinkFrameworkException) error.getCause();
+        assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, frameworkError.kind());
     }
 
     private static ZLinkLocationRepository storeWithActor(String actorId) {

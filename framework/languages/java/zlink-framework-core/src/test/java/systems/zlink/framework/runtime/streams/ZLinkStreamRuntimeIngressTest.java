@@ -805,6 +805,29 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    @Test
+    void heartbeatContractConnectionWithoutInboundClosesAtTimeout() throws Exception {
+        FakeStream stream = new FakeStream();
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        ZLinkStreamRuntime runtime = startDeterministic(stream, clock);
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        clock.set(Duration.ofSeconds(5).toNanos() - 1);
+        runLivenessTimers(runtime);
+        assertEquals(0, stream.sessionClosingSends.get());
+        clock.incrementAndGet();
+        List<String> reasons = new ArrayList<>();
+        CountDownLatch heartbeatTimeoutReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
+            runLivenessTimers(runtime);
+            // Await reader expiry send (04-session/01-stream-session.en.md:289).
+            assertTrue(stream.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(1, stream.sessionClosingSends.get());
+            assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("heartbeat_timeout"), reasons);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"application", "pong"})
     void heartbeatContractAnyInboundExtendsTimeout(String inbound) throws Exception {
@@ -871,7 +894,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var runtime = startDeterministic(stream, clock, b -> b.idleTimeout(Duration.ofSeconds(5)));
         stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        clock.set(Duration.ofSeconds(5).toNanos() - 1);
+        clock.set(Duration.ofMillis(4999).toNanos());
         runLivenessTimers(runtime);
         assertEquals(0, stream.sessionClosingSends.get());
 

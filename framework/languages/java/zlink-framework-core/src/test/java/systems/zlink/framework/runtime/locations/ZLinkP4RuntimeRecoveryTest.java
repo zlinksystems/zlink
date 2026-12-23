@@ -809,6 +809,7 @@ final class ZLinkP4RuntimeRecoveryTest {
             var renewal = f.runtime.renewOwnerLeaseOnce();
             f.awaitWrites(2);
             assertEquals(2, f.writes);
+            assertTrue(a.paused());
             assertEquals(
                     systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertThrows(ZLinkFrameworkException.class, () -> a.check(true)).kind());
@@ -817,10 +818,12 @@ final class ZLinkP4RuntimeRecoveryTest {
             f.publication.complete(null);
             f.awaitCondition("b to resume", () -> appliedB.get() == 1 && !b.paused());
             b.check(true);
+            assertTrue(a.paused());
             assertThrows(ZLinkFrameworkException.class, () -> a.check(true));
             assertEquals(0, appliedA.get(), "an unconfirmed CAS cannot reopen");
             f.heldWrites.get(key).complete(f.awaitSubmitted(key));
             assertTrue(await(renewal));
+            assertFalse(a.paused());
             a.check(true);
             assertEquals(1, appliedA.get());
             assertEquals(1, appliedB.get());

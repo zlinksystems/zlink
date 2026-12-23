@@ -535,6 +535,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                     submitLocal(runtime, actor, Duration.ofSeconds(5), new Probe(true, "active"));
             heldEntered.get(2, TimeUnit.SECONDS);
             active.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertFalse(active.toCompletableFuture().isDone());
             var pending =
                     submitLocal(runtime, actor, Duration.ofSeconds(1), new Probe(false, "pending"));
             pending.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
@@ -543,7 +544,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime
                     .advanceToDeadline(locations);
             heldReply.complete("released");
-            active.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertEquals("released", active.toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals(1, handled.get());
             var rejected = submitLocal(runtime, actor, Duration.ofSeconds(1), false);
             var rejection =
