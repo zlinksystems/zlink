@@ -1,457 +1,166 @@
-name: Framework Java
+name: Framework Java on macOS and Linux arm64 (temporary)
 
+# 임시 workflow다. main에 합치지 않는다. workflow_dispatch는 main에 있는 파일 이름만 받으므로
+# 이 가지에서만 framework-java.yml의 내용을 바꿔 쓴다.
+#
+# 알아내려는 것: Java·Kotlin의 시험을 한 번도 돌린 적이 없는 macOS arm64와 Linux arm64에서 돌리면
+# 몇 개가 실패하는가. 까닭은 파지 않는다. 결과는 job 요약에 적는다.
+#
+# 게시된 Java binding의 JAR에는 Linux x64와 Windows x64의 Core만 들어 있다. 두 플랫폼의 시험은
+# ZLINK_LIBRARY_PATH로 배포된 Core를 읽는다. JAR만 쓰는 사용자의 상태를 재는 것이 아니다.
+#
+# job은 돌린 시험이 0개이거나 준비가 실패하면 실패한다. 시험이 실패한 것만으로는 실패하지 않으므로
+# 초록색이 "모두 통과"를 뜻하지 않는다. 요약의 수를 본다.
 on:
-# Verification moved to local unit tests before merge; CI runs on request
-# (user decision 2026-09-17). Uncomment the blocks below to restore the
-# automatic triggers.
-#  push:
-#    branches:
-#      - main
-#    paths:
-#      - ".github/workflows/framework-java.yml"
-#      - "VERSION"
-#      - "bindings/java/**"
-#      - "framework/languages/java/**"
-#      - "framework/runtime/**"
-#      - "scripts/local-package/build-windows.ps1"
-#      - "scripts/local-package/core/**"
-#      - "scripts/local-package/java/**"
-#      - "scripts/local-package/sync-version.py"
-#      - "scripts/ci/framework-java-test-results.ps1"
-#  pull_request:
-#    branches:
-#      - main
-#    paths:
-#      - ".github/workflows/framework-java.yml"
-#      - "VERSION"
-#      - "bindings/java/**"
-#      - "framework/languages/java/**"
-#      - "framework/runtime/**"
-#      - "scripts/local-package/build-windows.ps1"
-#      - "scripts/local-package/core/**"
-#      - "scripts/local-package/java/**"
-#      - "scripts/local-package/sync-version.py"
-#      - "scripts/ci/framework-java-test-results.ps1"
   workflow_dispatch:
-    inputs:
-      full:
-        description: Repeat each repeated test its full count instead of once.
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      full:
-        description: Repeat each repeated test its full count instead of once.
-        required: false
-        type: boolean
-        default: false
-      skip_tests:
-        description: Succeed without running tests when this language has no changed paths.
-        required: false
-        type: boolean
-        default: false
-      single_worker:
-        description: Run tests with one worker for the nightly stress workflow.
-        required: false
-        type: boolean
-        default: false
-      queue_checks_only:
-        description: Run the checks used to admit a pull request (Linux only).
-        required: false
-        type: boolean
-        default: false
-      concurrency_key:
-        description: Unique concurrency key supplied by the calling workflow.
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
 
-env:
-  FRAMEWORK_JAVA_MIN_TESTS: "1459"
-
 concurrency:
-  group: ${{ inputs.concurrency_key || github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  framework-java:
-    name: ${{ matrix.target.name }} ${{ matrix.group }} / Java 25
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+  tests:
+    name: Java tests (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        target: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"},{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}]') }}
-        # scripts/ci/framework-java-test.sh defines what each group runs; "all" is everything on one machine.
-        group: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '["all"]' || '["a","b","c"]') }}
+        include:
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: macos-arm64
+            runner: macos-15
     env:
-      ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
+      PROBE_OUT: ${{ github.workspace }}/.artifacts/macarm-probe
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+      ZLINK_TEST_FULL: "0"
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
-
     steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed java paths; tests are not required."
-
-      - name: Checkout repository
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/checkout@v5
-
-      - name: Select the steps this group needs
-        id: plan
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
-        run: bash scripts/ci/framework-java-test.sh --plan "${{ matrix.target.name }}" "${{ matrix.group }}" | tee -a "${GITHUB_OUTPUT}"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Fetch zlink-wire
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
         run: bash scripts/wire/fetch-wire.sh
 
-      - name: Setup JDK 25
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
 
-      - name: Select CI Gradle home
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
-        env:
-          CI_GRADLE_HOME: ${{ runner.temp }}/framework-java-gradle
-        run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
-
-      # Computed once: the step that saves the cache runs after the build has filled the checkout.
-      - name: Compute the Gradle cache key
-        if: ${{ !inputs.skip_tests }}
-        id: gradle-key
-        shell: bash
-        env:
-          CACHE_KEY: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v2
-        run: echo "key=${CACHE_KEY}" >> "${GITHUB_OUTPUT}"
-
-      - name: Cache Gradle dependencies and wrapper
-        id: gradle-cache
-        if: ${{ !inputs.skip_tests && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: ./.github/actions/main-cache
-        with:
-          path: |
-            ${{ env.GRADLE_USER_HOME }}/caches
-            ${{ env.GRADLE_USER_HOME }}/wrapper
-          key: ${{ steps.gradle-key.outputs.key }}
-          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
-          save: 'false'
-
-      - name: Install CI Gradle repository policy
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
-        run: |
-          mkdir -p "${GRADLE_USER_HOME}/init.d"
-          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
-
-      - name: Setup Python
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.x'
 
-      # The checkout has only its own commit; the next step compares a file with main.
-      - name: Fetch main for the private access comparison
-        if: ${{ steps.plan.outputs.checks == 'true' }}
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-
-      - name: Check Java test private access
-        if: ${{ steps.plan.outputs.checks == 'true' }}
-        run: python scripts/ci/check-java-test-private-access.py --base-ref origin/main
-
-      - name: Setup Node.js for Core package verification
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           package-manager-cache: false
           node-version: 22
 
-      - name: Verify framework relocation conformance inventory
-        if: ${{ steps.plan.outputs.checks == 'true' && startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Check the split of the Java tests into groups
-        if: ${{ steps.plan.outputs.checks == 'true' && startsWith(matrix.target.name, 'linux-') }}
-        run: python -m unittest scripts/ci/test_framework_java_groups.py
-
-      - name: Fetch Core and build the checkout Java binding package on Linux
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
+      - name: Install the CI Gradle home and repository policy
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-java-build-binding.sh "${{ matrix.target.core_platform }}" "${{ matrix.target.local_package_root }}"
-
-      - name: Verify the packaged Java public contract and API snapshot
-        if: ${{ steps.plan.outputs.contracts == 'true' }}
-        run: bash framework/languages/java/scripts/verify_packaged_contract.sh java
-
-      - name: Verify the packaged Kotlin public contract and API snapshot
-        if: ${{ steps.plan.outputs.contracts == 'true' }}
-        run: bash framework/languages/java/scripts/verify_packaged_contract.sh kotlin
-
-      - name: Fetch Core and build the checkout Java binding package on Windows
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'win-')) }}
-        shell: pwsh
         run: |
-          $version = (Select-String -LiteralPath "VERSION" `
-            -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
-          $cacheDir = Join-Path $env:RUNNER_TEMP "zlink-core-release"
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
-            -Version $version `
-            -Platform "${{ matrix.target.core_platform }}" `
-            -CacheDir $cacheDir | Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          .\scripts\local-package\java\build-windows.ps1 `
-            -CorePrefix $corePrefix
-          $runtime = Join-Path $corePrefix "bin\zlink.dll"
-          if (-not (Test-Path -LiteralPath $runtime -PathType Leaf)) {
-            throw "Core runtime was not created: $runtime"
-          }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZLINK_LIBRARY_PATH=$runtime"
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $corePrefix "bin")
+          set -euo pipefail
+          home="${RUNNER_TEMP}/framework-java-gradle"
+          mkdir -p "${home}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${home}/init.d/ci-mirror.gradle"
+          echo "GRADLE_USER_HOME=${home}" >> "${GITHUB_ENV}"
 
-      # Only the STREAM connector interop test uses the Node packages; its Gradle task builds them.
-      - name: Prepare the Core release runtime for the Node binding
-        if: ${{ steps.plan.outputs.node == 'true' }}
-        id: node-core
+      # Redis를 직접 띄우는 시험은 PATH의 redis-server를 쓴다. macOS에는 두지 않는다.
+      - name: Install Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libssl-dev redis-server
+
+      - name: Install macOS tools
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Prepare the Core release runtime
+        id: core
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
+        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.platform }}"
 
-      - name: Build the checkout Node binding package
-        if: ${{ steps.plan.outputs.node == 'true' }}
-        uses: ./.github/actions/node-binding-package
+      - name: Build the checkout Java binding package
+        shell: bash
+        run: bash .github/macarm-probe/probe.sh java-binding "${{ steps.core.outputs.prefix }}"
+
+      # STREAM connector의 시험 하나만 Node 패키지를 쓴다. 준비는 framework-node.yml이 두 플랫폼에서
+      # 하는 것과 같다. 실패하면 그 task만 결과가 없다.
+      - name: Build the Node packages for the STREAM connector test
+        continue-on-error: true
+        shell: bash
+        env:
+          CORE_PREFIX: ${{ steps.core.outputs.prefix }}
+          BINDING_VERSION: ${{ steps.core.outputs.binding_version }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/framework-node-pack-binding.sh
+          bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+          cd framework/languages/node
+          bash ../../../scripts/ci/framework-node-pin-binding.sh "${BINDING_VERSION}"
+          bash ../../../scripts/ci/framework-node-install.sh
+
+      # 이것이 없으면 STREAM connect token 시험이 건너뛴다.
+      - name: Build the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
         with:
-          core-prefix: ${{ steps.node-core.outputs.prefix }}
+          platform: ${{ matrix.platform }}
 
-      - name: Build the local-package pin of @zlink-systems/http-client
-        if: ${{ steps.plan.outputs.node == 'true' }}
-        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
-
-      - name: Pin framework install to the checkout Node binding package
-        if: ${{ steps.plan.outputs.node == 'true' }}
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.node-core.outputs.binding_version }}"
-
-      - name: Install framework dependencies
-        if: ${{ steps.plan.outputs.node == 'true' }}
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-install.sh
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
+      # macOS 기계에는 Docker가 없다. 그쪽의 Redis·PostgreSQL 시험은 스스로 건너뛰고 요약이 그 수를 센다.
       - name: Start Redis for Redis-backed tests
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: runner.os == 'Linux'
         uses: ./.github/actions/test-redis
 
       - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ steps.plan.outputs.postgres == 'true' }}
+        if: runner.os == 'Linux'
         uses: ./.github/actions/test-postgres
 
-      # STREAM connect token tests issue tokens with the Core UDP issuer. Without
-      # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
-      # issuer (shared, OpenSSL) with the script the Node job uses. Other platforms keep skipping.
-      - name: Build the Core UDP issuer for the connect token tests
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
-          sudo apt-get install --yes --no-upgrade libssl-dev redis-server
-          redis-server --version
-          native="${RUNNER_TEMP}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
-
-      - name: Run Framework Java core, integration and Spring starter tests
-        id: tests
-        if: ${{ !inputs.skip_tests }}
-        working-directory: framework/languages/java
-        shell: bash
-        env:
-          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-          ZLINK_CI_TEST_PROGRESS: "true"
-          ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
-        run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
-
-      # The samples are compiled on another machine, or after the save. Without this the cache lacks
-      # their compiled build scripts and dependencies, and the machine that compiles them takes almost
-      # two minutes more on Windows in every run.
-      - name: Add what the samples build needs to the Gradle cache
-        id: samples-cache
-        if: ${{ !inputs.skip_tests && !cancelled() && github.ref == 'refs/heads/main' && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+      - name: Run the Framework Java and Kotlin tests
         continue-on-error: true
-        working-directory: framework/languages/java
+        timeout-minutes: 120
         shell: bash
         env:
-          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: bash ../../../scripts/ci/framework-java-samples.sh
+          ZLINK_CI_TEST_PROGRESS: "true"
+          ZLINK_UDP_NATIVE_DIR: ${{ steps.udp-issuer.outputs.issuer_prefix }}/lib
+          ZLINK_REQUIRE_PG: ${{ runner.os == 'Linux' && '1' || '' }}
+          ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: bash .github/macarm-probe/probe.sh java-test
 
-      # The groups of a platform share the key; the group with most modules saves it, also when a
-      # test failed, but not when a task did not run or the samples did not build: their downloads
-      # would be missing for as long as the key stays the same.
-      - name: Save the Gradle cache
-        if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' && steps.samples-cache.outcome != 'failure' }}
-        uses: ./.github/actions/main-cache/save
-        with:
-          path: |
-            ${{ env.GRADLE_USER_HOME }}/caches
-            ${{ env.GRADLE_USER_HOME }}/wrapper
-          key: ${{ steps.gradle-key.outputs.key }}
-          cache-hit: ${{ steps.gradle-cache.outputs.cache-hit }}
-
-      - name: Upload Java test thread dumps
-        if: ${{ !inputs.skip_tests && always() }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: framework-java-thread-dumps-${{ matrix.target.name }}-${{ matrix.group }}
-          path: ${{ runner.temp }}/framework-java-thread-dumps/${{ matrix.target.name }}/**
-          retention-days: 14
-          if-no-files-found: ignore
-
-      # 위 step은 `-Pzlink.includeSamples=false`로 샘플 composite build를 아예 등록하지
-      # 않는다. 그래서 public API가 바뀌어도 샘플 호출부는 이 워크플로우에서 한 번도
-      # 컴파일되지 않는다(issue #515). 여기서 컴파일만 따로 한다 — 샘플 실행은
-      # framework-gate.sh가 소유한다.
-      - name: Compile the Java and Kotlin samples
-        if: ${{ steps.plan.outputs.samples == 'true' }}
-        working-directory: framework/languages/java
+      - name: Summarize the results
+        if: ${{ always() }}
         shell: bash
         env:
-          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: bash ../../../scripts/ci/framework-java-samples.sh
-
-      # The group "all" is the whole platform, so it is checked for missing results and skipped tests here;
-      # the other groups are checked together in framework-java-compare.
-      - name: Verify and summarize executed tests
-        if: ${{ !inputs.skip_tests && (always()) }}
-        shell: pwsh
+          X64_MIN_TESTS: "1459"
         run: |
-          $complete = @{}
-          if ("${{ matrix.group }}" -eq "all") {
-            $complete = @{
-              ExpectedTasks = @(bash scripts/ci/framework-java-test.sh --tasks "${{ matrix.target.name }}" all)
-              MinimumTests = $env:FRAMEWORK_JAVA_MIN_TESTS
-            }
-          }
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode summarize `
-            -InputPath "framework/languages/java" `
-            -OutputPath ".artifacts/framework-java-results/${{ matrix.target.name }}-${{ matrix.group }}" `
-            -Platform "${{ matrix.target.name }}" `
-            -Group "${{ matrix.group }}" `
-            @complete
+          set -o pipefail
+          python3 .github/macarm-probe/summary.py java "${PROBE_OUT}" "${{ matrix.platform }}" \
+            framework/languages/java | tee -a "${GITHUB_STEP_SUMMARY}"
 
-      - name: Upload test results
-        if: ${{ !inputs.skip_tests && (always()) }}
+      - name: Upload the logs and results
+        if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: framework-java-results-${{ matrix.target.name }}-${{ matrix.group }}
+          name: framework-java-probe-${{ matrix.platform }}
           path: |
-            .artifacts/framework-java-results/${{ matrix.target.name }}-${{ matrix.group }}/**
+            .artifacts/macarm-probe/
             framework/languages/java/*/build/test-results/**/*.xml
             framework/languages/java/*/build/test-events/**/*.log
             framework/languages/java/*/build/jvm-crashes/**/hs_err_pid*.log
+          include-hidden-files: true
           retention-days: 14
           if-no-files-found: ignore
-          overwrite: true
 
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-java-compare:
-    name: Compare Linux and Windows Java results
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    if: always() && !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only
-    needs: framework-java
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Download platform test results
-        uses: actions/download-artifact@v7
-        with:
-          pattern: framework-java-results-*
-          path: .artifacts/framework-java-results/downloaded
-
-      # Every group must have results for each of its test tasks, no test class may have run in two
-      # groups, and the suites that need Linux services must not be skipped.
-      - name: Merge and check the Linux results
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode merge `
-            -InputPath ".artifacts/framework-java-results/downloaded" `
-            -OutputPath ".artifacts/framework-java-results/merged/linux-x64" `
-            -Platform linux-x64 `
-            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
-            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks linux-x64)
-
-      - name: Merge and check the Windows results
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode merge `
-            -InputPath ".artifacts/framework-java-results/downloaded" `
-            -OutputPath ".artifacts/framework-java-results/merged/win-x64" `
-            -Platform win-x64 `
-            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
-            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks win-x64)
-
-      - name: Compare failure counts
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode compare `
-            -InputPath ".artifacts/framework-java-results/merged" `
-            -OutputPath ".artifacts/framework-java-results/comparison.txt"
-
-      - name: Upload comparison result
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: framework-java-results-comparison
-          path: .artifacts/framework-java-results/comparison.txt
-          retention-days: 14
-          if-no-files-found: error
-          overwrite: true
-
-      # This job is the merge check, so it passes only when both platform test
-      # jobs passed; the comparison above is diagnosis, not the verdict.
-      - name: Require both platform test jobs to pass
-        if: always()
-        env:
-          PLATFORM_RESULT: ${{ needs.framework-java.result }}
-        run: |
-          if [ "$PLATFORM_RESULT" != "success" ]; then
-            echo "Framework Java platform tests ended with '$PLATFORM_RESULT'"
-            exit 1
-          fi
+      - name: Stop the test containers
+        if: ${{ always() && runner.os == 'Linux' }}
+        run: docker rm -f ${ZLINK_TEST_REDIS_CONTAINER} ${ZLINK_TEST_POSTGRES_CONTAINER} || true
