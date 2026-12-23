@@ -233,6 +233,8 @@ jobs:
           [[ "${plan}" == *"no work to do"* ]] || echo "::warning::C++ 빌드가 최신이 아니다. join-completion-owner가 다시 컴파일한다"
           # The two files this branch changes in the C++ host.
           touch framework/languages/cpp/cross-language/outage_location_store.hpp framework/languages/cpp/cross-language/actor_destroy_host.cpp
+          # The tree was configured with sccache as the compiler launcher; run the compiler itself.
+          printf '#!/bin/sh\nexec "$@"\n' | sudo tee /usr/local/bin/sccache >/dev/null && sudo chmod +x /usr/local/bin/sccache
           cmake --build "${CPP_BUILD_DIR}" --target zlink_cpp_cross_language_host --parallel 2
           df -h /
           echo "XLANG_PREPARE_SECONDS=$(( $(date +%s) - JOB_STARTED ))" >> "${GITHUB_ENV}"
