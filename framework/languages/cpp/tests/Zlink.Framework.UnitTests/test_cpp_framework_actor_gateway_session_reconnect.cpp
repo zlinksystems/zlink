@@ -53,7 +53,8 @@ int rebound_session_keeps_prior_ingress_exact_fence ()
     const auto [first_error, first] = sessions.bind (connection, actor, 11, 13);
     if (first_error != stateful_error_t::none)
         return 1;
-    const auto [admit_error, admitted] = sessions.admit_inbound (first);
+    const auto [admit_error, admitted] = sessions.admit_inbound (
+      first.connection.connection_id, first.binding_generation, first.actor.key);
     if (admit_error != stateful_error_t::none || !admitted)
         return 2;
 

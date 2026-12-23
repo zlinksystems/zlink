@@ -11,6 +11,7 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include <nlohmann/json.hpp>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -123,6 +124,18 @@ int session_relay_queue_is_ordered_without_blocking_other_actors ()
         || !gateway.record_session_relay_source (actor_b, session_rid, 37)) {
         return 1;
     }
+    // The Session registry issues each sequence when it accepts the relay.
+    runtime::stateful::stream_session_registry_t sessions (
+      [] (const std::string &) { return std::optional<runtime::stateful::object_ref_t>{}; });
+    const auto connection = sessions.open (session_rid.to_hex ());
+    for (const auto &[actor_id, generation] :
+         {std::pair{"relay-a", 31u}, std::pair{"relay-b", 37u}}) {
+        const runtime::stateful::object_ref_t object{
+          runtime::stateful::object_kind_t::actor, actor_id, 1, 1, "game", "actor-owner"};
+        if (sessions.bind_remote (connection, object, 1, 1, {}, generation).first
+            != runtime::stateful::stateful_error_t::none)
+            return 7;
+    }
 
     std::mutex mutex;
     std::condition_variable changed;
@@ -138,8 +151,13 @@ int session_relay_queue_is_ordered_without_blocking_other_actors ()
         {
             const std::lock_guard lock (mutex);
             started.push_back (marker);
-            if (source)
-                sources.emplace_back (marker, source->session_sequence);
+            if (source) {
+                const auto accepted =
+                  sessions.admit_inbound (source->session_rid.to_hex (), source->binding_generation,
+                                          std::string (actor.actor_id ().value ()));
+                sources.emplace_back (marker,
+                                      accepted.second ? accepted.second->inbound_sequence : 0);
+            }
         }
         changed.notify_all ();
         if (actor.actor_id ().value () == "relay-a" && marker == "A1") {

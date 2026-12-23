@@ -4,11 +4,13 @@
 #include <zlink/framework/contracts/actors/actor.hpp>
 
 #include "runtime/actors/actor_ref_access.hpp"
+#include "runtime/configuration/request_defaults.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include <zlink/framework/contracts/channels/channel.hpp>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
+#include <chrono>
 
 #include <functional>
 #include <deque>
@@ -184,11 +186,19 @@ class bound_session_sink_t
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 
+// The one disconnect of a binding, shared by every logical call and the close.
+struct session_disconnect_t
+{
+    // Ends once the notification left with the binding it names.
+    task_completion_source_t<void> submitted;
+    task_completion_source_t<void> terminal;
+};
+
 struct actor_record_t
 {
     actor_ref_t ref;
     bool bound = false;
-    std::shared_ptr<task_completion_source_t<void>> disconnected;
+    std::shared_ptr<session_disconnect_t> disconnected;
     stream_codec_t bound_session_codec = stream_codec_t::message_pack;
     bool bound_session_stream_sink = false;
     std::optional<zlink::message_t> create_payload;
@@ -197,7 +207,6 @@ struct actor_record_t
     std::uint64_t binding_token = 0;
     std::uint64_t source_binding_generation = 0;
     std::optional<zlink::routing_id_t> source_session_rid;
-    std::uint64_t next_session_relay_sequence = 1;
     std::uint16_t actor_slot = 0;
     std::optional<stream_t> bound_stream;
 };
@@ -220,6 +229,12 @@ struct provisional_session_binding_t
     std::uint64_t context_successor = 0;
 };
 
+using session_disconnect_snapshot_t =
+  std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
+                                                                    std::uint64_t)>;
+using session_disconnect_cleanup_t =
+  std::function<task_t<void> (runtime::stateful::stream_binding_t)>;
+
 class session_actor_binding_context_t
 {
   public:
@@ -239,10 +254,8 @@ class session_actor_binding_context_t
     std::function<request_task_t<void> (
       actor_ref_t, std::uint64_t, std::uint16_t, std::function<void ()>)>
       native_binder;
-    std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
-                                                                      std::uint64_t)>
-      disconnect_snapshot;
-    std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
+    session_disconnect_snapshot_t disconnect_snapshot;
+    session_disconnect_cleanup_t disconnect_cleanup;
     std::uint32_t next_actor_slot = 1;
 };
 
@@ -352,9 +365,24 @@ class actor_gateway_state_t
     using bound_session_closer_t = std::function<task_t<void> (
       actor_ref_t, actor_bound_session_route_t, bound_session_close_submit_t)>;
 
+    // One queue serves one binding, so a replaced connection cannot delay its successor.
+    struct session_relay_queue_key_t
+    {
+        std::string actor_id;
+        std::uint64_t binding_token = 0;
+
+        bool operator< (const session_relay_queue_key_t &other) const
+        {
+            return std::tie (actor_id, binding_token)
+                   < std::tie (other.actor_id, other.binding_token);
+        }
+    };
+
     struct pending_session_relay_t
     {
-        std::function<task_t<void> ()> dispatch;
+        /* `overdue` is set when the closing Session's deadline passed before the
+         * turn: a relay refuses itself, a disconnect notification leaves now. */
+        std::function<task_t<void> (bool overdue)> dispatch;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::string packet_name;
     };
@@ -420,8 +448,12 @@ class actor_gateway_state_t
     std::map<std::string, std::vector<std::shared_ptr<bound_session_replacement_handler_t>>>
       bound_session_replacement_handlers;
     std::vector<relayed_frame_t> relayed_frames;
-    std::map<std::string, std::deque<pending_session_relay_t>> pending_session_relays;
-    std::set<std::string> active_session_relays;
+    // A queue is present exactly while its relays are being drained.
+    std::map<session_relay_queue_key_t, std::deque<pending_session_relay_t>> pending_session_relays;
+    // Session-Actor binding §7: one deadline covers a closing connection's
+    // wait for queued relays and for the disconnect callbacks.
+    std::chrono::milliseconds session_disconnect_timeout =
+      runtime::configuration::default_request_timeout;
     bound_session_send_queues_t pending_bound_session_sends;
     bool bound_session_sends_stopped = false;
     std::map<std::string, std::weak_ptr<bound_session_delivery_fence_t>>

@@ -7,15 +7,11 @@
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -147,15 +143,13 @@ class stream_session_registry_t
      * is an internal transaction-compensation step for a failed owner-layer
      * route update; it does not create a new binding generation. */
     stateful_error_t restore (const stream_binding_t &binding);
-    std::pair<stateful_error_t, std::optional<stream_dispatch_t>>
-    admit_inbound (const stream_binding_t &binding);
+    /* Accepts one message of a binding and issues its Session sequence. A sealed
+     * binding keeps the message through `retain` and returns no dispatch. */
     std::pair<stateful_error_t, std::optional<stream_dispatch_t>>
     admit_inbound (const std::string &connection_id,
                    std::uint64_t binding_generation,
                    const std::string &actor_id,
-                   std::uint64_t expected_sequence,
-                   std::chrono::milliseconds timeout,
-                   std::function<stream_relay_delivery_t ()> retain = {});
+                   const std::function<stream_relay_delivery_t ()> &retain = {});
     stateful_error_t complete_inbound (const stream_dispatch_t &dispatch);
     std::pair<stateful_error_t, stream_barrier_t> try_seal_actor (const object_ref_t &actor);
     stateful_error_t abort_barrier (const stream_barrier_t &barrier);
@@ -274,9 +268,6 @@ class stream_session_registry_t
     const std::function<void ()> _activity_handler;
 
     mutable state_lane_t _lane;
-    std::mutex _changed_mutex;
-    std::condition_variable _changed;
-    std::atomic_uint64_t _changed_generation = 0;
     std::map<std::string, connection_state_t> _connections;
     std::map<std::string, std::uint64_t> _last_connection_generation;
     std::map<std::string, actor_binding_locator_t> _actor_bindings;

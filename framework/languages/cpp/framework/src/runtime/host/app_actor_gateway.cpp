@@ -359,19 +359,14 @@ void configure_app_actor_gateway (
         run (std::decay_t<decltype (std::weak_ptr (application_mesh))> weak_application_mesh,
              std::decay_t<decltype (deliver_relay)> deliver_relay,
              std::decay_t<decltype (options.configure_dispatch ())> dispatch_options,
-             std::decay_t<decltype (request_timeout)> request_timeout,
              actor_ref_t actor,
              detail::stream_header_t header,
              zlink::message_t payload,
              std::optional<detail::bound_session_relay_source_t> source,
-             std::chrono::milliseconds timeout)
+             std::chrono::milliseconds budget)
         {
             const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
             using reply_t = std::optional<zlink::message_t>;
-            const auto budget =
-              timeout.count () > 0
-                ? timeout
-                : std::chrono::duration_cast<std::chrono::milliseconds> (request_timeout);
             const auto deadline = std::chrono::steady_clock::now () + budget;
             if (!source)
                 co_return co_await detail::request_submission (
@@ -480,7 +475,7 @@ void configure_app_actor_gateway (
                             deadline - std::chrono::steady_clock::now ());
                     auto execute = std::make_shared<std::remove_cvref_t<decltype (deliver_relay)>> (
                       deliver_relay);
-                    auto delivery = std::make_shared<task_t<reply_t>> (
+                    auto delivery = std::make_shared<request_task_t<reply_t>> (
                       (*execute) (actor, header, payload, source, dispatch,
                                   request ? remaining : budget, session_owner_runtime));
                     detail::observe_task_completion (
@@ -494,23 +489,27 @@ void configure_app_actor_gateway (
                               completion->complete (result_t<reply_t>::success (std::nullopt));
                           }
                       });
-                    if (!request)
+                    // The next held relay starts once delivery accepted this one.
+                    if (request) {
+                        (void) co_await runtime::await_result (delivery->admitted ());
+                    } else {
                         (void) co_await completion->task ();
+                    }
                     co_return;
                 };
             };
             auto [admission, dispatch] = native.sessions ().admit_inbound (
               source->session_rid.to_hex (), source->binding_generation,
-              std::string (actor.actor_id ().value ()), source->session_sequence,
-              std::chrono::milliseconds{0}, std::move (retain));
+              std::string (actor.actor_id ().value ()), std::move (retain));
             if (admission != runtime::stateful::stateful_error_t::none) {
                 if (operation)
                     (void) native.transport ().unregister_local_operation (*operation);
                 co_return result_t<reply_t>::failure (framework_error_kind_t::invalid_operation,
                                                       "bound Session ingress was not admitted");
             }
-            co_await detail::request_admitted_t{};
             if (!dispatch) {
+                // The seal holds the message, so this relay is accepted now (§8.1).
+                co_await detail::request_admitted_t{};
                 if (request)
                     co_return co_await completion->task ();
                 co_return std::nullopt;
@@ -524,14 +523,13 @@ void configure_app_actor_gateway (
     };
     actor_gateway_runtime.on_relay (
       [weak_application_mesh = std::weak_ptr (application_mesh), deliver_relay,
-       dispatch_options = options.configure_dispatch (), request_timeout] (
+       dispatch_options = options.configure_dispatch ()] (
         const actor_ref_t &actor, actor_context_t, const detail::stream_header_t &header,
         const zlink::message_t &payload, std::optional<detail::bound_session_relay_source_t> source,
         std::chrono::milliseconds timeout) mutable
       -> request_task_t<std::optional<zlink::message_t>> {
           return relay_bound_session_t::run (weak_application_mesh, deliver_relay, dispatch_options,
-                                             request_timeout, actor, header, payload,
-                                             std::move (source), timeout);
+                                             actor, header, payload, std::move (source), timeout);
       });
     actor_gateway_runtime.offload_session_relay ();
     actor_gateway_runtime.on_disconnect (

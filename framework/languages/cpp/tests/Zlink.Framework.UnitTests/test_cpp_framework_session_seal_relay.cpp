@@ -352,7 +352,8 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
     }
     if (!close_owner) {
         // The native Session owner allocates and completes ingress identities.
-        const auto [admission, next] = sessions.admit_inbound (binding);
+        const auto [admission, next] = sessions.admit_inbound (
+          binding.connection.connection_id, binding.binding_generation, binding.actor.key);
         ASSERT_EQ (admission, stateful::stateful_error_t::none);
         ASSERT_TRUE (next);
         EXPECT_EQ (next->inbound_sequence, 3u);

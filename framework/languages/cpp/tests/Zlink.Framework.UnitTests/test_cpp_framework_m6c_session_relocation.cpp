@@ -195,7 +195,8 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     test.require (unsealed && session_controls == 3,
                   "command 44 must release the confirmed Session seal");
     for (const auto &binding : bindings) {
-        const auto [error, work] = sessions.admit_inbound (binding);
+        const auto [error, work] = sessions.admit_inbound (
+          binding.connection.connection_id, binding.binding_generation, binding.actor.key);
         test.require (error == stateful_error_t::none && work
                         && sessions.complete_inbound (*work) == stateful_error_t::none,
                       "both Sessions must admit inbound work after the abort");
@@ -532,7 +533,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       session_owner.native_node ().sessions ().bind_remote (
         session_connection, *bound_source_object, source.status ().lifecycle_generation (), 1);
     const auto [initial_inbound_error, initial_inbound] =
-      session_owner.native_node ().sessions ().admit_inbound (session_binding);
+      session_owner.native_node ().sessions ().admit_inbound (
+        session_binding.connection.connection_id, session_binding.binding_generation,
+        session_binding.actor.key);
     test.require (
       session_bind_error == stateful_error_t::none
         && initial_inbound_error == stateful_error_t::none && initial_inbound
@@ -859,7 +862,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       session_owner.native_node ().sessions ().current_binding ("production-remote-actor");
     const auto [continued_inbound_error, continued_inbound] =
       committed_binding
-        ? session_owner.native_node ().sessions ().admit_inbound (*committed_binding)
+        ? session_owner.native_node ().sessions ().admit_inbound (
+            committed_binding->connection.connection_id, committed_binding->binding_generation,
+            committed_binding->actor.key)
         : std::pair{stateful_error_t::not_found, std::optional<stream_dispatch_t>{}};
     const auto continued_inbound_completed =
       continued_inbound

@@ -24,13 +24,13 @@ class stream_allocation_test_access_t
      * inside this loop instead of recursing, so a burst of immediate
      * completions cannot grow the stack with the queue length. Only a
      * completion that fires after this frame returned re-enters the drain. */
+        const detail::actor_gateway_state_t::session_relay_queue_key_t key{actor_id, 0};
         for (;;) {
             const auto pending = state->sync (
               [&] () -> std::optional<detail::actor_gateway_state_t::pending_session_relay_t> {
-                  const auto found = state->pending_session_relays.find (actor_id);
+                  const auto found = state->pending_session_relays.find (key);
                   if (found == state->pending_session_relays.end () || found->second.empty ()) {
-                      state->pending_session_relays.erase (actor_id);
-                      state->active_session_relays.erase (actor_id);
+                      state->pending_session_relays.erase (key);
                       return std::nullopt;
                   }
                   auto pending = std::move (found->second.front ());
@@ -49,9 +49,9 @@ class stream_allocation_test_access_t
              * pending.dispatch; the observer below keeps `pending` (and that
              * closure's heap storage) alive until completion — do not shrink
              * the dispatch closure below SBO size. */
-                auto dispatch =
-                  std::make_shared<std::function<task_t<void> ()>> (std::move (pending->dispatch));
-                auto dispatched = std::make_shared<task_t<void>> ((*dispatch) ());
+                auto dispatch = std::make_shared<std::function<task_t<void> (bool)>> (
+                  std::move (pending->dispatch));
+                auto dispatched = std::make_shared<task_t<void>> ((*dispatch) (false));
                 /* Whoever loses the exchange race hands the next turn to the
              * winner: a synchronous completion lets this loop continue, an
              * asynchronous one re-enters the drain from its own frame. */
@@ -136,14 +136,14 @@ class stream_allocation_test_access_t
     enqueue_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &state,
                            std::string actor_id,
                            std::string packet_name,
-                           std::function<task_t<void> ()> dispatch)
+                           std::function<task_t<void> (bool)> dispatch)
     {
         auto completion = std::make_shared<task_completion_source_t<void>> ();
         auto task = completion->task ();
         const auto start_drain = state->sync ([&] {
-            auto &queue = state->pending_session_relays[actor_id];
-            queue.push_back ({std::move (dispatch), completion, std::move (packet_name)});
-            return state->active_session_relays.insert (actor_id).second;
+            const auto [queue, first] = state->pending_session_relays.try_emplace ({actor_id, 0});
+            queue->second.push_back ({std::move (dispatch), completion, std::move (packet_name)});
+            return first;
         });
         if (start_drain)
             drain_session_relay (state, actor_id);
@@ -284,7 +284,7 @@ class stream_allocation_test_access_t
               _state, actor_id, packet_name,
               [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
                actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-               payload, relay_source = std::move (relay_source)] () mutable -> task_t<void> {
+               payload, relay_source = std::move (relay_source)] (bool) mutable -> task_t<void> {
                   bool offload_session_relay = false;
                   offload_session_relay =
                     state->sync ([&] { return state->offload_session_relay; });
@@ -328,12 +328,7 @@ class stream_allocation_test_access_t
                   result_t<void>::failure (framework_error_kind_t::protocol_error,
                                            "actor relay requires current stream dispatch state"));
             }
-            const auto sequence = reserve_relay_sequence ();
-            if (!sequence) {
-                return task_t<void> (
-                  detail::propagate_failure<void> (sequence, "actor relay sequence failed"));
-            }
-            return relay_internal (*header, sequence.value (), payload);
+            return relay_internal (*header, 1, payload);
         }
 
         request_call_t<zlink::message_t> relay_request (const zlink::message_t &payload)
@@ -349,14 +344,7 @@ class stream_allocation_test_access_t
               [actor = *this, header = *header,
                payload] (const std::string &, std::chrono::milliseconds timeout,
                          const request_call_t<zlink::message_t>::metadata_map_t &) mutable {
-                  const auto relay_sequence = actor.reserve_relay_sequence ();
-                  if (!relay_sequence) {
-                      return request_task_t<zlink::message_t> (
-                        detail::propagate_failure<zlink::message_t> (
-                          relay_sequence, "actor relay request sequence failed"));
-                  }
-                  return actor.relay_request_internal (header, relay_sequence.value (), payload,
-                                                       timeout);
+                  return actor.relay_request_internal (header, 1, payload, timeout);
               });
         }
 

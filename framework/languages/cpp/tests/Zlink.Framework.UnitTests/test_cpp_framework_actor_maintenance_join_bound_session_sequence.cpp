@@ -23,29 +23,6 @@
 #include <variant>
 #include <vector>
 
-namespace zlink::framework::runtime::stateful
-{
-struct stream_session_registry_test_access_t
-{
-    static bool wait_for_held_drain (stream_session_registry_t &registry,
-                                     const std::string &actor_id,
-                                     std::chrono::steady_clock::time_point deadline)
-    {
-        for (;;) {
-            const auto observed = registry._changed_generation.load (std::memory_order_acquire);
-            if (!registry.remote_route_sealed (actor_id))
-                return true;
-            std::unique_lock lock (registry._changed_mutex);
-            if (!registry._changed.wait_until (lock, deadline, [&] {
-                    return registry._changed_generation.load (std::memory_order_acquire)
-                           != observed;
-                }))
-                return false;
-        }
-    }
-};
-} // namespace zlink::framework::runtime::stateful
-
 namespace zlink::framework::test::actor_maintenance_join
 {
 struct sealed_gap_binding_t
@@ -469,8 +446,8 @@ void expired_sealed_request_preserves_next_live_actor_relay (bool remote)
         EXPECT_EQ (admitted, 1u);
     }
     EXPECT_EQ (native->pending_operation_count (), 0u);
-    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_held_drain (sessions, actor_id,
-                                                                                 drain_deadline));
+    ASSERT_TRUE (
+      host_lifecycle::wait_until ([&] { return !sessions.remote_route_sealed (actor_id); }, 2s));
     const auto drained = sessions.seal_remote_route (
       current->connection.connection_id, current->binding_generation, current->actor.key,
       current->actor.object_generation, current->owner_lease_generation);

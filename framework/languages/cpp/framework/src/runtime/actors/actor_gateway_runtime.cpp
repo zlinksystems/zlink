@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/task_result.hpp"
+#include <zlink/framework/detail/deadline_scheduler.hpp>
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
@@ -244,19 +245,19 @@ bound_session_push_path_t bound_session_push_path (const detail::actor_record_t 
 }
 
 void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &state,
-                          const std::string &actor_id)
+                          const session_relay_queue_key_t &key)
 {
+    const auto &actor_id = key.actor_id;
     /* Trampoline: a dispatch that settles synchronously continues the FIFO
      * inside this loop instead of recursing, so a burst of immediate
      * completions cannot grow the stack with the queue length. Only a
      * completion that fires after this frame returned re-enters the drain. */
     for (;;) {
-        const auto pending = state->sync (
+        auto pending = state->sync (
           [&] () -> std::optional<detail::actor_gateway_state_t::pending_session_relay_t> {
-              const auto found = state->pending_session_relays.find (actor_id);
+              const auto found = state->pending_session_relays.find (key);
               if (found == state->pending_session_relays.end () || found->second.empty ()) {
-                  state->pending_session_relays.erase (actor_id);
-                  state->active_session_relays.erase (actor_id);
+                  state->pending_session_relays.erase (key);
                   return std::nullopt;
               }
               auto pending = std::move (found->second.front ());
@@ -276,14 +277,14 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
              * closure's heap storage) alive until completion — do not shrink
              * the dispatch closure below SBO size. */
             auto dispatch =
-              std::make_shared<std::function<task_t<void> ()>> (std::move (pending->dispatch));
-            auto dispatched = std::make_shared<task_t<void>> ((*dispatch) ());
+              std::make_shared<std::function<task_t<void> (bool)>> (std::move (pending->dispatch));
+            auto dispatched = std::make_shared<task_t<void>> ((*dispatch) (false));
             /* Whoever loses the exchange race hands the next turn to the
              * winner: a synchronous completion lets this loop continue, an
              * asynchronous one re-enters the drain from its own frame. */
             auto continue_gate = std::make_shared<std::atomic<bool>> (false);
             detail::observe_task_completion (
-              *dispatched, [state, actor_id, pending = std::move (*pending), dispatch, dispatched,
+              *dispatched, [state, key, pending = std::move (*pending), dispatch, dispatched,
                             continue_gate] (const result_t<void> &result) mutable {
                   if (!result) {
                       detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
@@ -293,7 +294,7 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                             .reason = detail::dispatch_reason_from_error (result.error ()),
                             .action = dispatch_error_action_t::drop,
                             .packet_name = pending.packet_name,
-                            .actor_id = actor_id,
+                            .actor_id = key.actor_id,
                             .exception = result.error ()
                                            ? std::make_exception_ptr (*result.error ())
                                            : std::exception_ptr{}};
@@ -301,7 +302,7 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   }
                   pending.completion->complete (result);
                   if (continue_gate->exchange (true))
-                      drain_session_relay (state, actor_id);
+                      drain_session_relay (state, key);
               });
             if (!continue_gate->exchange (true)) {
                 /* Still dispatching: the completion observer owns the next
@@ -358,22 +359,126 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
     }
 }
 
-task_t<void> enqueue_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &state,
-                                    std::string actor_id,
-                                    std::string packet_name,
-                                    std::function<task_t<void> ()> dispatch)
+using pending_session_relay_t = detail::actor_gateway_state_t::pending_session_relay_t;
+
+// Runs on the state lane. The caller drains the returned queue after the turn.
+std::optional<session_relay_queue_key_t>
+push_session_relay_on_lane (detail::actor_gateway_state_t &state,
+                            session_relay_queue_key_t key,
+                            pending_session_relay_t entry)
 {
-    auto completion = std::make_shared<task_completion_source_t<void>> ();
-    auto task = completion->task ();
-    const auto start_drain = state->sync ([&] {
-        auto &queue = state->pending_session_relays[actor_id];
-        queue.push_back ({std::move (dispatch), completion, std::move (packet_name)});
-        return state->active_session_relays.insert (actor_id).second;
-    });
-    if (start_drain)
-        drain_session_relay (state, actor_id);
-    return task;
+    const auto [queue, first] = state.pending_session_relays.try_emplace (key);
+    queue->second.push_back (std::move (entry));
+    if (!first)
+        return std::nullopt;
+    return key;
 }
+
+struct prepared_session_relay_t
+{
+    detail::actor_gateway_state_t::relay_dispatcher_t dispatcher;
+    detail::stream_header_t header;
+    std::optional<detail::bound_session_relay_source_t> source;
+    bool offload = false;
+};
+
+// Session-Actor binding §7: a relay the closing Session no longer submits.
+result_t<void> refuse_session_relay (const detail::actor_gateway_state_t &state,
+                                     const actor_ref_t &actor,
+                                     const prepared_session_relay_t &relay,
+                                     dispatch_message_kind_t kind)
+{
+    detail::message_flow_tracer_t (state.dispatch).trace (message_flow_outcome_t::dropped, [&] {
+        const auto &header = relay.header;
+        auto event = message_flow_event_t{message_flow_outcome_t::dropped,
+                                          dispatch_error_surface_t::stream_session, kind,
+                                          std::string (header.packet_name ())};
+        event.actor_id = std::string (actor.actor_id ().value ());
+        event.error_action = dispatch_error_action_t::drop;
+        event.reason = message_flow_reason_t::target_closed;
+        if (relay.source)
+            event.stream_session_id = relay.source->session_rid.to_hex ();
+        if (header.correlation_id ())
+            event.correlation_id = std::string (*header.correlation_id ());
+        if (header.flow_id ())
+            event.flow_id = std::string (*header.flow_id ());
+        event.flow_origin = header.flow_origin ();
+        return event;
+    });
+    return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                    "bound Session closed before the relay was submitted");
+}
+
+/* Checks the binding and takes the place in the queue in one lane turn, so a
+ * disconnect cannot come between them. The entry keeps the route of this call;
+ * the Session registry issues the Session sequence once it accepts the
+ * message. Without a dispatcher the frame is only kept and nothing is queued. */
+template <typename MakeEntry>
+result_t<void>
+queue_session_relay (detail::actor_gateway_state_t &state,
+                     actor_ref_t &ref,
+                     std::uint64_t binding_token,
+                     const detail::stream_header_t &header,
+                     const zlink::message_t &payload,
+                     std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
+                     std::optional<session_relay_queue_key_t> &start,
+                     MakeEntry &&make_entry)
+{
+    return state.sync ([&] () -> result_t<void> {
+        if (::zlink::framework::detail::actor_ref_access_t::empty (ref))
+            return result_t<void>::failure (framework_error_kind_t::not_found,
+                                            "session actor is not bound");
+        const auto found = state.actors_by_id.find (std::string (ref.actor_id ().value ()));
+        if (found == state.actors_by_id.end ())
+            return result_t<void>::failure (framework_error_kind_t::not_found,
+                                            "actor route is not found");
+        const auto &record = found->second;
+        if (record.disconnected)
+            return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
+                                                   "actor session is disconnected");
+        if (!record.bound)
+            return result_t<void>::failure (framework_error_kind_t::not_configured,
+                                            "actor session is not bound");
+        if (binding_token != 0 && record.binding_token != binding_token)
+            return result_t<void>::failure (framework_error_kind_t::not_configured,
+                                            "actor session binding is stale");
+        if (record.ref.object_generation () != ref.object_generation ())
+            return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                            "actor generation is stale");
+        ref = record.ref;
+        if (!state.relay_dispatcher) {
+            state.relayed_frames.push_back (detail::relayed_frame_t{ref, header, payload});
+            return result_t<void>::success ();
+        }
+        prepared_session_relay_t prepared;
+        prepared.dispatcher = state.relay_dispatcher;
+        prepared.offload = state.offload_session_relay;
+        if (record.source_session_rid && record.source_binding_generation != 0)
+            prepared.source = detail::bound_session_relay_source_t{*record.source_session_rid,
+                                                                   record.source_binding_generation,
+                                                                   0, std::move (reply_submission)};
+        auto metadata = header.metadata ().values ();
+        metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
+                                   std::to_string (record.binding_token));
+        prepared.header = detail::stream_header_t (
+          header.kind (), header.codec (), header.flags (), header.request_seq (),
+          std::string (header.packet_name ()), detail::stream_metadata_t (std::move (metadata)));
+        if (const auto correlation = header.correlation_id ())
+            prepared.header.with_correlation_id (std::string (*correlation));
+        /* flow-correlation §5: an intermediate runtime forwards the flow pair
+         * only while tracing is on; at Off the inbound pair is not copied. */
+        if (detail::message_flow_tracer_t (state.dispatch).flow_tracing ()) {
+            if (const auto flow_id = header.flow_id ())
+                prepared.header.with_flow (std::string (*flow_id), *header.flow_origin ());
+        }
+        start = push_session_relay_on_lane (
+          state, {std::string (ref.actor_id ().value ()), record.binding_token},
+          make_entry (std::move (prepared)));
+        return result_t<void>::success ();
+    });
+}
+
+constexpr auto relay_request_deadline_message = "bound Session request original deadline elapsed";
 
 template <typename TProjectReply>
 request_task_t<message_t> complete_session_actor_relay_request (
@@ -384,7 +489,7 @@ request_task_t<message_t> complete_session_actor_relay_request (
   detail::stream_header_t relay_header,
   zlink::message_t payload,
   std::optional<detail::bound_session_relay_source_t> relay_source,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   TProjectReply project_reply,
   std::shared_ptr<task_completion_source_t<void>> admitted = {})
 {
@@ -399,8 +504,14 @@ request_task_t<message_t> complete_session_actor_relay_request (
     auto dispatcher = [submit = std::move (submit)] (auto &&...args) mutable {
         return detail::request_submission (submit (std::forward<decltype (args)> (args)...));
     };
+    // Measured where the request leaves, so the time an executor took counts too.
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+      deadline - std::chrono::steady_clock::now ());
+    if (remaining <= std::chrono::milliseconds::zero ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     relay_request_deadline_message);
     const auto dispatched = co_await dispatcher (actor, std::move (actor_context), relay_header,
-                                                 payload, std::move (relay_source), timeout);
+                                                 payload, std::move (relay_source), remaining);
     if (!dispatched) {
         const framework_exception_t missing_reply (framework_error_kind_t::protocol_error,
                                                    "actor relay request has no reply");
@@ -464,17 +575,18 @@ void trace_detached_bound_session_send_failure (
     });
 }
 
-std::shared_ptr<task_completion_source_t<void>>
-actor_disconnect_terminal (const std::shared_ptr<task_completion_source_t<void>> &current)
+std::shared_ptr<detail::session_disconnect_t>
+actor_disconnect_terminal (const std::shared_ptr<detail::session_disconnect_t> &current)
 {
     if (current)
         return current;
-    static const auto completion = [] {
-        auto ready = std::make_shared<task_completion_source_t<void>> ();
-        ready->complete (result_t<void>::success ());
+    static const auto completed = [] {
+        auto ready = std::make_shared<detail::session_disconnect_t> ();
+        ready->submitted.complete (result_t<void>::success ());
+        ready->terminal.complete (result_t<void>::success ());
         return ready;
     }();
-    return completion;
+    return completed;
 }
 
 void require_valid_raw_message (const zlink::message_t &message)
@@ -518,26 +630,30 @@ void observe_bound_session_write (const std::shared_ptr<detail::actor_gateway_st
       });
 }
 
-bool admit_actor_disconnect (detail::actor_record_t &record)
+static bool admit_actor_disconnect (detail::actor_record_t &record)
 {
     if (record.disconnected)
         return false;
-    record.disconnected = std::make_shared<task_completion_source_t<void>> ();
+    record.disconnected = std::make_shared<detail::session_disconnect_t> ();
     record.bound = false;
     return true;
 }
 
-task_t<void> complete_session_actor_disconnect_notification (
+static task_t<void> complete_session_actor_disconnect_notification (
   std::shared_ptr<detail::actor_gateway_state_t> state,
   detail::actor_gateway_state_t::disconnect_dispatcher_t dispatcher,
   actor_ref_t actor,
   std::string session_id,
   std::uint64_t binding_token,
-  std::optional<runtime::stateful::stream_binding_t> binding,
-  std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup)
+  detail::session_disconnect_snapshot_t capture,
+  detail::session_disconnect_cleanup_t cleanup,
+  detail::bound_session_stop_reason_t reason)
 {
     std::exception_ptr failure;
+    std::optional<runtime::stateful::stream_binding_t> binding;
     try {
+        if (capture)
+            binding = capture (actor, binding_token);
         if (dispatcher)
             co_await dispatcher (actor, binding);
     }
@@ -554,7 +670,7 @@ task_t<void> complete_session_actor_disconnect_notification (
     }
     if (binding_token != 0) {
         detail::actor_gateway_runtime_t (state).unbind_session_stream (
-          std::string (actor.actor_id ().value ()), std::move (session_id), binding_token);
+          std::string (actor.actor_id ().value ()), std::move (session_id), binding_token, reason);
     }
     if (failure) {
         detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
@@ -570,6 +686,65 @@ task_t<void> complete_session_actor_disconnect_notification (
         std::rethrow_exception (failure);
     }
     co_return;
+}
+
+queued_session_disconnect_t
+queue_session_disconnect_on_lane (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                  detail::actor_record_t &record,
+                                  detail::session_disconnect_snapshot_t capture,
+                                  detail::session_disconnect_cleanup_t cleanup,
+                                  detail::bound_session_stop_reason_t reason)
+{
+    if (!admit_actor_disconnect (record))
+        return {record.disconnected, std::nullopt};
+    // No relay can follow: the record refuses them from this lane turn on.
+    const auto disconnect = record.disconnected;
+    auto notify = [state, dispatcher = state->disconnect_dispatcher, actor = record.ref,
+                   session_id = record.binding_session_id, binding_token = record.binding_token,
+                   capture = std::move (capture), cleanup = std::move (cleanup), reason,
+                   disconnect] (bool) mutable -> task_t<void> {
+        auto pending =
+          std::make_shared<task_t<void>> (complete_session_actor_disconnect_notification (
+            std::move (state), std::move (dispatcher), std::move (actor), std::move (session_id),
+            binding_token, std::move (capture), std::move (cleanup), reason));
+        detail::observe_task_completion (*pending,
+                                         [disconnect, pending] (const result_t<void> &result) {
+                                             disconnect->terminal.complete (result);
+                                         });
+        return task_t<void> (result_t<void>::success ());
+    };
+    return {disconnect,
+            push_session_relay_on_lane (
+              *state, {std::string (record.ref.actor_id ().value ()), record.binding_token},
+              {std::move (notify),
+               std::shared_ptr<task_completion_source_t<void>> (disconnect, &disconnect->submitted),
+               std::string (runtime::protocol::session_disconnected_packet_name)})};
+}
+
+void start_session_relays (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                           const session_relay_queue_key_t &key)
+{
+    drain_session_relay (state, key);
+}
+
+void submit_overdue_session_disconnect (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                        const session_relay_queue_key_t &key)
+{
+    // Whoever takes an entry off the queue runs it, so it runs once. The queue
+    // itself stays until the relay in front of it ends.
+    auto overdue = state->sync ([&] () -> std::deque<pending_session_relay_t> {
+        const auto found = state->pending_session_relays.find (key);
+        if (found == state->pending_session_relays.end ())
+            return {};
+        return std::exchange (found->second, {});
+    });
+    for (auto &entry : overdue) {
+        auto settled = entry.dispatch (true);
+        detail::observe_task_terminal (
+          settled, [completion = entry.completion] (const result_t<void> &result) {
+              completion->complete (result);
+          });
+    }
 }
 
 } // namespace actor_gateway_detail
@@ -1539,26 +1714,8 @@ bound_session_t session_actor_t::bound_session () const
     return bound_session_t (_state, _ref);
 }
 
-result_t<std::uint64_t> session_actor_t::reserve_relay_sequence ()
-{
-    return _state->sync ([this] {
-        const auto found = _state->actors_by_id.find (std::string (_ref.actor_id ().value ()));
-        if (found == _state->actors_by_id.end ()) {
-            return result_t<std::uint64_t>::failure (framework_error_kind_t::not_found,
-                                                     "actor route is not found");
-        }
-        if (found->second.next_session_relay_sequence
-            == std::numeric_limits<std::uint64_t>::max ()) {
-            return result_t<std::uint64_t>::failure (framework_error_kind_t::internal_failure,
-                                                     "actor session relay sequence is exhausted");
-        }
-        return result_t<std::uint64_t>::success (found->second.next_session_relay_sequence++);
-    });
-}
-
 task_t<void> session_actor_t::relay_internal (
   detail::stream_header_t header,
-  std::uint64_t relay_sequence,
   std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
   const message_t &message)
 {
@@ -1574,114 +1731,58 @@ task_t<void> session_actor_t::relay_internal (
         return task_t<void> (detail::result_access_t::failure<void> (error));
     }
 
-    detail::actor_gateway_state_t::relay_dispatcher_t dispatcher;
-    detail::stream_header_t relay_header;
-    std::optional<detail::bound_session_relay_source_t> relay_source;
-    std::optional<result_t<void>> rejected;
-    _state->sync ([&] {
-        if (::zlink::framework::detail::actor_ref_access_t::empty (_ref)) {
-            rejected = result_t<void>::failure (framework_error_kind_t::not_found,
-                                                "session actor is not bound");
-            return;
-        }
-        const auto found = _state->actors_by_id.find (std::string (_ref.actor_id ().value ()));
-        if (found != _state->actors_by_id.end () && found->second.disconnected) {
-            rejected = detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
-                                                       "actor session is disconnected");
-            return;
-        }
-        if (found == _state->actors_by_id.end ()) {
-            rejected = result_t<void>::failure (framework_error_kind_t::not_found,
-                                                "actor route is not found");
-            return;
-        }
-        if (!found->second.bound) {
-            rejected = result_t<void>::failure (framework_error_kind_t::not_configured,
-                                                "actor session is not bound");
-            return;
-        }
-        if (_binding_token != 0 && found->second.binding_token != _binding_token) {
-            rejected = result_t<void>::failure (framework_error_kind_t::not_configured,
-                                                "actor session binding is stale");
-            return;
-        }
-        if (found->second.ref.object_generation () != _ref.object_generation ()) {
-            rejected = result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                                "actor generation is stale");
-            return;
-        }
-        _ref = found->second.ref;
-        if (!_state->relay_dispatcher) {
-            _state->relayed_frames.push_back (detail::relayed_frame_t{_ref, header, payload});
-            rejected = result_t<void>::success ();
-            return;
-        }
-        dispatcher = _state->relay_dispatcher;
-        if (found->second.source_session_rid && found->second.source_binding_generation != 0) {
-            relay_source = detail::bound_session_relay_source_t{
-              *found->second.source_session_rid, found->second.source_binding_generation,
-              relay_sequence, reply_submission};
-        }
-        auto metadata = header.metadata ().values ();
-        metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
-                                   std::to_string (found->second.binding_token));
-        metadata.insert_or_assign (std::string (detail::bound_session_relay_sequence_key),
-                                   std::to_string (relay_sequence));
-        relay_header = detail::stream_header_t (
-          header.kind (), header.codec (), header.flags (), header.request_seq (),
-          std::string (header.packet_name ()), detail::stream_metadata_t (std::move (metadata)));
-        if (const auto correlation = header.correlation_id ())
-            relay_header.with_correlation_id (std::string (*correlation));
-        /* flow-correlation §5: an intermediate runtime forwards the flow pair
-         * only while tracing is on; at Off the inbound pair is not copied. */
-        if (detail::message_flow_tracer_t (_state->dispatch).flow_tracing ()) {
-            if (const auto flow_id = header.flow_id ())
-                relay_header.with_flow (std::string (*flow_id), *header.flow_origin ());
-        }
-    });
-    if (rejected)
-        return task_t<void> (std::move (*rejected));
-
-    const auto actor_id = std::string (_ref.actor_id ().value ());
-    const auto packet_name = std::string (relay_header.packet_name ());
-    auto actor_context = std::make_shared<actor_context_t> (context ());
-    return enqueue_session_relay (
-      _state, actor_id, packet_name,
-      [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
-       actor_context = std::move (actor_context), relay_header = std::move (relay_header), payload,
-       relay_source = std::move (relay_source)] () mutable -> task_t<void> {
-          bool offload_session_relay = false;
-          offload_session_relay = state->sync ([&] { return state->offload_session_relay; });
-          if (!offload_session_relay) {
-              const auto dispatched =
-                co_await dispatcher (actor, std::move (*actor_context), relay_header, payload,
-                                     std::move (relay_source), std::chrono::milliseconds::zero ());
-              (void) dispatched;
-              co_return;
-          }
-          /* task_t coroutines start eagerly. Submit the relay before
-           * constructing that coroutine so a STREAM callback cannot enter an
-           * Actor delivery turn inline; the Actor runtime then selects its
-           * PerActor or SpotWide execution gate as usual. */
-          auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
-            [dispatcher = std::move (dispatcher), actor = std::move (actor),
-             actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-             payload,
-             relay_source =
-               std::move (relay_source)] () mutable -> boost::asio::awaitable<result_t<void>> {
-                const auto dispatched = co_await runtime::await_task_result (
-                  dispatcher (actor, std::move (*actor_context), relay_header, payload,
-                              std::move (relay_source), std::chrono::milliseconds::zero ()));
-                if (!dispatched) {
-                    co_return result_t<void>::failure (dispatched.error_kind (),
-                                                       dispatched.error () != nullptr
-                                                         ? dispatched.error ()->what ()
-                                                         : "actor session relay failed");
-                }
-                co_return result_t<void>::success ();
-            });
-          co_return co_await offloaded;
+    std::optional<task_t<void>> turn;
+    std::optional<session_relay_queue_key_t> start;
+    auto accepted = queue_session_relay (
+      *_state, _ref, _binding_token, header, payload, std::move (reply_submission), start,
+      [&] (prepared_session_relay_t prepared) {
+          auto completion = std::make_shared<task_completion_source_t<void>> ();
+          turn.emplace (completion->task ());
+          auto packet_name = std::string (prepared.header.packet_name ());
+          auto actor_context = std::make_shared<actor_context_t> (context ());
+          auto dispatch = [state = _state, prepared = std::move (prepared), actor = _ref,
+                           actor_context = std::move (actor_context),
+                           payload = std::move (payload)] (bool overdue) mutable -> task_t<void> {
+              if (overdue)
+                  refuse_session_relay (*state, actor, prepared, dispatch_message_kind_t::send)
+                    .value ();
+              if (!prepared.offload) {
+                  const auto dispatched = co_await prepared.dispatcher (
+                    actor, std::move (*actor_context), prepared.header, payload,
+                    std::move (prepared.source), runtime::configuration::default_request_timeout);
+                  (void) dispatched;
+                  co_return;
+              }
+              /* task_t coroutines start eagerly. Submit the relay before
+               * constructing that coroutine so a STREAM callback cannot enter an
+               * Actor delivery turn inline; the Actor runtime then selects its
+               * PerActor or SpotWide execution gate as usual. */
+              auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
+                [prepared = std::move (prepared), actor = std::move (actor),
+                 actor_context = std::move (actor_context),
+                 payload] () mutable -> boost::asio::awaitable<result_t<void>> {
+                    const auto dispatched = co_await runtime::await_task_result (
+                      prepared.dispatcher (actor, std::move (*actor_context), prepared.header,
+                                           payload, std::move (prepared.source),
+                                           runtime::configuration::default_request_timeout));
+                    if (!dispatched) {
+                        co_return result_t<void>::failure (dispatched.error_kind (),
+                                                           dispatched.error () != nullptr
+                                                             ? dispatched.error ()->what ()
+                                                             : "actor session relay failed");
+                    }
+                    co_return result_t<void>::success ();
+                });
+              co_return co_await offloaded;
+          };
+          return pending_session_relay_t{std::move (dispatch), std::move (completion),
+                                         std::move (packet_name)};
       });
+    if (!turn)
+        return task_t<void> (std::move (accepted));
+    if (start)
+        drain_session_relay (_state, *start);
+    return std::move (*turn);
 }
 
 task_t<void> session_actor_t::relay (const message_t &payload)
@@ -1692,26 +1793,14 @@ task_t<void> session_actor_t::relay (const message_t &payload)
           result_t<void>::failure (framework_error_kind_t::protocol_error,
                                    "actor relay requires current stream dispatch state"));
     }
-    const auto sequence = reserve_relay_sequence ();
-    if (!sequence) {
-        return task_t<void> (
-          detail::propagate_failure<void> (sequence, "actor relay sequence failed"));
-    }
-    return relay_internal (*header, sequence.value (), detail::current_stream_reply_submission (),
-                           payload);
+    return relay_internal (*header, detail::current_stream_reply_submission (), payload);
 }
 
 task_t<void> session_actor_t::relay (std::string packet_name, const message_t &payload)
 {
     auto header = detail::actor_relay_header (stream_message_kind_t::send, std::move (packet_name));
     auto reply_submission = detail::current_stream_reply_submission ();
-    const auto sequence = reserve_relay_sequence ();
-    if (!sequence) {
-        return task_t<void> (
-          detail::propagate_failure<void> (sequence, "actor relay sequence failed"));
-    }
-    return relay_internal (std::move (header), sequence.value (), std::move (reply_submission),
-                           payload);
+    return relay_internal (std::move (header), std::move (reply_submission), payload);
 }
 
 relay_request_call_t session_actor_t::relay_request (const message_t &payload)
@@ -1728,123 +1817,114 @@ relay_request_call_t session_actor_t::relay_request (const message_t &payload)
       [actor = *this, header = *header, payload, reply_submission = std::move (reply_submission)] (
         const std::string &, std::chrono::milliseconds timeout,
         const request_call_t<message_t>::metadata_map_t &) mutable -> request_task_t<message_t> {
-          const auto relay_sequence = actor.reserve_relay_sequence ();
-          if (!relay_sequence) {
-              return request_task_t<message_t> (detail::propagate_failure<message_t> (
-                relay_sequence, "actor relay request sequence failed"));
-          }
           if (!actor._state->serializers) {
               return request_task_t<message_t> (result_t<message_t>::failure (
                 framework_error_kind_t::protocol_error,
                 "actor relay request requires a serializer registry"));
           }
           return actor.relay_request_internal (
-            header, relay_sequence.value (), reply_submission,
-            detail::message_to_raw (payload, *actor._state->serializers), timeout);
+            header, reply_submission, detail::message_to_raw (payload, *actor._state->serializers),
+            timeout);
       });
 }
 
 request_task_t<message_t> session_actor_t::relay_request_internal (
   detail::stream_header_t header,
-  std::uint64_t relay_sequence,
   std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
   zlink::message_t payload,
   std::chrono::milliseconds timeout)
 {
-    detail::actor_gateway_state_t::relay_dispatcher_t dispatcher;
-    detail::stream_header_t relay_header;
-    std::optional<detail::bound_session_relay_source_t> relay_source;
-    bool offload_session_relay = false;
-    std::optional<result_t<message_t>> rejected;
-    _state->sync ([&] {
-        if (::zlink::framework::detail::actor_ref_access_t::empty (_ref)) {
-            rejected = result_t<message_t>::failure (framework_error_kind_t::not_found,
-                                                     "session actor is not bound");
-            return;
-        }
-        const auto found = _state->actors_by_id.find (std::string (_ref.actor_id ().value ()));
-        if (found != _state->actors_by_id.end () && found->second.disconnected) {
-            rejected = detail::boundary_failure<message_t> (detail::boundary_error_t::disconnected,
-                                                            "actor session is disconnected");
-            return;
-        }
-        if (found == _state->actors_by_id.end ()) {
-            rejected = result_t<message_t>::failure (framework_error_kind_t::not_found,
-                                                     "actor route is not found");
-            return;
-        }
-        if (!found->second.bound) {
-            rejected = result_t<message_t>::failure (framework_error_kind_t::not_configured,
-                                                     "actor session is not bound");
-            return;
-        }
-        if (_binding_token != 0 && found->second.binding_token != _binding_token) {
-            rejected = result_t<message_t>::failure (framework_error_kind_t::not_configured,
-                                                     "actor session binding is stale");
-            return;
-        }
-        if (found->second.ref.object_generation () != _ref.object_generation ()) {
-            rejected = result_t<message_t>::failure (framework_error_kind_t::invalid_operation,
-                                                     "actor generation is stale");
-            return;
-        }
-        _ref = found->second.ref;
-        if (!_state->relay_dispatcher) {
-            _state->relayed_frames.push_back (detail::relayed_frame_t{_ref, header, payload});
-            rejected = result_t<message_t>::failure (framework_error_kind_t::not_found,
-                                                     "actor relay dispatcher is not configured");
-            return;
-        }
-        dispatcher = _state->relay_dispatcher;
-        offload_session_relay = _state->offload_session_relay;
-        if (found->second.source_session_rid && found->second.source_binding_generation != 0) {
-            relay_source = detail::bound_session_relay_source_t{
-              *found->second.source_session_rid, found->second.source_binding_generation,
-              relay_sequence, reply_submission};
-        }
-        auto metadata = header.metadata ().values ();
-        metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
-                                   std::to_string (found->second.binding_token));
-        metadata.insert_or_assign (std::string (detail::bound_session_relay_sequence_key),
-                                   std::to_string (relay_sequence));
-        relay_header = detail::stream_header_t (
-          header.kind (), header.codec (), header.flags (), header.request_seq (),
-          std::string (header.packet_name ()), detail::stream_metadata_t (std::move (metadata)));
-        if (const auto correlation = header.correlation_id ())
-            relay_header.with_correlation_id (std::string (*correlation));
-        /* flow-correlation §5: an intermediate runtime forwards the flow pair
-         * only while tracing is on; at Off the inbound pair is not copied. */
-        if (detail::message_flow_tracer_t (_state->dispatch).flow_tracing ()) {
-            if (const auto flow_id = header.flow_id ())
-                relay_header.with_flow (std::string (*flow_id), *header.flow_origin ());
-        }
-    });
-    if (rejected)
-        return request_task_t<message_t> (std::move (*rejected));
-    const auto project_reply = [serializers = _state->serializers] (zlink::message_t reply) {
-        return message_t::from_raw (std::move (reply), serializers);
-    };
-    auto admitted = std::make_shared<task_completion_source_t<void>> ();
-    if (!offload_session_relay) {
+    const auto deadline =
+      std::chrono::steady_clock::now ()
+      + (timeout.count () > 0 ? timeout : runtime::configuration::default_request_timeout);
+    auto reply = detail::make_task_completion_source<message_t> ();
+    auto admitted = detail::make_task_completion_source<void> ();
+    // The first to cancel this settles the request: its turn, its deadline or the close.
+    auto waiting = std::make_shared<detail::deadline_state_t> ();
+    std::optional<task_t<void>> turn;
+    std::optional<session_relay_queue_key_t> start;
+    const auto accepted = queue_session_relay (
+      *_state, _ref, _binding_token, header, payload, std::move (reply_submission), start,
+      [&] (prepared_session_relay_t prepared) {
+          auto completion = std::make_shared<task_completion_source_t<void>> ();
+          turn.emplace (completion->task ());
+          auto packet_name = std::string (prepared.header.packet_name ());
+          auto actor_context = std::make_shared<actor_context_t> (context ());
+          auto dispatch = [state = _state, prepared = std::move (prepared), actor = _ref,
+                           actor_context = std::move (actor_context), payload = std::move (payload),
+                           deadline, reply, admitted,
+                           waiting] (bool overdue) mutable -> task_t<void> {
+              if (waiting->cancelled.exchange (true, std::memory_order_acq_rel))
+                  return task_t<void> (result_t<void>::success ());
+              if (overdue)
+                  return task_t<void> (refuse_session_relay (*state, actor, prepared,
+                                                             dispatch_message_kind_t::request));
+              // The turn ends when delivery accepts or refuses the request, not at its reply.
+              auto delivered = detail::make_task_completion_source<void> ();
+              auto delivery = admitted->task ();
+              detail::observe_task_terminal (delivery, [delivered] (const result_t<void> &) {
+                  delivered->complete (result_t<void>::success ());
+              });
+              const auto project_reply = [serializers =
+                                            state->serializers] (zlink::message_t body) {
+                  return message_t::from_raw (std::move (body), serializers);
+              };
+              try {
+                  auto submitted =
+                    prepared.offload
+                      ? runtime::handler_coroutine_executor ().submit<message_t> (
+                          [state, prepared = std::move (prepared), actor = std::move (actor),
+                           actor_context = std::move (actor_context), payload = std::move (payload),
+                           deadline, project_reply, admitted = std::move (admitted)] () mutable
+                          -> boost::asio::awaitable<result_t<message_t>> {
+                              co_return co_await runtime::await_task_result (
+                                complete_session_actor_relay_request (
+                                  std::move (state), std::move (prepared.dispatcher),
+                                  std::move (actor), std::move (*actor_context),
+                                  std::move (prepared.header), std::move (payload),
+                                  std::move (prepared.source), deadline, project_reply, admitted));
+                          })
+                      : detail::request_task_access_t::physical_reply (
+                          complete_session_actor_relay_request (
+                            state, std::move (prepared.dispatcher), std::move (actor),
+                            std::move (*actor_context), std::move (prepared.header),
+                            std::move (payload), std::move (prepared.source), deadline,
+                            project_reply, std::move (admitted)));
+                  detail::observe_task_terminal (
+                    submitted,
+                    [reply] (const result_t<message_t> &result) { reply->complete (result); });
+              }
+              catch (...) {
+                  reply->complete (detail::current_exception_result<message_t> ());
+              }
+              return delivered->task ();
+          };
+          return pending_session_relay_t{std::move (dispatch), std::move (completion),
+                                         std::move (packet_name)};
+      });
+    if (!accepted)
         return request_task_t<message_t> (
-          complete_session_actor_relay_request (
-            _state, std::move (dispatcher), _ref, context (), std::move (relay_header), payload,
-            std::move (relay_source), timeout, project_reply, admitted),
-          admitted);
-    }
-    auto actor_context = std::make_shared<actor_context_t> (context ());
-    return request_task_t<message_t> (
-      runtime::handler_coroutine_executor ().submit<message_t> (
-        [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
-         actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-         payload, relay_source = std::move (relay_source), timeout, admitted,
-         project_reply] () mutable -> boost::asio::awaitable<result_t<message_t>> {
-            co_return co_await runtime::await_task_result (complete_session_actor_relay_request (
-              std::move (state), std::move (dispatcher), std::move (actor),
-              std::move (*actor_context), std::move (relay_header), payload,
-              std::move (relay_source), timeout, project_reply, admitted));
-        }),
-      admitted);
+          detail::result_access_t::failure<message_t> (accepted.exception ()));
+    if (!turn)
+        return request_task_t<message_t> (result_t<message_t>::failure (
+          framework_error_kind_t::not_found, "actor relay dispatcher is not configured"));
+
+    request_task_t<message_t> pending (reply->task (), std::move (admitted));
+    // A queue that gives up the request before its turn settles the reply.
+    detail::observe_task_terminal (*turn, [reply] (const result_t<void> &result) {
+        if (!result)
+            reply->complete (detail::result_access_t::failure<message_t> (result.exception ()));
+    });
+    if (start)
+        drain_session_relay (_state, *start);
+    if (!waiting->cancelled.load (std::memory_order_acquire))
+        detail::deadline_scheduler_t::instance ().schedule (
+          deadline, waiting, [reply = std::weak_ptr (reply)] {
+              if (const auto source = reply.lock ())
+                  source->complete (result_t<message_t>::failure (
+                    framework_error_kind_t::deadline_exceeded, relay_request_deadline_message));
+          });
+    return pending;
 }
 
 relay_request_call_t session_actor_t::relay_request (std::string packet_name,
@@ -1859,25 +1939,8 @@ relay_request_call_t session_actor_t::relay_request (std::string packet_name,
 
 task_t<void> session_actor_t::notify_disconnected ()
 {
-    detail::actor_gateway_state_t::disconnect_dispatcher_t dispatcher;
-    std::string session_id;
-    std::uint64_t binding_token = 0;
-    std::optional<runtime::stateful::stream_binding_t> snapshot;
-    std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup;
-    std::shared_ptr<task_completion_source_t<void>> terminal;
-    bool notify = false;
-    if (_binding_context) {
-        std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
-                                                                          std::uint64_t)>
-          capture;
-        _state->sync ([&] {
-            capture = _binding_context->disconnect_snapshot;
-            cleanup = _binding_context->disconnect_cleanup;
-        });
-        if (capture)
-            snapshot = capture (_ref, _binding_token);
-    }
-    const auto disconnected = _state->sync ([&] () -> result_t<void> {
+    std::optional<queued_session_disconnect_t> issued;
+    auto disconnected = _state->sync ([&] () -> result_t<void> {
         const auto found = _state->actors_by_id.find (std::string (_ref.actor_id ().value ()));
         if (found == _state->actors_by_id.end ()) {
             return result_t<void>::success ();
@@ -1890,28 +1953,23 @@ task_t<void> session_actor_t::notify_disconnected ()
             return result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                             "actor generation is stale");
         }
-        notify = admit_actor_disconnect (found->second);
-        terminal = found->second.disconnected;
         _ref = found->second.ref;
-        session_id = found->second.binding_session_id;
-        binding_token = found->second.binding_token;
-        dispatcher = _state->disconnect_dispatcher;
+        detail::session_disconnect_snapshot_t capture;
+        detail::session_disconnect_cleanup_t cleanup;
+        if (_binding_context) {
+            capture = _binding_context->disconnect_snapshot;
+            cleanup = _binding_context->disconnect_cleanup;
+        }
+        issued.emplace (queue_session_disconnect_on_lane (
+          _state, found->second, std::move (capture), std::move (cleanup),
+          detail::bound_session_stop_reason_t::binding_lost));
         return result_t<void>::success ();
     });
-    if (!disconnected)
+    if (!issued)
         return task_t<void> (std::move (disconnected));
-    if (!terminal)
-        return task_t<void> (result_t<void>::success ());
-    if (notify) {
-        auto pending =
-          std::make_shared<task_t<void>> (complete_session_actor_disconnect_notification (
-            _state, std::move (dispatcher), _ref, std::move (session_id), binding_token,
-            std::move (snapshot), std::move (cleanup)));
-        detail::observe_task_completion (
-          *pending,
-          [terminal, pending] (const result_t<void> &result) { terminal->complete (result); });
-    }
-    return terminal->task ();
+    if (issued->start)
+        drain_session_relay (_state, *issued->start);
+    return issued->disconnect->terminal.task ();
 }
 
 } // namespace zlink::framework

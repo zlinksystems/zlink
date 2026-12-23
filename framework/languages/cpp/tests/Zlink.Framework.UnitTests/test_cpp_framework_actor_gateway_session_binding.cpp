@@ -653,7 +653,7 @@ int get_or_create_does_not_reuse_disconnected_record ()
     state->sync ([&] {
         state->actors_by_id.emplace (
           "actor-reconnect",
-          actor_record_t{stale, false, std::make_shared<task_completion_source_t<void>> ()});
+          actor_record_t{stale, false, std::make_shared<session_disconnect_t> ()});
         state->bound_session_sinks.emplace (
           "actor-reconnect",
           std::make_shared<bound_session_sink_t> (
