@@ -29,11 +29,24 @@ const {
 const {
   encodeApplicationPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  ZLinkFrameworkInternalErrorKind,
+  internalFrameworkErrorKind
+} = require('../../packages/framework/dist/runtime/framework-errors-internal');
+const {
+  identityRequestReply,
+  prepareZLinkRequestReply
+} = require('../../packages/framework/dist/runtime/messaging/request-result');
 
 const { ZLinkFrameworkErrorKind } = framework;
 const unavailable = { kind: ZLinkFrameworkErrorKind.Unavailable };
 const SPOT = 'unfinished-room';
 const KEY = encodeAuthorityKey('instance_spot', SPOT);
+const SPOT_TYPES = [
+  { objectKind: 'instance_spot', stableType: 'room' },
+  { objectKind: 'instance_spot', stableType: 'other-room' },
+  { objectKind: 'user_spot', stableType: 'room' }
+];
 const LEASE_TTL_MS = 30_000;
 // The fixture uses a fencing margin of 1 ms, so the release wait is 3 ms on the injected clock.
 const RELEASE_WAIT_MS = 3;
@@ -103,9 +116,8 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
         populationCapacity: {
           actors: { active: 0, reserved: 0, limit: 10 },
           spots: { active: 0, reserved: 0, limit: spotLimit },
-          spotTypes: ['room', 'other-room'].map((stableType) => ({
-            objectKind: 'instance_spot',
-            stableType,
+          spotTypes: SPOT_TYPES.map((type) => ({
+            ...type,
             active: 0,
             reserved: 0,
             limit: spotLimit
@@ -115,9 +127,8 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
         channelWeights: {},
         applicationVersion: 1n,
         spotTypes: ['room', 'other-room'],
-        objectCapabilities: ['room', 'other-room'].map((stableType) => ({
-          objectKind: 'instance_spot',
-          stableType,
+        objectCapabilities: SPOT_TYPES.map((type) => ({
+          ...type,
           policy: 'recreate',
           hasSnapshotAdapter: false,
           limit: spotLimit
@@ -137,6 +148,8 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
   let operations = 0n;
   async function start(rid, ownerId, lifecycleGeneration = 1n) {
     const host = {
+      rid,
+      lifecycleGeneration,
       owner: await claim(rid, ownerId, lifecycleGeneration),
       factories: 0,
       async renewToken() {
@@ -196,13 +209,185 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
     });
     host.activate = (spotId, stableType) =>
       runtime.runMissingInstanceActivation(host.record(spotId, stableType), host.payload);
+    /** Answers a request that a source placed on this node, with the codes that go on the wire. */
+    host.answer = async (target) => {
+      const record = { ...host.record(), target, operationKind: 'request', replyRouteId: 1n };
+      try {
+        await runtime.runMissingInstanceActivation(record, host.payload);
+      } catch (error) {
+        let answer;
+        runtime.finishMissingInstanceActivationFailure(
+          {},
+          record,
+          error,
+          (terminalResult, failureCode) => {
+            answer = { terminalResult, failureCode, parts: [] };
+          }
+        );
+        return answer;
+      }
+      return assert.fail('the node was expected to refuse this request');
+    };
     return host;
+  }
+
+  /** Writes a record that `host` owns. No process runs its object. */
+  async function writeRecord(host, { objectKind, stableType, state }) {
+    const encode =
+      objectKind === 'user_spot'
+        ? internal.encodeServiceUserSpotAuthorityPayload
+        : internal.encodeServiceInstanceAuthorityPayload;
+    const payload = (payloadState) =>
+      encode({
+        state: payloadState,
+        stableType,
+        spotId: SPOT,
+        ownerId: host.owner.ownerId,
+        ownerLeaseGeneration: host.owner.leaseGeneration,
+        ownerMeshName: 'mesh',
+        ownerNodeRid: host.rid,
+        ownerNodeGeneration: host.lifecycleGeneration
+      });
+    const creation = {
+      key: { kind: objectKind, globalId: SPOT },
+      target: {
+        meshName: 'mesh',
+        nodeRid: host.rid,
+        nodeLifecycleGeneration: host.lifecycleGeneration,
+        owner: host.owner
+      }
+    };
+    const reserved = await store.reserve({
+      ...creation,
+      intent:
+        objectKind === 'user_spot'
+          ? { stableType, requestBytes: Buffer.from('{}') }
+          : {
+              stableType,
+              requestContentReference: 'request',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            },
+      creatingPayload: payload(objectKind === 'user_spot' ? 'creating' : 'coldActivating'),
+      capacity: { actors: 0, spots: 1, spotType: { objectKind, stableType, count: 1 } }
+    });
+    assert.equal(reserved.kind, 'reserved');
+    const commit = async () => {
+      const committed = await store.commit({
+        ...creation,
+        reservationId: reserved.reservationId,
+        expectedStoreVersion: reserved.creating.storeVersion.value,
+        readyPayload: payload('ready')
+      });
+      assert.equal(committed.kind, 'committed');
+      return committed.ready;
+    };
+    if (state === 'creating') return commit;
+    const ready = await commit();
+    if (state === 'closing') {
+      const closing = await store.compareExchangeAuthority(KEY, ready.storeVersion, {
+        kind: 'put',
+        payload: payload('closing'),
+        generationTransition: 'preserve'
+      });
+      assert.equal(closing.kind, 'stored');
+    }
+    return undefined;
+  }
+
+  /** Deletes the record, as the last step of a Close does. */
+  async function deleteRecord() {
+    const current = await store.readAuthority(KEY);
+    const deleted = await store.compareExchangeAuthority(KEY, current.storeVersion, {
+      kind: 'delete'
+    });
+    assert.equal(deleted.kind, 'deleted');
+  }
+
+  /**
+   * The calls of one source process. `beforeRead` runs before each Store read and gets its number.
+   * `answer` stands for the node that a placed request reaches.
+   */
+  function source({
+    beforeRead,
+    answer = () => assert.fail('no request is placed on a node'),
+    target,
+    fallback
+  } = {}) {
+    const calls = { reads: 0, placed: [], routed: [] };
+    const resolver = new internal.ZLinkAuthoritySpotRouteResolver(
+      {
+        async readAuthority(...args) {
+          calls.reads++;
+          await beforeRead?.(calls.reads);
+          return store.readAuthority(...args);
+        }
+      },
+      (meshName) => meshName,
+      fallback,
+      {
+        ownerTokenLeaseDeadlineMs: async ({ ownerId }) =>
+          (await store.readOwnerLease(ownerId)).kind === 'found' ? Infinity : -Infinity
+      },
+      Number.MAX_SAFE_INTEGER
+    );
+    const transport = new internal.ZLinkHostSpotAddressTransport({
+      resolver: () => resolver,
+      routed: {
+        async sendToSpot(route) {
+          calls.routed.push(route.stableType);
+          return { status: ZLinkSubmitStatus.Submitted };
+        },
+        requestToSpot(route) {
+          calls.routed.push(route.stableType);
+          return prepareZLinkRequestReply(
+            Promise.resolve({ from: route.stableType }),
+            identityRequestReply
+          );
+        }
+      },
+      meshNames: () => ['mesh'],
+      meshNode: () => ({
+        instanceSpotPlacementTypes: () => ['room', 'other-room'],
+        selectObjectPlacement(stableType) {
+          calls.placed.push(stableType);
+          return {
+            kind: 'selected',
+            target: {
+              targetNodeRid: target?.rid ?? 'node-a',
+              targetNodeGeneration: target?.lifecycleGeneration ?? 1n,
+              descriptorVersion: '1'
+            }
+          };
+        },
+        requestToMissingInstanceSpot: (placed) => answer(placed),
+        sendToMissingInstanceSpot: () => assert.fail('no send is placed on a node')
+      }),
+      completions: () => ({ submit: (operation) => operation() }),
+      defaultRequestTimeoutMs: 5000
+    });
+    class Notice {}
+    const options = (stableType) => ({
+      instanceSpot: true,
+      ...(stableType === undefined ? {} : { instanceSpotType: stableType })
+    });
+    return Object.assign(calls, {
+      send: (stableType) => transport.sendToSpotAddress(SPOT, new Notice(), options(stableType)),
+      request: (stableType) =>
+        transport.requestToSpotAddress(SPOT, new Notice(), options(stableType)),
+      ordinarySend: () => transport.sendToSpotAddress(SPOT, new Notice(), { instanceSpot: false }),
+      ordinaryRequest: () =>
+        transport.requestToSpotAddress(SPOT, new Notice(), { instanceSpot: false })
+    });
   }
 
   return {
     store,
     messages,
     start,
+    writeRecord,
+    deleteRecord,
+    source,
     read: () => store.readAuthority(KEY),
     /** The Ready record names the message that its activation stored. */
     async storedReference() {
@@ -437,6 +622,210 @@ for (const provider of [false, true]) {
     assert.equal((await send(SPOT)).status, ZLinkSubmitStatus.Submitted);
     assert.ok((await f.read()).objectGeneration > before.objectGeneration);
     assert.equal(restarted.factories, 1);
+  });
+}
+
+const typeMismatch = (error) =>
+  internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotTypeMismatch;
+/** Fails a call that reads the record again instead of ending on the first read. */
+const readsOnce = {
+  beforeRead: (read) => assert.equal(read, 1, 'the call reads the record once')
+};
+
+// Spot address messaging §4.1, §4.2, §9: what an Instance intent does with the record it reads.
+for (const provider of [false, true]) {
+  const label = provider ? 'provider' : 'in-memory';
+  const instance = { objectKind: 'instance_spot', stableType: 'room' };
+  const user = { objectKind: 'user_spot', stableType: 'room' };
+
+  for (const [name, record, ended, stableType] of [
+    [
+      'a Creating Instance of another type',
+      { ...instance, state: 'creating' },
+      false,
+      'other-room'
+    ],
+    [
+      'a live Closing Instance of another type',
+      { ...instance, state: 'closing' },
+      false,
+      'other-room'
+    ],
+    [
+      'an ended Closing Instance of another type',
+      { ...instance, state: 'closing' },
+      true,
+      'other-room'
+    ],
+    ['a Creating User Spot', { ...user, state: 'creating' }, false, 'room'],
+    ['a live User Spot', { ...user, state: 'ready' }, false, 'room'],
+    ['an ended User Spot', { ...user, state: 'ready' }, true, 'room'],
+    ['an ended User Spot, with no type named', { ...user, state: 'ready' }, true, undefined],
+    ['an ended Closing User Spot', { ...user, state: 'closing' }, true, 'room']
+  ])
+    for (const kind of ['send', 'request'])
+      test(`${label}: an Instance intent ${kind} refuses ${name}`, async (t) => {
+        const f = await fixture(t, provider);
+        const host = await f.start('node-a', 'owner-1');
+        await f.writeRecord(host, record);
+        if (ended) f.endLeases();
+        const before = withoutStoreTime(await f.read());
+        const source = f.source(readsOnce);
+        await assert.rejects(source[kind](stableType), typeMismatch);
+        assert.deepEqual(withoutStoreTime(await f.read()), before);
+        assert.deepEqual([source.placed, source.routed, host.factories], [[], [], 0]);
+      });
+
+  for (const stableType of ['room', undefined]) {
+    test(`${label}: an ended Closing Instance is Unavailable for its type (named=${stableType !== undefined})`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      await f.writeRecord(host, { ...instance, state: 'closing' });
+      f.endLeases();
+      const before = withoutStoreTime(await f.read());
+      const source = f.source(readsOnce);
+      await assert.rejects(source.send(stableType), unavailable);
+      assert.deepEqual(withoutStoreTime(await f.read()), before);
+      assert.deepEqual([source.placed, source.routed, host.factories], [[], [], 0]);
+    });
+
+    test(`${label}: a send waits for a Creating Instance of its type (named=${stableType !== undefined})`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      const commit = await f.writeRecord(host, { ...instance, state: 'creating' });
+      const source = f.source({ beforeRead: (read) => (read === 3 ? commit() : undefined) });
+      assert.equal((await source.send(stableType)).status, ZLinkSubmitStatus.Submitted);
+      assert.equal(source.reads, 3);
+      assert.deepEqual([source.placed, source.routed], [[], ['room']]);
+    });
+  }
+
+  for (const [name, record, ended, expected] of [
+    ['an ended User Spot', { ...user, state: 'ready' }, true, ZLinkFrameworkErrorKind.Unavailable],
+    [
+      'an ended Closing Instance',
+      { ...instance, state: 'closing' },
+      true,
+      ZLinkFrameworkErrorKind.Unavailable
+    ],
+    [
+      'a Creating User Spot',
+      { ...user, state: 'creating' },
+      false,
+      ZLinkFrameworkErrorKind.NotFound
+    ],
+    [
+      'a Creating Instance',
+      { ...instance, state: 'creating' },
+      false,
+      ZLinkFrameworkErrorKind.NotFound
+    ]
+  ])
+    test(`${label}: an ordinary message to ${name} keeps its result`, async (t) => {
+      const f = await fixture(t, provider);
+      await f.writeRecord(await f.start('node-a', 'owner-1'), record);
+      if (ended) f.endLeases();
+      await assert.rejects(f.source(readsOnce).ordinaryRequest(), { kind: expected });
+      const send = f.source(readsOnce).ordinarySend();
+      if (ended) await assert.rejects(send, { kind: expected });
+      else assert.equal((await send).status, ZLinkSubmitStatus.TargetNotFound);
+    });
+
+  for (const recreated of [true, false])
+    test(`${label}: a refused request starts again from what its caller named (recreated=${recreated})`, async (t) => {
+      const f = await fixture(t, provider);
+      const old = await f.start('node-a', 'owner-1');
+      const other = await f.start('node-b', 'owner-2');
+      await f.writeRecord(old, { ...instance, state: 'ready' });
+      f.endLeases();
+      await other.renewToken();
+      let after;
+      let restarted;
+      const source = f.source({
+        target: old,
+        async answer(placed) {
+          assert.equal(placed.stableType, 'room');
+          assert.equal(restarted, undefined, 'one request is placed');
+          // The selected node restarts. Another node takes the ID, and closes it.
+          restarted = await f.start('node-a', 'owner-3', 2n);
+          await assert.rejects(other.activate(), unavailable);
+          f.passReleaseWait();
+          await other.activate();
+          await f.deleteRecord();
+          if (recreated)
+            await f.writeRecord(other, {
+              ...instance,
+              stableType: 'other-room',
+              state: 'ready'
+            });
+          after = withoutStoreTime(await f.read());
+          return restarted.answer(placed);
+        }
+      });
+      if (recreated) {
+        assert.deepEqual(await source.request(), { from: 'other-room' });
+        assert.deepEqual(source.routed, ['other-room']);
+      } else {
+        // The node serves two types, and this caller named none.
+        const error = await source.request().catch((reason) => reason);
+        assert.equal(error.kind, ZLinkFrameworkErrorKind.InvalidOperation, String(error));
+        assert.deepEqual(source.routed, []);
+      }
+      assert.deepEqual(source.placed, ['room']);
+      assert.equal(source.reads, 2);
+      assert.deepEqual(withoutStoreTime(await f.read()), after);
+      assert.deepEqual([old.factories, other.factories, restarted.factories], [0, 1, 0]);
+    });
+
+  for (const kind of ['send', 'request']) {
+    test(`${label}: an Instance intent ${kind} reads the Store when the cached route has another type`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      await f.writeRecord(host, { ...instance, state: 'ready' });
+      const source = f.source();
+      await source[kind]('room');
+      await f.deleteRecord();
+      await f.writeRecord(host, { ...instance, stableType: 'other-room', state: 'ready' });
+      const before = withoutStoreTime(await f.read());
+      await source[kind]('other-room');
+      assert.equal(source.reads, 2);
+      await source[kind]('other-room');
+      assert.equal(source.reads, 2, 'the route that was read replaced the cached one');
+      assert.deepEqual(source.routed, ['room', 'other-room', 'other-room']);
+      assert.deepEqual(withoutStoreTime(await f.read()), before);
+      assert.deepEqual([source.placed, host.factories], [[], 0]);
+    });
+
+    test(`${label}: an Instance intent ${kind} uses a matching cached route without a Store read`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      await f.writeRecord(host, { ...instance, state: 'ready' });
+      const before = withoutStoreTime(await f.read());
+      const source = f.source();
+      await source[kind]('room');
+      assert.equal(source.reads, 1);
+      await source[kind]('room');
+      await source[kind]();
+      assert.equal(source.reads, 1);
+      // The record has the cached type too, so the Store refuses the other one.
+      await assert.rejects(source[kind]('other-room'), typeMismatch);
+      assert.deepEqual(source.routed, ['room', 'room', 'room']);
+      assert.deepEqual(withoutStoreTime(await f.read()), before);
+      assert.deepEqual([source.placed, host.factories], [[], 0]);
+    });
+  }
+
+  test(`${label}: an Instance intent refuses an Entry Spot, which has no record`, async (t) => {
+    const f = await fixture(t, provider);
+    const entry = {
+      routerChannelId: 'mesh',
+      targetNodeRid: 'node-a',
+      spotId: SPOT,
+      spotKind: framework.ZLinkSpotKind.Entry
+    };
+    const source = f.source({ ...readsOnce, fallback: { resolve: async () => entry } });
+    await assert.rejects(source.send(), typeMismatch);
+    assert.deepEqual([source.placed, source.routed], [[], []]);
   });
 }
 

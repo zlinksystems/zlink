@@ -2,11 +2,17 @@ import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkFrameworkRuntimeState, ZLinkSpotKind } from '../../contracts';
 import type { ZLinkPlacementAllocation } from '../locations/internal-location-contracts';
 
+/** What an Instance intent names. Without a type it accepts every Instance Spot. */
+export interface ZLinkInstanceIntent {
+  readonly instanceSpotType?: string;
+}
+
 export interface ZLinkSpotRouteResolver {
+  /** Refuses an object that the Instance intent does not name with SpotTypeMismatch. */
   resolve(
     spotId: RoutingId,
     signal: AbortSignal | undefined,
-    instanceIntent: true
+    instanceIntent: ZLinkInstanceIntent
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute>;
   resolve(spotId: RoutingId, signal?: AbortSignal): Promise<ZLinkSpotRouteTarget>;
   invalidate?(spotId: RoutingId): void;

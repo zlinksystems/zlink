@@ -3,7 +3,7 @@ import type { PendingOperation } from '../foundation/operation-registry';
 import { waitRequestReply } from '../messaging/request-deadline';
 import { mapZLinkRequestReply } from '../messaging/request-result';
 import type { ServiceInstanceColdActivationTarget } from '../foundation/service-stateful-wire-codec';
-import { ZLinkFrameworkException, ZLinkSpotKind, type RoutingId } from '../../contracts';
+import { ZLinkFrameworkException, type RoutingId } from '../../contracts';
 import {
   ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
@@ -129,10 +129,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       throw error;
     }
     const existing = resolution !== undefined && !('kind' in resolution) ? resolution : undefined;
-    if (resolution !== undefined && 'kind' in resolution)
-      call = this.reactivationCall(resolution, call);
+    call = placementCall(resolution, call);
     if (existing !== undefined) {
-      this.validateExisting(existing, call);
       try {
         const result = await this.options.routed.sendToSpot(existing, message, {
           instanceSpot: call.instanceSpot,
@@ -314,20 +312,17 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           const existing =
             resolution !== undefined && !('kind' in resolution) ? resolution : undefined;
-          if (resolution !== undefined && 'kind' in resolution)
-            call = this.reactivationCall(resolution, call);
           deadline.requireRemaining();
           try {
             if (existing === undefined) {
               return await this.requestToMissingInstance(
                 spotId,
                 request,
-                call,
+                placementCall(resolution, call),
                 deadline,
                 resolution
               );
             }
-            this.validateExisting(existing, call);
             return await this.requestToExistingSpot(spotId, request, call, existing, deadline);
           } catch (error) {
             if (
@@ -629,7 +624,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     try {
       return await awaitWithAbort(
         call?.instanceSpot === true
-          ? resolver.resolve(spotId, signal, true)
+          ? resolver.resolve(spotId, signal, call)
           : resolver.resolve(spotId, signal),
         signal
       );
@@ -644,14 +639,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
   }
 
-  private reactivationCall<TCall extends ZLinkSpotAddressCallOptions>(
-    route: ZLinkInstanceReactivationRoute,
-    call: TCall
-  ): TCall {
-    this.validateExisting(route, call);
-    return { ...call, initialMeshName: route.meshName, instanceSpotType: route.stableType };
-  }
-
   private async selectMissingTarget(
     spotId: RoutingId,
     call: ZLinkSpotAddressCallOptions,
@@ -659,16 +646,15 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     signal?: AbortSignal
   ): Promise<MissingTargetSelection> {
     const configuredMeshes = this.options.meshNames();
-    if (
-      call.initialMeshName !== undefined &&
-      this.options.isMeshConfigured?.(call.initialMeshName) === false
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.MeshNotFound,
-        `RouteMesh '${call.initialMeshName}' is not configured.`
-      );
-    }
     if (call.initialMeshName !== undefined && !configuredMeshes.includes(call.initialMeshName)) {
+      // An ended record names this Mesh. The errors below are for a Mesh that the caller named.
+      if (current !== undefined) return { kind: 'unavailable' };
+      if (this.options.isMeshConfigured?.(call.initialMeshName) === false) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.MeshNotFound,
+          `RouteMesh '${call.initialMeshName}' is not configured.`
+        );
+      }
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
         `RouteMesh '${call.initialMeshName}' has no object-client role.`
@@ -776,22 +762,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     return { kind: 'unavailable' };
   }
 
-  private validateExisting(
-    target: Pick<ZLinkSpotRouteTarget, 'spotId' | 'spotKind' | 'stableType'>,
-    call: ZLinkSpotAddressCallOptions
-  ): void {
-    if (!call.instanceSpot) return;
-    if (
-      target.spotKind !== ZLinkSpotKind.Instance ||
-      (call.instanceSpotType !== undefined && target.stableType !== call.instanceSpotType)
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
-        `Spot '${String(target.spotId)}' is not the requested Instance Spot type.`
-      );
-    }
-  }
-
   private encode(
     kind: ZLinkChannelMessageKind,
     meshName: string,
@@ -832,6 +802,16 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       new Map()
     );
   }
+}
+
+/** An ended record keeps its type and Mesh. A Missing Spot takes them from the caller. */
+function placementCall<TCall extends ZLinkSpotAddressCallOptions>(
+  resolution: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined,
+  call: TCall
+): TCall {
+  return resolution !== undefined && 'kind' in resolution
+    ? { ...call, initialMeshName: resolution.meshName, instanceSpotType: resolution.stableType }
+    : call;
 }
 
 function missingInstanceRequestFailure(

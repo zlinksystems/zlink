@@ -215,7 +215,7 @@ for (const scenario of fixture.authorityFollowCases) {
           if (reads === 1) return route;
           if (scenario.authority === 'Ready') return { ...route, targetNodeRid: 'new-owner' };
           if (scenario.authority === 'Creating')
-            return creatingResolver.resolve('room', undefined, true);
+            return creatingResolver.resolve('room', undefined, {});
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
             'released'
@@ -374,7 +374,7 @@ test('Instance Spot request still ends at its request deadline while Creating', 
     requests,
     resolver: () => ({
       resolve(_spotId, signal, instanceIntent) {
-        assert.equal(instanceIntent, true);
+        assert.deepEqual(instanceIntent, { instanceSpot: true });
         observedSignal = signal;
         return new Promise((_resolve, reject) =>
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })

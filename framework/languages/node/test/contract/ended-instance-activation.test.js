@@ -36,7 +36,8 @@ const {
 async function fixture(
   provider,
   targetPolicy = 'disabled',
-  placementTypes = ['room', 'other-room']
+  placementTypes = ['room', 'other-room'],
+  sourceMeshes = {}
 ) {
   let now = new Date(1000);
   const clock = { monotonicMs: 0 };
@@ -333,7 +334,8 @@ async function fixture(
         return operation();
       }
     }),
-    defaultRequestTimeoutMs: 5000
+    defaultRequestTimeoutMs: 5000,
+    ...sourceMeshes
   });
   const activate = activation('node-a');
   return {
@@ -704,6 +706,43 @@ for (const provider of [false, true]) {
       f.close();
     }
   });
+  for (const [name, isMeshConfigured, missing] of [
+    ['is not registered', (mesh) => mesh === 'other', framework.ZLinkFrameworkErrorKind.NotFound],
+    ['has no object client', () => true, framework.ZLinkFrameworkErrorKind.NotConfigured]
+  ])
+    test(`${label}: expired Ready is Unavailable where its Mesh ${name}`, async () => {
+      const f = await fixture(provider, 'disabled', undefined, {
+        meshNames: () => ['other'],
+        isMeshConfigured
+      });
+      try {
+        const before = await f.store.readAuthority(f.key);
+        class Notice {}
+        const result = await f.transport
+          .sendToSpotAddress('ended-room', new Notice(), { instanceSpot: true })
+          .catch((error) => error);
+        assert.equal(result.status, ZLinkSubmitStatus.RouteNotConnected, String(result));
+        await assert.rejects(
+          f.transport.requestToSpotAddress('ended-room', new Notice(), { instanceSpot: true }),
+          { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
+        );
+        // The same Mesh, named by a caller whose Spot has no record, keeps its result.
+        for (const call of ['sendToSpotAddress', 'requestToSpotAddress'])
+          await assert.rejects(
+            f.transport[call]('missing-room', new Notice(), {
+              instanceSpot: true,
+              instanceSpotType: 'room',
+              initialMeshName: 'mesh'
+            }),
+            { kind: missing }
+          );
+        assert.equal(f.factories, 0);
+        assert.equal(f.selected.length, 0);
+        assert.deepEqual(await f.store.readAuthority(f.key), before);
+      } finally {
+        f.close();
+      }
+    });
   test(`${label}: ordinary message and Find do not release an expired Ready`, async () => {
     const f = await fixture(provider);
     try {

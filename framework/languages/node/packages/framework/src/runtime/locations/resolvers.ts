@@ -31,6 +31,7 @@ import {
 } from '../spots/spot-handle';
 
 import type {
+  ZLinkInstanceIntent,
   ZLinkSpotRouteResolver,
   ZLinkSpotRouteTarget,
   ZLinkInstanceReactivationRoute
@@ -41,6 +42,7 @@ import { isKnownZLinkLocationAutoConnectType, isKnownZLinkLocationRole } from '.
 import {
   type ZLinkAuthoritySnapshot,
   ZLinkFrameworkRuntimeState,
+  type ZLinkPlacementAllocation,
   ZLinkLocationRole,
   ZLinkLocationTopologyState,
   ZLinkObjectRole,
@@ -994,26 +996,25 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   resolve(
     spotId: RoutingId,
     signal: AbortSignal | undefined,
-    instanceIntent: true
+    instanceIntent: ZLinkInstanceIntent
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute>;
   resolve(spotId: RoutingId, signal?: AbortSignal): Promise<ZLinkSpotRouteTarget>;
   async resolve(
     spotId: RoutingId,
     signal?: AbortSignal,
-    instanceIntent?: true
+    instanceIntent?: ZLinkInstanceIntent
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute> {
     const key = String(spotId);
-    const prepared = await this.lane.run(() => this.beginResolutionCore(key));
+    const prepared = await this.lane.run(() => this.beginResolutionCore(key, instanceIntent));
     let cacheTarget: ZLinkSpotRouteTarget | undefined;
     let leaseDeadlineMs: number | undefined;
     try {
       if (prepared.cached !== undefined) return prepared.cached;
 
-      const authorityKey = encodeAuthorityKey('user_spot', key);
-      let current = await this.store.readAuthority(authorityKey, signal);
+      let current = await this.readObject(spotId, signal, instanceIntent);
       while (
-        instanceIntent === true &&
-        current.kind === 'snapshot' &&
+        instanceIntent !== undefined &&
+        'allocation' in current &&
         decodeServiceInstanceAuthorityPayload(
           serviceRelocationAuthorityApplicationPayload(current.payload)
         )?.state === 'coldActivating'
@@ -1021,10 +1022,11 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
         const creatingVersion = current.storeVersion.value;
         do {
           await waitForAuthorityChange(signal);
-          current = await this.store.readAuthority(authorityKey, signal);
-        } while (current.kind === 'snapshot' && current.storeVersion.value === creatingVersion);
+          current = await this.readObject(spotId, signal, instanceIntent);
+        } while ('allocation' in current && current.storeVersion.value === creatingVersion);
       }
-      if (current.kind === 'snapshot' && current.allocation.state === 'active') {
+      if (!('allocation' in current)) return current;
+      if (current.allocation.state === 'active') {
         const authorityPayload = serviceRelocationAuthorityApplicationPayload(current.payload);
         const ready = decodeServiceReadySpotAuthority(authorityPayload);
         const closing = decodeServiceClosingSpotAuthority(authorityPayload);
@@ -1043,7 +1045,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
             signal
           );
           if (leaseDeadlineMs !== undefined && leaseDeadlineMs <= this.monotonicNowMs()) {
-            if (instanceIntent === true && ready?.kind === 'instance_spot') {
+            if (instanceIntent !== undefined && ready?.kind === 'instance_spot') {
               return {
                 kind: 'coldActivation',
                 spotId,
@@ -1084,18 +1086,9 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
         }
       }
 
-      if (current.kind === 'snapshot') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
-          `SPOT '${spotId}' authority has not crossed the Ready barrier.`
-        );
-      }
-      if (this.fallback !== undefined) {
-        return await this.fallback.resolve(spotId, signal);
-      }
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
-        `SPOT '${spotId}' has no Ready authority.`
+        `SPOT '${spotId}' authority has not crossed the Ready barrier.`
       );
     } finally {
       await this.lane.run(() => {
@@ -1108,6 +1101,36 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
         }
       });
     }
+  }
+
+  /**
+   * Reads the record, or the fallback route of an object without a record. An object that the
+   * intent does not name ends the call here, before its state and owner lease are looked at.
+   */
+  private async readObject(
+    spotId: RoutingId,
+    signal: AbortSignal | undefined,
+    instanceIntent: ZLinkInstanceIntent | undefined
+  ): Promise<ZLinkAuthoritySnapshot | ZLinkSpotRouteTarget> {
+    const current = await this.store.readAuthority(
+      encodeAuthorityKey('user_spot', String(spotId)),
+      signal
+    );
+    const found =
+      current.kind === 'snapshot' ? current : await this.fallback?.resolve(spotId, signal);
+    if (found === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
+        `SPOT '${spotId}' has no Ready authority.`
+      );
+    }
+    if (namesAnotherObject(instanceIntent, 'allocation' in found ? found.allocation : found)) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
+        `Spot '${String(spotId)}' is not the requested Instance Spot type.`
+      );
+    }
+    return found;
   }
 
   invalidate(spotId: RoutingId): void {
@@ -1156,7 +1179,10 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     }
   }
 
-  private beginResolutionCore(key: string): {
+  private beginResolutionCore(
+    key: string,
+    instanceIntent: ZLinkInstanceIntent | undefined
+  ): {
     readonly epoch: number;
     readonly cached?: ZLinkSpotRouteTarget;
   } {
@@ -1165,7 +1191,12 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     this.activeResolutions.set(key, (this.activeResolutions.get(key) ?? 0) + 1);
     const cached = this.cache.get(key);
     if (cached === undefined) return { epoch };
-    if (this.monotonicNowMs() < cached.expiresAtMs) return { epoch, cached: cached.row };
+    // A cached route can be older than the record, so only the record refuses an intent.
+    if (
+      this.monotonicNowMs() < cached.expiresAtMs &&
+      !namesAnotherObject(instanceIntent, cached.row)
+    )
+      return { epoch, cached: cached.row };
     this.cache.delete(key);
     return { epoch };
   }
@@ -1204,6 +1235,22 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   private currentEpochCore(key: string): number {
     return this.routeEpochs.get(key) ?? 0;
   }
+}
+
+/** Spot address messaging §4.2: an intent names Instance Spots, of its type when it gives one. */
+function namesAnotherObject(
+  intent: ZLinkInstanceIntent | undefined,
+  object: ZLinkPlacementAllocation | ZLinkSpotRouteTarget
+): boolean {
+  if (intent === undefined) return false;
+  const isInstance =
+    'objectKind' in object
+      ? object.objectKind === 'instance_spot'
+      : object.spotKind === ZLinkSpotKind.Instance;
+  return (
+    !isInstance ||
+    (intent.instanceSpotType !== undefined && object.stableType !== intent.instanceSpotType)
+  );
 }
 
 async function resolveEntrySpotPeerInMeshes(
