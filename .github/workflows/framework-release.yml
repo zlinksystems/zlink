@@ -25,7 +25,7 @@ on:
         default: false
         type: boolean
       cpp_platform:
-        description: 'C++ prebuilt platform (a single one rebuilds its files for a release that already exists)'
+        description: 'C++ prebuilt platform (a single one only in a run that does not publish)'
         required: true
         default: all
         type: choice
@@ -59,6 +59,7 @@ jobs:
       java_version: ${{ steps.version.outputs.java_version }}
       cpp_version: ${{ steps.version.outputs.cpp_version }}
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
+      cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
       publish_registry: ${{ steps.version.outputs.publish_registry }}
     steps:
@@ -96,6 +97,13 @@ jobs:
               ;;
             linux-x64|linux-arm64|macos-arm64|windows-x64)
               [ "${target}" = cpp ] || { echo "A single cpp_platform requires target=cpp" >&2; exit 1; }
+              # A release publishes every platform. examples-cpp needs the packages of two platforms,
+              # so it does not run here, and release-result.py reads the same output.
+              if [ "${publish_registry}" = true ]; then
+                echo "::error::cpp_platform=${cpp_platform} cannot be published: a release publishes every platform. Run again with cpp_platform=all, or without publish_registry." >&2
+                exit 1
+              fi
+              echo "cpp_single_platform=true" >> "${GITHUB_OUTPUT}"
               cpp_platforms="$(python3 -c 'import json,sys; entries=[entry for entry in json.load(open("framework/languages/cpp/packaging/prebuilt-platforms.json"))["include"] if entry["platform"] == sys.argv[1]]; len(entries) == 1 or sys.exit("missing platform definition: " + sys.argv[1]); print(json.dumps({"include": entries}, separators=(",", ":")))' "${cpp_platform}")"
               ;;
             *) echo "Invalid C++ platform: ${cpp_platform}" >&2; exit 1 ;;
@@ -841,6 +849,23 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
       language: kotlin
 
+  # Runs next to the build jobs and makes its own build of the commit that publish-cpp publishes.
+  test-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Test the C++ framework
+    needs: resolve
+    # framework-cpp.yml deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/framework-cpp.yml
+    with:
+      full: true
+      ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+      # Without a key of its own, the tests of every language in this run would share one
+      # concurrency group and cancel each other.
+      concurrency_key: release-cpp-${{ github.run_id }}
+
   # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
   source-cpp:
     if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
@@ -1044,13 +1069,29 @@ jobs:
           path: dist/framework-cpp-prebuilt/*
           if-no-files-found: error
 
+  # Runs the examples on the files that prebuilt-cpp uploaded, which publish-cpp then publishes.
+  examples-cpp:
+    if: >-
+      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
+      needs.resolve.outputs.cpp_single_platform != 'true'
+    name: Run the C++ examples on the unpublished packages
+    needs: [resolve, prebuilt-cpp]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+      languages: '["cpp"]'
+      packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
-  # including the mirror check, and a skipped one also holds the publication back.
+  # including the mirror check, the tests and the examples, and a skipped one also holds the
+  # publication back.
   publish-cpp:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish the C++ framework release
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, source-cpp, prebuilt-cpp]
+    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp]
     permissions:
       contents: write
     steps:
@@ -1060,18 +1101,6 @@ jobs:
           pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
           path: dist/framework-cpp
           merge-multiple: true
-
-      # One platform only replaces its files in a public release; it must not start one.
-      - name: Require the release for a single platform
-        if: github.event_name == 'workflow_dispatch' && inputs.cpp_platform != 'all'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.resolve.outputs.cpp_release_ref }}
-        run: |
-          if [ "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)" != false ]; then
-            echo "::error::${TAG} has no public release. Run again with cpp_platform=all." >&2
-            exit 1
-          fi
 
       - name: Create or complete the GitHub Release
         uses: softprops/action-gh-release@v3
@@ -1159,8 +1188,10 @@ jobs:
       - tutorial-java
       - mirror-java
       - mirror-kotlin
+      - test-cpp
       - source-cpp
       - prebuilt-cpp
+      - examples-cpp
       - publish-cpp
       - wait-tutorial-cpp
       - tutorial-cpp
@@ -1175,6 +1206,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           TARGET: ${{ needs.resolve.outputs.target }}
           PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
+          CPP_SINGLE_PLATFORM: ${{ needs.resolve.outputs.cpp_single_platform }}
         run: python3 scripts/ci/release-result.py framework-release
 
 # The .NET framework packages are intentionally not pushed here. nuget.org's
