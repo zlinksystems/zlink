@@ -597,6 +597,10 @@ int main (int argc, char **argv)
     if (!verify_spot_serial_task_async_retains_work_until_terminal ()) {
         return 96;
     }
+    if (!verify_spot_serial_task_keeps_closure_address (false)
+        || !verify_spot_serial_task_keeps_closure_address (true)) {
+        return 131;
+    }
     if (!verify_common_dispatch_limits ()) {
         return 55;
     }
