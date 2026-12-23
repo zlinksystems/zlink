@@ -66,9 +66,11 @@ CI workflow 가 만들어 내는 native artifact 조합은 위 네 플랫폼 ABI
 - Linux ARM64
 - macOS ARM64
 
-소스 글자만 읽는 시험 파일은 예외다. 어느 OS에서 돌려도 결과가 같으므로 평소에는 Linux에서만 돈다. 파일의
-목록은 `scripts/run_node_runtime_gate.js`에만 있다. 드문 순서를 찾으려고 같은 경우를 되풀이하는 시험도 평소에는
-한두 번만 돈다. `ZLINK_TEST_FULL=1`이면 이 파일들도 모든 OS에서, 되풀이는 적힌 횟수대로 돈다. 출시 때는 이 값으로 돌린다.
+소스·선언·문서의 글자만 읽는 시험 파일은 예외다. 어느 OS에서 돌려도 결과가 같으므로 평소에는 Linux에서만 돈다.
+파일의 목록은 `scripts/run_node_runtime_gate.js`에만 있다. 드문 순서를 찾으려고 같은 경우를 되풀이하는 시험 가운데
+`test/helpers/repeat-count.js`를 쓰는 것은 평소에 한두 번만 돈다. `ZLINK_TEST_FULL=1`이면 이 파일들도 모든 OS에서,
+되풀이는 적힌 횟수대로 돈다. 출시 때는 이 값으로 돌린다. `npm run verify:release`는 이 값을 스스로 켜고,
+CI에서는 `framework-node.yml`을 `full`을 켜서 띄운다.
 
 ## 3.1 Node Binding Parity Regression 항목
 
@@ -280,7 +282,7 @@ runtime/ABI matrix job 과 cross-language job 으로 나누어 실행한다.
 
 1. `unit`, `integration-single-process`, `integration-multi-process` 전부 통과
 2. `npm run verify:runtime-matrix` 로 `node20`, `node22` 양쪽 모두 통과
-3. 위 여섯 플랫폼 ABI 전체에서 CI gate 통과
+3. 위 네 플랫폼 ABI 전체에서 `full`을 켠 CI gate 통과
 4. happy-path 샘플과 대표 failure-path가 각각 한 번 이상 커버되어 있음
 5. 책임 spec에 정의한 비허용 조합이 모두 테스트로 고정되어 있음
 6. `npm run verify:cross-language` 로 cross-language smoke 필수 경로가 통과되어

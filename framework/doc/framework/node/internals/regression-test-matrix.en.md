@@ -55,7 +55,7 @@ versions above together.
   reporting.
 
 Meanwhile, the repository's `@zlink-systems/zlink` (Node binding) prebuilt native artifact
-combination and the native artifact combination produced by the CI workflow are both based on the six
+combination and the native artifact combination produced by the CI workflow are both based on the four
 platform ABIs above. The framework CI gate[^ci-gate] also treats this as the default scope by
 default.
 
@@ -67,10 +67,12 @@ done. Under the current plan, the platforms that must pass are:
 - Linux ARM64
 - macOS ARM64
 
-Test files that only read source text are an exception. They give the same result on every OS, so an ordinary
-run has them on Linux only. The list of these files is only in `scripts/run_node_runtime_gate.js`. Tests that
-repeat one case to catch a rare ordering also run it only once or twice in an ordinary run. With
-`ZLINK_TEST_FULL=1`, these files run on every OS too, and every repetition runs. A release uses this setting.
+Test files that only read source, declaration, or document text are an exception. They give the same result
+on every OS, so an ordinary run has them on Linux only. The list of these files is only in
+`scripts/run_node_runtime_gate.js`. Among the tests that repeat one case to catch a rare ordering, those that
+use `test/helpers/repeat-count.js` run it only once or twice in an ordinary run. With `ZLINK_TEST_FULL=1`,
+these files run on every OS too, and every repetition runs. A release uses this setting: `npm run verify:release`
+turns it on by itself, and in CI `framework-node.yml` is started with `full` on.
 
 ## 3.1 Node Binding Parity Regression Items
 
@@ -280,7 +282,7 @@ and a cross-language job.
 
 1. `unit`, `integration-single-process`, `integration-multi-process` all pass
 2. `npm run verify:runtime-matrix` passes on both `node20` and `node22`
-3. CI gate passes across all four platform ABIs above
+3. CI gate with `full` on passes across all four platform ABIs above
 4. happy-path samples and representative failure-paths are each covered at least once
 5. every disallowed combination defined in the responsible spec is pinned by a test
 6. `npm run verify:cross-language` confirms the required cross-language smoke paths pass, showing
