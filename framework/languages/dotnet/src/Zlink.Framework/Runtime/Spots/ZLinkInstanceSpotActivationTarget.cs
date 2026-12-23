@@ -772,6 +772,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         );
         // The stored message is not deleted when the answer is lost: a reservation that was made
         // points at it (§7.1). One that nothing points at ends with its retention.
+        var reserving = false;
         ZLinkObjectReserveResult reserve;
         try
         {
@@ -801,6 +802,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     )
                     {
                         ActivationRecovery = new(stored.Reference, envelopeHash, envelope.Length),
+                        OnReserving = () => reserving = true,
                     },
                     cancellationToken
                 )
@@ -808,6 +810,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
         catch
         {
+            if (!reserving)
+            {
+                await DeleteStoredMessageAsync().ConfigureAwait(false);
+                throw;
+            }
             // §10: the Store is read again instead of guessing. The reference is this call's own,
             // so an authority that carries it is the reservation of this call.
             if (

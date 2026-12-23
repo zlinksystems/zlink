@@ -24,7 +24,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     )
     {
         _runtime = runtime;
-        _runtime.OwnershipLost += OnOwnershipLost;
         ActorOwnership = new ZLinkActorOwnershipCoordinator(runtime, resolver);
         ActorOwnership.OwnershipLost += RunDeactivation;
         SpotLocations = new ZLinkSpotLocationLifecycle(runtime);
@@ -126,7 +125,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                         return _disposeTask;
 
                     Interlocked.Exchange(ref _disposed, 1);
-                    _runtime.OwnershipLost -= OnOwnershipLost;
                     ActorOwnership.OwnershipLost -= RunDeactivation;
                     _disposeTask = StartDetached(DisposeCoreAsync);
                     return _disposeTask;
@@ -172,14 +170,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     {
         AwaitStateLane(SpotLocations.ResetGenerationAsync());
         AwaitStateLane(ActorOwnership.ResetGenerationAsync());
-    }
-
-    private void OnOwnershipLost(ZLinkLocationKind kind, string canonicalKey)
-    {
-        if (kind == ZLinkLocationKind.Spot)
-            RunDeactivation(
-                AwaitStateLane(SpotLocations.TakeOwnershipLostDeactivationAsync(canonicalKey))
-            );
     }
 
     private void RunDeactivation(Func<CancellationToken, ValueTask>? deactivate)

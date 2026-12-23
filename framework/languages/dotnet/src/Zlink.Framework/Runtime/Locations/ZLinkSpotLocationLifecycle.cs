@@ -251,22 +251,6 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
             .ConfigureAwait(false);
     }
 
-    internal ValueTask<Func<CancellationToken, ValueTask>?> TakeOwnershipLostDeactivationAsync(
-        string canonicalKey
-    )
-    {
-        var spotId = TryDecodeCanonicalSpotId(canonicalKey);
-        if (spotId is null)
-            return ValueTask.FromResult<Func<CancellationToken, ValueTask>?>(null);
-        var spotKey = spotId.Value;
-        return _lane.RunAsync(() =>
-        {
-            if (!_spots.Remove(spotKey, out var spot))
-                return null;
-            return spot.Deactivate;
-        });
-    }
-
     internal ValueTask CaptureRecoveryAuthoritiesAsync(ZLinkStoreOutageEpisode episode) =>
         _lane.RunAsync(() =>
         {
@@ -343,16 +327,6 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
     )
     {
         return spotKind.MatchesReady(snapshot, meshName, spotId, spotType, nodeRid, nodeGeneration);
-    }
-
-    private static ZLinkSpotId? TryDecodeCanonicalSpotId(string canonicalKey)
-    {
-        return ZLinkUserSpotAuthorityPayloadCodec.TryGetSpotId(
-            new ZLinkAuthorityKey(canonicalKey),
-            out var spotId
-        )
-            ? ZLinkSpotId.FromBoundary(spotId, nameof(spotId))
-            : null;
     }
 
     private static bool MatchesTrackedSpot(
