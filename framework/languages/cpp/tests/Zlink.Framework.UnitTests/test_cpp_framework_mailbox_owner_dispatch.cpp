@@ -9,6 +9,7 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
+#include "../support/offload_executor_test_access.hpp"
 #include <zlink.h>
 #include <array>
 #include <cassert>
@@ -19,23 +20,6 @@
 namespace fw = zlink::framework;
 namespace rt = fw::runtime;
 using namespace std::chrono_literals;
-namespace zlink::framework::runtime
-{
-struct offload_executor_test_access_t
-{
-    static bool receiving (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        for (const auto &worker : executor._workers) {
-            if (worker->thread.get_id () == std::this_thread::get_id ())
-                return worker->assignment
-                       && std::holds_alternative<std::shared_ptr<offload_executor_t::role_t>> (
-                         worker->assignment->work);
-        }
-        return false;
-    }
-};
-}
 namespace
 {
 rt::offload_executor_t *application_executor = nullptr;

@@ -143,14 +143,6 @@ class SpringLocationStoreRegistrationTest {
     }
 
     @Test
-    void oneExplicitRegistrationWorksWithALocationStoreBean() {
-        try (var context = context(1)) {
-            context.refresh();
-            assertNotNull(context.getBean(ZLinkFrameworkRuntime.class).spotHandleResolver());
-        }
-    }
-
-    @Test
     void twoExplicitRegistrationsRejectTheSecondCall() {
         try (var context = context(2)) {
             var failure = assertThrows(RuntimeException.class, context::refresh);

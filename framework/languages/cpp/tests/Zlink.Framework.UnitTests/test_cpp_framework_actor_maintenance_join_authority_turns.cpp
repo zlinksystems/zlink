@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_maintenance_join_observations.hpp"
-#include "../support/actor_maintenance_join_host_access.hpp"
-#include "../support/stateful_object_lane_test_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
@@ -74,10 +74,10 @@ void verify_actor_authority_turns (bool adopt, authority_interleaving_t change)
         }
     });
     const auto deadline = std::chrono::steady_clock::now () + wait_budget;
-    while (!sf::stateful_object_runtime_test_access_t::pending_work (node->objects ())
+    while (!sf::stateful_object_runtime_test_access_t::has_pending_work (node->objects ())
            && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
-    EXPECT_TRUE (sf::stateful_object_runtime_test_access_t::pending_work (node->objects ()));
+    EXPECT_TRUE (sf::stateful_object_runtime_test_access_t::has_pending_work (node->objects ()));
     auto probe = access_t::probe_actor_index (*node, replacement, change);
     EXPECT_EQ (probe.wait_for (wait_budget), std::future_status::ready)
       << "Actor-index turn must end before waiting for the object owner";

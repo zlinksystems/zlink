@@ -2,7 +2,7 @@
 
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_actors.hpp"
-#include "actor_maintenance_join_host_access.hpp"
+#include "public_host_runtime_test_access.hpp"
 #include "host_lifecycle_wait.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/location_runtime.hpp"

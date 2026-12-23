@@ -12,7 +12,7 @@ import sys
 
 # When a job has to run, once its target is selected.
 EVERY_RUN = "every run"
-PUBLISHING_RUN = "publishing runs"  # What follows a publication: there is nothing to verify without one.
+PUBLISHING_RUN = "publishing runs"  # What only publishes, guards a publication or follows one.
 TAG_PUSH = "tag pushes"  # What works on the GitHub Release of the pushed tag.
 
 ANY = "any target"
@@ -34,9 +34,9 @@ JOBS = {
         "tutorial-java": ("java", PUBLISHING_RUN),
         "mirror-java": ("java", PUBLISHING_RUN),
         "mirror-kotlin": ("java", PUBLISHING_RUN),
-        "release-cpp": ("cpp", EVERY_RUN),
+        "source-cpp": ("cpp", EVERY_RUN),
         "prebuilt-cpp": ("cpp", EVERY_RUN),
-        "publish-prebuilt-cpp": ("cpp", EVERY_RUN),
+        "publish-cpp": ("cpp", PUBLISHING_RUN),
         "wait-tutorial-cpp": ("cpp", TAG_PUSH),
         "tutorial-cpp": ("cpp", TAG_PUSH),
         "mirror-cpp": ("cpp", TAG_PUSH),

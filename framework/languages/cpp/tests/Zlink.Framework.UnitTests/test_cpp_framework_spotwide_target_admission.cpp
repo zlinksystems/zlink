@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stateful_ingress_fixture.hpp"
-#include "../support/relocation_seal_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
@@ -61,7 +61,7 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
     committed.authority_owner_generation = 19;
     const sf::relocation_restore_identity_t identity{"relocation/member", 704};
     auto &objects = target->objects ();
-    auto &dispatch = host::public_host_runtime_test_access_t::dispatch (*target);
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (*target);
     ASSERT_EQ (
       objects.restore_relocation ({.owner = source, .stable_type = "member"}, staged, identity)
         .result ()
