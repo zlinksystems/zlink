@@ -125,10 +125,13 @@ struct native_actor_relay_fixture_t
         return record;
     }
 
-    bool dispatch_parts (zlink::framework::detail::spot_node_runtime_t &spots,
-                         const zlink::framework::runtime::host::receive_record_t &record,
-                         std::vector<zlink::message_t> &parts,
-                         runtime::handler_entry_t handler_entry = {})
+    // Returns once the record is handed to its owner. The future becomes ready at the
+    // terminal, and is already ready when the dispatch did not defer one.
+    std::optional<std::future<void>>
+    start_dispatch_parts (zlink::framework::detail::spot_node_runtime_t &spots,
+                          const zlink::framework::runtime::host::receive_record_t &record,
+                          std::vector<zlink::message_t> &parts,
+                          runtime::handler_entry_t handler_entry = {})
     {
         auto parked = std::make_shared<std::promise<void>> ();
         auto parking = parked->get_future ();
@@ -139,9 +142,21 @@ struct native_actor_relay_fixture_t
             || !spots.dispatch_mesh_record (
               owner, record, parts, header.value (), provider, serializers,
               [parked] { parked->set_value (); }, &deferred, std::move (handler_entry)))
-            return false;
-        return !deferred
-               || parking.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
+            return std::nullopt;
+        if (deferred)
+            return parking;
+        std::promise<void> finished;
+        finished.set_value ();
+        return finished.get_future ();
+    }
+
+    bool dispatch_parts (zlink::framework::detail::spot_node_runtime_t &spots,
+                         const zlink::framework::runtime::host::receive_record_t &record,
+                         std::vector<zlink::message_t> &parts,
+                         runtime::handler_entry_t handler_entry = {})
+    {
+        const auto parking = start_dispatch_parts (spots, record, parts, std::move (handler_entry));
+        return parking && parking->wait_for (std::chrono::seconds (2)) == std::future_status::ready;
     }
 
     bool dispatch (zlink::framework::detail::spot_node_runtime_t &spots,
@@ -218,6 +233,7 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
         || !std::equal (strings.begin (), strings.end (), handoff_keys.begin ()))
         return 1;
 
+    constexpr auto wait_limit = std::chrono::seconds (5);
     const auto dispatch = [&] (host::record_kind_t kind,
                                bool with_metadata) -> std::optional<std::size_t> {
         const auto is_request = kind == host::record_kind_t::actor_request;
@@ -231,12 +247,23 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
         auto received_handoff_keys = std::make_shared<std::atomic_uint> (0);
         auto handler_entered = std::make_shared<std::promise<bool>> ();
         auto entry = handler_entered->get_future ();
+        // The thread that completes a request also builds its deduplication key, whose size
+        // matches a handoff key. Holding the handler until the measurement ends keeps that
+        // work on the owner worker; the handoff lookups all run before the handler is queued.
+        std::promise<void> measurement_ended;
+        const auto handler_released = measurement_ended.get_future ().share ();
         install_native_relay_handler (
           node, actor, fixture.serializers, "StablePacket",
-          [handler_calls, received_handoff_keys, handler_entered, handoff_keys,
+          [handler_released, wait_limit, handler_calls, received_handoff_keys, handler_entered,
+           handoff_keys,
            with_metadata] (void *, void *, service_provider_t &, serializer_registry_t &,
                            const zlink::message_t &payload,
                            const spot_inbound_message_t &metadata) -> task_t<zlink::message_t> {
+              if (handler_released.wait_for (wait_limit) != std::future_status::ready) {
+                  std::cerr << "handler was not released: the measurement did not end in time\n";
+                  co_return result_t<zlink::message_t>::failure (
+                    framework_error_kind_t::internal_failure, "handler was not released");
+              }
               const auto count =
                 std::count_if (handoff_keys.begin (), handoff_keys.end (),
                                [&] (const auto key) { return metadata.contains (key); });
@@ -266,27 +293,34 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
 #endif
         std::array<allocations::allocation_event_t, 512> events{};
         allocations::allocation_event_log_t log{events.data (), events.size ()};
-        bool dispatched = false;
+        std::optional<std::future<void>> parking;
         {
             allocations::allocation_event_scope_t track_dispatch (log);
             (void) allocations::count_allocations (
-              [&] { dispatched = fixture.dispatch_parts (spots, inbound, parts); });
+              [&] { parking = fixture.start_dispatch_parts (spots, inbound, parts); });
         }
+        measurement_ended.set_value ();
         const auto surface = is_request ? "actor_request" : "actor_send";
-        if (!dispatched || log.overflow) {
-            std::cerr << surface << " dispatched=" << dispatched << " overflow=" << log.overflow
-                      << '\n';
+        if (!parking || log.overflow) {
+            std::cerr << surface << " dispatched=" << parking.has_value ()
+                      << " overflow=" << log.overflow << '\n';
+            return std::nullopt;
+        }
+        if (parking->wait_for (wait_limit) != std::future_status::ready) {
+            std::cerr << surface << " dispatch did not finish after the handler was released\n";
             return std::nullopt;
         }
         if (is_request) {
-            if (fixture.reply.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
+            if (fixture.reply.wait_for (wait_limit) != std::future_status::ready) {
+                std::cerr << surface << " reply did not arrive\n";
                 return std::nullopt;
+            }
             const auto terminal =
               decode_actor_reply (runtime::messaging::message_parts_t (fixture.reply.get ()));
             if (!terminal || !terminal.value () || terminal.value ()->to_string () != "payload")
                 return std::nullopt;
         }
-        if (entry.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
+        if (entry.wait_for (wait_limit) != std::future_status::ready) {
             std::cerr << surface << " handler did not run\n";
             return std::nullopt;
         }

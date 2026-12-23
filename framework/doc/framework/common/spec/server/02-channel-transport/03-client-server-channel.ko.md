@@ -162,8 +162,8 @@ Server는 Client endpoint를 찾거나 Client를 향한 outbound connection을 �
 [Automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery)에서는 같은 ChannelName의 유효한 Server [descriptor](../00-foundation/02-glossary.ko.md#descriptor)가
 가리키는 endpoint마다 채널의 `DEALER`를 한 번 연결한다. 연결은 정규화한 endpoint로만 구분한다.
 Manual과 automatic 또는 이전 descriptor와 새 descriptor가 같은 endpoint를 가리켜도 연결은 하나다. Core는 같은
-endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 중복 RID로 거절되어 재연결을 되풀이하거나 한 Server가 두
-후보로 세어진다.
+endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 둘을 따로 맺으면 한 Server가 두 후보로 세어지고 RID가 같은 두
+연결 가운데 하나만 그 RID의 연결로 선택된다. 선택되지 않은 연결로 보낸 message는 Server가 처리하지 않는다.
 
 정규화는 앞뒤 공백을 없애고 scheme과 host를 소문자로, IPv6 host를 대괄호 표기로, port를 앞의 0이 없는 십진수로
 바꾸고 경로 끝의 `/`를 없애는 것까지다. IPv6 zone ID는 그대로 두고, `ipc`는 scheme과 공백만 바꾼다. 이름을 주소로
@@ -172,10 +172,14 @@ endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 중복 RI
 예외는 같은 process에 등록한 Server 하나뿐이다. 그 Server가 wildcard나 loopback 주소에서 받고, manual endpoint의
 port가 그 listener의 port와 같으며 host가 loopback 표기(`localhost`, `127.0.0.0/8`, `::1`)이면 그 Server의 endpoint로
 본다. 숫자 주소는 listener와 같은 주소 계열(IPv4나 IPv6)일 때만 그렇게 본다. 이렇게 합친 연결에는 manual endpoint에
-적은 주소를 쓴다. 게시한 주소는 이 host 안에서 닿지 않을 수 있기 때문이다. 합치지 않으면 한 Server에 연결이 둘 생기고, 두 연결의 RID가 같아 하나가 거절된 뒤 재연결을 되풀이한다.
+적은 주소를 쓴다. 게시한 주소는 이 host 안에서 닿지 않을 수 있기 때문이다. 합치지 않으면 위와 같이 한 Server에 연결이 둘 생긴다.
 
 - **Descriptor가 사라지면 그 endpoint의 연결을 끊는다.** 그 연결로 나간 request는 [§7](#7-server-재시작)대로 끝난다.
 - **Draining으로 표시된 descriptor의 연결은 끊지 않는다.** 이미 보낸 request의 reply를 받아야 하기 때문이다.
+- **같은 RID의 Client가 다시 연결하면 새 연결이 옛 연결을 이어받는다.** Server는 옛 연결을 아직 정리하지 못했어도 새
+  연결을 거절하지 않는다. Server의 `ROUTER`는 manual과 automatic discovery 모두 Core의
+  [`ZLINK_RID_DUPLICATE_HANDOVER`](../../../../../../../core/doc/spec/core/socket/README.ko.md#rid-중복-정책)를 쓴다.
+  옛 연결에서 reply를 기다리던 request는 새 연결로 넘어가지 않고 [§7](#7-server-재시작)대로 끝난다.
 
 따라서 ClientServer Channel은 연결 방향이 정해진 비대칭 topology다. RouteMesh처럼 두
 [MeshNode](../00-foundation/02-glossary.ko.md#meshnode)의 RID를 비교하여 어느 쪽이 connection을 시작할지 정하지 않는다.
@@ -561,6 +565,8 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 
 - Drain을 시작한 Server에는 새 호출이 가지 않고, 이미 보낸 request의 reply는 온다. Manual과 automatic이 같다.
 - Server 하나가 끊기면 그 Server로 나간 request만 `Unavailable`로 끝난다.
+- Server가 옛 연결을 정리하기 전에 같은 RID의 Client가 다시 연결해도, 새 연결로 보낸 request가 reply를 받는다.
+  Manual과 automatic이 같다.
 - 이전 generation의 늦은 reply가 새 request를 완료하지 않는다.
 - Handler가 다른 송신 경로를 호출해도 원래 request는 한 번만 완료된다.
 - Store 장애가 이미 ready인 연결을 즉시 끊지 않는다.

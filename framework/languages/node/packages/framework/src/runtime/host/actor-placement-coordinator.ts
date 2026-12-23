@@ -162,7 +162,7 @@ export class ZLinkActorPlacementCoordinator {
     signal?: AbortSignal
   ): Promise<ZLinkActorCreateResult> {
     const deadlineUnixMs = Date.now() + timeoutMs;
-    const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
+    const remainingMs = Math.max(0, timeoutMs);
     const deadline = createObjectOperationDeadline(remainingMs, 'Actor creation', signal);
     const deadlineMs = performance.now() + remainingMs;
     const excludedHostRuns = new Map<string, bigint>();
