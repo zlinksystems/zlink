@@ -171,11 +171,15 @@ if(UNIX AND NOT APPLE)
       COMMAND cpp_binding_comparison_source_test $<TARGET_FILE:cpp_binding_stream_comparison>)
     set_tests_properties(perf_cpp_binding_comparison_source PROPERTIES
       LABELS "perf-regression" TIMEOUT 60)
-    add_test(NAME perf_cpp_binding_comparison_wire
-      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
-        --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
-    set_tests_properties(perf_cpp_binding_comparison_wire PROPERTIES
-      LABELS "perf-regression" TIMEOUT 45)
+    # One test per target handling, so the time limit covers one round of cells.
+    foreach(_handling receive-thread workers)
+      add_test(NAME perf_cpp_binding_comparison_wire_${_handling}
+        COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
+          --runner $<TARGET_FILE:cpp_binding_stream_comparison>
+          --target-handling ${_handling})
+      set_tests_properties(perf_cpp_binding_comparison_wire_${_handling} PROPERTIES
+        LABELS "perf-regression" TIMEOUT 45)
+    endforeach()
   endif()
 endif()
 

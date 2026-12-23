@@ -5166,6 +5166,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
         private final systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner
                 handlerInstances;
+        // The queue of the current activation; it reports a relocation until that settles.
+        private volatile ZLinkSerialExecutionQueue relocationLane;
 
         DefaultActorContext(ZLinkBackendActorRef actorRef) {
             String configuredEntrySpotId = sourceEntrySpotId.get();
@@ -5184,6 +5186,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     locations.executionAsync(
                             actorRef.actorId(),
                             state::steady,
+                            this::relocating,
                             snapshot ->
                                     dispatches
                                             .relocationLaneAsync(state.actorId())
@@ -5210,6 +5213,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             ? null
                                             : ZLinkAuthorityKeyCodec.spot(state.spotId()),
                             () -> discardExecution(this));
+        }
+
+        void relocationLane(ZLinkSerialExecutionQueue lane) {
+            relocationLane = lane;
+        }
+
+        private boolean relocating() {
+            var lane = relocationLane;
+            return lane != null && ZLinkSpotCloseCallAccess.relocating(lane);
         }
 
         ZLinkActor actor() {

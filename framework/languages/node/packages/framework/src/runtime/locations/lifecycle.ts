@@ -61,7 +61,12 @@ export class ZLinkLocationLifecycle {
     _spotStore?: ZLinkSpotLocationStore,
     invalidateSpotRoute?: (spotId: RoutingId) => void,
     observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void,
-    observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void
+    observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void,
+    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void,
+    private readonly deleteReleasedMessage?: (
+      key: ZLinkAuthorityKey,
+      released: ZLinkAuthoritySnapshot
+    ) => void
   ) {
     this.actorClaims = new ZLinkActorLocationClaims(
       runtime,
@@ -74,7 +79,8 @@ export class ZLinkLocationLifecycle {
       runtime,
       authorityStore,
       invalidateSpotRoute,
-      observeSpotAuthorityVersion
+      observeSpotAuthorityVersion,
+      publishSpotRoute
     );
     this.actorSessionRoutes = new ZLinkActorSessionRouteClaims(runtime);
     this.runtime.addOwnershipLostHandler(this.ownershipLostHandler);
@@ -397,8 +403,12 @@ export class ZLinkLocationLifecycle {
           ? { spotId: identity.spotId, objectGeneration: identity.spotGeneration }
           : undefined,
       incarnation: fence,
-      cleanup: async (owner, signal) =>
-        (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false,
+      cleanup: async (owner, signal) => {
+        const cleaned =
+          (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false;
+        if (cleaned) this.deleteReleasedMessage?.(key, snapshot);
+        return cleaned;
+      },
       run: async (owner, canSubmit, signal) => {
         if (submission === undefined) {
           if (owner.ownerId !== fence.ownerId) return 'lost';
