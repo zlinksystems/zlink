@@ -50,7 +50,7 @@
   - 언어별 버전 파일 검증
   - 언어별 테스트/패키징
   - 필요 시 GitHub Release 생성
-  - 필요 시 npm/PyPI/NuGet/Maven publish
+  - 필요 시 npm/NuGet/Maven publish
 
 필요 계정/시크릿: 내부 문서(비공개 저장소 zlinksystems/docs의 `zlink/ops/release-accounts.ko.md`)
 

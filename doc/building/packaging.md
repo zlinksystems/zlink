@@ -41,7 +41,7 @@ Number rules are owned by the [versioning policy](./versioning.md): Core `MAJOR.
   - Validate language-specific version files
   - Run language-specific tests/packaging
   - Create GitHub Release if needed
-  - Publish to npm/PyPI/NuGet/Maven if needed
+  - Publish to npm/NuGet/Maven if needed
 
 Required accounts/secrets: internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs)
 

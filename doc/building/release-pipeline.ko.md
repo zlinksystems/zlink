@@ -174,7 +174,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. **대부분 `workflow_dispatch`로만 돈다.** 자동으로 도는 것은 언어별 워크플로의 schedule, `*-main-cache.yml`의 main push, 그리고 C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`을 한 번 돌리는 `framework-cpp-main-verify.yml`(#6699)이다.
+배포와 별개로 도는 검증이다. **요청할 때(`workflow_dispatch`)만 돈다.** schedule이나 main push로 시작하는 검증은 없다. 스스로 도는 것은 C++ 공개 헤더와 호출 종결자 목록이 바뀐 PR에서 도는 `framework-cpp-terminators.yml` 하나다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. CI는 요청한 dispatch로만 돌고, 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용하며, e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다. 샘플은 로컬 gate
@@ -183,21 +183,21 @@ TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다.
 
 | 워크플로우 | 대상 | 매트릭스 |
 | --- | --- | --- |
-| `framework-cpp.yml` | C++ framework unit·contract 테스트 | ubuntu-24.04 |
-| `framework-cpp-main-verify.yml` | C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`(Linux)을 돌린다. 성공하면 main sccache·vcpkg cache도 저장한다 | ubuntu-24.04 |
+| `framework-cpp.yml` | C++ framework unit·contract 테스트 | Linux x64, Windows x64. `queue_checks_only`는 Linux만, `windows_only`는 Windows만 돈다 |
+| `framework-cpp-main-verify.yml` | 요청하면 main에서 `framework-cpp.yml`(Linux)을 돌린다. 성공하면 main sccache·vcpkg cache도 저장한다 | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit·contract·stream connector 테스트 | 4 RID(win-x64·linux-x64·linux-arm64·osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 플랫폼(win-x64·linux-x64·linux-arm64·darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest와 binding smoke, Java framework unit·contract 테스트, Windows x64 정적 계약 | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
 | `build.yml` | Core 빌드·검증(릴리스 겸용) | 4 플랫폼 |
 | `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, 최대 30분 대기)를 확인한 뒤 `workflow_call(language)`로 호출한다. PR·main push로는 돌지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
 | `framework-templates.yml` | 장르 템플릿 빌드와 Docker e2e. PR(바뀐 템플릿)과 nightly(Node)는 이 커밋의 package(`source=local`)로, 수동 실행은 `source=public`(게시 뒤 확인, §6) 또는 `local`로 돈다 | ubuntu-24.04 5언어 |
-| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart 빌드, tutorial 기동·검증, 샘플 하나 완주). `examples-mirror.yml`이 push 전에 호출하고, 매일 최신 framework 태그로 다시 돈다 | ubuntu-24.04 5언어, windows-2022는 dotnet·java·kotlin |
+| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart 빌드, tutorial 기동·검증, 샘플 하나 완주). `examples-mirror.yml`이 push 전에 호출한다. 요청하면 고른 태그로도 돈다 | ubuntu-24.04 5언어, windows-2022는 dotnet·java·kotlin |
 | `docs.yml` | 문서 사이트 빌드·배포 | ubuntu |
 
 `framework-java.yml`은 시험을 플랫폼마다 여러 job(묶음 `a`·`b`·`c`)에 나눠 돌린다. 묶음이 무엇을 도는지는 `scripts/ci/framework-java-test.sh`의 `layout`이 정하고, `Compare Linux and Windows Java results` job이 묶음의 결과를 합쳐, 결과가 없는 시험 작업이나 두 묶음에서 돈 시험 클래스가 있으면 실패한다. 묶음마다 올리는 `framework-java-results-<platform>-<group>` artifact는 각 Java 모듈의 `build/test-events/<task>.log`(시험별 STARTED·ENDED와 결과)와 `build/jvm-crashes/<task>/hs_err_pid*.log`(JVM crash 보고서)를 시험 실패 시에도 수집한다.
 
-Windows에서 실제로 빌드·테스트가 도는 것은 `framework-dotnet.yml`과 `framework-node.yml` 둘이다.
-`framework-cpp.yml`은 ubuntu 전용이고, Java framework 테스트는 `pr-verify.yml`의 ubuntu job에서만
+네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는
+Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework 테스트는 ubuntu job에서만
 돈다. `pr-verify.yml`의 windows-2022 job은 `bindings/tools/verify-windows-x64-contract.ps1`의
 정적 계약 검사(PowerShell AST 파싱, 버전 pin, x64 payload 경로, 샘플 runner 인벤토리)만 하고
 빌드·테스트는 하지 않는다. 이 공백은 [#367](https://github.com/zlink-systems/zlink/issues/367)이
