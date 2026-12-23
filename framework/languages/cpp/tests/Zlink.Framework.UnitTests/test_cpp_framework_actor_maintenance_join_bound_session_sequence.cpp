@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/actor_destroy_end.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
@@ -143,6 +144,11 @@ TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
     const auto destroyed = actors.destroy (actor).result ();
     ASSERT_TRUE (destroyed);
     ASSERT_TRUE (destroyed.value ());
+    ASSERT_TRUE (destroy_completed (
+      fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ())
+        .front ()
+        ->spot_state,
+      actor, wait_budget));
     const auto after_destroy = session.send (view_t{3}).async ().result ();
     ASSERT_FALSE (after_destroy);
     EXPECT_EQ (after_destroy.error_kind (), fw::framework_error_kind_t::not_found);

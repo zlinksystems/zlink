@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/actor_destroy_end.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/host_lifecycle_wait.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_events.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -26,8 +29,8 @@
 #include <tuple>
 #include <utility>
 
-// Spec 04-actor-model §6.5 and §6.8: a destroy called from a turn of the Actor or of its Entry
-// Spot, or on the Entry Spot context, returns at acceptance. Its remaining steps follow the turn.
+// Spec 04-actor-model §6.5 and §6.8: every destroy call returns at acceptance. The remaining steps
+// follow the turn when a turn of the Actor or of its Entry Spot started them.
 namespace zlink::framework::test::actor_destroy_acceptance
 {
 namespace
@@ -51,6 +54,7 @@ constexpr auto room_type = "room";
 constexpr auto room_id = "room";
 constexpr auto channel = "destroy-work";
 constexpr auto topic = "run";
+constexpr auto removal_failure = "Removal was refused";
 
 struct signal_t
 {
@@ -224,11 +228,13 @@ struct authority_t
     std::atomic<bool> hold_closing{false};
     std::atomic<bool> fail_closing{false};
     std::atomic<bool> hold_removal{false};
+    std::atomic<bool> fail_removal{false};
     signal_t closing_reached;
     signal_t closing_release;
     signal_t removal_reached;
     signal_t removal_release;
     signal_t removed;
+    signal_t removal_failure_reported;
 };
 
 enum class place_t
@@ -238,7 +244,8 @@ enum class place_t
     lifecycle,
     actor,
     room,
-    other_actor
+    other_actor,
+    outside
 };
 
 enum class api_t
@@ -262,6 +269,8 @@ const char *name_of (place_t place)
             return "UserSpotTurn";
         case place_t::other_actor:
             return "OtherActorTurn";
+        case place_t::outside:
+            return "OutsideATurn";
     }
     return "Unknown";
 }
@@ -315,6 +324,13 @@ class ActorDestroyAcceptance : public testing::Test
     void configure ()
     {
         auto &options = host.app.add_zlink_framework ();
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options.configure_dispatch (),
+          [authority = authority] (const fw::message_dispatch_error_event_t &event) {
+              if (event.actor_id == member_id && event.error_message
+                  && event.error_message->find (removal_failure) != std::string::npos)
+                  authority->removal_failure_reported.set ();
+          });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
         options.add_location_store (std::make_shared<rt::in_memory_location_store_t> ());
@@ -390,6 +406,9 @@ class ActorDestroyAcceptance : public testing::Test
             authority->removal_reached.set ();
             if (authority->hold_removal)
                 co_await authority->removal_release.wait ();
+            if (authority->fail_removal)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                 removal_failure);
             co_await remove (std::move (actor));
             authority->removed.set ();
         };
@@ -424,6 +443,11 @@ class ActorDestroyAcceptance : public testing::Test
                       co_return fw::result_t<bool>::success (true);
                   }));
                 return;
+            case place_t::outside:
+                // The closure stays until the coroutine that it starts ends.
+                outside_work = std::move (work);
+                outside_call.emplace (outside_work ());
+                return;
         }
     }
 
@@ -450,9 +474,10 @@ class ActorDestroyAcceptance : public testing::Test
         return spots->relay_actor_packet (
           actor,
           services->get_required<fw::detail::actor_gateway_runtime_t> ().actor_context (actor),
-          fw::detail::stream_message_kind_t::request, rt::protocol::session_disconnected_packet_name,
-          disconnect_body, *services, services->get_required<fw::serializer_registry_t> (), {},
-          nullptr, rt::handler_entry_t (std::move (started)));
+          fw::detail::stream_message_kind_t::request,
+          rt::protocol::session_disconnected_packet_name, disconnect_body, *services,
+          services->get_required<fw::serializer_registry_t> (), {}, nullptr,
+          rt::handler_entry_t (std::move (started)));
     }
 
     fw::task_t<void> destroy (api_t api)
@@ -501,10 +526,8 @@ class ActorDestroyAcceptance : public testing::Test
 
     void expect_destroyed ()
     {
-        const auto ended = manager.destroy (*member).result_for (signal_limit);
-        ASSERT_TRUE (ended.has_value ()) << "The destroy did not reach its terminal";
-        ASSERT_TRUE (*ended) << ended->error ()->what ();
-        EXPECT_TRUE (authority->removed.reached ());
+        EXPECT_TRUE (authority->removed.reached ()) << "The authority was not removed";
+        EXPECT_TRUE (destroy_completed (node, *member, signal_limit));
     }
 
     void expect_new_incarnation ()
@@ -530,7 +553,6 @@ class ActorDestroyAcceptance : public testing::Test
     std::optional<fw::result_t<void>> destroyed;
     creation_t exclusive_creation;
     creation_t shared_creation;
-    bool removed_at_return = false;
     host_t host;
     std::optional<fw::service_provider_t> services;
     fw::actor_manager_t manager;
@@ -546,6 +568,8 @@ class ActorDestroyAcceptance : public testing::Test
     std::shared_ptr<rt::serial_execution_queue_t> member_queue;
     std::optional<fw::task_t<std::optional<zlink::message_t>>> disconnecting_other;
     std::optional<fw::task_t<fw::result_t<bool>>> actor_turn;
+    work_t outside_work;
+    std::optional<fw::task_t<void>> outside_call;
 };
 
 class ActorDestroyInEntrySpotTurn : public ActorDestroyAcceptance,
@@ -558,8 +582,13 @@ class ActorDestroyInAcceptingTurn : public ActorDestroyAcceptance,
 {
 };
 
-class ActorDestroyOutsideAcceptingTurn : public ActorDestroyAcceptance,
-                                         public testing::WithParamInterface<place_t>
+class ActorDestroyElsewhere : public ActorDestroyAcceptance,
+                              public testing::WithParamInterface<std::tuple<place_t, api_t>>
+{
+};
+
+class ActorDestroyFromAThread : public ActorDestroyAcceptance,
+                                public testing::WithParamInterface<api_t>
 {
 };
 } // namespace
@@ -664,10 +693,11 @@ TEST_F (ActorDestroyAcceptance, RemainingStepsRunAfterAFailedTurn)
     expect_destroyed ();
 }
 
-TEST_F (ActorDestroyAcceptance, JoiningTurnWaitsForAcceptanceAndCannotCreateAgain)
+TEST_F (ActorDestroyAcceptance, JoiningTurnReturnsAtAcceptanceAndCannotCreateAgain)
 {
     authority->hold_removal = true;
-    const auto first = manager.destroy (*member);
+    const auto first = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (first && *first && first->value ());
     ASSERT_TRUE (authority->removal_reached.reached ());
     run_in (place_t::handler, [this] () -> fw::task_t<void> {
         destroyed = co_await rt::await_result (destroy (api_t::manager));
@@ -677,14 +707,12 @@ TEST_F (ActorDestroyAcceptance, JoiningTurnWaitsForAcceptanceAndCannotCreateAgai
     });
     ASSERT_TRUE (returned.reached ()) << "The joining call did not return at the acceptance";
     ASSERT_TRUE (destroyed && *destroyed);
-    EXPECT_FALSE (first.await_ready ());
     expect_refused (exclusive_creation, fw::framework_error_kind_t::already_exists);
     expect_refused (shared_creation, fw::framework_error_kind_t::invalid_operation);
 
     // The caller outside the turn started this destroy, so its steps do not wait for the turn.
     authority->removal_release.set ();
-    const auto ended = first.result_for (signal_limit);
-    ASSERT_TRUE (ended && *ended && ended->value ());
+    expect_destroyed ();
     finish.set ();
     expect_new_incarnation ();
 }
@@ -708,6 +736,8 @@ TEST_F (ActorDestroyAcceptance, FailedClosingEndsTheCallAndKeepsTheActor)
     EXPECT_FALSE (authority->removal_reached.is_set ());
 
     authority->fail_closing = false;
+    const auto accepted = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
     expect_destroyed ();
 }
 
@@ -743,54 +773,106 @@ TEST_F (ActorDestroyAcceptance, JoiningTurnReceivesTheClosingFailure)
     ASSERT_NO_FATAL_FAILURE (expect_served (member_id, 29));
 }
 
-TEST_P (ActorDestroyOutsideAcceptingTurn, WaitsForTheTerminal)
+TEST_P (ActorDestroyElsewhere, ReturnsAtAcceptanceAndTheRemainingStepsStartAtOnce)
 {
+    const auto [place, api] = GetParam ();
     authority->hold_removal = true;
-    run_in (GetParam (), [this] () -> fw::task_t<void> {
-        destroyed = co_await rt::await_result (destroy (api_t::manager));
-        removed_at_return = authority->removed.is_set ();
+    run_in (place, [this, api = api] () -> fw::task_t<void> {
+        destroyed = co_await rt::await_result (destroy (api));
         returned.set ();
+        co_await finish.wait ();
     });
-    ASSERT_TRUE (authority->removal_reached.reached ());
-    EXPECT_FALSE (returned.is_set ());
-    authority->removal_release.set ();
-    ASSERT_TRUE (returned.reached ());
+    ASSERT_TRUE (returned.reached ()) << "The destroy call did not return at its acceptance";
     ASSERT_TRUE (destroyed && *destroyed);
-    EXPECT_TRUE (removed_at_return);
-}
-
-INSTANTIATE_TEST_SUITE_P (SpecActorModel68,
-                          ActorDestroyOutsideAcceptingTurn,
-                          testing::Values (place_t::room, place_t::other_actor),
-                          [] (const auto &info) { return std::string (name_of (info.param)); });
-
-TEST_F (ActorDestroyAcceptance, CallOutsideATurnWaitsForTheTerminal)
-{
-    authority->hold_removal = true;
-    const auto destroying = manager.destroy (*member);
-    ASSERT_TRUE (authority->removal_reached.reached ());
-    EXPECT_FALSE (destroying.await_ready ());
-    authority->removal_release.set ();
-    const auto ended = destroying.result_for (signal_limit);
-    ASSERT_TRUE (ended && *ended && ended->value ());
-    EXPECT_TRUE (authority->removed.is_set ());
-}
-
-TEST_F (ActorDestroyAcceptance, ContextCallOutsideATurnReturnsAtAcceptance)
-{
-    authority->hold_removal = true;
-    const auto destroying = destroy (api_t::context);
-    const auto accepted = destroying.result_for (signal_limit);
-    ASSERT_TRUE (accepted.has_value ()) << "The destroy call did not return at its acceptance";
-    ASSERT_TRUE (*accepted);
-    // There is no turn to follow, so the remaining steps start at once.
+    // The calling work is still open here, and the steps do not wait for it.
     EXPECT_TRUE (authority->removal_reached.reached ());
     EXPECT_FALSE (authority->removed.is_set ());
     authority->removal_release.set ();
     expect_destroyed ();
+    finish.set ();
 }
 
-// A turn that runs deferred work still owns its queue, so it waits for acceptance only.
+INSTANTIATE_TEST_SUITE_P (
+  SpecActorModel68,
+  ActorDestroyElsewhere,
+  testing::Combine (testing::Values (place_t::room, place_t::other_actor, place_t::outside),
+                    testing::Values (api_t::context, api_t::manager)),
+  [] (const auto &info) {
+      return std::string (name_of (std::get<0> (info.param)))
+             + (std::get<1> (info.param) == api_t::context ? "Context" : "Manager");
+  });
+
+TEST_P (ActorDestroyFromAThread, CallFromAnExternalThreadReturnsToTheHandlerThatAwaitsIt)
+{
+    run_in (place_t::handler, [this] () -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+        co_await returned.wait ();
+        finish.set ();
+    });
+    ASSERT_TRUE (entered.reached ()) << "The turn did not start";
+    const auto disconnecting = disconnect (*member, [this] { disconnect_started.set (); });
+    ASSERT_TRUE (disconnect_started.reached ()) << "The disconnect notification did not start";
+    go.set ();
+    // The runtime does not know a turn on this thread, while the handler keeps its turn for it.
+    const auto call = destroy (GetParam ());
+    const auto accepted = call.result_for (signal_limit);
+    ASSERT_TRUE (accepted) << "The destroy call did not return at its acceptance";
+    EXPECT_TRUE (*accepted);
+    EXPECT_FALSE (shared->member_disconnected.is_set ());
+    returned.set ();
+    EXPECT_TRUE (finish.reached ());
+    EXPECT_TRUE (shared->member_disconnected.reached ()) << "The disconnect callback did not run";
+    expect_destroyed ();
+}
+
+TEST_P (ActorDestroyFromAThread, CallFromAnApplicationWorkerReturnsToTheHandlerThatAwaitsIt)
+{
+    run_in (place_t::handler, [this] () -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+        std::shared_ptr<entry_t> entry;
+        {
+            std::lock_guard lock (shared->mutex);
+            entry = shared->entry.lock ();
+        }
+        auto worker = entry->context ().run_io_worker ([this] { return destroy (GetParam ()); });
+        destroyed = co_await rt::await_result (worker.async ());
+        returned.set ();
+        co_await finish.wait ();
+    });
+    ASSERT_TRUE (entered.reached ()) << "The turn did not start";
+    const auto disconnecting = disconnect (*member, [this] { disconnect_started.set (); });
+    ASSERT_TRUE (disconnect_started.reached ()) << "The disconnect notification did not start";
+    go.set ();
+    ASSERT_TRUE (returned.reached ()) << "The destroy call did not return at its acceptance";
+    ASSERT_TRUE (destroyed && *destroyed);
+    EXPECT_FALSE (shared->member_disconnected.is_set ());
+    finish.set ();
+    EXPECT_TRUE (shared->member_disconnected.reached ()) << "The disconnect callback did not run";
+    expect_destroyed ();
+}
+
+INSTANTIATE_TEST_SUITE_P (SpecActorModel68,
+                          ActorDestroyFromAThread,
+                          testing::Values (api_t::context, api_t::manager),
+                          [] (const auto &info) {
+                              return info.param == api_t::context ? "Context" : "Manager";
+                          });
+
+TEST_F (ActorDestroyAcceptance, FailedRemovalIsDiagnosedAndKeepsTheCallResult)
+{
+    authority->fail_removal = true;
+    const auto accepted = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
+    EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
+    EXPECT_TRUE (authority->removal_failure_reported.reached ())
+      << "The owner did not report the original failure";
+    const auto later = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (later && *later && later->value ());
+}
+
+// A turn that runs deferred work still owns its queue, so the steps of its destroy follow it.
 TEST (ActorDestroyTurn, DeferredWorkRunsInATurnOfItsQueue)
 {
     const auto executor = std::make_shared<rt::offload_executor_t> (1, "destroy-turn");

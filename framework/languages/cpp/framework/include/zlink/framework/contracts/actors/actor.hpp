@@ -490,6 +490,9 @@ class actor_manager_t
     actor_create_call_t get_or_create (actor_id_t actor_id, std::string stable_type);
     task_t<std::optional<actor_ref_t>> find (actor_id_t actor_id) const;
     task_t<std::optional<spot_ref_t>> find_spot (actor_id_t actor_id) const;
+    /* Returns once the destroy is accepted, wherever it is called: false when the
+     * incarnation is already gone. The owner continues the remaining cleanup, and its
+     * failure is not visible through this call. */
     task_t<bool> destroy (actor_ref_t actor);
 
   private:

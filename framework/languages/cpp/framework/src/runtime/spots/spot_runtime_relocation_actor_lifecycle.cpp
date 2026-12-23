@@ -378,7 +378,7 @@ task_t<void> spot_node_runtime_t::accept_actor_destroy (
     operation->accepted.complete (result_t<bool>::success (true));
 }
 
-task_t<result_t<spot_node_runtime_t::actor_destroy_wait_t>>
+task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
 spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
                                          std::shared_ptr<serial_turn_t> turn,
                                          std::optional<std::string> entry_spot,
@@ -434,32 +434,31 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
           {std::move (operation), in_turn, std::move (executor), std::move (mailbox)});
     });
     if (!selected)
-        co_return detail::propagate_failure<actor_destroy_wait_t> (selected,
-                                                                   "Actor destroy was rejected");
+        co_return detail::propagate_failure<std::shared_ptr<operation_t>> (
+          selected, "Actor destroy was rejected");
     const auto &selection = selected.value ();
     if (selection.executor) {
         std::function<void ()> proceed = [state, actor, operation = selection.operation,
                                           executor = selection.executor,
                                           mailbox = selection.mailbox] {
-            const auto rejected = [operation] {
-                operation->terminal.complete (result_t<bool>::failure (
-                  framework_error_kind_t::shutting_down, "Actor destroy queue is closed"));
+            const auto end = [state, actor, operation] (const result_t<void> &result) {
+                if (operation->terminal.complete (result))
+                    report_actor_control_terminal (state, result, {},
+                                                   std::string (actor.actor_id ().value ()));
+            };
+            const auto rejected = [end] {
+                end (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                              "Actor destroy queue is closed"));
             };
             const auto posted = executor->execute_actor_lifecycle (
               mailbox, "actor-destroy",
-              [state, actor, operation] (auto complete) {
+              [state, actor, operation, end] (auto complete) {
                   auto pending =
                     spot_node_runtime_t (state).finish_actor_destroy (actor, operation);
-                  detail::observe_task_completion (pending, [state, actor, operation, complete] (
-                                                              const result_t<void> &result) {
-                      complete ([state, actor, operation, result] {
-                          operation->terminal.complete (result ? result_t<bool>::success (true)
-                                                               : detail::propagate_failure<bool> (
-                                                                   result, "Actor destroy failed"));
-                          report_actor_control_terminal (state, result, {},
-                                                         std::string (actor.actor_id ().value ()));
-                      });
-                  });
+                  detail::observe_task_completion (pending,
+                                                   [end, complete] (const result_t<void> &result) {
+                                                       complete ([end, result] { end (result); });
+                                                   });
               },
               rejected);
             if (!posted)
@@ -475,17 +474,12 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
           std::move (proceed));
         detail::observe_task_terminal (
           accepting, [operation = selection.operation] (const result_t<void> &result) {
-              if (result)
-                  return;
-              const auto failure =
-                detail::propagate_failure<bool> (result, "Actor Closing CAS failed");
-              operation->accepted.complete (failure);
-              operation->terminal.complete (failure);
+              if (!result)
+                  operation->accepted.complete (
+                    detail::propagate_failure<bool> (result, "Actor Closing CAS failed"));
           });
     }
-    // Only an Entry Spot context names its Spot, and its call returns at acceptance from anywhere.
-    co_return result_t<actor_destroy_wait_t>::success (
-      {selection.operation, selection.in_turn || entry_spot.has_value ()});
+    co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
@@ -506,11 +500,10 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
     const auto opened = co_await opening;
     if (!opened)
         co_return detail::propagate_failure<bool> (opened, "Actor destroy was rejected");
-    const auto &[operation, acceptance_only] = opened.value ();
+    const auto &operation = opened.value ();
     if (!operation)
         co_return result_t<bool>::success (false);
-    co_return co_await runtime::await_result (acceptance_only ? operation->accepted.task ()
-                                                              : operation->terminal.task ());
+    co_return co_await runtime::await_result (operation->accepted.task ());
 }
 
 } // namespace detail

@@ -239,9 +239,10 @@ class spot_node_builder_state_t
         {
         }
 
-        /* Spec 04-actor-model 6.8: a call from a turn of either queue returns
-         * at acceptance, and the steps that it starts follow that turn. Records
-         * such a turn and returns whether this one is. Lane only. */
+        /* Spec 04-actor-model 6.8: the steps after Closing need the Actor's
+         * turn and can need the Entry Spot gate, so steps started in a turn of
+         * either queue follow that turn. Records such a turn and returns
+         * whether this one is. Lane only. */
         bool join (const std::shared_ptr<serial_turn_t> &turn);
         bool joined_by (const std::shared_ptr<serial_turn_t> &turn) const;
 
@@ -252,8 +253,10 @@ class spot_node_builder_state_t
         bool closing_accepted = false;
         // Lane-owned. A weak reference never matches a later turn at the same address.
         std::vector<std::weak_ptr<serial_turn_t>> accepted_turns;
+        // The result of the Closing CAS, which is the result of every destroy call.
         task_completion_source_t<bool> accepted;
-        task_completion_source_t<bool> terminal;
+        // The end of the remaining steps. No destroy call waits for it.
+        task_completion_source_t<void> terminal;
     };
     std::map<std::string, std::shared_ptr<actor_destroy_t>> destroying_actors;
     /* Spec 04-actor-model 6.8: until the Closing CAS succeeds, a failed CAS
@@ -1847,10 +1850,8 @@ class spot_node_runtime_t
     result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
                                                 framework_error_kind_t disposal);
     void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
-    // The operation to wait for, and whether the calling turn waits for its acceptance only.
-    using actor_destroy_wait_t =
-      std::pair<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>, bool>;
-    task_t<result_t<actor_destroy_wait_t>>
+    // Starts or joins the destroy of this incarnation; null when the incarnation is gone.
+    task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
     open_actor_destroy (actor_ref_t actor,
                         std::shared_ptr<serial_turn_t> turn,
                         std::optional<std::string> entry_spot,
