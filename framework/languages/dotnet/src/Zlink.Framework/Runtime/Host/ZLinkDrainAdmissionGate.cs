@@ -81,6 +81,8 @@ internal sealed class ZLinkDrainAdmissionGate
 
     internal ZLinkDrainOwner DrainOwner => RunState(() => Owner);
 
+    internal bool IsDrainingForShutdown => Owner == ZLinkDrainOwner.Shutdown;
+
     public bool BeginDrain() => BeginDrain(ZLinkDrainOwner.Relocation);
 
     internal bool BeginDrain(ZLinkDrainOwner owner)

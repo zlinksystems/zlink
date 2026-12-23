@@ -35,6 +35,7 @@ internal sealed class ZLinkSpotNodeInitializer(
             // node starts no new peer admission. The host's drain gate is the
             // single seal owner; the node only consults it.
             node.SetPeerAdmissionSealGate(() => runtime.DrainAdmission.IsSealedForShutdown);
+            node.SetShutdownDrainGate(() => runtime.DrainAdmission.IsDrainingForShutdown);
             node.SetObjectRole(spotNodeRegistration.ObjectRole);
 
             var routerEndpoint = spotNodeRegistration.Router is { } routerRegistration

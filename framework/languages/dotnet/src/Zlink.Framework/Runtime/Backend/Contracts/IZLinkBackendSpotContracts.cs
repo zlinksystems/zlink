@@ -29,6 +29,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
     // keeps fakes and gate-less standalone nodes admitting peers.
     void SetPeerAdmissionSealGate(Func<bool> sealedForShutdown) { }
 
+    // Tells the dispatch pump whether the host is draining for shutdown (spec
+    // 06-spot-address-messaging §7 step 3).
+    void SetShutdownDrainGate(Func<bool> drainingForShutdown) { }
+
     RoutingId RoutingId { get; }
 
     ZLinkPeerRouteObservation ObservePeerRoute(RoutingId target, ulong lifecycleGeneration = 0);

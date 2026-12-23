@@ -113,6 +113,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     public void SetPeerAdmissionSealGate(Func<bool> sealedForShutdown) =>
         _node.SetPeerAdmissionSealGate(sealedForShutdown);
 
+    public void SetShutdownDrainGate(Func<bool> drainingForShutdown) =>
+        _pump.SetShutdownDrainGate(drainingForShutdown);
+
     internal ZLinkMeshDispatchPump Pump => _pump;
 
     internal ZLinkMeshCompletionTable Completions => _completions;
@@ -903,6 +906,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     public IZLinkBackendSpot GetOrCreateSpot(string spotId, out bool created)
     {
         EnsureStarted();
+        // The node accepts records for the Spot as soon as it knows it, so the owner is
+        // registered first.
+        _ = _pump.RegisterSpot(spotId);
         return new ZLinkBackendSpotWrapper(
             _node,
             _node.GetOrCreateSpot(spotId, out created),
@@ -920,6 +926,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     )
     {
         EnsureStarted();
+        _ = _pump.RegisterSpot(spotId);
         return new ZLinkBackendSpotWrapper(
             _node,
             _node.GetOrCreateReservedSpot(

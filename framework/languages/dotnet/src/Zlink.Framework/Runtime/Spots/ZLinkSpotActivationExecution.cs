@@ -536,7 +536,18 @@ internal abstract partial class ZLinkSpotActivation
                 {
                     if (receivedMessages.Count == 0)
                     {
-                        await DrainNativeRoutesAsync().ConfigureAwait(false);
+                        try
+                        {
+                            await _serial
+                                .RunIngressAsync(AdmitPendingNativeRoutesOnLaneAsync)
+                                .ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // A started ingress turn ends every route it took and does not fail,
+                            // so the execution closed first and took none. The unregistration of
+                            // this Spot ends the routes left in its queue.
+                        }
                         return;
                     }
 
@@ -578,12 +589,6 @@ internal abstract partial class ZLinkSpotActivation
         });
     }
 
-    // Native routes are dequeued inside one ingress turn, so their FIFO order is
-    // the queue order. The turn awaits the runtime inbound admission instead of
-    // blocking the dispatch worker that raised the event.
-    private ValueTask DrainNativeRoutesAsync() =>
-        _serial.RunIngressAsync(AdmitPendingNativeRoutesOnLaneAsync);
-
     private ValueTask DrainFinalizingNativeRoutesAsync(CancellationToken generationShutdown) =>
         _serial.RunIngressAsync(() =>
         {
@@ -596,6 +601,9 @@ internal abstract partial class ZLinkSpotActivation
             return ValueTask.CompletedTask;
         });
 
+    // Native routes are dequeued inside one ingress turn, so their FIFO order is
+    // the queue order. The turn awaits the runtime inbound admission instead of
+    // blocking the dispatch worker that raised the event.
     private async ValueTask AdmitPendingNativeRoutesOnLaneAsync()
     {
         while (NativeSpot.RecvRoute(RecvFlags.DontWait) is { } received)
@@ -605,7 +613,29 @@ internal abstract partial class ZLinkSpotActivation
     private ValueTask AdmitNativeRouteAsync(ZLinkBackendRouteReceived received) =>
         _serial.RunIngressAsync(() => AdmitNativeRouteOnLaneAsync(received));
 
+    // A route that left the native queue belongs to this turn. When its admission fails, no
+    // application queue took it, so this turn answers it, releases it and reports the failure.
     private async ValueTask AdmitNativeRouteOnLaneAsync(ZLinkBackendRouteReceived received)
+    {
+        try
+        {
+            await AdmitTakenRouteOnLaneAsync(received).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            using (received)
+            {
+                if (received.TerminalReply is { } terminalReply)
+                {
+                    var terminal = ZLinkRequestFailureMapper.TargetFailureReply(error);
+                    _ = terminalReply(terminal.Result, (uint)terminal.FailureCode);
+                }
+            }
+            _runtime.ErrorSink.ReportRuntimeTaskException("spot-route-admission", error);
+        }
+    }
+
+    private async ValueTask AdmitTakenRouteOnLaneAsync(ZLinkBackendRouteReceived received)
     {
         if (
             !ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
@@ -650,7 +680,12 @@ internal abstract partial class ZLinkSpotActivation
                     ct => _dispatcher.DispatchRouteAsync(received, ct)
                 )
             )
-                received.Dispose();
+                ZLinkSpotActivationDispatcher.RejectApplicationRouteForDrain(
+                    received,
+                    ChannelName,
+                    ZLinkAcceptedWorkAdmission.Closed,
+                    _runtime
+                );
             return false;
         }
 
@@ -1656,21 +1691,45 @@ internal abstract partial class ZLinkSpotActivation
             relocationRelease();
         }
 
-        var admission = _serial.QueueAcceptedOnLane(
-            acceptedJournalLength,
-            acceptedJournalFactory,
-            async (activation, ct) =>
-            {
-                using (operationAdmission.Lease)
-                    await capturedOperation(activation, capturedState, ct).ConfigureAwait(false);
-            },
-            ReleaseForRelocation,
-            previousOwnerMessageFollow,
-            out _,
-            state
-        );
+        ZLinkAcceptedWorkAdmission admission;
+        try
+        {
+            admission = _serial.QueueAcceptedOnLane(
+                acceptedJournalLength,
+                acceptedJournalFactory,
+                async (activation, ct) =>
+                {
+                    using (operationAdmission.Lease)
+                        await capturedOperation(activation, capturedState, ct)
+                            .ConfigureAwait(false);
+                },
+                ReleaseForRelocation,
+                previousOwnerMessageFollow,
+                out _,
+                state
+            );
+        }
+        catch (ObjectDisposedException) when (CompletedSuccessor is not null)
+        {
+            // This incarnation forwards to the next one, which has closed its execution too.
+            admission = ZLinkAcceptedWorkAdmission.Closing;
+        }
+        catch
+        {
+            operationAdmission.Lease.Dispose();
+            throw;
+        }
         if (admission == ZLinkAcceptedWorkAdmission.Accepted)
             return true;
+        // Spec 06-spot-address-messaging §7 step 3: on a draining host the drain decides the
+        // result, not the end of this incarnation.
+        if (
+            admission
+                is ZLinkAcceptedWorkAdmission.Closing
+                    or ZLinkAcceptedWorkAdmission.IdleEvicting
+            && _runtime.DrainAdmission.IsDrainingForShutdown
+        )
+            admission = ZLinkAcceptedWorkAdmission.Closed;
 
         operationAdmission.Lease.Dispose();
         if (admission == ZLinkAcceptedWorkAdmission.RelocationMoving)
@@ -1696,7 +1755,6 @@ internal abstract partial class ZLinkSpotActivation
             )
             {
                 operationAdmission.Lease.Dispose();
-                received.Dispose();
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Rejected,
                     "A Spot request has no source-owned reply correlation."
@@ -1716,7 +1774,6 @@ internal abstract partial class ZLinkSpotActivation
         catch
         {
             operationAdmission.Lease.Dispose();
-            received.Dispose();
             throw;
         }
         Func<ReadOnlyMemory<byte>> acceptedJournalFactory = () =>
@@ -1773,7 +1830,7 @@ internal abstract partial class ZLinkSpotActivation
 
         void RejectAdmission(ZLinkAcceptedWorkAdmission admission)
         {
-            if (TryRefuseInstanceIntent(received, admission))
+            if (received.InstanceIntent && TryRefuseInstanceIntent(received, admission))
                 return;
             ZLinkSpotActivationDispatcher.RejectApplicationRouteForDrain(
                 received,

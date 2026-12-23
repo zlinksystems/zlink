@@ -5054,7 +5054,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0,
             control,
             joinReply: (result, reply, _) =>
-                CompleteJoin(operation, actor, previous, targetSpot, result, reply, entry)
+                CompleteJoin(operation, actor, previous, targetSpot, result, reply, entry),
+            terminalReply: (result, failureCode) =>
+            {
+                CompleteManagedOperation(
+                    operation,
+                    result,
+                    (int)failureCode,
+                    Array.Empty<Message>()
+                );
+                return SubmitResult.Ok;
+            }
         );
         record.ApplicationPayloadBytes = SumParts(parts, 1);
         EnqueueOwned(MailboxKey.ForSpot(targetSpot, MeshReadyDomains.Application), record, parts);
@@ -5656,8 +5666,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             out var localAuthority
         );
         Func<Task<bool>>? targetAdmission = null;
-        Func<RequestResult, uint, SubmitResult>? instanceIntentTerminal =
-            request && operation is not null && readyRoute is { InstanceIntent: true }
+        Func<RequestResult, uint, SubmitResult>? terminalReply =
+            request && operation is not null
                 ? (result, failureCode) =>
                 {
                     _ = CompleteManagedOperationAsync(operation, result, (int)failureCode, []);
@@ -5683,7 +5693,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 || readyRoute is not null
             )
             {
-                if (instanceIntentTerminal is null)
+                if (terminalReply is null || readyRoute is not { InstanceIntent: true })
                     return SubmitResult.NotFound;
                 // The mailbox has not taken the request.
                 RefuseReadyInstanceSpot(
@@ -5691,7 +5701,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     targetSpotGeneration,
                     spot,
                     _routingId,
-                    instanceIntentTerminal
+                    terminalReply
                 );
                 return SubmitResult.Ok;
             }
@@ -5772,7 +5782,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
-            terminalReply: instanceIntentTerminal,
+            terminalReply: terminalReply,
             readyInstanceRoute: readyRoute
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
@@ -6069,6 +6079,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         ? SubmitResult.Ok
                         : SubmitResult.Terminated;
                 };
+            Func<RequestResult, uint, SubmitResult>? terminalReply = complete is null
+                ? null
+                : (result, failureCode) =>
+                    RunInboundOperation(() =>
+                        complete(null, new ZLinkRequestTerminalException(result, (int)failureCode))
+                            .AsTask()
+                    )
+                        ? SubmitResult.Ok
+                        : SubmitResult.Terminated;
             var record = new MeshReceiveRecord(
                 correlation != 0 ? MeshRecordKind.ActorRequest : MeshRecordKind.ActorSend,
                 MeshReadyDomains.Application,
@@ -6092,6 +6111,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
                 messageFollowHopCount: stateful.MessageFollowHopCount,
                 replyRouteId: correlation,
+                terminalReply: terminalReply,
                 actorPacket: ZLinkServiceWireCodec.ActorCommand(wire)
             )
             {
@@ -6322,9 +6342,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
                 );
             acceptedSequence = actor.NextSequence();
-            Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
-            if (request && operation is not null)
-                reply = new LocalActorReplyRoute(this, operation, physicalCompletion).Reply;
+            var localReply =
+                request && operation is not null
+                    ? new LocalActorReplyRoute(this, operation, physicalCompletion)
+                    : null;
             var retained = ownsParts ? parts : CloneParts(parts);
             if (ownsParts)
                 parts = Array.Empty<Message>();
@@ -6345,11 +6366,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 0,
                 0,
                 null,
-                reply,
+                localReply is null ? null : localReply.Reply,
                 targetNodeGeneration: localAuthority.TargetNodeGeneration,
                 authorityOwnerGeneration: localAuthority.AuthorityOwnerGeneration,
                 ownerLeaseGeneration: localAuthority.OwnerLeaseGeneration,
                 replyRouteId: request ? operation?.OperationId.Low ?? 0 : 0,
+                terminalReply: localReply is null ? null : localReply.ReplyTerminal,
                 deadlineUnixMs: request
                     ? operation?.DeadlineUnixMs
                         ?? throw new InvalidOperationException(
@@ -9793,9 +9815,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
-            terminalReply: request && stateful.ReadyInstanceRoute is { InstanceIntent: true }
-                ? ReplyTerminal
-                : null,
+            terminalReply: request ? ReplyTerminal : null,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
@@ -15069,12 +15089,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         internal Action<ManagedRequestCompletion>? PhysicalCompletion { get; } = physicalCompletion;
 
-        internal void RejectNotFound()
+        internal void RejectNotFound() => _ = ReplyTerminal(RequestResult.NotFound, 0);
+
+        internal SubmitResult ReplyTerminal(RequestResult result, uint failureCode)
         {
             if (PhysicalCompletion is not null)
-                PhysicalCompletion(new ManagedRequestCompletion(RequestResult.NotFound, []));
+                PhysicalCompletion(new ManagedRequestCompletion(result, [], (int)failureCode));
             else
-                _ = owner.CompleteManagedOperationAsync(operation, RequestResult.NotFound, 0, []);
+                _ = owner.CompleteManagedOperationAsync(operation, result, (int)failureCode, []);
+            return SubmitResult.Ok;
         }
 
         internal SubmitResult Reply(IReadOnlyList<Message> replyParts)

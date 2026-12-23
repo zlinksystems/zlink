@@ -146,7 +146,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
 
     public bool CanReply => _replyRoute is not null;
 
-    // Answers an Instance intent request with a terminal instead of a reply.
+    // Answers a request with a terminal instead of a reply. Null on a one-way send.
     internal Func<RequestResult, uint, SubmitResult>? TerminalReply { get; }
 
     public SubmitResult Reply(IReadOnlyList<Message> parts) =>

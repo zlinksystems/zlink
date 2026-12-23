@@ -1038,7 +1038,7 @@ internal struct MeshReceiveRecord
     internal ZLinkManagedMeshNode.NativeApplicationReply? NativeApplicationReply =>
         _replyRoute as ZLinkManagedMeshNode.NativeApplicationReply;
 
-    // On a Spot request, present only when the request carries an Instance intent.
+    // Present on every Spot and Actor request and on every Actor join.
     internal Func<RequestResult, uint, SubmitResult>? TerminalReply => _terminalReply;
 
     internal Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() =>
