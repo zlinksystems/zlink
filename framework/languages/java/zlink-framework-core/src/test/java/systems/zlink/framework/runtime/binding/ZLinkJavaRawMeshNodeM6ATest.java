@@ -1454,7 +1454,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         }
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(6000)
     void descriptorFenceReplacesEndpointOnlyIntent() throws Exception {
         RoutingId localRid = RoutingId.from("jvm-descriptor-replace-local");
         RoutingId peerRid = RoutingId.from("jvm-descriptor-replace-peer");
