@@ -263,8 +263,9 @@ jobs:
 
       - name: Install OpenSSL for the native UDP issuer (Windows)
         if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'win-x64' }}
-        shell: bash
-        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
+        uses: ./.github/actions/vcpkg-openssl
+        with:
+          triplet: x64-windows
 
       - name: Build native UDP issuer and test reader (Windows/macOS)
         if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
