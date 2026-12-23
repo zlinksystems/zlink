@@ -229,7 +229,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     [Fact]
     public async Task ChannelReplyGate_ConcurrentReplyAndClose_NeverHangsOrRunsAfterClose()
     {
-        for (var round = 0; round < 500; round++)
+        for (var round = 0; round < TestRepeat.Count(500); round++)
         {
             var gate = new ZLinkChannelReplyGate();
             var active = 0;
