@@ -363,6 +363,15 @@ jobs:
       ref: ${{ github.ref_name }}
       language: all
 
+  # Runs next to the build job and makes its own build of the same commit.
+  test-dotnet:
+    if: false
+    name: Test the .NET framework
+    uses: ./.github/workflows/framework-dotnet.yml
+    with:
+      full: true
+      concurrency_key: release-dotnet-${{ github.run_id }}
+
   # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
   build-framework-dotnet:
     if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
@@ -535,13 +544,24 @@ jobs:
             dist/framework-dotnet/*.snupkg
           if-no-files-found: error
 
+  # Runs the examples on the packages that build-framework-dotnet uploaded, which
+  # publish-framework-dotnet then publishes. A binding release skips the build and so this job.
+  examples-dotnet:
+    name: Run the .NET examples on the unpublished packages
+    needs: build-framework-dotnet
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["dotnet"]'
+      packages_artifact: framework-dotnet-${{ needs.build-framework-dotnet.outputs.version }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
   # and a skipped one (a binding release) also holds the publication back.
   publish-framework-dotnet:
     if: github.event_name == 'push' || inputs.publish_registry
     name: Publish .NET framework packages
     runs-on: ubuntu-24.04
-    needs: [check-mirror-access, build-framework-dotnet]
+    needs: [check-mirror-access, test-dotnet, build-framework-dotnet, examples-dotnet]
     permissions:
       id-token: write
     steps:
@@ -658,7 +678,9 @@ jobs:
       - prepare-dotnet-windows-native
       - release-dotnet
       - check-mirror-access
+      - test-dotnet
       - build-framework-dotnet
+      - examples-dotnet
       - publish-framework-dotnet
       - release-network-sync-unity
       - wait-tutorial-dotnet
