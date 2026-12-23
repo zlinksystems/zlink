@@ -1,5 +1,5 @@
 {
-  "requiredSince": "1.33.0",
+  "source": "core/quic-client/CMakeLists.txt",
   "files": {
     "linux-x64": ["lib/libzlink_quic_client.so", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"],
     "linux-arm64": ["lib/libzlink_quic_client.so", "include/zlink_quic_client.h", "share/licenses/zlink_quic_client/NOTICE"],

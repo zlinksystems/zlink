@@ -166,8 +166,6 @@ try {
     throw "Core source archive does not contain core/include"
   }
 
-  Assert-ZlinkQuicClientFiles -Prefix $binaryPrefix -Version $Version
-
   $stage = Join-Path $work "prefix"
   $stageInclude = Join-Path $stage "include"
   $stageShare = Join-Path $stage "share\zlink"
@@ -195,6 +193,7 @@ try {
     throw "Windows Core runtime is missing: $runtimePath"
   }
   Assert-ZlinkWindowsX64Image -Path $runtimeFile
+  Assert-ZlinkQuicClientFiles -Prefix $stage -SourceArchive $sourceArchive
   $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
     [ordered]@{
       path = $_.FullName.Substring($stage.Length + 1).Replace("\", "/")

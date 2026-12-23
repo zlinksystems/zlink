@@ -42,20 +42,19 @@ function Assert-ZlinkWindowsX64Image {
   }
 }
 
-# The PowerShell reader of quic-client-files.json; quic-client-files.cjs applies the same rule.
+# quic-client-files.cjs owns the rule. Its result goes to the host stream because stdout of the
+# release fetch is the prefix.
 function Assert-ZlinkQuicClientFiles {
-  param([Parameter(Mandatory = $true)][string]$Prefix, [Parameter(Mandatory = $true)][string]$Version)
+  param([Parameter(Mandatory = $true)][string]$Prefix, [Parameter(Mandatory = $true)][string]$SourceArchive)
 
-  $contract = Get-Content -LiteralPath (Join-Path $PSScriptRoot "quic-client-files.json") -Raw | ConvertFrom-Json
-  $files = @($contract.files."windows-x64")
-  $missing = @($files | Where-Object {
-    $item = Get-Item -LiteralPath (Join-Path $Prefix $_) -ErrorAction SilentlyContinue
-    $null -eq $item -or $item.Length -eq 0
-  })
-  $required = [version]$Version -ge [version]$contract.requiredSince
-  if ($missing.Count -gt 0 -and ($required -or $missing.Count -lt $files.Count)) {
-    throw "Core $Version windows-x64 lacks QUIC client files: $($missing -join ', ')"
+  if ($null -eq (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw "node is required to check the QUIC client files of a Core package"
   }
+  $result = & node (Join-Path $PSScriptRoot "quic-client-files.cjs") $Prefix $script:ZlinkWindowsX64Platform $SourceArchive
+  if ($LASTEXITCODE -ne 0) {
+    throw "QUIC client check failed for the Core package: $Prefix"
+  }
+  Write-Host $result
 }
 
 function Assert-ZlinkWindowsCorePrefix {

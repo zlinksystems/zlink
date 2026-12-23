@@ -247,8 +247,6 @@ grep "  \./${binary_name}/" "$checksums" >"$work/platform-checksums.txt" || {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$work/platform-checksums.txt" >&2; else shasum -a 256 -c "$work/platform-checksums.txt" >&2; fi
 )
 
-quic_client="$(node "$(dirname "${BASH_SOURCE[0]}")/quic-client-files.cjs" "$binary_prefix" "$version" "$platform")"
-
 source_root="$work/source"
 mkdir -p "$source_root"
 tar -xzf "$source_archive" -C "$source_root"
@@ -278,8 +276,8 @@ case "$platform" in
     runtime_path="lib/libzlink.so.$version"
     runtime_soname="libzlink.so.0"
     # The .NET package and the C++ connector take the QUIC client from this prefix. The other
-    # platforms copy lib/ whole.
-    if [[ "$quic_client" == present ]]; then
+    # platforms copy lib/ whole. quic-client-files.cjs below decides whether it may be missing.
+    if [[ -f "$binary_prefix/lib/libzlink_quic_client.so" ]]; then
       install -m 0755 "$binary_prefix/lib/libzlink_quic_client.so" "$stage/lib/libzlink_quic_client.so"
     fi
     ;;
@@ -328,6 +326,8 @@ if [[ -f "$binary_prefix/lib/cmake/zlink/zlinkConfig.cmake" ]]; then
     done
   fi
 fi
+
+node "$script_dir/quic-client-files.cjs" "$stage" "$platform" "$source_archive" >&2
 
 PREFIX="$stage" VERSION="$version" PLATFORM="$platform" \
   SOURCE_SHA="$(read_release_value source_sha)" TAG="$release_tag" \

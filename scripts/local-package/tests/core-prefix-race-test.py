@@ -73,7 +73,8 @@ def main():
         with tarfile.open(assets / 'libzlink-linux-x64.tar.gz', 'w:gz') as archive:
             archive.add(binary, arcname=binary.name)
         with tarfile.open(assets / f'zlink-{version}-source.tar.gz', 'w:gz') as archive:
-            archive.add(ROOT / 'core/include', arcname='core/include')
+            for name in ('core/include', client_files['source']):
+                archive.add(ROOT / name, arcname=name)
         checksums = assets / 'checksums.txt'
         checksums.write_text(f'{digest(binary / "libzlink.so")}  ./libzlink-linux-x64/libzlink.so\n')
         (assets / 'release-provenance.txt').write_text(

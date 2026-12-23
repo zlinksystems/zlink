@@ -134,12 +134,13 @@ jobs:
             -DZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY="${PWD}/build-quic-interop/lib/libzlink.so"
           cmake --build build-quic-connector --parallel 4 --target \
             test_cpp_stream_connector_quic test_cpp_stream_connector_quic_busy
-          tests="$(ctest --test-dir build-quic-connector -N -R '^test_cpp_stream_connector_quic_')"
+          filter='^test_cpp_stream_connector_(quic|udp_fallback)_'
+          tests="$(ctest --test-dir build-quic-connector -N -R "${filter}")"
           printf '%s\n' "${tests}"
-          grep -Fx 'Total Tests: 5' <<< "${tests}"
+          grep -Fx 'Total Tests: 6' <<< "${tests}"
           ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
-            --output-junit quic-connector-tests.xml -R '^test_cpp_stream_connector_quic_'
-          python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (5, 0, 0, 0) else 1)' build-quic-connector/quic-connector-tests.xml
+            --output-junit quic-connector-tests.xml -R "${filter}"
+          python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (6, 0, 0, 0) else 1)' build-quic-connector/quic-connector-tests.xml
       - name: Set up Node.js for Framework QUIC tests
         if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
         uses: actions/setup-node@v5
