@@ -306,21 +306,28 @@ boundary. Before owner change it relays it to the temporary queue; after owner c
 delivers it through the path by which the previous owner forwards it to the new owner on
 its behalf, [Message Follow](../00-foundation/02-glossary.en.md#message-follow) (§10).
 
-**A Spot's Logical Multicast subscription exists on one node only and moves with the owner.** A publish arrives through
-each node's local subscription, not at the Spot's address
-([Spot messaging §4.2](../03-spot-actor/02-spot-messaging.en.md#42-publish-processing-order)), so if both nodes
-subscribed, the same publish would arrive at both.
+**The Logical Multicast subscription of a moving User Spot moves from the source to the target at cutover.** A publish
+arrives not at the Spot's address but through the local subscription each node has when it receives the publish
+([Spot messaging §4.2](../03-spot-actor/02-spot-messaging.en.md#42-publish-processing-order)). In this rule, a
+subscription means that the node matches publishes to this Spot; it is separate from the handler registration in
+`Configure`. The unit that moves the Spot's authority moves the subscription. A unit that moves only Actors doesn't
+change it.
 
-- The source keeps the subscription until it confirms the target commit. A matching publish that arrives after the
-  source has stopped new application turns also enters the ingress hold like any other message, and this section's relay,
-  Message Follow, and `Preserve` resume rules apply to it unchanged. The source closes the subscription when it confirms
-  the target commit.
-- The target doesn't open the subscription during restore. It opens the subscription after the CAS succeeds and before
-  it opens application dispatch.
+1. A publish that matched before the source stopped, was accepted by the Spot queue, and hasn't run goes into §4.2's
+   saved work.
+2. A publish that matches after the source stopped and before it submits the cutover enters the ingress hold as a record
+   of that Spot and is relayed ahead of the boundary. The record count and checksum in the cutover include it.
+3. The source closes the subscription when it submits the cutover. After that it matches no publish to this Spot, and it
+   doesn't forward publishes through Message Follow.
+4. The target doesn't open the subscription during restore; it opens the subscription when it has verified the cutover.
+   A publish that matches from then on enters the temporary queue and runs in the order of
+   [§4.6](#46-target-opens-the-queue-progressively-starting-with-existing-work).
 
-The two nodes can confirm the commit at different times. A publish sent in between can arrive twice or not at all, which
-[Spot messaging §4.6](../03-spot-actor/02-spot-messaging.en.md#46-what-publish-completion-means) already leaves
-unguaranteed. Don't deduplicate or keep overlapping subscriptions to close this gap.
+If the source `Preserve` wins, the source opens the subscription again and runs the publishes of 1 and 2 in their original
+acceptance order, and the target discards the publishes it holds. Because the two nodes close and open the subscription at
+different times, a publish that arrives around the cutover can run twice or not at all. A publish that arrives after the
+cutover was submitted and before `Preserve` wins doesn't run. [Spot messaging §4.6](../03-spot-actor/02-spot-messaging.en.md#46-what-publish-completion-means)
+guarantees neither case. Don't deduplicate or keep overlapping subscriptions to close these gaps.
 
 A Ready Instance Spot `send` (command 39) takes the same path. When the source relays it before owner change, it leaves the operation ID, reply route and metadata unchanged and sends command 39 as received to the target attempt over the same TCP connection as the boundary and cutover. Only the destination node RID and node generation change, and no new command or field is added. A Ready command 39 has no original deadline field, so the relayed message neither creates nor preserves a deadline of its own. Empty metadata and absent metadata are relayed as the same value. The target applies the temporary queue check of [Spot model §3.1](../03-spot-actor/01-spot-model.en.md#31-during-relocation-the-temporary-queue-is-checked-first) to this message too and puts it in the queue before the owner lookup. A message of this kind that arrives after the boundary is not counted in the record count or checksum of the pre-boundary relay. A Ready Instance Spot `request` (command 39) that arrives in the same interval is not relayed. The source ends it once with `Unavailable` on the reply route it received, and the caller retries with the same operation ID. A request after the boundary has no durable reply row (the accepted set of §9.3), so the target has no basis to return its result to the original requester.
 
@@ -775,9 +782,11 @@ test.
   queue to become empty.
 - The source sends no ingress-hold relay before the target's ready-to-receive-relay
   notification.
-- A publish the queue received before the source stopped, and a publish received after it stopped and before the commit,
-  each run once on the target and never on the source. If the source `Preserve` wins, each runs once on the source.
-- A Spot that has finished moving receives each later publish once on the target.
+- A publish the queue accepted before the source stopped and hasn't run, and a publish the ingress hold accepted after the
+  stop and before the cutover, each run once on the target and never on the source when the move succeeds. If the source
+  `Preserve` wins, each runs once on the source and never on the target.
+- After a move, a User Spot runs once each publish that the target matched and accepted, and the source matches no publish
+  to that Spot.
 - The saved queue prefix and timers fixed by the source-memory payload aren't resent by
   the source relay.
 - Only the ready-to-receive-relay reply is handled as a reply; state chunk, cutover, and
