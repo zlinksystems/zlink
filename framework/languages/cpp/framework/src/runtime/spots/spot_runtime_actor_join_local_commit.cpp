@@ -122,7 +122,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
   spot_context_t &context,
   const actor_ref_t &committed,
   std::type_index actor_type,
-  void *actor,
+  std::shared_ptr<void> actor,
   const spot_actor_admission_callbacks_t &admission,
   bool create_entry_actor,
   const zlink::message_t &create_request,
@@ -197,11 +197,12 @@ spot_node_runtime_t::commit_accepted_actor_join (
         }
         const auto create_result =
           std::make_shared<std::optional<result_t<actor_create_response_t>>> ();
-        const auto create_actor = [&] {
-            return store_create_result (admission.on_create_actor (plan.target_spot_instance.get (),
-                                                                   actor, create_request,
-                                                                   *plan.serializers),
-                                        create_result);
+        const auto create_actor = [on_create_actor = admission.on_create_actor,
+                                   spot_instance = plan.target_spot_instance, actor, create_request,
+                                   serializers = plan.serializers, create_result] {
+            return store_create_result (
+              on_create_actor (spot_instance.get (), actor.get (), create_request, *serializers),
+              create_result);
         };
         const bool caller_owns_target_turn =
           caller_owns_source_turn && plan.previous_context->_state.get () == context._state.get ();
@@ -400,9 +401,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
     }
 
     if (!created_entry_actor && admission.on_actor_joined) {
-        co_await target_state.run_serial_task ("spot-actor-joined", [&] {
-            return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
-        });
+        co_await target_state.run_serial_task (
+          "spot-actor-joined",
+          [on_actor_joined = admission.on_actor_joined, spot_instance = plan.target_spot_instance,
+           actor] { return on_actor_joined (spot_instance.get (), actor.get ()); });
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};
@@ -411,8 +413,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
         leave.context->run_serial_task_async (
           "spot-actor-leave",
           [leave, actor] {
-              return leave.callback (leave.spot_instance.get (),
-                                     leave.actor_instance ? leave.actor_instance.get () : actor);
+              return leave.callback (leave.spot_instance.get (), leave.actor_instance
+                                                                   ? leave.actor_instance.get ()
+                                                                   : actor.get ());
           },
           [state, spot_id = leave.context->spot_id,
            completed = std::move (completed)] (result_t<void> left) mutable {

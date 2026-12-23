@@ -47,6 +47,8 @@ bool verify_deferred_after_lifecycle_prefix (bool flat);
 bool verify_durable_policy_late_grant (bool transfer);
 
 bool verify_cpu_worker_completes_in_ordinary_turn ();
+bool verify_io_worker_closure_lifetime ();
+bool verify_publish_closure_lifetime ();
 int verify_workers_and_spot_gate ();
 
 bool verify_request_turn_mode (bool release_turn, const std::vector<int> &expected);

@@ -166,9 +166,12 @@ class logical_multicast_executor_t
             job.completion->complete (result_t<void>::success ());
             try {
                 if (job.async_work) {
-                    auto observed = std::make_shared<task_t<void>> (job.async_work ());
+                    auto work =
+                      std::make_shared<std::function<task_t<void> ()>> (std::move (job.async_work));
+                    auto pending = (*work) ();
                     detail::observe_task_completion (
-                      *observed, [this, observed] (const result_t<void> &) { release_slot (); });
+                      pending, [this, closure = detail::closure_read_by_task (pending, work)] (
+                                 const result_t<void> &) { release_slot (); });
                     continue;
                 }
                 (void) job.work ();

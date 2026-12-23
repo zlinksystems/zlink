@@ -1081,10 +1081,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                 // The relay continues when the lifecycle item completes.
                 std::optional<framework_exception_t> join_failure;
                 try {
-                    co_await entry_plan.context_state->run_serial_task ("spot-lifecycle-join", [&] {
-                        return entry_plan.admission->on_actor_joined (
-                          entry_plan.spot_instance.get (), actor_instance.get ());
-                    });
+                    co_await entry_plan.context_state->run_serial_task (
+                      "spot-lifecycle-join",
+                      [on_actor_joined = entry_plan.admission->on_actor_joined,
+                       spot_instance = entry_plan.spot_instance, actor_instance] {
+                          return on_actor_joined (spot_instance.get (), actor_instance.get ());
+                      });
                 }
                 catch (const framework_exception_t &error) {
                     join_failure = error;

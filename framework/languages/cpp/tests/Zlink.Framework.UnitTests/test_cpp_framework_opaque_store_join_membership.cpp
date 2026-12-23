@@ -30,7 +30,10 @@
 #include <future>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -64,6 +67,34 @@ struct spot_node_runtime_test_access_t
             co_await runtime.commit_accepted_actor_join ("join-test", context, actor, typeid (int),
                                                          nullptr, callbacks, false, {}, {},
                                                          committed);
+        }
+    }
+
+    // Everything the commit borrows ends with this coroutine's body.
+    template <class Runtime>
+    static task_t<void> commit_joined_actor (Runtime runtime,
+                                             spot_context_t context,
+                                             actor_ref_t actor_ref,
+                                             std::shared_ptr<void> actor,
+                                             spot_actor_admission_callbacks_t callbacks)
+    {
+        const auto owned_actor = std::move (actor);
+        const auto admission = std::move (callbacks);
+        const std::string key = "player:joined-actor";
+        const zlink::message_t request;
+        bool committed = false;
+        if constexpr (requires {
+                          runtime.commit_accepted_actor_join (key, context, actor_ref, typeid (int),
+                                                              owned_actor, admission, false,
+                                                              request, {}, committed);
+                      }) {
+            (void) co_await runtime.commit_accepted_actor_join (
+              key, context, actor_ref, typeid (int), owned_actor, admission, false, request, {},
+              committed);
+        } else {
+            (void) co_await runtime.commit_accepted_actor_join (
+              key, context, actor_ref, typeid (int), owned_actor.get (), admission, false, request,
+              {}, committed);
         }
     }
 };
@@ -491,6 +522,157 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
     }
     if (provider_backend && scenario >= 5 && scenario <= 6)
         EXPECT_EQ (1u, provider.rejected);
+}
+
+task_t<void> wait_for_release (std::shared_ptr<task_completion_source_t<void>> release)
+{
+    co_await release->task ();
+}
+
+// An Entry Spot whose current lifecycle turn ends only on `release`, so work
+// submitted to it stays queued until then.
+class held_entry_spot_t
+{
+  public:
+    held_entry_spot_t ()
+    {
+        node->snapshot.routing_id = zlink::routing_id_t::from ("joined-node");
+        node->snapshot.entry_spot_name = "entry";
+        spot->node = node;
+        spot->node_rid = node_rid_t::from_string ("joined-node");
+        spot->spot_id = spot_id_t ("joined-spot");
+        spot->spot_name = "entry";
+        spot->spot_instance = std::make_shared<int> (1);
+        spot->lifecycle_domain = detail::spot_lifecycle_domain_t::entry ();
+        spot->serial_executor = std::make_shared<offload_executor_t> (2, "joined-work");
+        spot->serial_queue = std::make_shared<serial_execution_queue_t> (
+          *spot->serial_executor, serial_execution_queue_options_t{},
+          serial_execution_queue_t::error_handler_t{}, serial_lane_policy_t::entry_spot ());
+        node->spot_contexts_by_id.emplace (std::string (spot->spot_id),
+                                           detail::spot_context_access_t::create (spot));
+        node->spot_ids_by_name.emplace (spot->spot_name, spot->spot_id);
+        held.emplace (spot->run_serial_task (
+          "held-turn", [release = release] { return wait_for_release (release); }));
+    }
+
+    ~held_entry_spot_t ()
+    {
+        // Queued work is removed before the held turn ends.
+        runtime.request_stop ();
+        runtime.cancel_pending_dispatch ();
+        detail::drain_spot_node_executors (*node);
+        runtime.release_native_handles ();
+    }
+
+    std::shared_ptr<int> create_actor ()
+    {
+        auto created = std::make_shared<int> (7);
+        actor = created;
+        return created;
+    }
+
+    detail::spot_actor_admission_callbacks_t joined_callbacks ()
+    {
+        auto owned = std::make_shared<int> (3);
+        callback = owned;
+        detail::spot_actor_admission_callbacks_t callbacks;
+        callbacks.on_actor_joined = [owned = std::move (owned),
+                                     joined = joined] (void *, void *joined_actor) {
+            joined->set_value (*owned * *static_cast<int *> (joined_actor));
+            return task_t<void> (result_t<void>::success ());
+        };
+        return callbacks;
+    }
+
+    // Starts an operation whose waits end with `wait_owner`.
+    template <class Start> auto start (Start operation)
+    {
+        auto ambient = detail::capture_ambient_context ();
+        ambient.wait_owner = wait_owner.get_token ();
+        const auto scope = detail::enter_ambient_context (ambient, false);
+        return operation ();
+    }
+
+    template <class T> void end_wait (task_t<T> &waiting)
+    {
+        ASSERT_FALSE (waiting.await_ready ());
+        wait_owner.request_stop ();
+        const auto ended = waiting.result_for (30s);
+        ASSERT_TRUE (ended.has_value ());
+        ASSERT_FALSE (static_cast<bool> (*ended));
+        EXPECT_EQ (framework_error_kind_t::shutting_down, ended->error_kind ());
+    }
+
+    void expect_queued_work_owns_its_reads ()
+    {
+        ASSERT_FALSE (callback.expired ());
+        ASSERT_FALSE (actor.expired ());
+        auto value = joined->get_future ();
+        release->complete (result_t<void>::success ());
+        ASSERT_EQ (std::future_status::ready, value.wait_for (30s));
+        EXPECT_EQ (21, value.get ());
+    }
+
+    const std::shared_ptr<detail::spot_node_builder_state_t> node =
+      zlink::framework::test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
+        "joined-work-node");
+    const std::shared_ptr<detail::spot_context_state_t> spot =
+      std::make_shared<detail::spot_context_state_t> ();
+    detail::spot_node_runtime_t runtime{node};
+    const actor_ref_t actor_ref = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("joined-node"), "player", "joined-actor", 1);
+
+  private:
+    const std::shared_ptr<task_completion_source_t<void>> release =
+      std::make_shared<task_completion_source_t<void>> ();
+    const std::shared_ptr<std::promise<int>> joined = std::make_shared<std::promise<int>> ();
+    std::optional<task_t<void>> held;
+    std::stop_source wait_owner;
+    std::weak_ptr<int> actor;
+    std::weak_ptr<int> callback;
+};
+
+TEST (QueuedSpotWork, LocalCommitJoinedCallbackOwnsItsReads)
+{
+    held_entry_spot_t fixture;
+    auto committing = fixture.start ([&] {
+        return detail::spot_node_runtime_test_access_t::commit_joined_actor (
+          fixture.runtime, detail::spot_context_access_t::create (fixture.spot), fixture.actor_ref,
+          fixture.create_actor (), fixture.joined_callbacks ());
+    });
+    ASSERT_NO_FATAL_FAILURE (fixture.end_wait (committing));
+    fixture.expect_queued_work_owns_its_reads ();
+}
+
+TEST (QueuedSpotWork, IngressJoinedCallbackOwnsItsReads)
+{
+    held_entry_spot_t fixture;
+    detail::spot_node_builder_state_t::actor_factory_registration_t registration;
+    registration.actor_type = typeid (int);
+    registration.create_instance = [&] (std::string) { return fixture.create_actor (); };
+    registration.configure_instance = [] (void *, const auto &, void *) {};
+    fixture.node->actor_factories.emplace ("player", std::move (registration));
+    fixture.spot->actor_admissions.emplace (typeid (int), fixture.joined_callbacks ());
+    detail::actor_gateway_runtime_t gateway;
+    serializer_registry_t serializers;
+    service_collection_t services;
+    auto provider = services.build_provider ();
+    const auto request = zlink::message_t::from (std::string ("probe"));
+    auto relaying = fixture.start ([&] {
+        return fixture.runtime.relay_actor_packet (
+          fixture.actor_ref, gateway.actor_context (fixture.actor_ref),
+          detail::stream_message_kind_t::request, "joined-probe", request, provider, serializers,
+          {});
+    });
+    ASSERT_NO_FATAL_FAILURE (fixture.end_wait (relaying));
+    // The queued work is the only owner left.
+    fixture.node->lane
+      .run ([&] {
+          fixture.node->erase_actor_instance ("player:joined-actor");
+          fixture.spot->actor_admissions.clear ();
+      })
+      .get ();
+    fixture.expect_queued_work_owns_its_reads ();
 }
 
 INSTANTIATE_TEST_SUITE_P (Backends,

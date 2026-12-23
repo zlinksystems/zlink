@@ -1048,8 +1048,9 @@ class spot_context_t
                          * I/O task retain its own state after the wrapper has
                          * timed out. */
                         detail::observe_task_completion (
-                          pending, [completion, completed,
-                                    cancellation] (const result_t<result_type> &value) mutable {
+                          pending, [completion, completed, cancellation,
+                                    closure = detail::closure_read_by_task (pending, shared_work)] (
+                                     const result_t<result_type> &value) mutable {
                               if (cancellation.stop_requested ()) {
                                   completed->store (true);
                                   return;

@@ -628,6 +628,9 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
         return std::enable_shared_from_this<task_shared_state_t>::weak_from_this ();
     }
 
+    // Whether a coroutine completes this state; its frame then owns the state.
+    virtual bool completed_by_coroutine () const noexcept { return false; }
+
     bool complete (result_t<T> result) { return complete_owned (std::move (result)); }
 
   protected:
@@ -927,6 +930,8 @@ template <typename T> class coroutine_task_shared_state_t final : public task_sh
         test_creation_probe::coroutine_states.fetch_add (1, std::memory_order_relaxed);
     }
 #endif
+    bool completed_by_coroutine () const noexcept override { return true; }
+
     task_wait_registration_t continuation_registration;
 };
 
@@ -1450,7 +1455,27 @@ struct task_result_access_t
     {
         return task_t<T> (std::move (state));
     }
+
+    template <typename T> static bool completed_by_coroutine (const task_t<T> &task)
+    {
+        return !task._state.inline_result ()
+               && task._state.shared_state ()->completed_by_coroutine ();
+    }
 };
+
+/* The closure that an observer of `task` must own when calling `*work` returned
+ * that task. A coroutine reads its closure until it ends, and its frame owns the
+ * task state, so the observer keeps the closure exactly that long. An ordinary
+ * callable has finished with its closure when it returns. Owning it there would
+ * let a task that never completes retain itself through a completion source that
+ * the closure captured. */
+template <typename T, typename TWork>
+std::shared_ptr<TWork> closure_read_by_task (const task_t<T> &task, std::shared_ptr<TWork> work)
+{
+    if (!task_result_access_t::completed_by_coroutine (task))
+        work.reset ();
+    return work;
+}
 
 template <typename T, typename TCallback>
 void observe_task_completion (task_t<T> &task, TCallback &&callback)

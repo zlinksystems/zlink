@@ -2,6 +2,7 @@
 
 #include "../support/execution_cases.hpp"
 #include "../support/execution_signal.hpp"
+#include "../support/execution_wait.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -80,6 +81,133 @@ context_with_scheduler (const std::shared_ptr<controlled_worker_scheduler_t> &sc
     state->worker_scheduler = scheduler;
     return zlink::framework::detail::spot_context_access_t::create (state);
 }
+// The last release runs on the completion thread, after the result is visible.
+bool wait_released (const std::function<bool ()> &released)
+{
+    for (int attempt = 0; attempt < 25; ++attempt) {
+        if (wait_until (released))
+            return true;
+    }
+    return false;
+}
+
+// The closure of a coroutine callable lives until its task ends, also when the
+// call has already timed out. A task that never ends and the closure that
+// captured its completion source are released with their last outside owner.
+bool verify_io_worker_closure_lifetime ()
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto context = context_with_scheduler (scheduler);
+
+    for (const bool times_out : {false, true}) {
+        const auto resume = std::make_shared<task_completion_source_t<void>> ();
+        auto captured = std::make_shared<int> (42);
+        const std::weak_ptr<int> closure = captured;
+        const auto observed = std::make_shared<std::promise<int>> ();
+        auto read_after_resume = observed->get_future ();
+        auto call = context.run_io_worker (
+          [resume, observed, captured = std::move (captured)] () -> task_t<int> {
+              const auto reader = observed;
+              co_await resume->task ();
+              reader->set_value (*captured);
+              co_return *captured;
+          });
+        if (times_out)
+            call.timeout (std::chrono::milliseconds (5));
+        const auto task = call.async ();
+        scheduler->run_worker_job ();
+        if (times_out) {
+            const auto expired = task.result_for (std::chrono::seconds (5));
+            if (!expired || *expired
+                || expired->error_kind () != framework_error_kind_t::deadline_exceeded) {
+                std::cerr << "I/O worker call did not time out\n";
+                return false;
+            }
+        }
+        if (closure.expired ()) {
+            std::cerr << "I/O worker released the closure of a suspended coroutine: timed-out="
+                      << times_out << '\n';
+            return false;
+        }
+        resume->complete (result_t<void>::success ());
+        if (read_after_resume.wait_for (std::chrono::seconds (5)) != std::future_status::ready
+            || read_after_resume.get () != 42)
+            return false;
+        if (!times_out) {
+            const auto result = task.result_for (std::chrono::seconds (5));
+            if (!result || !*result || result->value () != 42)
+                return false;
+        }
+        if (!wait_released ([&] { return closure.expired (); })) {
+            std::cerr << "I/O worker kept the closure of a finished coroutine: timed-out="
+                      << times_out << '\n';
+            return false;
+        }
+    }
+
+    auto source = std::make_shared<task_completion_source_t<int>> ();
+    const std::weak_ptr<task_completion_source_t<int>> closure = source;
+    auto state_owned = std::make_shared<int> (0);
+    const std::weak_ptr<int> state = state_owned;
+    {
+        auto never_completed = source->task ();
+        detail::observe_task_completion (
+          never_completed, [state_owned = std::move (state_owned)] (const result_t<int> &) {});
+    }
+    const auto task = context.run_io_worker ([source] { return source->task (); })
+                        .timeout (std::chrono::milliseconds (5))
+                        .async ();
+    scheduler->run_worker_job ();
+    const auto expired = task.result_for (std::chrono::seconds (5));
+    if (!expired || *expired || expired->error_kind () != framework_error_kind_t::deadline_exceeded)
+        return false;
+    source.reset ();
+    const bool released = wait_released ([&] { return closure.expired () && state.expired (); });
+    if (!released)
+        std::cerr << "I/O worker task that never completes retained itself: closure="
+                  << !closure.expired () << " state=" << !state.expired () << '\n';
+    return released;
+}
+
+bool verify_publish_closure_lifetime ()
+{
+    using namespace zlink::framework;
+    const auto resume = std::make_shared<task_completion_source_t<void>> ();
+    const auto entered = std::make_shared<std::promise<void>> ();
+    const auto observed = std::make_shared<std::promise<int>> ();
+    auto started = entered->get_future ();
+    auto read_after_resume = observed->get_future ();
+    auto captured = std::make_shared<int> (42);
+    const std::weak_ptr<int> closure = captured;
+    {
+        const auto admitted =
+          publish_call_t (publish_call_t::async_submit_fn_t (
+                            [resume, entered, observed, captured = std::move (captured)] (
+                              const publish_call_t::metadata_map_t &) -> task_t<void> {
+                                const auto reader = observed;
+                                entered->set_value ();
+                                co_await resume->task ();
+                                reader->set_value (*captured);
+                            }))
+            .async ()
+            .result_for (std::chrono::seconds (5));
+        if (!admitted || !*admitted
+            || started.wait_for (std::chrono::seconds (5)) != std::future_status::ready)
+            return false;
+    }
+    // The publish worker drops its job as soon as the call has returned.
+    if (wait_until ([&] { return closure.expired (); })) {
+        std::cerr << "publish released the closure of a suspended coroutine\n";
+        return false;
+    }
+    resume->complete (result_t<void>::success ());
+    if (read_after_resume.wait_for (std::chrono::seconds (5)) != std::future_status::ready
+        || read_after_resume.get () != 42)
+        return false;
+    return wait_released ([&] { return closure.expired (); });
+}
+
 bool verify_cpu_worker_completes_in_ordinary_turn ()
 {
     using namespace zlink::framework;

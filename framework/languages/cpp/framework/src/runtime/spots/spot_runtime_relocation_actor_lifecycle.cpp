@@ -599,11 +599,9 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                     plan.source_spot_instance = source_state.spot_instance;
                 }
             }
-            if (plan.source_leave) {
-                const auto actor_instance = node->actor_instances.find (key);
-                if (actor_instance != node->actor_instances.end ())
-                    plan.actor_instance = actor_instance->second;
-            }
+            const auto actor_instance = node->actor_instances.find (key);
+            if (actor_instance != node->actor_instances.end ())
+                plan.actor_instance = actor_instance->second;
             return result_t<leave_plan_t>::success (std::move (plan));
         })
         .get ();
@@ -793,9 +791,12 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         auto result = result_t<actor_ref_t>::success (location_plan.committed);
         if (joined_plan.callback) {
             try {
-                co_await plan.entry_state->run_serial_task ("spot-lifecycle-join", [&] {
-                    return joined_plan.callback (joined_plan.spot_instance.get (), actor);
-                });
+                co_await plan.entry_state->run_serial_task (
+                  "spot-lifecycle-join",
+                  [joined_plan, actor_instance = plan.actor_instance, actor] {
+                      return joined_plan.callback (joined_plan.spot_instance.get (),
+                                                   actor_instance ? actor_instance.get () : actor);
+                  });
             }
             catch (...) {
                 result = detail::result_access_t::failure<actor_ref_t> (std::current_exception ());
