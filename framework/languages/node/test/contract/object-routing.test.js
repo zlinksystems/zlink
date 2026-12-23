@@ -15,6 +15,7 @@ const {
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const channelEnvelope = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const { idleTime } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkBufferMessage
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
@@ -1510,7 +1511,8 @@ test('Ready Instance owner loss does not enter cold activation', async () => {
   assert.equal(coldActivations, 0);
 });
 
-test('Spot send route resolution has no time limit and submits once when authority becomes ready', async () => {
+test('Spot send route resolution has no time limit and submits once when authority becomes ready', async (t) => {
+  const passTime = idleTime(t);
   let resolveAuthority;
   let submits = 0;
   const authorityRead = new Promise((resolve) => {
@@ -1547,7 +1549,7 @@ test('Spot send route resolution has no time limit and submits once when authori
     .finally(() => {
       completed = true;
     });
-  await new Promise((resolve) => setTimeout(resolve, 3100));
+  await passTime(3100);
   assert.equal(completed, false);
   assert.equal(submits, 0);
   resolveAuthority();

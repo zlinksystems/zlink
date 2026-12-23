@@ -134,7 +134,11 @@ for (const applied of [false, true]) {
       };
       const host = new framework.ZLinkFrameworkRuntimeHost({
         registration: framework.createFrameworkRegistration({
-          locations: { storeInstance: provider },
+          locations: {
+            storeInstance: provider,
+            // The next owner lease renewal recovers a lost Preparing publication.
+            ...(lostState === 'preparing' && { options: { ownerLeaseRenewIntervalMs: 100 } })
+          },
           spotNodes: { play: { router: { bind: 'tcp://127.0.0.1:0' }, objectRole: 'server' } }
         })
       });

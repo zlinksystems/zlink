@@ -6,9 +6,14 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { parse } = require('protobufjs');
-const { ZLinkMessage, ZLinkPeerState } = require('../../packages/framework/dist');
+const {
+  ZLinkFrameworkRuntimeState,
+  ZLinkMessage,
+  ZLinkPeerState
+} = require('../../packages/framework/dist');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
+const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 const { root } = parse('syntax = "proto3"; message CreateRequest { string name = 1; }');
@@ -17,7 +22,8 @@ const CreateRequest = root.lookupType('CreateRequest').ctor;
 for (const kind of ['Actor', 'User Spot']) {
   test(`remote ${kind} creation decodes protobuf with the callback's declared type`, {
     timeout: 15_000
-  }, async () => {
+  }, async (t) => {
+    const hostClock = fixedRidHostClock(t);
     const mesh = 'remote-creation-payload';
     const store = new ZLinkInMemoryProviderLocationStore();
     const apps = [];
@@ -75,6 +81,8 @@ for (const kind of ['Actor', 'User Spot']) {
     try {
       await telemetry.observed();
       const owner = await start('owner');
+      await finishFixedRidHostStartup(
+        owner.get(nest.ZLINK_FRAMEWORK_RUNTIME), hostClock, ZLinkFrameworkRuntimeState.Preparing);
       const query = owner.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
       let descriptor;
       for (let attempt = 0; attempt < 250; attempt++) {

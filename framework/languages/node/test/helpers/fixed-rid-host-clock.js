@@ -1,6 +1,7 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
+const { setImmediate: turn } = require('node:timers/promises');
 
 function fixedRidHostClock(t) {
   let offsetMs = 0;
@@ -11,6 +12,10 @@ function fixedRidHostClock(t) {
   return {
     advance(milliseconds) {
       offsetMs += milliseconds;
+    },
+    // A fixed RID is free three fencing margins after its last owner; the next renewal claims it.
+    passRidRelease(fencingMarginMs) {
+      offsetMs += 3 * fencingMarginMs;
     }
   };
 }
@@ -49,4 +54,37 @@ function waitForNextHostOwnerRecovery(host) {
   return completed;
 }
 
-module.exports = { fixedRidHostClock, finishFixedRidHostStartup, waitForNextHostOwnerRecovery };
+/**
+ * Returns a function that lets time pass at once: the global timers, `Date`, `performance.now` and
+ * `AbortSignal.timeout`, which product deadlines use. `process.hrtime` and timer functions a module
+ * imported by name do not move. Only for tests without real sockets.
+ */
+function idleTime(t) {
+  const clock = fixedRidHostClock(t);
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  t.mock.method(AbortSignal, 'timeout', (milliseconds) => {
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+      milliseconds
+    );
+    return controller.signal;
+  });
+  return async (milliseconds) => {
+    // Small steps let a deadline built from several shorter waits run as it would in real time.
+    const stepMs = 100;
+    await turn();
+    for (let passed = 0; passed < milliseconds; passed += stepMs) {
+      clock.advance(stepMs);
+      t.mock.timers.tick(stepMs);
+      await turn();
+    }
+  };
+}
+
+module.exports = {
+  fixedRidHostClock,
+  finishFixedRidHostStartup,
+  idleTime,
+  waitForNextHostOwnerRecovery
+};
