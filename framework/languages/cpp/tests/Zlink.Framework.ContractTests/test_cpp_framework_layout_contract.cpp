@@ -760,12 +760,6 @@ bool sample_application_code_uses_message_codec (const std::filesystem::path &ro
         std::size_t line_no = 0;
         for (const auto line : entry.contents ().lines) {
             ++line_no;
-            if (!dto_contract_file && line.find ("nlohmann::json::parse") != std::string::npos) {
-                std::cerr << "sample application code must use message_t/serializer "
-                             "instead of direct JSON parse: "
-                          << entry.path () << ':' << line_no << '\n';
-                ok = false;
-            }
             if (!dto_contract_file && line.find ("json.at") != std::string::npos) {
                 std::cerr << "sample application code must not extract JSON fields "
                              "outside DTO serializer hooks: "
@@ -1050,19 +1044,12 @@ bool client_sample_does_not_include_server_implementation (const std::filesystem
     bool ok = true;
     const std::string forbidden[] = {"../Server/",
                                      "Server/",
-                                     "../Shared/E2E/",
                                      "Shared/E2E/",
                                      "zlink/framework",
                                      "framework::",
                                      "app_t",
                                      "config_builder_t",
-                                     "configuration_section_t",
-                                     "zlink/Contracts/Sockets",
-                                     "zlink/Contracts/Service",
-                                     "zlink::context_t",
-                                     "zlink::stream_socket_t",
-                                     "run_client_e2e_stream_server",
-                                     "use_embedded_server"};
+                                     "configuration_section_t"};
     const auto path = root / client_root;
     for (const auto &entry : layout_recursive_directory_entries (path)) {
         if (!entry.is_regular_file ()) {

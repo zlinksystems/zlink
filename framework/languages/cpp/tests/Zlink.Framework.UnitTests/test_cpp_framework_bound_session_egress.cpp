@@ -184,14 +184,12 @@ int reliable_bound_session_push_waits_for_source_admission (
               auto completion = std::make_shared<task_completion_source_t<void>> ();
               auto task = completion->task ();
               if (!submit (
-                    [closes, completion] () -> task_t<bool> {
+                    [closes] () -> task_t<bool> {
                         ++*closes;
-                        completion->complete (result_t<void>::success ());
                         co_return true;
                     },
                     [completion] (result_t<void> terminal) {
-                        if (!terminal)
-                            completion->complete (std::move (terminal));
+                        completion->complete (std::move (terminal));
                     }))
                   completion->complete (result_t<void>::failure (
                     framework_error_kind_t::unavailable, "close was not queued"));

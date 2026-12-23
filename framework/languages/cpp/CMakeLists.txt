@@ -4859,8 +4859,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;messaging")
   target_include_directories(test_cpp_framework_messaging PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_compile_definitions(test_cpp_framework_messaging PRIVATE
-    ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   add_executable(test_cpp_framework_channel_header_golden
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_header_golden.cpp)
   target_include_directories(test_cpp_framework_channel_header_golden PRIVATE
