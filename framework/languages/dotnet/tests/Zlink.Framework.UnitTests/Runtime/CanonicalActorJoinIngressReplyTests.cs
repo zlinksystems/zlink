@@ -1141,7 +1141,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             runtime.TargetSpotGeneration
         );
 
-        var replyTask = SendRequestAsync(runtime.Source, request);
+        var replyTask = SendRequestAsync(runtime.Source, request, WithheldReplyTimeout);
         var ingress = await ReceiveActorJoinAsync(runtime.Target);
         Assert.Equal(
             SubmitResult.Backpressured,
@@ -1177,7 +1177,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             runtime.TargetSpotGeneration
         );
 
-        var replyTask = SendRequestAsync(runtime.Source, request);
+        var replyTask = SendRequestAsync(runtime.Source, request, WithheldReplyTimeout);
         var ingress = await ReceiveActorJoinAsync(runtime.Target);
         Assert.Equal(
             SubmitResult.Terminated,
@@ -1219,11 +1219,15 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             runtime.TargetSpotId,
             runtime.TargetSpotGeneration
         );
-        var staleReplyTask = SendRequestAsync(runtime.Source, staleRequest);
+        var staleReplyTask = SendRequestAsync(runtime.Source, staleRequest, WithheldReplyTimeout);
         var staleIngress = await ReceiveActorJoinAsync(runtime.Target);
         var pendingRequest = staleRequest with { Correlation = 55 };
 
-        var pendingReplyTask = SendRequestAsync(runtime.Source, pendingRequest);
+        var pendingReplyTask = SendRequestAsync(
+            runtime.Source,
+            pendingRequest,
+            WithheldReplyTimeout
+        );
         var pendingIngress = await ReceiveActorJoinAsync(runtime.Target);
         Assert.Equal(
             SubmitResult.Backpressured,
@@ -1299,7 +1303,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             runtime.TargetSpotGeneration
         );
 
-        var staleReplyTask = SendRequestAsync(runtime.Source, staleRequest);
+        var staleReplyTask = SendRequestAsync(runtime.Source, staleRequest, WithheldReplyTimeout);
         var staleIngress = await ReceiveActorJoinAsync(runtime.Target);
         Assert.Equal(
             SubmitResult.Backpressured,
@@ -1675,7 +1679,11 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
         );
 
-        var replyTask = SendActorCreateRequestAsync(runtime.Source, operation);
+        var replyTask = SendActorCreateRequestAsync(
+            runtime.Source,
+            operation,
+            WithheldReplyTimeout
+        );
         await operationTarget.Started.WaitAsync(TimeSpan.FromSeconds(2));
 
         // A duplicate/replacement Hello can race with a slow Store commit. The
@@ -1753,7 +1761,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             runtime.TargetSpotGeneration
         );
 
-        var replyTask = SendRequestAsync(runtime.Source, request);
+        var replyTask = SendRequestAsync(runtime.Source, request, WithheldReplyTimeout);
         var ingress = await ReceiveActorJoinAsync(runtime.Target);
         Assert.Equal(
             SubmitResult.Backpressured,
@@ -1865,9 +1873,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             TargetOwnerLeaseGeneration: 6
         );
 
+    // Core measures the request deadline. Nothing has to finish before it when no reply comes.
+    private static readonly TimeSpan WithheldReplyTimeout = TimeSpan.FromMilliseconds(400);
+
     private static Task<IReadOnlyList<Message>> SendRequestAsync(
         IDealerSocket source,
-        ActorJoinRequest request
+        ActorJoinRequest request,
+        TimeSpan? timeout = null
     )
     {
         var application = new ZLinkApplicationPayloadEnvelope(
@@ -1883,14 +1895,15 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         return source
             .Request()
             .Message(record)
-            .Timeout(TimeSpan.FromSeconds(2))
+            .Timeout(timeout ?? TimeSpan.FromSeconds(2))
             .Async(CancellationToken.None)
             .Reply;
     }
 
     private static Task<IReadOnlyList<Message>> SendActorCreateRequestAsync(
         IDealerSocket source,
-        ActorCreateOperation operation
+        ActorCreateOperation operation,
+        TimeSpan? timeout = null
     )
     {
         using var head = ZLinkRecordCodec.Encode(
@@ -1900,7 +1913,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         return source
             .Request()
             .Message(head)
-            .Timeout(TimeSpan.FromSeconds(2))
+            .Timeout(timeout ?? TimeSpan.FromSeconds(2))
             .Async(CancellationToken.None)
             .Reply;
     }

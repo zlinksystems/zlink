@@ -61,6 +61,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             wait,
             probe.CutoverSendStarted.Task
         );
+        // The target reads its source fence only after this threshold. FenceRead holds that read.
+        target.Runtime.Registration.Locations.Options.RelocationCutoverWaitTimeout = TimeSpan.Zero;
         await WaitForRelocationPeerPairAsync(source, target);
 
         var admission = target

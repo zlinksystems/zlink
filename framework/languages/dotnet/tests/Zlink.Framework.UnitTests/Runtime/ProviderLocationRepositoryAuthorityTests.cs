@@ -11121,6 +11121,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private int _activeWrites;
         private int _maximumConcurrentReads;
         private int _maximumConcurrentWrites;
+        private volatile bool _measuring;
 
         public int MaximumConcurrentReads => Volatile.Read(ref _maximumConcurrentReads);
 
@@ -11130,6 +11131,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Volatile.Write(ref _maximumConcurrentReads, 0);
             Volatile.Write(ref _maximumConcurrentWrites, 0);
+            _measuring = true;
         }
 
         public async ValueTask<ZLinkStoreReadResult> ReadAsync(
@@ -11141,7 +11143,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentReads, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_measuring)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.ReadAsync(key, cancellationToken);
             }
             finally
@@ -11159,7 +11162,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentWrites, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_measuring)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.WriteAsync(request, cancellationToken);
             }
             finally

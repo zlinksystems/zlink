@@ -88,29 +88,38 @@ public sealed class AdmissionQueueNodeTests
             FailHandler = name == "global-limit-admit-permit-before-handler",
         };
         var spot = new ScriptedSpotClient(epoch, permit);
+        // This clock keeps the report timer still. The scenario asks for each report itself.
+        var time = new ControllableTimeProvider();
         using var host = CreateHost(
             new ZLinkInMemoryProviderLocationStore(),
             new InMemoryRelocationStore(),
             probe,
             isServer: false,
             globalLimit,
-            spot
+            spot,
+            time
         );
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
+        ZLinkAdmissionQueueNode queue = null!;
         await host.StartAsync(token);
         try
         {
             using var peer = await Peer.ConnectAsync(host, token);
             var rid = await probe.Connected.Task.WaitAsync(token);
-            var report = await spot.Reports.Reader.ReadAsync(token);
+            var state = await host
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetStartedStateForRoutingAsync(token);
+            queue = AdmissionQueue(state.StreamNodes.Values.Single());
+            var report = await NextReportAsync();
             if (epoch is not null)
-                report = await spot.Reports.Reader.ReadAsync(token);
+                report = await NextReportAsync();
             var ticket = MakeTicket(
                 given.GetProperty("ticketState").GetString()!,
                 report,
                 rid,
-                epoch ?? 42
+                epoch ?? 42,
+                time.GetUtcNow()
             );
             var metadata = ticket is null
                 ? ZlinkStreamMetadata.Empty
@@ -151,7 +160,7 @@ public sealed class AdmissionQueueNodeTests
 
             if (expected.TryGetProperty("stageOneInFlightDelta", out var delta))
             {
-                var nextReport = await spot.Reports.Reader.ReadAsync(token);
+                var nextReport = await NextReportAsync();
                 Assert.Equal(delta.GetInt32(), nextReport.InFlight);
             }
             if (expected.TryGetProperty("admitPermitRequests", out var requests))
@@ -173,7 +182,7 @@ public sealed class AdmissionQueueNodeTests
                     var prefix = completion.GetProperty("resolvedRequestSeq").GetUInt64();
                     do
                     {
-                        report = await spot.Reports.Reader.ReadAsync(token);
+                        report = await NextReportAsync();
                     } while (report.ResolvedRequestSeq < prefix);
                     Assert.Equal(prefix, report.ResolvedRequestSeq);
                     Assert.Empty(report.HeldPermits);
@@ -185,6 +194,12 @@ public sealed class AdmissionQueueNodeTests
             probe.ReleaseFirst.TrySetResult();
             await host.StopAsync(CancellationToken.None);
         }
+
+        async Task<AdmissionReport> NextReportAsync()
+        {
+            await queue.ReportAsync(default, token);
+            return await spot.Reports.Reader.ReadAsync(token);
+        }
     }
 
     public static IEnumerable<object[]> Scenarios() =>
@@ -194,12 +209,13 @@ public sealed class AdmissionQueueNodeTests
         string status,
         AdmissionReport report,
         RoutingId session,
-        ulong epoch
+        ulong epoch,
+        DateTimeOffset utcNow
     )
     {
         if (status == "missing")
             return null;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = utcNow.ToUnixTimeMilliseconds();
         var key =
             status == "bad-signature"
                 ? ZLinkAdmissionTicket.Encode(new byte[32])

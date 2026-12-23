@@ -46,6 +46,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var timeout = TimeSpan.FromSeconds(5);
+        // Without discovery nothing has to finish before the deadline.
+        var joinTimeout = releaseBeforeDeadline ? timeout : TimeSpan.FromMilliseconds(500);
         var actorId = $"peer-ready-actor-{Guid.NewGuid():N}";
         var spotId = $"peer-ready-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
@@ -111,7 +113,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var completion = trace.ObserveAsync("publicJoinCompleted");
         var ack = await source
             .Services.GetRequiredService<IZLinkActorClient>()
-            .RequestToActor(actorId, new BeginBehaviorJoin(spotId, timeout))
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId, joinTimeout))
             .Async<BehaviorAck>();
         Assert.Equal("join", ack.Marker);
 
@@ -172,6 +174,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         };
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
+        var shortDeadline = scenario == "deadline";
+        var nextJoinTimeout = TimeSpan.FromSeconds(shortDeadline ? 2 : 15);
+        var targetTime = shortDeadline ? new ControllableTimeProvider() : null;
         var roots = new SynchronizedRelocationStore();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
@@ -197,7 +202,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             store,
             roots,
             registerTargetSpot: true,
-            relocateSpots: true
+            relocateSpots: true,
+            timeProvider: targetTime,
+            locationTimeProvider: TimeProvider.System
         );
         trace.TargetNodeRid = target.LocalNodeRid;
         const string finalSpotType = "subsequent-behavior-spot";
@@ -277,7 +284,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 return;
             }
 
-            var shortDeadline = scenario == "deadline";
             Assert.Equal("saved", (await capturedRequest!).Marker);
             await store.TargetCleaningStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -308,16 +314,17 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, hostRelocation.Outcome);
             Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, hostRelocation.Reason);
 
+            var waiting = targetTime?.WaitForNextTimerAsync(nextJoinTimeout);
             await client
-                .RequestToActor(
-                    actorId,
-                    new NextBehaviorJoin(
-                        second.Spot.SpotId,
-                        shortDeadline ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(15)
-                    )
-                )
+                .RequestToActor(actorId, new NextBehaviorJoin(second.Spot.SpotId, nextJoinTimeout))
                 .Async<BehaviorAck>();
-            if (!shortDeadline)
+            if (targetTime is not null)
+            {
+                await waiting!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Single(trace.JoinCompletions);
+                targetTime.Advance(nextJoinTimeout);
+            }
+            else
             {
                 Assert.Single(trace.JoinCompletions);
                 Assert.True(store.TargetCleaningStarted.Task.IsCompletedSuccessfully);
@@ -1523,6 +1530,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
         }
+        // A target stopped before its commit leaves the source settling until the Join deadline.
+        await trace.WaitAsync("publicJoinCompleted");
     }
 
     [Theory]
