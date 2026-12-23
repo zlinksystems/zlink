@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -2481,13 +2482,21 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
     }
 
-    [Fact]
-    public async Task AutomaticClient_SelectsAcrossPositiveWeightReadyServers()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutomaticClient_SelectsAcrossPositiveWeightReadyServers(
+        bool secondWeightArrivesLate
+    )
     {
         var locationProvider = new ZLinkInMemoryProviderLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var first = CreateAutomaticServer(locationProvider, "first", weight: 100);
-        await using var second = CreateAutomaticServer(locationProvider, "second", weight: 300);
+        await using var second = CreateAutomaticServer(
+            locationProvider,
+            "second",
+            weight: secondWeightArrivesLate ? 100 : 300
+        );
         await using var excluded = CreateAutomaticServer(locationProvider, "excluded", weight: 0);
         await using var client = CreateAutomaticClient(locationProvider);
         var providers = new[] { first, second, excluded, client };
@@ -2513,15 +2522,30 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var clientTransport = client
                 .GetRequiredService<ZLinkFrameworkRuntime>()
                 .GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
+            if (secondWeightArrivesLate)
+                await WaitUntilAsync(
+                    clientTransport,
+                    () =>
+                        clientTransport.ReadyCount == 3
+                        && HasAppliedPeerWeights(clientTransport, 0, 100, 100),
+                    TimeSpan.FromSeconds(10)
+                );
+            var weightsApplied = WaitUntilAsync(
                 clientTransport,
                 () =>
                     clientTransport.ReadyCount == 3
-                    && clientTransport
-                        .SnapshotConnections()
-                        .Count(static s => s.Ready && s.Weight > 0) == 2,
+                    && HasAppliedPeerWeights(clientTransport, 0, 100, 300),
                 TimeSpan.FromSeconds(10)
             );
+            if (secondWeightArrivesLate)
+            {
+                // Three Ready servers, two of them positive, are not enough: a selection made
+                // now would still use the default weight for the second server.
+                Assert.False(weightsApplied.IsCompleted);
+                second.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight =
+                    300;
+            }
+            await weightsApplied;
             var route = client.GetRequiredService<IZLinkRouteClient>();
             var selected = new Dictionary<string, int>(StringComparer.Ordinal);
             for (var index = 0; index < 12; index++)
@@ -2545,9 +2569,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             await WaitUntilAsync(
                 clientTransport,
-                () =>
-                    clientTransport.SnapshotConnections().Count(static s => s.Ready && s.Weight > 0)
-                    == 1,
+                () => HasAppliedPeerWeights(clientTransport, 0, 0, 300),
                 TimeSpan.FromSeconds(5)
             );
             for (var index = 0; index < 4; index++)
@@ -2724,6 +2746,35 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await serverLocations.StopAsync();
         }
     }
+
+    // The weights the Core DEALER selects with, in ascending order. SnapshotConnections cannot
+    // tell them apart from the descriptor weight it shows before a connection's first monitor
+    // event. Core emits each weight event after it has applied the weight.
+    private static bool HasAppliedPeerWeights(
+        ZLinkClientServerClientRuntime transport,
+        params int[] expected
+    ) =>
+        ZLinkStateLaneWait
+            .AwaitStateLane(
+                ClientLane(transport)
+                    .RunAsync(() =>
+                        MonitoredPeers(transport)
+                            .Values.Where(static peer => peer.ConnectionId != 0)
+                            .Select(static peer => peer.Weight)
+                            .Order()
+                            .ToArray()
+                    )
+            )
+            .SequenceEqual(expected);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
+    private static extern ref ZLinkStateLane ClientLane(ZLinkClientServerClientRuntime transport);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_monitorByEndpoint")]
+    private static extern ref Dictionary<
+        string,
+        ZLinkClientServerClientRuntime.EndpointMonitorState
+    > MonitoredPeers(ZLinkClientServerClientRuntime transport);
 
     private static async Task WaitUntilAsync(
         ZLinkClientServerClientRuntime transport,
@@ -3004,10 +3055,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 .GetClientServerClientRuntime("work");
             await WaitUntilAsync(
                 transport,
-                () =>
-                    transport.ReadyCount == 2
-                    && transport.SnapshotConnections().Count(static s => s.Ready && s.Weight > 0)
-                        == 1,
+                () => transport.ReadyCount == 2 && HasAppliedPeerWeights(transport, 0, 100),
                 TimeSpan.FromSeconds(10)
             );
 

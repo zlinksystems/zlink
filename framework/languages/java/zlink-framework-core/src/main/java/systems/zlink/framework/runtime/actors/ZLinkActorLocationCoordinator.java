@@ -57,6 +57,7 @@ final class ZLinkActorLocationCoordinator {
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution executionAsync(
             String key,
             java.util.function.BooleanSupplier steady,
+            java.util.function.BooleanSupplier relocating,
             java.util.function.Function<
                             systems.zlink.framework.runtime.internal.locations
                                     .ZLinkAuthoritySnapshot,
@@ -66,7 +67,7 @@ final class ZLinkActorLocationCoordinator {
             java.util.function.Supplier<CompletionStage<Void>> cleanup) {
         return lifecycle == null
                 ? null
-                : lifecycle.executionAsync(key, steady, apply, parent, cleanup);
+                : lifecycle.executionAsync(key, steady, relocating, apply, parent, cleanup);
     }
 
     void ensureOwnerAdmissionOpen() {
