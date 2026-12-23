@@ -945,6 +945,12 @@ retention does not shorten §6.1's release wait.
 
 - Before the outage means before the host first observes a Store communication failure. Only
   objects confirmed steady `Ready` by successful Store CAS before that observation qualify.
+  Once the token held before the outage is renewed without having expired, a later communication
+  failure is a new outage, and this time is taken again from that failure. An object whose recovery
+  validation did not finish in the earlier outage is not treated as validated: validate it at the
+  next recovery, and reopen its gate, if the earlier outage closed it, only after that validation.
+  Renewing a token obtained by a new claim does not extend the original `T` of an object whose
+  token-replacement CAS has not finished.
   Before the admission deadline, use ordinary execution-right rules. After it, during Store
   communication failure, continue cached bound Actor/Spot messaging and Spot timers for objects
   that were steady `Ready` before the outage while below `T`. Mesh peer counts and connectivity
@@ -958,7 +964,8 @@ retention does not shorten §6.1's release wait.
   Do not defer the decision until the next turn. The existing execution gate reads that record
   to block new execution of previous objects. Queued work and timers that have not started end with
   loss of execution rights (`NotFound`) without running their callbacks, and the progress of
-  cleanup does not change that result. Clean queues, timers, bindings, and delayed completions, discard retained memory, and rejoin empty. Peer recovery or a successful new
+  cleanup does not change that result. Clean queues, timers, bindings, and delayed completions,
+  discard retained memory, and rejoin empty. Peer recovery or a successful new
   claim never reopens or restores discarded state. Detected Store rollback triggers the same
   cleanup regardless of `T`. This does not authorize deleting other owners' Store records or
   flushing the namespace. When a User Spot is discarded, the incoming Join attempts it accepted as
@@ -2368,6 +2375,10 @@ store record golden fixture. Each item maps to one test.
   rejected, and the reclaim proceeds without waiting for that callback to finish.
 - In an outage during which the admission deadline has not passed, new operations are accepted
   while recovery is validated; if the deadline passes during validation, the gate closes then.
+- If the Store is lost again after a successful renewal of the same token but before object
+  validation finishes, objects whose gate is open keep executing until the `T` of the new outage,
+  validated or not. Objects not yet validated are validated at the next recovery, and a gate closed in
+  the earlier outage does not open before that.
 - Recovery before expiry reopens the gate, if it was closed, with the same token after validation
   and renewal;
   replacement CAS is only for normal expiry. Its request start plus renew timeout must not

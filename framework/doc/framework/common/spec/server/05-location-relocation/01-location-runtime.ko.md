@@ -843,6 +843,10 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
 
 - 장애 전은 그 host가 Store 통신 실패를 처음 관측한 시각을 기준으로 한다. 그 시각 전에
   Store CAS 성공을 확인하여 steady `Ready`로 확정된 객체만 보존 대상이다.
+  장애 전의 token이 만료되지 않은 채 갱신에 한 번 성공하면 그 뒤의 통신 실패는 새 장애이며, 이 시각을 그
+  실패부터 다시 정한다. 앞 장애에서 복구 확인을 끝내지 못한 객체는 확인된 것으로 보지 않고 다음 복구 때
+  확인하며, 앞 장애에서 닫은 그 객체의 gate는 그 확인 뒤에만 다시 연다. 새 claim으로 얻은 token의 갱신은
+  token 교체 CAS를 끝내지 못한 객체의 원래 `T`를 늘리지 않는다.
   Admission 기한 전에는 기존 실행권 규칙을 따른다. 기한 뒤 Store 통신 실패 상태에서는
   장애 전에 steady `Ready`였던 객체의 bound Actor·Spot 메시징과 Spot timer를 `T` 미만에서
   cache로 계속 처리한다. Mesh peer의 수·연결 여부는 실행권 조건이 아니다. 보존 객체끼리의
@@ -2094,6 +2098,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   callback의 종료를 기다리지 않고 진행한다.
 - Admission 기한이 지나지 않은 장애에서는 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
   기한이 지나면 그때 닫는다.
+- 같은 token의 갱신이 성공한 뒤 객체 확인이 끝나기 전에 Store가 다시 끊기면, gate가 열려 있는 객체는
+  확인 여부와 관계없이 새 장애의 `T`까지 실행을 잇는다. 확인하지 못한 객체는 다음 복구 때 확인하고, 앞 장애에서 닫은 gate는 그 전에 열지 않는다.
 - 만료 전 복구는 검증·renew 뒤 닫은 gate가 있으면 같은 token으로 다시 열고, 정상 만료 뒤에만 교체 CAS를
   한다.
   교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 claim은 admission 기한을
