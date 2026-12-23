@@ -1017,12 +1017,19 @@ final class ZLinkProviderAuthorityRepository {
                                                                         record,
                                                                         adapt(cancellation))
                                                                 .thenAccept(
-                                                                        read ->
+                                                                        read -> {
+                                                                            // Deleted after the
+                                                                            // scan.
+                                                                            if (read
+                                                                                    instanceof
+                                                                                    ZLinkAuthoritySnapshot
+                                                                                            snapshot) {
                                                                                 items.add(
                                                                                         new ZLinkAuthorityEntry(
                                                                                                 authorityKey,
-                                                                                                (ZLinkAuthoritySnapshot)
-                                                                                                        read))));
+                                                                                                snapshot));
+                                                                            }
+                                                                        }));
                             }
                             return visible.thenApply(
                                     ignored ->
@@ -1110,10 +1117,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                             exact,
                                                                                             opaqueCancellation)
                                                                                     .thenApply(
-                                                                                            visible ->
-                                                                                                    new ZLinkObjectConflict(
-                                                                                                            (ZLinkAuthoritySnapshot)
-                                                                                                                    visible))
+                                                                                            ZLinkObjectConflict
+                                                                                                    ::new)
                                                                             : completed(
                                                                                     current.allocation()
                                                                                                             .state()
@@ -1449,7 +1454,10 @@ final class ZLinkProviderAuthorityRepository {
                         : projectRead(authorityKey, authority.value(), current, cancellation);
         return evidence.thenCompose(
                 projected -> {
-                    var ownerEvidence = (ZLinkAuthoritySnapshot) projected;
+                    if (!(projected instanceof ZLinkAuthoritySnapshot ownerEvidence)) {
+                        // Deleted after the caller read it.
+                        return completed(StaleAuthorityReclaim.CONFLICT);
+                    }
                     var owner =
                             new ZLinkLocationOwnerToken(
                                     ownerEvidence.ownerId(), ownerEvidence.ownerLeaseGeneration());
@@ -1697,9 +1705,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                         cancellation)
                                                                 .thenAccept(
                                                                         read -> {
-                                                                            var snapshot =
-                                                                                    (ZLinkAuthoritySnapshot)
-                                                                                            read;
+                                                                            if (!(read
+                                                                                    instanceof
+                                                                                    ZLinkAuthoritySnapshot
+                                                                                            snapshot))
+                                                                                return;
                                                                             var actor =
                                                                                     snapshot
                                                                                             .requireActor(
@@ -4433,7 +4443,11 @@ final class ZLinkProviderAuthorityRepository {
                             return projectRead(key, exact, cancellation)
                                     .thenCompose(
                                             projected -> {
-                                                var record = (ZLinkAuthoritySnapshot) projected;
+                                                if (!(projected
+                                                        instanceof ZLinkAuthoritySnapshot record)) {
+                                                    return completed(
+                                                            ZLinkFrameworkErrorKind.NOT_FOUND);
+                                                }
                                                 var spot = record.decodedAuthority().spot();
                                                 if (!record.storeVersion()
                                                                 .equals(
@@ -5127,10 +5141,13 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         aggregateRead -> {
                             if (!(aggregateRead instanceof ZLinkStoreReadFound aggregateFound)) {
-                                return failed(
+                                return projectIfChanged(
+                                        key,
+                                        value.version(),
                                         new IllegalStateException(
                                                 "aggregate participant references a missing"
-                                                        + " aggregate marker"));
+                                                        + " aggregate marker"),
+                                        cancellation);
                             }
                             PreparedAggregate aggregate =
                                     decodeAggregate(aggregateFound.value().bytes(), fence);
@@ -5154,7 +5171,7 @@ final class ZLinkProviderAuthorityRepository {
                                             marker.index(),
                                             marker.authorityPayloadSha256(),
                                             cancellation)
-                                    .thenApply(
+                                    .<ZLinkAuthorityReadResult>thenApply(
                                             payload -> {
                                                 byte[] committedPayload =
                                                         ZLinkAggregateRelocationCoordinator
@@ -5188,8 +5205,36 @@ final class ZLinkProviderAuthorityRepository {
                                                         projected,
                                                         value.version().value(),
                                                         value.storeNow());
-                                            });
+                                            })
+                                    .exceptionallyCompose(
+                                            failure ->
+                                                    isDataLost(failure)
+                                                            ? projectIfChanged(
+                                                                    key,
+                                                                    value.version(),
+                                                                    failure,
+                                                                    cancellation)
+                                                            : failed(failure));
                         });
+    }
+
+    /**
+     * A cleanup deletes the aggregate values once it has cleared the markers, so a lost value only
+     * proves damage while the row is the one the marker was read from. A changed row is projected
+     * again.
+     */
+    private CompletionStage<ZLinkAuthorityReadResult> projectIfChanged(
+            ZLinkStoreKey key,
+            ZLinkStoreVersion version,
+            Throwable lost,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return readAuthority(key, cancellation)
+                .thenCompose(
+                        exact ->
+                                exact.raw() instanceof ZLinkStoreReadFound found
+                                                && found.value().version().equals(version)
+                                        ? failed(lost)
+                                        : projectRead(key, exact, cancellation));
     }
 
     private static ZLinkAuthoritySnapshot snapshot(

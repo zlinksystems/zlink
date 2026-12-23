@@ -16,6 +16,7 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityS
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -5217,6 +5218,206 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(readableAgain ? 2 : 1, store.writes);
     }
 
+    // Each cleanup ends after the read took the row and just before it reads the aggregate record
+    // or, for "payload", the participant payload of the committed record.
+    @ParameterizedTest
+    @CsvSource({"aborted,false,1", "aborted,true,1", "committed,false,2", "payload,false,2"})
+    void readResolvesTheRowAgainAfterAnOvertakingCleanup(
+            String cleanup, boolean listed, long ownerGeneration) {
+        var fixture =
+                preparedFixture(
+                        1, new UUID(0, 692), 1, ZLinkAuthorityGenerationTransition.NEW_OWNER);
+        var fence = prepareReplyFixture(fixture).fence();
+        var aggregate = aggregateKey(fixture.request());
+        var store =
+                switch (cleanup) {
+                    case "aborted" ->
+                            new OvertakenStore(
+                                    fixture.store(), aggregate, () -> finishAbort(fixture, fence));
+                    case "committed" ->
+                            new OvertakenStore(
+                                    fixture.store(),
+                                    aggregate,
+                                    () -> {
+                                        commitFirst(fixture, fence);
+                                        removeCommitted(fixture, fence);
+                                    });
+                    default ->
+                            new OvertakenStore(
+                                    new OvertakenStore(
+                                            fixture.store(),
+                                            aggregate,
+                                            () -> commitFirst(fixture, fence)),
+                                    firstPayloadKey(fence),
+                                    () -> removeCommitted(fixture, fence));
+                };
+
+        var current = readFirst(store, fixture, listed).orElseThrow();
+
+        assertEquals(ownerGeneration, current.authorityOwnerGeneration());
+        assertEquals(0, current.aggregateGeneration());
+        assertEquals(
+                storedValue(fixture.store(), firstRow(fixture)).version().value(),
+                current.storeVersion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void readReportsMissingWhenTheRowIsDeletedAfterAnOvertakingCleanup(boolean listed) {
+        var fixture = preparedFixture(1, new UUID(0, 693), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var store =
+                new OvertakenStore(
+                        fixture.store(),
+                        aggregateKey(fixture.request()),
+                        () -> {
+                            finishAbort(fixture, fence);
+                            deleteRow(fixture.store(), firstRow(fixture));
+                        });
+
+        assertEquals(Optional.empty(), readFirst(store, fixture, listed));
+    }
+
+    // The row is deleted before the reservation resolves the current owner, or after that while it
+    // reads the owner lease.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reserveConflictsWithMissingWhenTheRowIsDeletedAfterAnOvertakingCleanup(boolean ownerRead) {
+        var fixture = preparedFixture(1, new UUID(0, 694), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var request = fixture.request();
+        var participant = request.participants().getFirst();
+        var store =
+                new OvertakenStore(
+                        fixture.store(),
+                        ownerRead
+                                ? ZLinkOwnerLeaseRecordCodec.key(request.targetOwner().ownerId())
+                                : aggregateKey(request),
+                        () -> {
+                            finishAbort(fixture, fence);
+                            deleteRow(fixture.store(), firstRow(fixture));
+                        });
+
+        var conflict =
+                assertInstanceOf(
+                        ZLinkObjectConflict.class,
+                        new ZLinkProviderAuthorityRepository(store)
+                                .reserve(
+                                        new ZLinkObjectReservationRequest(
+                                                ZLinkPlacementObjectKind.ACTOR,
+                                                participant.authorityKey(),
+                                                "actor",
+                                                new byte[0],
+                                                request.targetDescriptor(),
+                                                request.targetDescriptorLifecycleGeneration(),
+                                                request.targetOwner(),
+                                                participant.authorityPayload(),
+                                                ZLinkPlacementCapacityBundle.actor(1)),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join());
+
+        assertInstanceOf(ZLinkAuthorityMissing.class, conflict.current());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void readFailsWhenAnAggregateValueIsLostBehindAnUnchangedRow(boolean payload)
+            throws IOException {
+        var fixture = preparedFixture(1, new UUID(0, 695), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var aggregate = aggregateKey(fixture.request());
+        if (payload) {
+            var root =
+                    (com.fasterxml.jackson.databind.node.ObjectNode)
+                            new com.fasterxml.jackson.databind.ObjectMapper()
+                                    .readTree(storedValue(fixture.store(), aggregate).bytes());
+            root.put("state", "committed");
+            putRow(fixture.store(), aggregate, ZLinkAggregateInventoryStore.canonical(root));
+        }
+        deleteRow(fixture.store(), payload ? firstPayloadKey(fence) : aggregate);
+
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () -> readFirst(fixture.store(), fixture, false));
+
+        assertEquals(
+                payload
+                        ? ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class
+                        : IllegalStateException.class,
+                failure.getCause().getClass());
+    }
+
+    private static Optional<ZLinkAuthoritySnapshot> readFirst(
+            ZLinkLocationStore store, AggregateFixture fixture, boolean listed) {
+        var repository = new ZLinkProviderAuthorityRepository(store);
+        if (listed) {
+            var page =
+                    assertInstanceOf(
+                            ZLinkAuthorityPage.class,
+                            repository
+                                    .list("zla1:a:", Optional.empty(), 10, () -> false)
+                                    .toCompletableFuture()
+                                    .join());
+            return page.items().stream().map(ZLinkAuthorityEntry::snapshot).findFirst();
+        }
+        var read =
+                repository
+                        .read(
+                                fixture.request().participants().getFirst().authorityKey(),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join();
+        return read instanceof ZLinkAuthoritySnapshot snapshot
+                ? Optional.of(snapshot)
+                : Optional.empty();
+    }
+
+    private static void finishAbort(AggregateFixture fixture, ZLinkAggregateFence fence) {
+        assertEquals(
+                ZLinkAggregateAbortResult.ABORTED,
+                abortAggregate(fixture.store(), fence, () -> false));
+    }
+
+    private static void commitFirst(AggregateFixture fixture, ZLinkAggregateFence fence) {
+        var participant = fixture.request().participants().getFirst();
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.repository()
+                        .commitAggregate(
+                                fence,
+                                List.of(),
+                                () -> false,
+                                participant.authorityKey(),
+                                1,
+                                participant.expectedStoreVersion())
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    private static void removeCommitted(AggregateFixture fixture, ZLinkAggregateFence fence) {
+        assertTrue(
+                fixture.repository()
+                        .removeAggregateProgress(
+                                fence,
+                                storedValue(fixture.store(), aggregateKey(fixture.request()))
+                                        .version()
+                                        .value(),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    private static ZLinkStoreKey firstPayloadKey(ZLinkAggregateFence fence) {
+        return new ZLinkStoreKey(
+                "zlink:v11:aggregate-inventory:"
+                        + fence.aggregateId()
+                        + ":"
+                        + fence.aggregateGeneration()
+                        + ":participant:0:authorityPayload");
+    }
+
     private static ZLinkAggregateAbortResult abortAggregate(
             ZLinkLocationStore store,
             ZLinkAggregateFence fence,
@@ -5252,6 +5453,17 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 store.write(
                                 new ZLinkStoreWriteRequest(
                                         List.of(), List.of(new ZLinkStorePut(row, bytes, null))),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    private static void deleteRow(ZLinkLocationStore store, ZLinkStoreKey row) {
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                store.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(), List.of(new ZLinkStoreDelete(row))),
                                 () -> false)
                         .toCompletableFuture()
                         .join());
