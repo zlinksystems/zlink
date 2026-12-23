@@ -1980,13 +1980,14 @@ for (const ending of ['stored', 'failed', 'canceled'])
       }
       answer(submissions[0]);
       await results[0];
-      const waiting = ending === 'canceled' ? names.slice(2) : names.slice(1);
-      for (const [index, name] of waiting.entries()) {
-        await submitted(3 + index);
-        const submission = submissions[2 + index];
-        assert.equal(submission.name, name);
+      // Each waits for the reply of the one before it. Which of them goes next is not defined.
+      const waiting = new Set(ending === 'canceled' ? names.slice(2) : names.slice(1));
+      for (let count = 3; waiting.size > 0; count++) {
+        await submitted(count);
+        const submission = submissions[count - 1];
+        assert.equal(waiting.delete(submission.name), true);
         assert.notEqual(writes.pendingReply(key), undefined);
-        if (name === 'second' && ending === 'failed')
+        if (submission.name === 'second' && ending === 'failed')
           submission.reply.reject(new Error('Store reply lost'));
         else answer(submission);
       }
@@ -1999,9 +2000,9 @@ for (const ending of ['stored', 'failed', 'canceled'])
       ]);
       assert.deepEqual(
         recorded,
-        ['other stored', 'first stored', second, 'third stored', 'fourth stored'].filter(
-          (name) => name !== 'rejected'
-        )
+        ['other', ...submissions.map(({ name }) => name).filter((name) => name !== 'other')]
+          .filter((name) => name !== 'second' || ending === 'stored')
+          .map((name) => `${name} stored`)
       );
       assert.equal(writes.pendingReply(key), undefined);
     }
