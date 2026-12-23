@@ -3,6 +3,7 @@
 #pragma once
 
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -11,7 +12,36 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+
+namespace zlink::framework::runtime::stateful
+{
+struct raw_stateful_dispatch_test_access_t
+{
+    // Pending bodies, pending summaries and accepted turns of one Actor, or of every Spot.
+    static std::array<std::size_t, 3> accepted_records (raw_stateful_dispatch_t &raw,
+                                                        std::optional<std::string_view> actor)
+    {
+        const auto selected = [&] (object_kind_t kind, std::string_view key) {
+            return actor ? kind == object_kind_t::actor && key == *actor
+                         : kind != object_kind_t::actor;
+        };
+        std::lock_guard lock (raw._mutex);
+        std::array<std::size_t, 3> counts{};
+        for (const auto &[key, pending] : raw._pending) {
+            if (!selected (key.kind, key.key))
+                continue;
+            ++counts[0]; // A committed pending entry has an accepted frozen body.
+            ++counts[1]; // The same entry stores its frozen summary.
+        }
+        for (const auto &[key, next] : raw._next_sequence)
+            if (selected (key.first, key.second))
+                counts[2] += next - 1;
+        return counts;
+    }
+};
+} // namespace zlink::framework::runtime::stateful
 
 namespace zlink::framework::runtime::host
 {
@@ -92,7 +122,12 @@ struct public_host_runtime_test_access_t
                                     stateful::object_ref_t owner,
                                     mesh::service_mailbox_record_t original);
 
-    static std::array<std::size_t, 3> spot_records (public_host_runtime_t &host);
+    static std::array<std::size_t, 3> accepted_records (public_host_runtime_t &host,
+                                                        std::optional<std::string_view> actor = {})
+    {
+        return stateful::raw_stateful_dispatch_test_access_t::accepted_records (
+          *host._stateful_dispatch, actor);
+    }
     static task_t<bool> restore_accepted_spot (public_host_runtime_t &host,
                                                std::shared_ptr<location_repository_t> store,
                                                const protocol::request_source_fence_t &source,

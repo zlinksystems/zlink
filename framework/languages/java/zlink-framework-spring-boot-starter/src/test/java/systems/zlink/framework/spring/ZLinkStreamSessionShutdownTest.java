@@ -45,6 +45,9 @@ import java.util.concurrent.TimeoutException;
 final class ZLinkStreamSessionShutdownTest {
     private static final Duration DEADLINE = Duration.ofSeconds(2);
 
+    // The first WebSocket of a JVM also sets up the JDK HTTP client and TLS.
+    private static final Duration CONNECT_LIMIT = Duration.ofSeconds(10);
+
     @Test
     void deadlineStopsHostWhileConnectedCallbackIsPending() throws Exception {
         var deadline = Duration.ofMillis(500);
@@ -219,7 +222,7 @@ final class ZLinkStreamSessionShutdownTest {
                                         ZLinkStreamDispatchMode.IMMEDIATE,
                                         DEADLINE,
                                         1,
-                                        DEADLINE,
+                                        CONNECT_LIMIT,
                                         false,
                                         DEADLINE,
                                         DEADLINE,
