@@ -269,14 +269,14 @@ public final class ZLinkJavaDurableRequest<P, T> {
         request.post(
                 () -> {
                     if (!operations.isPending(caller.id())) return;
-                    // Observe before looking at the route: a removal in between would be missed.
+                    request.attempt();
+                    if (!operations.isPending(caller.id()) || request.pending != null) return;
                     request.observation =
                             observe.apply(
                                     () -> request.post(request::attempt),
                                     () -> request.post(request::endTarget));
-                    request.attempt();
-                    if (!operations.isPending(caller.id()) || request.pending != null)
-                        request.release();
+                    if (!operations.isPending(caller.id())) request.release();
+                    else request.attempt();
                 });
         return caller;
     }
@@ -334,6 +334,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
         }
         // Only a new request with an already admitted selected route bypasses past failures.
         if (!currentRoute.ready()) {
+            // Waiting starts with the observer: a removal before it would otherwise be missed.
+            if (observation == null) return;
             if (baselineExpectation == null) baselineExpectation = expectation;
             if (currentRoute.selectedGeneration() == 0
                     && current.stream()

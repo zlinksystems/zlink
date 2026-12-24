@@ -73,14 +73,16 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                 var source = new ZLinkJavaRawMeshNode(context, "returning")) {
             start(source);
             var target = RoutingId.from("returning-peer");
-            expectPeer(source, target).toCompletableFuture().join();
+            // Nothing listens here, so the request keeps waiting for the connection.
+            var endpoint = "tcp://127.0.0.1:1";
+            var intent = source.connectPeer(endpoint, target);
             var observed = new CompletableFuture<Void>();
             var waiting = request(source, target, observed);
             var held = new CompletableFuture<Void>();
             var release = new CompletableFuture<Void>();
             try {
                 observed.get(3, TimeUnit.SECONDS);
-                // The peer returns before its retirement turn runs.
+                // The peer returns before its retirement turn runs on the transport lane.
                 assertTrue(
                         source.port
                                 .stateLane()
@@ -90,11 +92,9 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                                             return release;
                                         }));
                 held.get(3, TimeUnit.SECONDS);
-                var removal = source.forgetPeerAdmissionExpectation(target);
-                var returned = expectPeer(source, target);
+                source.removePeerConnection(intent);
+                source.connectPeer(endpoint, target);
                 release.complete(null);
-                removal.toCompletableFuture().get(3, TimeUnit.SECONDS);
-                returned.toCompletableFuture().get(3, TimeUnit.SECONDS);
                 var failure =
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,
