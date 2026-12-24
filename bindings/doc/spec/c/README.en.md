@@ -248,7 +248,7 @@ SEND/REQUEST results, IDs, wait tokens, input retention, and resubmission condit
 C adds no language terminal or completion registry.
 
 A ROUTER REQUEST receive returns a nonzero `zlink_reply_token_t`. The token is an opaque capability
-scoped to the responder ROUTER socket and source logical RID. A DATA token is `0`. After receiving every
+that belongs to the transport pair that carried the REQUEST and ends with that pair. A DATA token is `0`. After receiving every
 part of a REQUEST, the application passes the source RID and token unchanged to reply.
 
 STREAM selects `RAW` or `PACKET` receive mode before its first successful bind/connect. In `PACKET`

@@ -30,6 +30,10 @@ on:
         default: all
         type: choice
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
+  # Once a day (03:00 KST) main builds what a release would, without publishing. The owner allowed this
+  # automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -88,7 +92,7 @@ jobs:
           else
             target="${REQUESTED_TARGET:-all}"
             version="${REQUESTED_VERSION}"
-            publish_registry="${REQUESTED_PUBLISH}"
+            publish_registry="${REQUESTED_PUBLISH:-false}"
             cpp_platform="${REQUESTED_CPP_PLATFORM:-all}"
           fi
           case "${target}" in cpp|java|node|all) ;; *) echo "Invalid target: ${target}" >&2; exit 1 ;; esac
@@ -301,6 +305,21 @@ jobs:
         with:
           node-version: 22
 
+      # A run that does not publish uses the binding of this commit, as framework-node.yml does: main
+      # can use binding API that no published binding has yet.
+      - name: Prepare the Core release runtime for the binding of this commit
+        id: core
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
       # `npm pack` decides the published bytes, so pack with the npm that publishes them.
       - name: Install the npm that publish-node uses
         run: npm install -g npm@latest
@@ -308,6 +327,7 @@ jobs:
       # A framework release usually follows a binding release by minutes; the
       # registry's metadata appears before its tarball is served (up to ~30 min).
       - name: Wait for the binding package on npm
+        if: needs.resolve.outputs.publish_registry == 'true'
         shell: bash
         run: |
           version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
@@ -340,6 +360,13 @@ jobs:
             && cd "$(dirname "${pin#file:}")" && pwd -P)"
           npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
           test -f "${dest}/$(basename "${pin#file:}")"
+
+      # Changes only the private workspace manifest and its lock file; the packages keep their
+      # dependency on the binding version.
+      - name: Pin the workspace to the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
       # The framework package carries the connect token addon and the Core UDP issuer
       # (native/lib on Linux, native/bin on Windows) so STREAM connect token verification
@@ -747,9 +774,18 @@ jobs:
           mkdir -p "${HOME}/.gradle/init.d"
           cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
-      # Gradle resolves the binding only from the local package repository.
+      # Gradle resolves the binding only from the local package repository, which one of the next two
+      # steps fills: the published binding for a run that publishes, otherwise the binding of this
+      # commit, because main can use binding API that no published binding has yet.
       - name: Materialize the published Java binding
+        if: needs.resolve.outputs.publish_registry == 'true'
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
+
+      - name: Build the Java binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
 
       # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire

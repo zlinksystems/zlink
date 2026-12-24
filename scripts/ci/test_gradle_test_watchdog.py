@@ -29,7 +29,7 @@ class GradleTestWatchdogTest(unittest.TestCase):
         self.log = self.events / f"{self.process.pid}.log"
         self.tool("jstack", 'echo "THREAD DUMP of $2"')
         self.tool("jps", f'echo "1 org.gradle.launcher.GradleMain"; [ ! -e {self.root}/no-process ] && '
-                         f"grep -q '^State:.S' /proc/{self.process.pid}/status && "
+                         f"grep -q '^State:.[^ZX]' /proc/{self.process.pid}/status && "
                          f'echo "{self.process.pid} worker.org.gradle.process.internal.worker.GradleWorkerMain"')
 
     def tool(self, name, body):
@@ -50,7 +50,8 @@ class GradleTestWatchdogTest(unittest.TestCase):
 
     def assert_ended(self):
         # A zombie still answers "kill -0", so the command looks at the state of the process.
-        result = self.run_watchdog(f"while grep -q '^State:.S' /proc/{self.process.pid}/status; do sleep 0.1; done; exit 3")
+        # Any other state is a live process: one that has just started is running, not sleeping.
+        result = self.run_watchdog(f"while grep -q '^State:.[^ZX]' /proc/{self.process.pid}/status; do sleep 0.1; done; exit 3")
         self.assertEqual(3, result.returncode)
         self.assertEqual(-9, self.process.wait(5))
         dump = (self.root / f"dumps/{self.process.pid}.txt").read_text()

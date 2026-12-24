@@ -223,7 +223,7 @@ part에 둘 다 재사용한다.
 
 **Return과 errno.** `zlink_submit_result_t`를 반환한다 — 마지막 part가 성공하면 reply가
 완결된다. Reply-sequence 실패 시, token/peer-RID 쌍은 성공적인 마지막 part 또는
-request-lifecycle 종료 중 먼저 오는 것까지 유효하므로 보관해 둔 완결된 reply를 첫 part부터
+REQUEST가 들어온 연결 쌍의 종료 중 먼저 오는 것까지 유효하므로 보관해 둔 완결된 reply를 첫 part부터
 재제출할 수 있다.
 
 **선택 기준.** `zlink_router_recv_part()`가 0이 아닌 token으로 드러낸 REQUEST에 답할 때
