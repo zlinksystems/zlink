@@ -135,22 +135,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 long deadlineUnixMs);
     }
 
-    @FunctionalInterface
-    public interface SourceActorLeaver {
-        CompletionStage<Void> leave(ZLinkActor actor);
-
-        /**
-         * Cleans the source membership captured before a local join changes the actor context.
-         * Existing leavers may keep the legacy behavior.
-         */
-        default CompletionStage<Void> leave(ZLinkActor actor, LocalMoveSource source) {
-            return leave(actor);
-        }
-    }
-
-    /** Source membership captured before a same-process join is committed. */
-    public record LocalMoveSource(Object spotSurface, String spotId) {}
-
     /**
      * Framework-internal view of one captured Actor packet during a failed remote move. The host
      * uses it to put the packet back through the normal local serial dispatch path.
@@ -290,8 +274,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
     private Supplier<Object> actorCreateContextSupplier = () -> null;
     private Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier =
-            ignored -> CompletableFuture.completedFuture(null);
-    private SourceActorLeaver sourceActorLeaver =
             ignored -> CompletableFuture.completedFuture(null);
     private LocalActorJoiner localActorJoiner =
             (actor, spotId, request, deadlineNanos) ->
@@ -1789,29 +1771,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private record AcceptedHandoffOperation(
             long objectGeneration, long operationHigh, long operationLow) {}
 
-    public CompletionStage<Void> leaveSourceForLocalMove(ZLinkActor actor) {
-        LocalMoveSource source = beginLocalMove(actor);
-        return cleanupSourceForLocalMove(actor, source)
-                .thenRun(() -> requireContext(actor).markLeft());
-    }
-
-    public LocalMoveSource beginLocalMove(ZLinkActor actor) {
-        DefaultActorContext context = requireContext(actor);
-        context.beginMove();
-        return new LocalMoveSource(context.currentSpot(), context.joinedSpotId());
-    }
-
-    public CompletionStage<Void> leaveSourceForLocalMove(ZLinkActor actor, LocalMoveSource source) {
-        CompletionStage<Void> cleanup = cleanupSourceForLocalMove(actor, source);
-        return cleanup.thenRun(() -> requireContext(actor).markLeft());
-    }
-
-    public CompletionStage<Void> cleanupSourceForLocalMove(
-            ZLinkActor actor, LocalMoveSource source) {
-        if (source == null || source.spotId() == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return sourceActorLeaver.leave(actor, source);
+    public void beginLocalMove(ZLinkActor actor) {
+        requireContext(actor).beginMove();
     }
 
     void cancelRemoteMove(ZLinkActor actor) {
@@ -2128,19 +2089,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         actor.context().actorId(),
                                         toPublicActorRef(targetActorRef, meshName)))
                 .thenCompose(ignored -> renewActorJoinedLocation(actor, spotId, deadlineNanos));
-    }
-
-    public CompletionStage<Void> commitEntryLocation(
-            ZLinkActor actor,
-            RoutingId entryNodeRid,
-            String entrySpotId,
-            long entrySpotGeneration) {
-        return commitEntryLocation(
-                actor,
-                entryNodeRid,
-                entrySpotId,
-                entrySpotGeneration,
-                System.nanoTime() + defaultRequestTimeout.toNanos());
     }
 
     public CompletionStage<Void> commitEntryLocation(
@@ -4507,13 +4455,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         : disconnectedNotifier;
     }
 
-    public void setSourceActorLeaver(SourceActorLeaver sourceActorLeaver) {
-        this.sourceActorLeaver =
-                sourceActorLeaver == null
-                        ? ignored -> CompletableFuture.completedFuture(null)
-                        : sourceActorLeaver;
-    }
-
     public void setLocalActorJoiner(LocalActorJoiner joiner) {
         localActorJoiner = Objects.requireNonNull(joiner, "joiner");
     }
@@ -4707,11 +4648,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public RoutingId entrySpotNodeRid(ZLinkActor actor) {
         return requireContext(actor).entrySpotNodeRid();
-    }
-
-    public boolean isRoutedTransferActor(ZLinkActor actor) {
-        requireContext(actor);
-        return actorRegistry.isRoutedTransfer(actor.context().actorId());
     }
 
     public String entrySpotId(ZLinkActor actor) {
@@ -5058,7 +4994,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     "actor is not managed by this runtime: " + actorId);
                         }
                         entry.pendingTransfer = true;
-                        entry.routedTransfer = true;
                         return null;
                     });
         }
@@ -5080,14 +5015,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         }
                         entry.pendingTransfer = false;
                         return true;
-                    });
-        }
-
-        boolean isRoutedTransfer(String actorId) {
-            return inStateLane(
-                    () -> {
-                        ActorEntry entry = byId.get(actorId);
-                        return entry != null && entry.routedTransfer;
                     });
         }
 
@@ -5156,7 +5083,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         private final ZLinkActor actor;
         private final DefaultActorContext context;
         private boolean pendingTransfer;
-        private boolean routedTransfer;
 
         private ActorEntry(String actorType, ZLinkActor actor, DefaultActorContext context) {
             this.actorType = actorType;

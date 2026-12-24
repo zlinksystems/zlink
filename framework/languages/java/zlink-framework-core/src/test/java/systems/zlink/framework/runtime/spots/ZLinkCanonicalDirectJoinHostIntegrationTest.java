@@ -981,7 +981,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             targetSpotAuthority.authorityOwnerGeneration(),
                             targetDescriptor.leaseGeneration(),
                             targetSpot,
-                            actor -> targetSpots.notifySpotActorLifecycle(targetSpot, actor, true),
+                            actor -> targetSpots.notifySpotActorJoined(targetSpot, actor),
                             "application/json",
                             new byte[0],
                             preparationDeadline);
