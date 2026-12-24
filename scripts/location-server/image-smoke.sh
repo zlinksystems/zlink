@@ -3,10 +3,9 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-source "$root/scripts/location-server/ready.sh"
 platform=${1:?platform required}
 dist=${2:?artifact directory required}
-tmp=$(mktemp -d)
+tag=zlink-location-smoke
 container=
 volume=
 cleanup() {
@@ -14,33 +13,28 @@ cleanup() {
     docker rm -f "$container" >/dev/null
   fi
   if [[ -n $volume ]]; then docker volume rm "$volume" >/dev/null; fi
-  rm -rf "$tmp"
 }
 trap cleanup EXIT
 
-printf '{"data":"/data/store","listen":"127.0.0.1:0"}\n' > "$tmp/config.json"
-chmod 644 "$tmp/config.json"
-mkdir "$dist/data"
-docker build --platform "$platform" -t zlink-location-smoke \
-  -f "$root/scripts/location-server/Dockerfile" "$dist"
-rmdir "$dist/data"
+bash "$root/scripts/location-server/image.sh" "$tag" "$platform" "$dist"
+test "$(docker inspect -f '{{.Config.User}}' "$tag")" = '65532:65532'
 volume=$(docker volume create)
 
-refresh_log() {
-  docker logs "$container" > "$tmp/server.log" 2> "$tmp/server.stderr" &&
-    [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]]
-}
-
 start() {
-  container=$(docker run -d --network host \
-    -v "$volume:/data" \
-    -v "$tmp/config.json:/config.json:ro" zlink-location-smoke --config /config.json)
-  test "$(docker inspect -f '{{.Config.User}}' "$container")" = '65532:65532'
-  refresh_log
-  if ! endpoint=$(wait_for_location "$tmp/server.log" refresh_log); then
-    cat "$tmp/server.stderr" >&2
-    exit 1
-  fi
+  local state
+  container=$(docker run -d -p 127.0.0.1::2379 -v "$volume:/data" "$tag")
+  for ((attempt=0; attempt<300; attempt++)); do
+    state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$container")
+    if [[ $state == 'running healthy' ]]; then
+      endpoint=http://$(docker port "$container" 2379/tcp)
+      return
+    fi
+    [[ $state == running* ]] || break
+    sleep 0.2
+  done
+  echo "The container did not become healthy: $state" >&2
+  docker logs "$container" >&2
+  exit 1
 }
 
 stop() {

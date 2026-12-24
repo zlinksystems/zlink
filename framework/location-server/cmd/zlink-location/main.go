@@ -39,6 +39,9 @@ type readiness struct {
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "check" {
+		return check(args[1:])
+	}
 	cfg, err := config.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Print(config.Usage)
@@ -74,6 +77,10 @@ func run(args []string) int {
 	listen := node.Listen()
 	log.Info("etcd is open", zap.String("version", version), zap.Stringer("listen", listen), zap.Bool("tls", cfg.TLS != nil),
 		zap.String("namespace", cfg.Namespace), zap.String("data", cfg.Data))
+	if cfg.Exposed() {
+		log.Warn("every computer that reaches this address can read and change the store: set tls or credentials, or keep the address private",
+			zap.Stringer("listen", listen))
+	}
 
 	serving, end := context.WithCancelCause(ctx)
 	managed := make(chan struct{})

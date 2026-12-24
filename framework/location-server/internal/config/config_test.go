@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"flag"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,23 @@ func TestLoopbackNeedsNeitherTLSNorPermission(t *testing.T) {
 	for _, listen := range []string{"127.0.0.1:0", "127.0.0.1:1", "127.8.8.8:1", "[::1]:1"} {
 		if _, _, err := parseFile(t, `{"data":"d","listen":"`+listen+`"}`); err != nil {
 			t.Errorf("%s: %v", listen, err)
+		}
+	}
+}
+
+func TestOnlyAnOpenAddressWithoutTLSAndCredentialsIsExposed(t *testing.T) {
+	outside := netip.MustParseAddrPort("0.0.0.0:2379")
+	for name, test := range map[string]struct {
+		config  Config
+		exposed bool
+	}{
+		"nothing":     {Config{Listen: outside}, true},
+		"tls":         {Config{Listen: outside, TLS: &TLS{}}, false},
+		"credentials": {Config{Listen: outside, Credentials: &Credentials{}}, false},
+		"loopback":    {Config{Listen: netip.MustParseAddrPort("[::ffff:127.0.0.1]:2379")}, false},
+	} {
+		if got := test.config.Exposed(); got != test.exposed {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

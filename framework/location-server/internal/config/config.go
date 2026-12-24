@@ -21,6 +21,8 @@ const Usage = `Usage:
   zlink-location --data <folder>
   zlink-location --config <file.json>
   zlink-location --config -  (read JSON from standard input, paths relative to the working directory)
+  zlink-location check <the same arguments>  (ends with 0 when that server answers, otherwise with 1)
+      With tls it only checks that the server accepts connections, not that it answers a read.
 `
 
 const (
@@ -52,6 +54,11 @@ type Credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
+
+// Exposed reports whether another computer can use the store without proving who it is.
+func (c Config) Exposed() bool { return !loopback(c.Listen) && c.TLS == nil && c.Credentials == nil }
+
+func loopback(listen netip.AddrPort) bool { return listen.Addr().Unmap().IsLoopback() }
 
 // NamespacePrefix is the shared key prefix from the etcd specification, section 3.1.
 func NamespacePrefix(namespace string) string { return namespace + "\x00" }
@@ -165,7 +172,7 @@ func (f file) check(folder string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if !config.Listen.Addr().Unmap().IsLoopback() && config.TLS == nil && !f.AllowPlaintext {
+	if !loopback(config.Listen) && config.TLS == nil && !f.AllowPlaintext {
 		return Config{}, fmt.Errorf("listen %s is reachable from other computers: set tls, or allowPlaintext: true", config.Listen)
 	}
 	return config, nil
