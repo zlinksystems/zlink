@@ -1805,6 +1805,7 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    this.completeRelocationSource(actor.context.meshName, spotId);
   }
 
   async prepareActorLeaveForTransfer(
@@ -2993,6 +2994,19 @@ export class DefaultZLinkSpotManager {
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
+    if (
+      record.kindData?.kind === 'actorControl' &&
+      record.kindData.lifecycleKind === ActorLifecycleKind.Disconnected
+    ) {
+      const actorId = record.kindData.currentActor?.actorId;
+      if (activation !== undefined && actorId !== undefined) {
+        const actor = activation.resolveJoinedActor(actorId);
+        if (actor !== undefined) {
+          await activation.serial.executeForMember(() => activation.spot.onDisconnectActor?.(actor));
+        }
+      }
+      return;
+    }
     if (activation?.domain.kind === 'user') {
       await activation.serial.executeLifecycleOperation(() =>
         this.dispatchMeshSpotControlCore(meshName, owner, record)
@@ -3090,9 +3104,6 @@ export class DefaultZLinkSpotManager {
         }
         activation.commitActorDeparture(actor.context.actorId);
         return;
-      }
-      if (control.lifecycleKind === ActorLifecycleKind.Disconnected) {
-        await activation.spot.onDisconnectActor?.(actor);
       }
     });
   }
