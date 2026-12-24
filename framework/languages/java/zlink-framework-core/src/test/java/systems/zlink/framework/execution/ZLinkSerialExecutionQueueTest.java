@@ -66,6 +66,7 @@ final class ZLinkSerialExecutionQueueTest {
                         jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                                 .toCompletableFuture()
                                 .join()) {
+            held.queued();
             var permit =
                     jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                             .toCompletableFuture()

@@ -2645,6 +2645,9 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     .get(2, TimeUnit.SECONDS);
                     Message packet = Message.from("request");
                     Message payload = Message.from(new byte[] {1})) {
+                // One queued job at the job memory limit stops the Application lane.
+                held.setPayloadBytes(queue.jobMemoryLimitBytes());
+                held.queued();
                 assertEquals(
                         systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState
                                 .PAUSED,

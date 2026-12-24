@@ -34,14 +34,17 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
 
     @Test
     void concurrentReleaseDoesNotEnterQueueMonitor() throws Exception {
-        // Use a high limit (2x total permits) with default 80% pause threshold so pressure stays
-        // RUNNING and waiters remain empty throughout the concurrent release burst.
+        // Use a high count and job memory limit (2x total permits, 4 KiB each) with an 80% pause
+        // threshold so pressure stays RUNNING and waiters remain empty throughout the release
+        // burst.
         try (var queue =
-                new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(TOTAL_PERMITS * 2L),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(
-                                THREADS, null, null, null))) {
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(THREADS, null, null, null),
+                        80,
+                        60,
+                        TOTAL_PERMITS * 2L * 4096L)) {
             ZLinkApplicationJobQueue.Permit[] permits =
                     new ZLinkApplicationJobQueue.Permit[TOTAL_PERMITS];
             for (int i = 0; i < TOTAL_PERMITS; i++) {

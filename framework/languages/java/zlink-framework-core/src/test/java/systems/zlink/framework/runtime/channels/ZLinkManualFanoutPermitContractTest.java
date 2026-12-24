@@ -44,6 +44,7 @@ final class ZLinkManualFanoutPermitContractTest {
         Queue<ZLinkBackendTopicMessage> inbound = new ConcurrentLinkedQueue<>();
         AtomicInteger subscribeCalls = new AtomicInteger();
         CountDownLatch firstReceived = new CountDownLatch(1);
+        CountDownLatch bothReceived = new CountDownLatch(2);
         List<ZLinkApplicationJobQueue.Permit> heldPermits =
                 java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
@@ -164,6 +165,7 @@ final class ZLinkManualFanoutPermitContractTest {
                                 }
                                 msg.parts().forEach(Message::close);
                                 firstReceived.countDown();
+                                bothReceived.countDown();
                             },
                             Map.of("ch", List.of("events")),
                             () -> {},
@@ -200,8 +202,14 @@ final class ZLinkManualFanoutPermitContractTest {
                 assertEquals(1, subscribeCalls.get());
                 assertEquals(1, inbound.size());
 
-                // Returning the permit releases capacity cleanly.
-                heldPermits.forEach(ZLinkApplicationJobQueue.Permit::close);
+                // Returning the permit resumes the waiting receive, which takes the second message.
+                heldPermits.remove(0).close();
+                assertTrue(bothReceived.await(5, TimeUnit.SECONDS));
+                assertEquals(2, subscribeCalls.get());
+                assertEquals(1L, queue.queuedApplicationJobs());
+
+                // Returning the last permit releases capacity cleanly.
+                heldPermits.remove(0).close();
                 assertEquals(0L, queue.queuedApplicationJobs());
                 assertEquals(0L, queue.jobMemoryBytes());
             } finally {

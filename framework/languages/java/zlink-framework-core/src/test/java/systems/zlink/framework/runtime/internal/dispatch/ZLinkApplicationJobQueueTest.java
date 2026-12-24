@@ -443,6 +443,38 @@ final class ZLinkApplicationJobQueueTest {
     }
 
     @Test
+    void acquisitionGrantedAtOnceIsNotCountedAsAWait() {
+        AtomicLong now = new AtomicLong();
+        ZLinkApplicationJobQueue queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        candidates(1),
+                        now::get);
+        String published =
+                queue.acquireAndPublish(
+                                ZLinkApplicationJobQueue.Origin.LOCAL,
+                                0L,
+                                task -> {
+                                    now.addAndGet(5_000_000L);
+                                    task.run();
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                permit -> {
+                                    permit.close();
+                                    return CompletableFuture.completedFuture("ok");
+                                })
+                        .toCompletableFuture()
+                        .join();
+
+        assertEquals("ok", published);
+        var status = queue.snapshot();
+        assertEquals(0, status.capacityWaiters());
+        assertEquals(0, status.capacityWaitCount());
+        assertEquals(Duration.ZERO, status.capacityWaitDuration());
+    }
+
+    @Test
     void capacityWaitDurationStaysInTheEpochWhereTheWaitStarted() {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkApplicationJobQueue queue =

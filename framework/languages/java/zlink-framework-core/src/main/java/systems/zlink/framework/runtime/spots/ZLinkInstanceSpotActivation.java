@@ -326,68 +326,71 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                         received.parts(),
                         received.applicationMetadataSize(),
                         received.acceptedJournalRecordSize());
-        CompletionStage<Void> dispatched =
-                host.admitExistingOrNewApplicationJob(
-                        context,
-                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
-                                .Origin.LOCAL,
-                        routeBytes,
-                        () -> {
+        Supplier<CompletionStage<Void>> operation =
+                () -> {
+                    try {
+                        ParsedPacket observed = null;
+                        ZLinkFlowContext.State flow = null;
+                        if (host.flowCaptureEnabled()) {
                             try {
-                                ParsedPacket observed = null;
-                                ZLinkFlowContext.State flow = null;
-                                if (host.flowCaptureEnabled()) {
-                                    try {
-                                        observed =
-                                                ZLinkSpotRuntime.parsePacket(
-                                                        received.parts(), true);
-                                        flow =
-                                                ZLinkSpotFlowFrame.fromEnvelopeHeader(
-                                                        observed.header());
-                                    } catch (
-                                            systems.zlink.framework.errors.ZLinkFrameworkException
-                                                    invalidEnvelope) {
-                                        failRouteInvalidFlow(received, invalidEnvelope);
-                                        accepted.complete(null);
-                                        received.close();
-                                        return CompletableFuture.completedFuture(null);
-                                    }
-                                }
-                                var inboundFlow =
-                                        observed != null && flow == null
-                                                ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
-                                                : flow;
-                                CompletionStage<Void> queued =
-                                        enqueueRoute(
-                                                received,
-                                                () ->
-                                                        host.dispatchQueuedInstanceMessage(
-                                                                this, received, inboundFlow),
-                                                accepted);
-                                if (observed != null) {
-                                    try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
-                                        host.traceSpotRouteFlow(
-                                                systems.zlink.framework.runtime.internal.diagnostics
-                                                        .ZLinkMessageFlowOutcome.RECEIVED,
-                                                received.isRequest()
-                                                        ? systems.zlink.framework.runtime.internal
-                                                                .diagnostics
-                                                                .ZLinkDispatchMessageKind.REQUEST
-                                                        : systems.zlink.framework.runtime.internal
-                                                                .diagnostics
-                                                                .ZLinkDispatchMessageKind.SEND,
-                                                observed.packetName(),
-                                                received.requestSeq(),
-                                                context.spotId());
-                                    }
-                                }
-                                return queued;
-                            } catch (RuntimeException | Error failure) {
-                                accepted.completeExceptionally(failure);
-                                closeRouteReceived(received);
-                                throw failure;
+                                observed = ZLinkSpotRuntime.parsePacket(received.parts(), true);
+                                flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
+                            } catch (
+                                    systems.zlink.framework.errors.ZLinkFrameworkException
+                                            invalidEnvelope) {
+                                failRouteInvalidFlow(received, invalidEnvelope);
+                                accepted.complete(null);
+                                received.close();
+                                return CompletableFuture.completedFuture(null);
                             }
-                        });
+                        }
+                        var inboundFlow =
+                                observed != null && flow == null
+                                        ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
+                                        : flow;
+                        CompletionStage<Void> queued =
+                                enqueueRoute(
+                                        received,
+                                        () ->
+                                                host.dispatchQueuedInstanceMessage(
+                                                        this, received, inboundFlow),
+                                        accepted);
+                        if (observed != null) {
+                            try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
+                                host.traceSpotRouteFlow(
+                                        systems.zlink.framework.runtime.internal.diagnostics
+                                                .ZLinkMessageFlowOutcome.RECEIVED,
+                                        received.isRequest()
+                                                ? systems.zlink.framework.runtime.internal
+                                                        .diagnostics.ZLinkDispatchMessageKind
+                                                        .REQUEST
+                                                : systems.zlink.framework.runtime.internal
+                                                        .diagnostics.ZLinkDispatchMessageKind.SEND,
+                                        observed.packetName(),
+                                        received.requestSeq(),
+                                        context.spotId());
+                            }
+                        }
+                        return queued;
+                    } catch (RuntimeException | Error failure) {
+                        accepted.completeExceptionally(failure);
+                        closeRouteReceived(received);
+                        throw failure;
+                    }
+                };
+        var origin =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
+                        .LOCAL;
+        // The record that activates this Spot is already retained, so its job does not wait
+        // (04-application-job-queue-and-backpressure §3). It also has to be in the owner queue when
+        // the publishing turn ends: the queue then opens for that record only.
+        CompletionStage<Void> dispatched =
+                host.isPublished(this)
+                                || systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobContext.hasTransferableQueuedOwnership()
+                        ? host.admitExistingOrNewApplicationJob(
+                                context, origin, routeBytes, operation)
+                        : host.admitImmediateApplicationJob(context, origin, routeBytes, operation);
         return dispatched.whenComplete(
                 (done, failure) -> {
                     if (failure != null) {

@@ -646,6 +646,74 @@ final class ZLinkActorDurablePrefixPermitTest {
         }
     }
 
+    @org.junit.jupiter.api.Test
+    void cancelAfterDurableHeadStartsStillRunsHeadAndTailOnceInOrder() throws Exception {
+        var executor = new ManualExecutor();
+        var source =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var entered = new CompletableFuture<Void>();
+        var released = new CompletableFuture<Void>();
+        var blockNext = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.function.LongSupplier clock =
+                () -> {
+                    if (blockNext.compareAndSet(true, false)) {
+                        entered.complete(null);
+                        released.join();
+                    }
+                    return 1;
+                };
+        try (var jobs =
+                ZLinkApplicationJobQueueTesting.withClock(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
+                        clock)) {
+            var foreign =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var calls = new ArrayList<String>();
+            var terminals =
+                    ZLinkSpotCloseCallAccess.admitDurablePrefix(
+                                    source,
+                                    List.of(
+                                            new ZLinkQueuedWireRecord(
+                                                    1, fixtureRecord(new byte[] {1})),
+                                            new ZLinkQueuedWireRecord(
+                                                    2, fixtureRecord(new byte[] {2}))),
+                                    (record, terminalResult) ->
+                                            () -> {
+                                                ZLinkApplicationJobContext
+                                                        .beforeFirstApplicationInstruction();
+                                                calls.add(
+                                                        record.payload().payload()[0] == 1
+                                                                ? "head"
+                                                                : "tail");
+                                                return CompletableFuture.completedFuture(null);
+                                            },
+                                    jobs)
+                            .toCompletableFuture()
+                            .join();
+            blockNext.set(true);
+            var worker = CompletableFuture.runAsync(executor::drain);
+            try {
+                entered.get(3, TimeUnit.SECONDS);
+                terminals.getFirst().cancel(false);
+            } finally {
+                released.complete(null);
+                worker.get(3, TimeUnit.SECONDS);
+            }
+            foreign.close();
+            executor.drain();
+            assertTrue(terminals.getFirst().isDone());
+            terminals.get(1).join();
+            assertEquals(List.of("head", "tail"), calls);
+            assertEquals(0, jobs.snapshot().permitsInUse());
+            assertEquals(0, jobs.snapshot().capacityWaiters());
+            source.close();
+        }
+    }
+
     @org.junit.jupiter.api.RepeatedTest(20)
     void cancelledDurableHeadReleaseFailureDoesNotStopFollowingRecord() {
         var executor = new ManualExecutor();

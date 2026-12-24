@@ -3846,6 +3846,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 
+    boolean isPublished(ZLinkInstanceSpotActivation activation) {
+        return instanceSpotActivations.get(activation.context.spotId()) == activation;
+    }
+
     private void registerInstanceActivation(ZLinkInstanceSpotActivation activation) {
         if (instanceSpotActivations.put(activation.context.spotId(), activation) == null) {
             recordInstanceCount(activation, 1);
@@ -5905,8 +5909,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /**
-     * Admits already-in-memory child work (e.g. 2nd..Nth of 1:N fanout) without waiting while still
-     * accounting in queued jobs, job memory, and (when unpausable) {@code unpausableInUse}.
+     * Admits already-in-memory work (the 2nd..Nth of 1:N fanout, the record that activates an
+     * Instance Spot) in this turn, without waiting, while still accounting in queued jobs, job
+     * memory, and (when unpausable) {@code unpausableInUse}.
      */
     <T> CompletionStage<T> admitImmediateApplicationJob(
             SpotDispatchLine destination,

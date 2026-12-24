@@ -5930,10 +5930,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 port.setReceiveReadableEnabled(pumpSocket, desiredReadable);
                 receiveReadableEnabled = desiredReadable;
             }
+            // Spec 05 §3: a receive pause ends only by reading, so the ROUTER is read until empty
+            // even when nothing signals that it is readable.
+            boolean endingPause = !waitingForPermit && liveness.isReceivePaused();
             long waitStartedAt = nanoTime.getAsLong();
             int ready =
                     port.waitForManagementReady(
-                            pumpSocket, managementDeadlineNanos(waitStartedAt), waitStartedAt);
+                            pumpSocket,
+                            endingPause ? waitStartedAt : managementDeadlineNanos(waitStartedAt),
+                            waitStartedAt);
             // The existing pump observes both snapshots before waking logical admission.
             if ((ready
                             & (ZLinkJavaSocketReceivePoller.ROUTE_CHANGED
@@ -5942,7 +5947,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 observeTransportState(ready);
             }
             drainPeerCloseRequests();
-            if (!waitingForPermit && (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0) {
+            if (endingPause
+                    || (!waitingForPermit
+                            && (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0)) {
                 drainIngressBatch(pumpSocket, null);
             } else {
                 runPumpManagement(port.inStateLane(() -> managePump(pumpManagement)));
@@ -5994,6 +6001,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkApplicationJobQueue.Permit nextPermit;
             long receivedBytes;
             int count;
+            boolean drained;
 
             boolean exhausted() {
                 return count >= MAX_INGRESS_BATCH
@@ -6023,7 +6031,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
             @Override
             public Runnable get() {
+                boolean waitingForPermit = pendingReceiveAcquire.get() != null;
+                if (waitingForPermit) liveness.pauseAll(nanoTime.getAsLong());
                 Runnable afterManagement = grant == null ? managePump(pumpManagement) : null;
+                if (waitingForPermit) return afterManagement;
                 try {
                     while (!exhausted()) {
                         if (budgetQueue != null && nextPermit == null) {
@@ -6035,7 +6046,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             }
                         }
                         var record = pumpClaim.get();
-                        if (record == null) break;
+                        if (record == null) {
+                            drained = true;
+                            break;
+                        }
                         long recordBytes = retainedBytes(record.inbound.received().parts());
                         if (nextPermit != null) {
                             nextPermit.setPayloadBytes(recordBytes);
@@ -6112,6 +6126,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             Runnable afterManagement = port.inStateLane(rotation);
             runPumpManagement(afterManagement);
             rotation.dispatchClaimed();
+            if (rotation.drained) liveness.resumeAllEmpty(nanoTime.getAsLong());
         }
     }
 

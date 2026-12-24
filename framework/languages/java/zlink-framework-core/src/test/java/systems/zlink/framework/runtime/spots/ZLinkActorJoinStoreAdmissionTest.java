@@ -93,23 +93,16 @@ final class ZLinkActorJoinStoreAdmissionTest {
                             framework);
             SpotActivation activation = host.spotLifecycle().spotActivationFor("drain-room-a");
             var jobs = options.registration().applicationJobQueue();
-            var permits =
-                    new java.util.ArrayList<
-                            systems.zlink.framework.runtime.internal.dispatch
-                                    .ZLinkApplicationJobQueue.Permit>();
+            var held =
+                    jobs.acquire(
+                                    systems.zlink.framework.runtime.internal.dispatch
+                                            .ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
             try {
-                for (; ; ) {
-                    var claim =
-                            jobs.acquire(
-                                            systems.zlink.framework.runtime.internal.dispatch
-                                                    .ZLinkApplicationJobQueue.Origin.REMOTE)
-                                    .toCompletableFuture();
-                    if (!claim.isDone()) {
-                        claim.cancel(false);
-                        break;
-                    }
-                    permits.add(claim.join());
-                }
+                // Only job memory holds back a local join: one queued job reaches its limit.
+                held.setPayloadBytes(jobs.jobMemoryLimitBytes());
+                held.queued();
                 var cancelled =
                         activation
                                 .admitActorJoin(
@@ -127,10 +120,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
                 assertEquals(0, jobs.snapshot().capacityWaiters());
                 assertEquals(0, callbacks.get());
             } finally {
-                permits.forEach(
-                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
-                                        .Permit
-                                ::close);
+                held.close();
             }
             assertEquals(0, jobs.snapshot().permitsInUse());
             try {

@@ -53,21 +53,24 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
             var recvCount = new AtomicInteger();
             var staged = new AtomicInteger();
             var flushedItems = new AtomicInteger();
-            var postHandoffFlush = new AtomicBoolean();
-            var handedOff = new AtomicBoolean();
-            var flushCalls = new AtomicInteger();
-            var firstThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var preRegisterFlushed = new AtomicBoolean();
+            var postRegisterFlushes = new AtomicInteger();
             var heldRef =
                     new java.util.concurrent.atomic.AtomicReference<
                             ZLinkApplicationJobQueue.Permit>();
             var done = new CountDownLatch(1);
+            var secondTurnFinished = new CountDownLatch(1);
             var releaser = Executors.newSingleThreadExecutor();
             var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
             var router =
                     new FakeRouter() {
                         @Override
                         public boolean waitForReadable(Duration timeout) {
-                            return recvCount.get() == 0;
+                            if (recvCount.get() >= 1) {
+                                secondTurnFinished.countDown();
+                                return false;
+                            }
+                            return true;
                         }
 
                         @Override
@@ -85,7 +88,6 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             @Override
                             public boolean handle(
                                     Received received, ZLinkApplicationJobQueue.Permit permit) {
-                                firstThread.compareAndSet(null, Thread.currentThread());
                                 permit.setPayloadBytes(2048L);
                                 permit.queued();
                                 heldRef.set(permit);
@@ -100,7 +102,6 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                                                     && System.nanoTime() < deadline) {
                                                 Thread.onSpinWait();
                                             }
-                                            handedOff.set(true);
                                             var p = heldRef.getAndSet(null);
                                             if (p != null) {
                                                 p.close();
@@ -111,14 +112,13 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
 
                             @Override
                             public void flushBatch() {
-                                flushCalls.incrementAndGet();
-                                if (handedOff.get()
-                                        && Thread.currentThread() == firstThread.get()) {
-                                    postHandoffFlush.set(true);
+                                if (preRegisterFlushed.get()) {
+                                    postRegisterFlushes.incrementAndGet();
                                 }
                                 int count = staged.getAndSet(0);
                                 if (count > 0) {
                                     flushedItems.addAndGet(count);
+                                    preRegisterFlushed.set(true);
                                     done.countDown();
                                 }
                             }
@@ -128,18 +128,17 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             done.countDown();
                         });
                 assertTrue(done.await(5, TimeUnit.SECONDS));
-                // Wait briefly for the first turn to unwind past its finally block.
-                long unwindDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
-                while (System.nanoTime() < unwindDeadline
-                        && queue.snapshot().capacityWaiters() > 0) {
-                    Thread.onSpinWait();
-                }
+                assertTrue(secondTurnFinished.await(5, TimeUnit.SECONDS));
                 loops.close();
                 loops.awaitTermination();
                 assertEquals(null, failure.get());
+                assertTrue(preRegisterFlushed.get(), "staged record must flush before registering");
                 assertEquals(1, flushedItems.get(), "staged record must be flushed exactly once");
-                assertFalse(
-                        postHandoffFlush.get(),
+                // Turn 2 runs batchBoundary (entry), batchBoundary (exit), and finally
+                // flushPending (3 calls total). A 4th call means Turn 1 flushed after handoff.
+                assertEquals(
+                        3,
+                        postRegisterFlushes.get(),
                         "previous turn must not call flushPending() after handing off to queue");
                 assertEquals(0L, queue.queuedApplicationJobs());
                 assertEquals(0L, queue.jobMemoryBytes());

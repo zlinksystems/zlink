@@ -80,6 +80,8 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
     private final Executor infrastructureExecutor;
     private final Map<String, List<String>> applicationTopics;
     private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final Duration livenessBeaconInterval;
+    private final Duration livenessPublisherTimeout;
     private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
             pendingPermitAcquire = new AtomicReference<>();
     private final AtomicReference<ZLinkApplicationJobQueue.Permit> grantedPermit =
@@ -135,6 +137,40 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
             BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
             Map<String, List<String>> applicationTopics,
             ZLinkApplicationJobQueue applicationJobQueue) {
+        this(
+                store,
+                owner,
+                backend,
+                monitoring,
+                context,
+                sockets,
+                scheduler,
+                infrastructureExecutor,
+                pollingInterval,
+                pageSize,
+                dispatch,
+                applicationTopics,
+                applicationJobQueue,
+                ZLinkClassicFanoutLiveness.DEFAULT_BEACON_INTERVAL,
+                ZLinkClassicFanoutLiveness.DEFAULT_PUBLISHER_TIMEOUT);
+    }
+
+    ZLinkFanoutLocationRuntime(
+            ZLinkLocationRepository store,
+            Supplier<ZLinkLocationOwnerToken> owner,
+            ZLinkChannelBackendAdapter backend,
+            ZLinkMonitoringBackendAdapter monitoring,
+            ZLinkBackendContext context,
+            ZLinkChannelSocketRegistry sockets,
+            ScheduledExecutorService scheduler,
+            Executor infrastructureExecutor,
+            Duration pollingInterval,
+            int pageSize,
+            BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
+            Map<String, List<String>> applicationTopics,
+            ZLinkApplicationJobQueue applicationJobQueue,
+            Duration livenessBeaconInterval,
+            Duration livenessPublisherTimeout) {
         this.store = Objects.requireNonNull(store, "store");
         this.owner = Objects.requireNonNull(owner, "owner");
         this.backend = Objects.requireNonNull(backend, "backend");
@@ -149,6 +185,10 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
         this.applicationTopics = Map.copyOf(applicationTopics);
         this.applicationJobQueue = applicationJobQueue;
+        this.livenessBeaconInterval =
+                Objects.requireNonNull(livenessBeaconInterval, "livenessBeaconInterval");
+        this.livenessPublisherTimeout =
+                Objects.requireNonNull(livenessPublisherTimeout, "livenessPublisherTimeout");
     }
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -563,7 +603,16 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                 subscriber.setSubscription(topic);
             }
             monitor = monitoring.openSocketMonitor(subscriber);
-            connection = new Connection(publisher, connectionId, subscriber, monitor);
+            connection =
+                    new Connection(
+                            publisher,
+                            connectionId,
+                            subscriber,
+                            monitor,
+                            new ZLinkClassicFanoutLiveness(
+                                    livenessBeaconInterval,
+                                    livenessPublisherTimeout,
+                                    System.nanoTime()));
             Connection candidate = connection;
             boolean accepted =
                     inStateLane(
@@ -712,21 +761,26 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         ZLinkApplicationJobQueue.Permit permit = grantedPermit.getAndSet(null);
         try {
             while (batch.canReceiveNext() && idleConnections < ordered.size()) {
-                if (applicationJobQueue != null
-                        && permit == null
-                        && pendingPermitAcquire.get() == null) {
-                    permit =
-                            applicationJobQueue.acquireOrResume(
-                                    infrastructureExecutor,
-                                    granted -> onPermitGranted(epoch, granted),
-                                    pendingPermitAcquire,
-                                    ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+                if (applicationJobQueue != null && permit == null) {
+                    if (pendingPermitAcquire.get() == null) {
+                        permit =
+                                applicationJobQueue.acquireOrResume(
+                                        infrastructureExecutor,
+                                        granted -> onPermitGranted(epoch, granted),
+                                        pendingPermitAcquire,
+                                        ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+                    }
                     if (permit == null) {
+                        // This runtime waits once for all its SUB sockets, so none of them is read.
+                        long pausedAt = System.nanoTime();
+                        ordered.forEach(
+                                connection ->
+                                        connection.liveness.pause(
+                                                connection.publisher.descriptor.publisherRid(),
+                                                connection.connectionId,
+                                                pausedAt));
                         break;
                     }
-                }
-                if (applicationJobQueue != null && permit == null) {
-                    break;
                 }
                 Connection connection = ordered.get(cursor);
                 cursor = (cursor + 1) % ordered.size();
@@ -737,6 +791,10 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                     received = connection.subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
                 }
                 if (received == null) {
+                    connection.liveness.resumeEmpty(
+                            connection.publisher.descriptor.publisherRid(),
+                            connection.connectionId,
+                            System.nanoTime());
                     idleConnections++;
                     continue;
                 }
@@ -1155,7 +1213,7 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         private final String connectionId;
         private final ZLinkBackendSubscriberSocket subscriber;
         private final ZLinkBackendSocketMonitor monitor;
-        private final ZLinkClassicFanoutLiveness liveness = new ZLinkClassicFanoutLiveness();
+        private final ZLinkClassicFanoutLiveness liveness;
         private final CompletableFuture<Void> closeSettlement = new CompletableFuture<>();
         private ConnectionPhase phase = ConnectionPhase.OPENING;
         private boolean nativeReady;
@@ -1165,11 +1223,13 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                 Publisher publisher,
                 String connectionId,
                 ZLinkBackendSubscriberSocket subscriber,
-                ZLinkBackendSocketMonitor monitor) {
+                ZLinkBackendSocketMonitor monitor,
+                ZLinkClassicFanoutLiveness liveness) {
             this.publisher = publisher;
             this.connectionId = connectionId;
             this.subscriber = subscriber;
             this.monitor = monitor;
+            this.liveness = liveness;
         }
     }
 }

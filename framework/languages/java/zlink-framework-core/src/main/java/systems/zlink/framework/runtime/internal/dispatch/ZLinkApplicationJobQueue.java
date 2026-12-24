@@ -352,15 +352,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                                 metricsEpoch,
                                 origin,
                                 nextWaiterSequence++);
-                enqueueWaiterUnderLock(waiter);
-                capacityWaitCount = saturatingIncrement(capacityWaitCount);
-                warning = updateLocalWaitersUnderLock(origin, 1);
-                slowReleaseRequired = true;
-                VarHandle.fullFence();
-                GrantPair granted = grantEligibleUnderLock();
+                GrantPair granted = registerWaiterUnderLock(waiter);
+                if (waiter.waiting()) warning = beginWaitUnderLock(waiter);
                 firstGrant = granted.first();
                 extraGrants = granted.extra();
-                updateSlowReleaseFlagUnderLock();
                 result = waiter.future;
             }
         }
@@ -497,22 +492,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 waiter.future.cancelFromQueue();
                 return result;
             }
-            boolean waiting =
-                    closed
-                            || !canSatisfyNowUnderLock(origin)
-                            || peekOldestEligibleWaiterUnderLock() != null;
-            enqueueWaiterUnderLock(waiter);
-            if (waiting) {
-                capacityWaitCount = saturatingIncrement(capacityWaitCount);
-                warning = updateLocalWaitersUnderLock(origin, 1);
-                slowReleaseRequired = true;
-                VarHandle.fullFence();
-                granted = grantEligibleUnderLock();
-            } else {
-                waiter.durationRecorded = true;
-                granted = grantEligibleUnderLock();
-            }
-            updateSlowReleaseFlagUnderLock();
+            granted = registerWaiterUnderLock(waiter);
+            if (waiter.waiting()) warning = beginWaitUnderLock(waiter);
         }
         deliverGrants(granted.first(), granted.extra());
         if (warning != 0) logLocalBacklog(warning);
@@ -951,17 +932,6 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         return Math.multiplyExact(value, percent) / PERCENT_SCALE;
     }
 
-    private boolean canSatisfyNowUnderLock(Origin origin) {
-        if (jobMemoryBytes(queuedState.get()) >= jobMemoryLimitBytes) {
-            return false;
-        }
-        if (origin == Origin.UNPAUSABLE
-                && unpausableInUse(unpausableSplit.get()) >= effectiveLimit) {
-            return false;
-        }
-        return true;
-    }
-
     /**
      * Single host-wide waiter selection order (spec 04 §3): returns the oldest waiting source whose
      * own admission condition is currently satisfied, without removing it. Ineligible waiters keep
@@ -1017,12 +987,35 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         }
     }
 
-    private void enqueueWaiterUnderLock(Waiter waiter) {
+    /**
+     * The only way into the wait order. A waiter that stays in it raised the flag before the last
+     * look at capacity: a release that read {@code false} returned its capacity before that look,
+     * so the waiter is granted here, and any later release grants it. A waiter that capacity
+     * already covers never raises the flag, so releases do not wait for its post.
+     */
+    private GrantPair registerWaiterUnderLock(Waiter waiter) {
         if (waiter.origin == Origin.UNPAUSABLE) {
             unpausableWaiters.addLast(waiter);
         } else {
             pausableWaiters.addLast(waiter);
         }
+        if (!slowReleaseRequired) {
+            // No other waiter exists, so this look grants this waiter or nothing.
+            GrantPair granted = grantEligibleUnderLock();
+            if (!waiter.waiting()) return granted;
+        }
+        slowReleaseRequired = true;
+        VarHandle.fullFence();
+        GrantPair granted = grantEligibleUnderLock();
+        updateSlowReleaseFlagUnderLock();
+        return granted;
+    }
+
+    /** Counts a waiter that registration did not grant. Returns the backlog size to warn about. */
+    private long beginWaitUnderLock(Waiter waiter) {
+        waiter.waitCounted = true;
+        capacityWaitCount = saturatingIncrement(capacityWaitCount);
+        return updateLocalWaitersUnderLock(waiter.origin, 1);
     }
 
     private Permit reserveUnboundedUnderLock(Origin origin) {
@@ -1278,10 +1271,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void recordWaitDurationUnderLock(Waiter waiter) {
-        if (waiter.durationRecorded) {
+        if (!waiter.waitCounted) {
             return;
         }
-        waiter.durationRecorded = true;
+        waiter.waitCounted = false;
         updateLocalWaitersUnderLock(waiter.origin, -1);
         if (waiter.metricsEpoch != metricsEpoch) {
             return;
@@ -1592,7 +1585,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         private final Function<Runnable, CompletionStage<Void>> post;
         private WaiterState state = WaiterState.WAITING;
         private Permit permit;
-        private boolean durationRecorded;
+        private boolean waitCounted;
 
         private Waiter(
                 ZLinkApplicationJobQueue owner,
