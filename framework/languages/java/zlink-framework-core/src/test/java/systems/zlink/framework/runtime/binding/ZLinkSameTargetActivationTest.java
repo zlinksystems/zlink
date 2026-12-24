@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -493,8 +495,9 @@ final class ZLinkSameTargetActivationTest {
         }
     }
 
-    @Test
-    void operationAfterAFailedActivationStartsItsOwn() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void operationAfterAFailedActivationStartsItsOwn(boolean joins) throws Exception {
         var ready = new CompletableFuture<Void>();
         var created = new AtomicInteger();
         var application = new HoldableExecutor();
@@ -512,7 +515,9 @@ final class ZLinkSameTargetActivationTest {
         var released = new AtomicInteger();
         try {
             var first = submitDuringActivation(registry, "a", 1, 1, 1, scheduled, released);
-            var joined = submitDuringActivation(registry, "a", 1, 2, 2, scheduled, released);
+            var failing = new ArrayList<CompletionStage<?>>(List.of(first));
+            if (joins)
+                failing.add(submitDuringActivation(registry, "a", 1, 2, 2, scheduled, released));
 
             var failure = new IllegalStateException("activation failed");
             application.hold();
@@ -520,7 +525,10 @@ final class ZLinkSameTargetActivationTest {
             // The callers of the failed activation have not been told yet.
             var failedCallers = application.takeHeld();
             assertFalse(failedCallers.isEmpty());
-            assertFalse(joined.toCompletableFuture().isDone());
+            assertFalse(failing.getLast().toCompletableFuture().isDone());
+            assertFalse(
+                    registry.terminals().toCompletableFuture().isDone(),
+                    "host stop must wait for the failed callers");
 
             var retried = submitDuringActivation(registry, "a", 1, 1, 3, scheduled, released);
             assertNotNull(retried.toCompletableFuture().get(3, TimeUnit.SECONDS));
@@ -531,7 +539,7 @@ final class ZLinkSameTargetActivationTest {
 
             failedCallers.forEach(Runnable::run);
             terminals.get(3, TimeUnit.SECONDS);
-            for (var failed : List.of(first, joined)) {
+            for (var failed : failing) {
                 var reported =
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,

@@ -401,10 +401,10 @@ final class ZLinkJavaInstanceSpotRegistry {
                     .whenComplete(
                             (value, failure) -> {
                                 if (failure == null) candidate.complete(value);
-                                else failActivation(spotId, candidate, firstSubmission, failure);
+                                else failActivation(candidate, firstSubmission, failure);
                             });
         } catch (RuntimeException | Error failure) {
-            failActivation(spotId, candidate, firstSubmission, failure);
+            failActivation(candidate, firstSubmission, failure);
         }
         // A failure settles inside an ingressLane turn, so its callers continue elsewhere.
         return observed.handleAsync(
@@ -440,12 +440,12 @@ final class ZLinkJavaInstanceSpotRegistry {
 
     /**
      * Ends a failed activation in one {@code ingressLane} turn. Until that turn a new operation
-     * joins and fails with it; after the turn a new operation starts its own activation. The turn
+     * joins and fails with it; after the turn a new operation starts its own activation. The failed
+     * one keeps its place until its callers settled, because host stop waits for them. The turn
      * waits for a submitted first message, so its queue cleanup and its caller's cleanup never run
      * together.
      */
     private void failActivation(
-            String spotId,
             ActivationOperation candidate,
             CompletableFuture<CompletionStage<Void>> firstSubmission,
             Throwable failure) {
@@ -458,7 +458,6 @@ final class ZLinkJavaInstanceSpotRegistry {
                                         () -> {
                                             candidate.first = null;
                                             candidate.completeExceptionally(failure);
-                                            activations.remove(spotId, candidate);
                                             return null;
                                         }));
     }
