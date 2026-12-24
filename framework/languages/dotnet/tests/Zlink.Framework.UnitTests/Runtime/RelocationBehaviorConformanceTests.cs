@@ -4752,7 +4752,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             null,
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
-        bool registerCaptureInstanceSpot = false
+        bool registerCaptureInstanceSpot = false,
+        Action<IZLinkMeshObjectServerBuilder>? configureObjects = null
     )
     {
         var services = new ServiceCollection();
@@ -4815,6 +4816,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     CaptureInstanceSpot.StableType,
                     static factory => factory.RecreateOnRelocation()
                 );
+            configureObjects?.Invoke(objects);
             if (registerTargetSpot)
                 objects.AddSpotFactory<BehaviorTargetSpot>(
                     spotType ?? SpotType,

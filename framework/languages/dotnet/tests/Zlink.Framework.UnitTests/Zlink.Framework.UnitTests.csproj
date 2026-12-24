@@ -118,6 +118,8 @@
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
+        <Compile Include="Runtime/Drep3MoveTests.cs"/>
+        <Compile Include="Runtime/Drep3StopTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberReplayFailureTests.cs"/>
         <Compile Include="Runtime/SpotWideTargetAdmissionTests.cs"/>
