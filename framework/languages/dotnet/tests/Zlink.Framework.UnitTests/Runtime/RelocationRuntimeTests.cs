@@ -1330,40 +1330,9 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task ReconcilerAndLateRelayMergeOnlyOneHeldJournal()
-    {
-        var stage = CreateTargetStageForHeldJournal();
-        ZLinkSpotRetireHeldRecord[] first = [new(43, new byte[] { 1 })];
-        ZLinkSpotRetireHeldRecord[] conflicting = [new(43, new byte[] { 2 })];
-        using var start = new ManualResetEventSlim();
-
-        var reconciler = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, first);
-        });
-        var relay = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, conflicting);
-        });
-        start.Set();
-        var attempts = await Task.WhenAll(reconciler, relay);
-
-        Assert.Single(attempts, static accepted => accepted);
-        var winner = Assert.Single(stage.HeldRecords);
-        Assert.Equal<ulong>(43, winner.AcceptedSequence);
-        Assert.True(
-            winner.Payload.Span.SequenceEqual(first[0].Payload)
-                || winner.Payload.Span.SequenceEqual(conflicting[0].Payload)
-        );
-    }
-
-    [Fact]
     public async Task ExpiryCleanupKeepsStageWhenAuthorityReadFails()
     {
         var stage = CreateTargetStageForHeldJournal();
-        var durableAbort = false;
         var removed = false;
         var aborted = false;
 
@@ -1372,11 +1341,7 @@ public sealed partial class RelocationRuntimeTests
                 .TryCleanupExpiredStageAsync(
                     stage,
                     _ => FailAuthorityRead(),
-                    _ =>
-                    {
-                        durableAbort = true;
-                        return ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted);
-                    },
+                    static _ => ValueTask.CompletedTask,
                     () => removed = true,
                     () =>
                     {
@@ -1388,7 +1353,6 @@ public sealed partial class RelocationRuntimeTests
                 .AsTask()
         );
 
-        Assert.False(durableAbort);
         Assert.False(removed);
         Assert.False(aborted);
 
@@ -1406,10 +1370,15 @@ public sealed partial class RelocationRuntimeTests
         var removed = false;
         var aborted = false;
         var reads = 0;
+        var released = false;
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
-            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
+            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) == 1 && released),
+            _ =>
+            {
+                released = true;
+                return ValueTask.CompletedTask;
+            },
             () => removed = true,
             () =>
             {
@@ -1422,7 +1391,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.False(cleaned);
         Assert.False(removed);
         Assert.False(aborted);
-        Assert.Equal(2, reads);
+        Assert.Equal(1, reads);
     }
 
     [Fact]
@@ -1525,7 +1494,7 @@ public sealed partial class RelocationRuntimeTests
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
             static _ => ValueTask.FromResult(false),
-            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+            static _ => ValueTask.CompletedTask,
             () => removed = true,
             () =>
             {
@@ -1551,7 +1520,7 @@ public sealed partial class RelocationRuntimeTests
                 .TryCleanupExpiredStageAsync(
                     stage,
                     static _ => ValueTask.FromResult(false),
-                    static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+                    static _ => ValueTask.CompletedTask,
                     () => removed = true,
                     static () => ValueTask.FromException(new IOException("child cleanup failed")),
                     static () => CancellationToken.None
@@ -2055,10 +2024,7 @@ public sealed partial class RelocationRuntimeTests
                 job.Payload.ToArray()
             ))
             .ToArray();
-        var stage = CreateTargetStageForHeldJournal();
         ZLinkSpotRetireTargetRuntime.ValidateHeldRecords(held);
-        Assert.True(ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, held));
-        Assert.Equal(recordCount, stage.HeldRecords.Count);
 
         var impossibleLegacyCount = ZLinkRelocationEnvelopeCodec.Encode(
             inventory with
@@ -4383,8 +4349,10 @@ public sealed partial class RelocationRuntimeTests
                 },
                 Body = new()
                 {
-                    Case1 = new()
+                    Case7 = new()
                     {
+                        ChannelName = "c",
+                        Topic = "t",
                         PayloadDescriptor = new()
                         {
                             PacketName = "p",
@@ -5252,7 +5220,10 @@ public sealed partial class RelocationRuntimeTests
             1,
             1,
             1
-        );
+        )
+        {
+            SavedRecords = [],
+        };
 
     private static (
         TargetStage Stage,

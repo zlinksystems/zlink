@@ -290,7 +290,6 @@ struct router_reply_target_t
     uint64_t wire_request_seq;
     uint64_t transport_pair_id;
     uint64_t transport_pair_generation;
-    uint64_t route_binding_token;
     bool checked_out;
     bool revoked;
 };
@@ -589,31 +588,19 @@ void commit_router_reply_target (
 void revoke_router_reply_target (const socket_handle_t &handle_,
                                  const zlink_routing_id_t *peer_rid_,
                                  uint64_t request_seq_);
-void forget_router_reply_targets_for_pipe (
-  const std::shared_ptr<socket_request_reply_state_t> &state_,
-  zlink::pipe_t *application_pipe_);
+void end_router_reply_targets_for_pipe (const std::shared_ptr<socket_request_reply_state_t> &state_,
+                                        zlink::pipe_t *application_pipe_);
 void revoke_router_reply_targets_for_rid (
   const std::shared_ptr<socket_request_reply_state_t> &state_,
   const zlink_routing_id_t *peer_rid_);
 void clear_router_reply_targets_locked (socket_request_reply_state_t *state_);
-int send_completion_staged_frames (zlink::socket_base_t *socket_,
-                                   zlink::pipe_t *application_pipe_,
-                                   const zlink_routing_id_t *peer_rid_,
-                                   zlink_msg_t *staged_parts_,
-                                   size_t staged_part_count_,
-                                   zlink_msg_t *final_part_);
-zlink::pipe_t *retain_reply_transport_pipe (
-  zlink::socket_base_t *socket_, const router_reply_target_t &target_,
-  const zlink_routing_id_t *peer_rid_);
-zlink::pipe_t *retain_reply_completion_pipe (
-  zlink::socket_base_t *socket_, zlink::pipe_t *application_pipe_,
-  const zlink_routing_id_t *peer_rid_);
+// Pins the pipe that carries the reply of target_, or fails with ENOTCONN.
+zlink::pipe_t *retain_reply_transport_pipe (const router_reply_target_t &target_);
 int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_pipe_,
                                            zlink_msg_t *staged_parts_,
                                            size_t staged_part_count_,
                                            zlink_msg_t *final_part_,
-                                           bool preserve_admission_failure_,
-                                           zlink::pipe_message_admission_t *admission_out_ = NULL);
+                                           zlink::pipe_message_admission_t *admission_out_);
 std::shared_ptr<socket_request_reply_state_t>
 find_or_create_request_reply_state (const socket_handle_t &handle_);
 std::shared_ptr<socket_request_reply_state_t>

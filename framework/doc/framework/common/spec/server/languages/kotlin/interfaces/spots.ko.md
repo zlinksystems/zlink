@@ -34,7 +34,7 @@ Cold activation의 type·Mesh 선택, 생성 순서와 최초 message 보존은
 [Spot address messaging §4](../../../03-spot-actor/06-spot-address-messaging.ko.md#4-cold-activation--message로-instance-spot을-처음-만드는-방법)가 소유한다. 완료 경계는
 [Spot address messaging §5](../../../03-spot-actor/06-spot-address-messaging.ko.md#5-existing-owner를-향한-direct-call과-완료-경계)를 따른다.
 
-Stored creation intent의 재개 범위와 steady `Ready` owner 실패의 구분은
+Cold activation을 이어 가는 범위와 steady `Ready` owner 실패의 구분은
 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)가 소유한다.
 
 Kotlin은 Java `ZLinkSpotRelocationAdapter<TSpot>`를 그대로 구현한다. Opaque `byte[]`는 `ByteArray`로 보이고

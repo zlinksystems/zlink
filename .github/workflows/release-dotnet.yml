@@ -371,11 +371,62 @@ jobs:
       ref: ${{ github.ref_name }}
       language: all
 
+  # Runs next to the build job and makes its own build of the same commit.
+  test-dotnet:
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    name: Test the .NET framework
+    uses: ./.github/workflows/framework-dotnet.yml
+    with:
+      full: true
+      concurrency_key: release-dotnet-${{ github.run_id }}
+
+  # The Windows half of the binding that the examples of a dry run install.
+  # A publishing run skips its steps, not the job: a skipped job would also skip the publication after it.
+  build-framework-dotnet-windows-binding:
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    name: Build the .NET binding of this commit (Windows x64)
+    runs-on: windows-2022
+    steps:
+      - name: Check out the Windows .NET binding sources
+        if: env.PUBLISH_REGISTRY != 'true'
+        uses: actions/checkout@v5
+
+      - name: Set up .NET for the Windows binding
+        if: env.PUBLISH_REGISTRY != 'true'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Set up Python for the Windows .NET package script
+        if: env.PUBLISH_REGISTRY != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Pack the Windows .NET binding of this commit
+        if: env.PUBLISH_REGISTRY != 'true'
+        shell: pwsh
+        run: |
+          $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
+          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform windows-x64 `
+            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") | Select-Object -Last 1).Trim()
+          $env:ZLinkWindowsX64UdpClientRoot = Join-Path $corePrefix "bin"
+          .\scripts\local-package\dotnet\build-windows.ps1 -CorePrefix $corePrefix
+
+      - name: Upload the Windows .NET binding of this commit
+        if: env.PUBLISH_REGISTRY != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework-dotnet-windows-binding
+          path: .artifacts/windows/nuget/Zlink.*.nupkg
+          if-no-files-found: error
+
   # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
   build-framework-dotnet:
     if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build .NET framework packages
     runs-on: ubuntu-24.04
+    needs: build-framework-dotnet-windows-binding
     outputs:
       version: ${{ steps.versions.outputs.version }}
       # Also selects the binding these packages are built with, so packages built with an unpublished
@@ -468,6 +519,13 @@ jobs:
 
       # main can use binding API that no published binding has yet. nuget.org can have other packages
       # with the same versions, so every restore after this step takes Zlink* only from this run.
+      - name: Download the Windows .NET binding of this commit
+        if: env.PUBLISH_REGISTRY != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: framework-dotnet-windows-binding
+          path: ${{ runner.temp }}/dotnet-windows-binding
+
       - name: Build the .NET binding of this commit
         if: env.PUBLISH_REGISTRY != 'true'
         shell: bash
@@ -477,7 +535,13 @@ jobs:
         run: |
           core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
             --platform linux-x64 --cache-dir "${RUNNER_TEMP}/zlink-core")"
-          bash scripts/local-package/dotnet/build-wsl.sh --core-prefix "${core_prefix}"
+          binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
+          windows_root="${RUNNER_TEMP}/dotnet-windows-binding"
+          unzip -q "${windows_root}/Zlink.${binding_version}.nupkg" 'runtimes/win-x64/native/*' -d "${windows_root}"
+          ZLinkWindowsX64NativeRoot="${windows_root}/runtimes/win-x64/native" \
+            ZLinkWindowsX64UdpClientRoot="${windows_root}/runtimes/win-x64/native" \
+            ZLinkLinuxX64UdpClientRoot="${core_prefix}/lib" \
+            bash scripts/local-package/dotnet/build-wsl.sh --core-prefix "${core_prefix}"
           # NuGet fails on a local source that does not exist yet.
           mkdir -p dist/framework-dotnet
           echo "RestoreConfigFile=${GITHUB_WORKSPACE}/scripts/local-package/dotnet/unpublished.nuget.config" >> "${GITHUB_ENV}"
@@ -559,6 +623,19 @@ jobs:
           npm pack "./${package_root}" --pack-destination dist/network-sync-unity
           tar -tzf "dist/network-sync-unity/com.zlink.network-sync-${FRAMEWORK_VERSION}.tgz"             | grep -Fx 'package/package.json'
 
+      - name: Add the .NET binding of this commit to the examples packages
+        if: env.PUBLISH_REGISTRY != 'true'
+        shell: bash
+        run: |
+          binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
+          package=".artifacts/wsl/nuget/Zlink.${binding_version}.nupkg"
+          listing="$(unzip -Z1 "${package}")"
+          for entry in linux-x64/native/libzlink.so.0 linux-x64/native/libzlink_udp_client.so \
+            win-x64/native/zlink.dll win-x64/native/libcrypto-3-x64.dll win-x64/native/zlink_udp_client.dll; do
+            grep -Fx "runtimes/${entry}" <<<"${listing}"
+          done
+          cp "${package}" dist/framework-dotnet/
+
       - uses: actions/upload-artifact@v6
         with:
           name: network-sync-unity-${{ steps.versions.outputs.version }}
@@ -573,13 +650,24 @@ jobs:
             dist/framework-dotnet/*.snupkg
           if-no-files-found: error
 
+  # Runs the examples on the packages that build-framework-dotnet uploaded, which
+  # publish-framework-dotnet then publishes. A binding release skips the build and so this job.
+  examples-dotnet:
+    name: Run the .NET examples on the unpublished packages
+    needs: build-framework-dotnet
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["dotnet"]'
+      packages_artifact: framework-dotnet-${{ needs.build-framework-dotnet.outputs.version }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
   # and a skipped one (a binding release) also holds the publication back.
   publish-framework-dotnet:
     if: needs.build-framework-dotnet.outputs.publish_registry == 'true'
     name: Publish .NET framework packages
     runs-on: ubuntu-24.04
-    needs: [check-mirror-access, build-framework-dotnet]
+    needs: [check-mirror-access, test-dotnet, build-framework-dotnet-windows-binding, build-framework-dotnet, examples-dotnet]
     permissions:
       id-token: write
     steps:
@@ -696,7 +784,10 @@ jobs:
       - prepare-dotnet-windows-native
       - release-dotnet
       - check-mirror-access
+      - test-dotnet
+      - build-framework-dotnet-windows-binding
       - build-framework-dotnet
+      - examples-dotnet
       - publish-framework-dotnet
       - release-network-sync-unity
       - wait-tutorial-dotnet

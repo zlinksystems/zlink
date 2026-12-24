@@ -782,7 +782,6 @@ export class ZLinkFrameworkRuntimeHost
       factories?.createBoundSessionRelay ??
       ((relayOptions: ZLinkBoundSessionRelayOptions) => new ZLinkBoundSessionRelay(relayOptions));
     this.boundSessionRelay = createBoundSessionRelay({
-      messageSerializers: options.registration.messageSerializers,
       diagnosticLease: this.diagnosticLease,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
       admission: this.admission,
@@ -2527,6 +2526,7 @@ export class ZLinkFrameworkRuntimeHost
     | 'actorCreatedNotifier'
     | 'actorDestroyedCleanup'
     | 'terminateActorActivation'
+    | 'currentEntrySpotTurn'
     | 'locationLifecycle'
     | 'boundSessionFactory'
     | 'shutdownSignal'
@@ -3180,6 +3180,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return startActorTeardown(publishClosing, cleanup);
       },
+      currentEntrySpotTurn: (actor) => this.spotNodeRuntime?.currentEntrySpotTurn(actor),
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
       routeTransport: this.routeTransport,
