@@ -55,6 +55,9 @@ class Ask {
 }
 class Unregistered {}
 class SpotAsk extends Ask {}
+const Typed = require('protobufjs')
+  .parse('syntax = "proto3"; message Typed { string spot = 1; string value = 2; }')
+  .root.lookupType('Typed').ctor;
 
 const { testRedisUrl: redisUrl, connectTestRedis } = require('./helpers/test-redis');
 
@@ -154,7 +157,8 @@ test(
         }
         correlations.set(message.value, context.correlationId);
         calls.push({ kind: 'ask', spot: String(spot.context.spotId), value: message.value });
-        return { spot: String(spot.context.spotId), value: message.value };
+        const reply = { spot: String(spot.context.spotId), value: message.value };
+        return message.value === 'typed' ? new Typed(reply) : reply;
       }
     }
     class SpotAskHandler {
@@ -400,15 +404,24 @@ test(
         (value) => ({ value }),
         (error) => ({ error })
       );
+      const typed = targetClient.requestToActor(actorId, new Ask('typed')).submit(Typed);
+      const typedTerminal = typed.then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
       await client.close();
       await until(
-        () => directQueued >= 2 && (queued >= 1 || entryQueued >= 1) && disconnectQueued,
-        'send, request and physical disconnect did not enter the previous owner FIFO'
+        () => directQueued >= 3 && (queued >= 1 || entryQueued >= 1) && disconnectQueued,
+        'send, requests and physical disconnect did not enter the previous owner FIFO'
       );
       release.resolve();
       const moveResult = await moveTerminal;
       if (moveResult.error) throw moveResult.error;
       const answer = await askTerminal;
+      const typedAnswer = await typedTerminal;
+      if (typedAnswer.error) throw typedAnswer.error;
+      assert.ok(typedAnswer.value instanceof Typed);
+      assert.deepEqual({ ...typedAnswer.value }, { spot: 'target-room', value: 'typed' });
       await Promise.all(observed);
       await until(
         () =>
