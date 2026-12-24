@@ -550,7 +550,7 @@ Public Spot/Actor shapes are defined by [Framework API](../../../../framework/do
 Rust package information follows its [distribution metadata](../../../rust/Cargo.toml); the Core ABI version follows [Core release metadata](../../../../VERSION).
 
 Rust provides `submit_sync()` returning a blocking `Result` and `submit()` returning a result object (`Result<SendSubmission>`/`Result<RequestSubmission>`: `result` and a boxed `admitted` future, plus a `reply` future for a request).
-Completion-wait lifetime ends through Future drop or executor task abort.
+Completion-wait lifetime ends through Future drop or executor task abort. **In Rust, dropping the Future is the cancellation.** A request is cancelled when both `admitted` and `reply` are dropped; dropping only one lets the request continue. When `admitted` is dropped and only `reply` is awaited, `reply` carries on the resubmission. Cancelling an operation that waits for resubmission also withdraws its transmission ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)).
 
 Native completion IDs, `user_context`, and raw drain are not public APIs.
 Submission results follow the [common result projection](../README.en.md#submit-result-projection);
