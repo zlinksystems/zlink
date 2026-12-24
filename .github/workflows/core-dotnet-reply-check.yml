@@ -4,12 +4,13 @@ on:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
+      probe: { description: Run the one-thread check, default: false, type: boolean }
       app: { description: Run the application, default: false, type: boolean }
 permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,3 +84,30 @@ jobs:
         run: |
           cp -r tools-tmp/node "$RUNNER_TEMP/node"; cd "$RUNNER_TEMP/node"; npm install --no-audit --no-fund 2>&1 | tail -3; npm ls @zlink-systems/zlink | tail -8
           for mode in one two; do for n in 4 16; do node run.js ${{ inputs.seconds }} $n $mode || echo "exit $?"; done; done
+  probe:
+    if: ${{ inputs.probe }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/msvc-env
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -e; mkdir run; cd run; n=linux; [ "$RUNNER_OS" = Windows ] && n=windows
+          gh release download core/v1.34.1 -R "$GITHUB_REPOSITORY" -p libzlink-$n-x64.tar.gz; tar xzf libzlink-$n-x64.tar.gz; h=$(find . -name zlink.h | head -1); d=$(dirname "$(dirname "$h")")
+          if [ $n = windows ]; then cp "$d"/bin/*.dll .; MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c++17 /O2 /EHsc /MD /D_CRT_SECURE_NO_WARNINGS "/I$d/include" ../tools-tmp/latency.cpp "/Fe:latency.exe" /link "$d/lib/zlink.lib" | grep -iE 'error' || true
+          else g++ -std=c++17 -O2 -pthread -I"$d/include" ../tools-tmp/latency.cpp -o latency.exe -L"$d/lib" -lzlink -Wl,-rpath,"$PWD/$d/lib"; fi; test -x latency.exe
+      - shell: bash
+        run: |
+          cd run; while read big probe; do timeout 90 ./latency.exe ${{ inputs.seconds }} 1400 $big 8 2 0 0 $probe || echo "rc=$?"; done <<'EOF'
+          16 0
+          16 1
+          16 20
+          4 1
+          EOF
