@@ -41,8 +41,9 @@ Important:
 `RUN_SERIAL` and `RESOURCE_LOCK` only coordinate tests inside one `ctest` process. Do not run
 several `ctest` commands for Core on one machine at the same time.
 
-CI on Windows and macOS runs `ctest` through `scripts/ci/core-ctest.py`, which leaves out the tests listed in
-`core/tests/ci-exclusions.txt`. Each line names the issue and how often the test failed. Delete the line with the fix.
+CI on Windows and macOS runs `ctest` through `scripts/ci/core-ctest.py`, which leaves the tests listed in
+`core/tests/ci-exclusions.txt` out of the main run. A test of kind `fails` runs alone first, and CI fails once it passes.
+The file explains each field. Delete the line with the fix.
 
 ## Commands
 

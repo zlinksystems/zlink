@@ -42,7 +42,7 @@ scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote 
 | Version sync | `scripts/local-package/sync-version.py --write` or `build-wsl.sh --sync-versions` / `--verify-versions` | every release job verifies tag, `VERSION`, and manifests agree | — |
 | Integrated gates | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([README](../../scripts/gate/README.md)) | the CI workflows cover only part of this scope, as a platform matrix; the C++ cross-language tests (`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), the tests inside the sample projects, and .NET `SampleRegressionTests` run only in the local gates | `zlink-work/gates/<tag>/` |
 | Performance | `scripts/perf/perf-ticket.sh submit …` (ticket queue, `perf-queue-runner.sh`) | never in CI | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Windows and macOS; tests to leave out are listed in `core/tests/ci-exclusions.txt`) | called by the workflows | — |
+| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
 | Workflows | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. Order
@@ -90,10 +90,11 @@ so the order never inverts.
    `framework/languages/node/perf` and in `tutorial`, `tutorial/StreamClient`, `tutorial/HttpClient`,
    and `quickstart` under `framework/languages/node`, and commit the lockfiles to `main`. The release bump updates only
    `package.json`; a lockfile that points to the new version can be created only after publishing (#1002).
-6. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication. A missed one
-   makes the next version, released from `main`, undo the fix. When you start a release, run
-   `git cherry -v origin/main origin/release/<name>` for each earlier release branch and check every line that starts with
-   `+`: a commit whose change isn't in `main`. Version commits, and commits ported with a conflict, appear there too.
+6. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
+   before the next release starts. A missed one makes the next version, released from `main`, undo the fix. When you start a
+   release, run `git fetch origin` and then `git cherry -v origin/main origin/release/<name>` for each earlier release
+   branch. A line that starts with `+` is a commit whose patch isn't in `main`. Version commits, and commits ported with a
+   conflict, appear there too, so check for each line that the change is in the current `main`.
 
 ```bash
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
