@@ -75,7 +75,7 @@ function buildCases(dist, forService = false, canonicalService = false) {
   add('send-no-flow-deadline', request(KIND.Command, 'echo', 'Echo', { body: 'send' }, DEADLINES[8][1], undefined, undefined, false));
   add('publish-topic', request(KIND.Publish, 'events', 'Evt', { v: 1 }, undefined, 'topic/a', undefined, false));
   add('publish-topic-flow', withFlow(FLOW, () =>
-    env.encodeChannelPublishEnvelopeParts('events', 'topic/b', 'Evt', { v: 2 }, undefined, true, new Map([['m', 'v']]))));
+    env.encodeChannelPublishEnvelopeParts('events', 'topic/b', 'Evt', { v: 2 })));
   add('request-one-letter-channel', request(KIND.Request, 'x', 'Echo', { body: 1 }, undefined, undefined, 'c', false));
   for (const [label, deadline] of DEADLINES) {
     add(`deadline-${label}`, request(KIND.Request, 'echo', 'Echo', { body: 'd' }, deadline, undefined, CORRELATION, false));
