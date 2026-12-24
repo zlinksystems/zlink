@@ -355,6 +355,11 @@ after queue merge and regular-route switch but before dispatch opens; for
 completes, held messages and timers are processed again. The application can
 start the next round from this callback.
 
+**A registration that is left on a Spot that started to close ends without the callback**, because no next
+application job follows. The same holds for a source that retires after its relocation completed: only the
+target reports `Relocated`. A registration that was already decided as `Continued` before the close calls the
+callback before the Spot closes.
+
 The callback is a no-op default implementation in the Spot interface.
 Choosing `ApplicationSignaled` doesn't force an override. In normal
 execution, each readiness registration creates one logical completion. If
