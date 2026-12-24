@@ -145,7 +145,8 @@ test('ZoneWorld replacements start empty and prove on-demand creation after the 
   assert.match(runner, /specialClientConfig\([\s\S]*?'G3',[\s\S]*?targetNode\.nodeId/);
   assert.match(runner, /assertFreshReplacementProof\([\s\S]*?layout\.pair\.targetOwnerNodeRid/);
   assert.match(runner, /assertFreshReplacementProof\([\s\S]*?crashProof\.nodeRid/);
-  assert.match(runner, /stopAndWaitForLocationLease\([\s\S]*?'target-after-failure',[\s\S]*?'SIGTERM'/);
+  const restore = runner.slice(runner.indexOf("await maintenanceRestore.waitFor('scenario ZW-E5 restore armed'"));
+  assert.match(restore, /await ctx\.stop\('target-after-failure', 'SIGKILL'\);[\s\S]*?await ctx\.start\('target-after-maintenance'/);
   assert.doesNotMatch(runner, /runRoutingProbes|recordVerdict\(verdicts, 'ZW-G[34]'\);\s*ctx\.signal/);
 
   assert.match(

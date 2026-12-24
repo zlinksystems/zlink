@@ -281,17 +281,16 @@ async function runFullLane(ctx) {
     'maintenance-restore'
   );
   await maintenanceRestore.waitFor('scenario ZW-E5 restore armed');
-  await stopAndWaitForLocationLease(
-    ctx,
-    'target-after-failure',
-    'SIGTERM'
-  );
+  console.log('TRACE stop', Date.now());
+  await ctx.stop('target-after-failure', 'SIGKILL');
+  console.log('TRACE exited', Date.now());
   const targetAfterMaintenance = await zoneNodeConfig(ctx, shared, targetNode.nodeId, 'target-after-maintenance', {
     disableBots: true,
     waitForPlacementPeer: true,
     allowEmptyZoneSet: true
   });
   await maintenanceRestore.waitFor('scenario ZW-E5 replacement waiting');
+  console.log('TRACE spawn', Date.now());
   await ctx.start('target-after-maintenance', 'dist/Server/ZoneNode/main.js', ['--config', targetAfterMaintenance.path]);
   await waitForExactLogLine(
     ctx,
