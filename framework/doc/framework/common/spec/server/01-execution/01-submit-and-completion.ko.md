@@ -299,8 +299,8 @@ Actor, ClientServer, bound session·session Actor relay의 send, commit된 Logic
 | 대기 중 route가 없어짐 — Core의 대상 제거([Core 대기 토큰의 종료](../../../../../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)), STREAM 연결 종료 | `Unavailable` — 제출 시점에 있던 target의 route를 잃은 것이므로 target 부재(`NotFound`)와 구분한다 |
 | Socket close·runtime shutdown | `ShuttingDown` |
 
-Framework는 send operation을 timeout이나 caller cancellation으로 종료하지 않는다. Binding operation의
-cancellation은 caller의 대기만 끝내고 이미 시작한 재제출을 거두지 않으므로
+Framework는 send operation을 timeout이나 caller cancellation으로 종료하지 않는다. Binding에서 send의
+cancellation은 caller의 대기만 끝내고 전송을 거두지 않으므로
 ([Binding 비동기 실행 모델 §6](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)),
 send를 시간이나 cancellation으로 끝내면 "보내지 않았다"는 결과 뒤에 message가 나갈 수 있기 때문이다.
 JVM caller의 대기 취소는 [Cancellation과 shutdown §1](03-cancellation-and-shutdown.ko.md#1-협력적-cancellation)을
@@ -373,7 +373,7 @@ socket send timeout과 결합하지 않는다.
 
 **Outbound admission을 기다리는 동안 timeout이나 cancellation이 먼저 확정되면 Framework는 기다리던 전송도 거둔다.** 거둔
 request는 자리가 나도 전송하지 않는다. 거두지 않으면 자리가 날 때마다 caller가 이미 떠난 request가 먼저 나가고, target이 그것을
-실행하느라 새 request가 밀린다. 거두는 방법은 binding의 취소이며 Framework가 재제출을 대신하지 않는다.
+실행하느라 새 request가 밀린다. 거두는 방법은 [binding의 request 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)이며 Framework가 재제출을 대신하지 않는다.
 
 그래도 timeout이나 cancellation이 request가 전송되지 않았다는 뜻은 아니다 — 거두는 순간 binding이 이미 시작한 재제출은
 전송될 수 있고, binding이 닫힌 correlation에서 폐기한 reply는 Framework에 전달되지 않는다. Timeout·연결 실패 뒤 request의 재제출 경계는 [§5](#5-backpressure와-오류-분류)가 정의한다. §5의 연결 준비 대기는
@@ -392,8 +392,8 @@ Framework는 취소·deadline·실패 결과를 caller에게 공개하기 전에
 job permit·capacity 대기)과 stale route 무효화를 끝낸다. Caller가 결과를 관찰하는 시점에는 이 정리가 이미
 반영되어 있다.
 Target queue가 이미 수락했지만 handler가 아직 시작하지 않은 request는 caller의 취소·deadline과 관계없이
-실행한다. 그 request는 실행 직전에 기존 FIFO 위치에서 local admission을 다시 얻으며, 이때
-기다리지 않는다([Application job queue §3](04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)). 원격 handler의 업무를
+기존 FIFO 위치에서 실행한다. 보관하면서 permit을 반환했던 request는 실행 가능해질 때 기다리지 않고
+다시 얻는다([Application job queue §3](04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)). 원격 handler의 업무를
 되돌리지 않는 규칙과 같다.
 
 ## 10. Operation identity와 완료 자리 (구현)

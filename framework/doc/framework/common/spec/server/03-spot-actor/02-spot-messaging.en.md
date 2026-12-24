@@ -819,8 +819,8 @@ limit. If join/leave and lifecycle control failed due to business-payload backlo
 there would be no way left to clear the backlog.
 
 **The control claim has no limit of its own.** It is kept separate from the application queue
-only to order the work; how much has piled up is counted once, as the host's job count. As
-control keeps arriving that number rises and `PAUSED` goes out, and the consecutive cap in the
+only to order the work; how much has piled up is counted in one place per host, as the
+number of jobs and their memory. As control keeps arriving that number rises and `PAUSED` goes out, and the consecutive cap in the
 priority rule below still gives application payload its turn.
 
 ### 5.4 Spot Turn and Callback Order

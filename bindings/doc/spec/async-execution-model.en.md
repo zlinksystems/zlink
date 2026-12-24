@@ -174,6 +174,14 @@ High-level cancellation cancels the caller's wait on a language terminal, not th
 - If cancellation or Future drop is decided first after successful submit, the binding completes only
   the live waiter once as canceled or detached. Operation state remains until a late completion or
   socket/context lifecycle cleanup.
+- **Cancelling a REQUEST that waits for resubmission as `BACKPRESSURED` also withdraws its transmission.** Only the one decided first,
+  the start of the resubmission or the cancellation, applies.
+  - If the cancellation is first, the binding does not submit again. It releases the staging, ends `admitted` and `reply` as cancelled,
+    and only then gives the caller the result. When the WRITABLE of that wait token arrives later, the binding takes it out and discards
+    it. Until then Core holds one
+    [completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission).
+  - If the resubmission is first, its result applies. The request can be sent, and the caller's wait ends as cancelled under the rules above.
+  - This does not cover SEND. Cancellation ends only the caller's wait, and the transmission continues.
 - A late completion releases the native payload and state but does not complete the public waiter again.
   A successful ID `0` send whose cancellation was decided first is also not completed again as success.
 - If socket close or context termination makes completion unavailable, the binding completes only the
@@ -224,6 +232,8 @@ Raw C completion observations follow the
 
 - A send/request canceled before invocation returns cancellation to the caller terminal and sends
   no corresponding message to the peer.
+- When a REQUEST that waits as `BACKPRESSURED` is cancelled, the peer does not receive it after room appears, and a request submitted
+  later is sent. When a SEND in the same state is cancelled, the peer receives the message.
 - If caller wait cancellation wins after successful submit, a later reply neither changes the caller's
   cancellation result to success nor completes the terminal again.
 - Socket close finishes live waiters with the corresponding lifecycle error and cleans up Core tokens.

@@ -372,8 +372,8 @@ This distinction keeps ordering scoped to each execution object.
 | [lifecycle lane](../00-foundation/02-glossary.en.md#lifecycle-lane) | join/leave/relocation/lifecycle control |
 
 **Neither lane has a bound of its own.** Splitting the lanes orders and prioritises the work;
-how much has piled up is counted once, as the host's job count
-([Application Job Queue And Backpressure §1](04-application-job-queue-and-backpressure.en.md#1-two-independent-capacity-authorities)).
+how much has piled up is counted in one place per host, as the number of jobs and their memory
+([Application Job Queue And Backpressure §3](04-application-job-queue-and-backpressure.en.md#job-memory)).
 
 At a turn boundary, which lane to run is decided by a single atomic
 judgment. If both are ready, the lifecycle lane goes first.

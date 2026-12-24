@@ -40,7 +40,7 @@ Framework root는 process의 host lifecycle과 DI에 한 번 등록한다. Root 
 | worker | worker scheduler의 동시성과 idle timeout을 설정한다. queue 상한은 두지 않는다 |
 | network identity | listener가 공통으로 사용할 bind host와 advertised host를 설정한다 |
 | deployment identity | target eligibility에 사용할 application version과 maintenance wave를 설정한다 |
-| inbound dispatch | Core가 messaging budget 계산에 사용하는 [Core HWM budget](02-glossary.ko.md#core-hwm-budget) 전달값과, handler 시작을 기다리는 application job 수를 제한하는 host 전체 [Application job queue](02-glossary.ko.md#application-job-queue) profile/capacity를 설정한다 |
+| inbound dispatch | Core가 messaging budget 계산에 사용하는 [Core HWM budget](02-glossary.ko.md#core-hwm-budget) 전달값과, handler 시작을 기다리는 application job의 pressure 경계를 정하는 host 전체 [Application job queue](02-glossary.ko.md#application-job-queue) profile/capacity를 설정한다 |
 
 같은 root를 process에 두 번 구성하거나 같은 [MeshName](02-glossary.ko.md#meshname)을 중복 등록하면 startup에서 설정 오류가 발생한다.
 같은 [ChannelName](02-glossary.ko.md#channelname)을 서로 다른 RouteMesh 또는 ClientServer topology에 등록해도 역할과 관계없이 startup에서
@@ -111,11 +111,11 @@ memory로 받기를 멈춘다. Root의 inbound-dispatch option은 다음 값을 
 ```text
 // contract pseudocode이며 실제 API가 아니다.
 RootInboundDispatchOptions {
-    // 선택. 자동 job 상한 profile이다. 기본값은 `Balanced`다. (processor당 job 수는 아래 Profile 표를 따른다)
+    // 선택. Job 수를 자동으로 정하는 profile이다. 기본값은 `Balanced`다. (processor당 job 수는 아래 Profile 표를 따른다)
     ApplicationJobQueueProfile: Compact | LowLatency | Balanced | Throughput = Balanced,
     // 선택. Profile 계산을 완전히 대체하는 정확한 job 수다. 범위 `1..2,147,483,647`.
     // PAUSED·RUNNING의 경계를 계산한다. RouteMesh와 ClientServer Server가 받는 수를 제한하지 않는다.
-    // STREAM·PUB/SUB·Classic fanout에는 받아 두는 수의 상한이다.
+    // STREAM·PUB/SUB·Classic fanout에는 셋을 합해 받아 두는 수의 상한이다.
     MaxQueuedApplicationJobs: int,
     // 선택. 범위 `1..100`. 기본값은 `80`이다.
     ApplicationJobQueuePauseThresholdPercent: int = 80,
@@ -161,16 +161,16 @@ Record 종류에 따라 permit 획득·반환 시점이 갈린다.
 | Handler가 시작한 뒤의 비동기 대기와 continuation | permit을 다시 얻지 않는다 |
 
 Job memory가 상한에 닿으면 새 ordinary ingress supply는 permit을 cancellable하게 기다린다. STREAM·PUB/SUB·Classic fanout은
-그 source에서 온 대기 job 수가 effective maximum에 닿아도 기다린다. 두 조건과 job memory의 계산은
+셋을 합한 수가 effective maximum에 닿아도 기다린다. 두 조건, 기다리는 순서와 기다리지 않는 permit은
 [Application job queue 「3」](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)이 정한다. Reject·drop, 별도 LWM,
-polling, busy spin과 unbounded 임시 queue로 바꾸지 않는다. 가장 오래 기다린 live source에 반환 permit을
-직접 넘기고, waiter가 있으면 새 acquire가 앞지르지 않는다. Batch와 1:N local dispatch도 획득한 permit보다
+polling, busy spin과 unbounded 임시 queue로 바꾸지 않는다. Batch와 1:N local dispatch도 획득한 permit보다
 많은 handler job을 먼저 만들 수 없다. Core receive queue가 채워지면 기존 origin별 byte HWM이 sender까지
 backpressure를 전달한다.
 
 Framework job pressure가 Core에 주는 runtime feedback은 지원 socket의 receive-flow 절대 상태
 `RUNNING`·`PAUSED`뿐이다. Framework는 이 전이로 Core HWM 설정이나 queued-byte counter를 바꾸지
-않는다. Core snapshot 투영은 읽기 전용 관측이며 pressure 계산의 입력이 아니다.
+않는다. Core snapshot 투영은 읽기 전용 관측이며 pressure 계산의 입력이 아니다. Core에서 읽어 쓰는 값은 startup에 job memory의
+상한을 정하는 memory limit뿐이다.
 
 두 capacity의 분리 의도, permit 반환 경계와 relocation durable staging의 예외는
 [Core byte HWM과 Application job flow](../01-execution/04-application-job-queue-and-backpressure.ko.md)가 정의한다.
@@ -552,9 +552,8 @@ handler가 실행 중인데 dependency를 먼저 정리하거나, 종료가 시�
 Framework scheduler는 ready owner의 mailbox를 부분 drain하고 Node, Spot과 Actor handler를 해당
 application 실행 문맥에서 호출한다.
 
-**Mailbox에는 자체 한도가 없다.** 얼마나 쌓였는지는 host가 handler를 기다리는 job 수 하나로
-세고, 메모리를 byte로 재는 것은 Core의 byte HWM이 맡는다
-([Application job queue와 backpressure §1](../01-execution/04-application-job-queue-and-backpressure.ko.md#1-두-독립된-capacity-authority)).
+**Mailbox에는 자체 한도가 없다.** 얼마나 쌓였는지는 host 한 곳에서 handler를 기다리는 job의 수와 memory로 센다
+([Application job queue와 backpressure §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)).
 Mailbox마다 건수나 byte를 따로 세면 같은 것을 두 번 세게 된다.
 
 Gate가 있는 owner가 scheduler를 연속으로 점유하는 시간에는 상한이 있다. 상한에 도달하면

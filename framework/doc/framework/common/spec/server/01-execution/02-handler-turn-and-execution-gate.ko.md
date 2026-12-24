@@ -331,8 +331,8 @@ local·remote bounded resource의 오류 선택은 [Framework 오류 모델 §5]
 | [lifecycle lane](../00-foundation/02-glossary.ko.md#lifecycle-lane) | join·leave·relocation·lifecycle control |
 
 **두 lane에는 각자의 상한이 없다.** lane을 나누는 것은 순서와 우선순위를 가르기 위한
-것이며, 얼마나 쌓였는지는 host의 job 수 하나로 센다
-([Application job queue와 backpressure §1](04-application-job-queue-and-backpressure.ko.md#1-두-독립된-capacity-authority)).
+것이며, 얼마나 쌓였는지는 host 한 곳에서 job의 수와 memory로 센다
+([Application job queue와 backpressure §3](04-application-job-queue-and-backpressure.ko.md#job-memory)).
 
 turn 경계에서 어느 lane을 실행할지 하나의 원자적 판단으로 정한다. 둘 다 ready이면
 lifecycle lane이 먼저다.

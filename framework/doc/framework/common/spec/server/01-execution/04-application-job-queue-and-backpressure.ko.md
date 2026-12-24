@@ -35,7 +35,7 @@ Core와 Framework는 서로 다른 과부하를 관찰한다.
 | Authority | 제한하는 것 | 계상 또는 획득 시점 | 반환 시점 |
 |---|---|---|---|
 | Core byte HWM | Core application-direction queue가 현재 보유한 physical-frame charge | Core queue가 frame을 소유할 때 | Receive dequeue 등으로 Core queue가 frame 소유권을 내놓을 때 |
-| Application job queue | Host가 callback 시작 전에 수용한 application job의 memory([§3](#job-memory)). 받기를 멈추게 할 상대가 없는 source는 job 수도 함께 | Ordinary ingress를 receive·claim하기 직전에 예약하고 handler turn으로 전환할 때 | Callback의 실제 첫 instruction 직전 또는 callback 전 terminal에서 |
+| Application job queue | Host가 callback 시작 전에 수용한 application job의 memory([§3](#job-memory)). 받기를 멈추게 할 상대가 없는 source는 job 수도 함께 | Permit은 ordinary ingress를 receive·claim하기 직전에 확보한다. Job의 수와 memory는 owner queue에 넣을 때 더한다 | Callback의 실제 첫 instruction 직전 또는 callback 전 terminal에서 permit을 반환하고 수와 memory를 함께 뺀다 |
 
 - **Core byte HWM charge는 계약이 정한 payload와 metadata byte를 포함하고, Core queue가
   record를 binding에 넘기면 그 record의 charge는 끝난다.** Framework는 retained-credit
@@ -65,7 +65,8 @@ Core와 Framework profile은 같은 label을 사용할 수 있지만 서로 다�
 
 - **Framework는 startup에서 Core 설정값을 binding context option으로 전달할 뿐, profile 비율을
   계산하거나 budget을 connection 수로 나누지 않는다.** Core snapshot을 Framework status에
-  투영하는 것도 읽기 전용 관측이며 Framework pressure 계산의 입력이 아니다.
+  투영하는 것도 읽기 전용 관측이며 Framework pressure 계산의 입력이 아니다. Framework가 Core에서 읽어 쓰는 값은
+  startup에 한 번 읽는 memory limit뿐이고, job memory의 상한([§3](#job-memory))을 정하는 데만 쓴다.
 - **Framework job pressure가 Core에 주는 feedback은 지원 socket에 적용하는 `RUNNING`·
   `PAUSED` receive-flow 절대 상태 하나뿐이다.** Framework는 Core HWM 설정이나 queued-byte
   counter를 상태 전이에 맞춰 변경하지 않는다.
@@ -119,32 +120,48 @@ permit을 주지 않는다.
 - **Job memory**는 handler의 시작을 기다리는 job마다 `4 KiB + payload byte 수 × 2`를 더한 값이다. Job이 owner
   queue에 들어갈 때 더하고 permit을 반환할 때 뺀다. Payload byte는 받은 record의 모든 part(header 포함)를 더한 값이다. 받은
   record가 없는 같은 host의 job은 queue가 쥔 header와 payload를 더한다. Payload 하나를 나눠 쓰는 1:N의 job도 각각 더한다.
-- **상한**은 Core가 사용하는 memory limit(`CoreHwmMemoryLimitBytes`, 지정하지 않으면 Core가 감지한 값)의 5%이며
-  512 MiB를 넘지 않는다. 받은 payload를 자기 heap에 두는 runtime은 그 heap의 상한과 Core의 값 가운데 작은 쪽의 5%를 쓴다.
-  Core가 값을 알지 못하면 512 MiB다. Startup에 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
-- 상한에 닿으면 새 permit을 주지 않고, 상한 아래로 내려가면 바로 다시 준다. `PAUSED`처럼 두 경계를 두지 않는다.
-- Payload 크기는 받은 뒤에야 안다. 그래서 상한을 넘기 전에 permit을 얻은 source는 그 수신 회전(§4)에 받은 만큼
-  상한을 넘을 수 있다. 이미 받은 record를 버리지 않는다.
+- **상한**은 아래 값 가운데 알려진 것의 가장 작은 값의 5%이며 512 MiB를 넘지 않는다. 소수는 버리고, 0이면 1 byte로 한다. 알려진
+  값이 하나도 없으면 512 MiB다. Startup에 한 번 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
+  - Core가 사용하는 memory limit: `CoreHwmMemoryLimitBytes`이고, 지정하지 않으면 Core가 감지한 값이다.
+  - Java와 Kotlin은 JVM heap의 최댓값도 본다. 받은 STREAM과 fanout의 payload를 heap에 두기 때문이다. 다른 언어는 native
+    memory에 두므로 보지 않는다.
+- **Job memory가 상한보다 작으면 새 permit을 주고, 상한 이상이면 주지 않는다.** 남은 byte로 permit의 수를 정하지 않는다. 상한 아래로
+  내려가면 바로 다시 준다. `PAUSED`처럼 두 경계를 두지 않는다.
+- Payload 크기는 받은 뒤에야 안다. 그래서 이미 permit을 얻은 수신 회전(§4)은 받은 만큼 상한을 넘을 수 있고, 회전이 여럿이면
+  각각 그럴 수 있다. 이미 받은 record를 버리지 않는다.
 
 **`PAUSED`를 걸 수 없는 source는 수로도 멈춘다.** STREAM, PUB/SUB와 Classic fanout에는 그만 보내라고 알릴
-방법이 없다(§6의 표). 이 source에서는 읽지 않는 것이 상대에게 알리는 유일한 길이다.
+방법이 없다(§6의 표). 이 source에서 Framework가 할 수 있는 것은 읽지 않는 것뿐이다. 읽지 않아 Core queue가 찼을 때 보내는 쪽이
+기다리는지 그 message를 버리는지는 전송 방식의 계약([Classic fanout](../02-channel-transport/02-channel-messaging.ko.md#7-classic-fanout과의-경계liveness-beacon-topic-예약))이 정한다.
 
-| Source | Permit을 주지 않는 조건 |
+| Source | 새 permit을 주지 않는 조건 |
 |---|---|
-| RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, 같은 host에서 만든 job | job memory가 상한에 닿음 |
-| STREAM, PUB/SUB, Classic fanout | job memory가 상한에 닿음. 또는 **이 세 종류의 source에서 온** 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿음 |
+| RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, 같은 host에서 만든 job | job memory가 상한 이상 |
+| STREAM, PUB/SUB, Classic fanout | job memory가 상한 이상. 또는 이 세 종류의 **합한 수**가 effective maximum(`MaxQueuedApplicationJobs`, 생략하면 profile이 정한 수) 이상 |
 
-- 둘째 줄의 수는 다른 source에서 온 job을 세지 않는다. 함께 세면 다른 node에서 온 job이 밀린 동안 STREAM이 하나도
-  받지 못한다. STREAM에서 받은 것을 같은 host의 Actor로 넘겨 새로 만든 job은 처음 받은 source의 수에 넣는다. 넘기는 쪽은 이 수
-  때문에 기다리지 않는다.
-- 이 수의 남은 자리에서는 세 종류의 source가 미리 확보한 permit도 뺀다. 그래서 source가 여럿이어도 새로 받은 job의 합이
-  `MaxQueuedApplicationJobs`를 넘지 않는다. 미리 확보한 permit을 세지 않는 pressure count(§1)와는 다른 계산이다.
-- **수 때문에 기다리는 source는 다른 source의 permit을 막지 않는다.** 두 조건의 waiter를 따로 두고, 가장 오래 기다린
-  source 순서는 각각 안에서 지킨다.
+- **합한 수**는 세 종류의 source에서 온 대기 job의 수와 세 종류의 source가 미리 확보한 permit의 수를 더한 값이다. 미리 확보하는
+  permit은 이 수를 effective maximum 위로 올리지 않는다. 미리 확보한 permit을 세지 않는 pressure count(§1)와는 다른 계산이다.
+- 다른 source에서 온 job은 합한 수에 넣지 않는다. 넣으면 다른 node에서 온 job이 밀린 동안 STREAM이 하나도 받지 못한다.
+- Session이 STREAM에서 받은 packet을 같은 host의 Actor로 [relay](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)해 만든 job은 STREAM에서 온 것으로
+  센다. 세지 않으면 Actor가 밀려도 STREAM이 멈추지 않는다. Handler가 부른 그 밖의 send와 publish는 같은 host에서 만든 job이고,
+  다른 node로 간 relay는 그 node에서 RouteMesh로 온 job이다.
+
+**이미 memory에 있는 것에 필요한 permit은 기다리지 않는다.** 위의 조건은 record를 받기 전이나 같은 host의 호출이 job을 만들기 전에
+한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 셋이다.
+
+- Record나 publish 하나가 만드는 1:N job 가운데 둘째부터
+- Session이 받은 packet을 같은 host의 Actor로 relay해 만든 job
+- 보관했다가 다시 실행할 수 있게 된 durable record(이 절의 뒤)
+
+이 job도 대기 job의 수, job memory와 합한 수에 그대로 더한다. 그래서 세 값은 상한을 넘을 수 있고, 넘은 동안에는 새 permit을 주지
+않는다.
+
+**기다리는 순서는 host에 하나다.** Permit을 줄 때는 지금 조건을 만족하는 source 가운데 가장 오래 기다린 것에 준다. 조건을 만족하지
+못한 source는 차례를 잃지 않고 다른 source를 막지도 않는다. 조건을 만족하는 waiter가 있으면 새 요청이 앞지르지 않는다.
 
 Ordinary ingress는 다음 순서를 지킨다.
 
-1. 가장 오래 기다린 live source 순서로 host-shared permit을 기다린다.
+1. 위의 순서로 host-shared permit을 기다린다.
 2. Permit을 얻은 뒤에만 Core·binding에서 record를 receive·claim한다.
 3. Application record는 permit을 owner mailbox나 serial queue의 handler turn으로 이전한다.
 4. Control 또는 malformed ordinary record는 유한한 내부 처리를 마친 뒤 permit을 반환한다.
@@ -162,7 +179,7 @@ sequenceDiagram
     participant Q as Owner queue
     participant H as Handler callback
 
-    S->>P: 가장 오래 기다린 source 순서로 permit 요청
+    S->>P: permit 요청(조건을 만족하는 source 중 가장 오래 기다린 순서)
     alt permit 확보
         P-->>S: permit 승인
         S->>S: record receive·claim
@@ -183,9 +200,8 @@ sequenceDiagram
 Handler가 시작한 뒤의 `await`, coroutine suspension, continuation과 reply 대기는 같은 permit을
 다시 얻지 않는다. Relocation처럼 아직 실행 가능하지 않은 durable backlog는 해당 relocation
 spec이 정한 유한한 payload owner로 handoff한 뒤 initial reservation을 반환하고, record가 기존 실행
-계약이 정한 owner queue의 head에서 실행 가능해질 때 permit을 다시 얻는다. **다시 얻는 permit은 기다리지 않는다.** 그
-record는 이미 memory에 있어서 막아도 줄지 않는다. 대기 job의 수와 job memory, 처음 받은 source의 수에는 그대로 더하며, 이때
-두 상한을 잠깐 넘을 수 있다. **Actor FIFO가 아직 시작하지 않은 durable
+계약이 정한 owner queue의 head에서 실행 가능해질 때 permit을 기다리지 않고 다시 얻는다. STREAM, PUB/SUB와 Classic fanout에서
+온 record였으면 합한 수에도 다시 더한다. **Actor FIFO가 아직 시작하지 않은 durable
 record를 소유하는 동안에는 그 뒤에 수락한 application record도 같은 payload owner가 순서와 함께
 인수하고 initial permit을 반환한다.** 이 판정과 record 수락은 같은 소유 turn에서 한다. 그래서
 뒤에 온 record가 permit을 쥔 채 앞선 durable record 뒤에서 기다리는 순환이 생기지 않는다.
@@ -201,8 +217,8 @@ connection FIFO와 byte HWM·PAUSED를 통과한다. 따라서 Core가 reply를 
 permit을 우회하지만, 이 우회가 앞선 DATA를 건너뛰거나 Core transport progress를 보장하지는
 않는다. RouteMesh ROUTER-ROUTER reply는 별도 [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)으로 이 permit 경계에 도달한다.
 
-Source마다 outstanding permit waiter는 하나이며 가장 오래 기다린 source
-순서로 handoff한다. Batch를 처리한 source는 대기열 tail로 이동한다.
+Source마다 outstanding permit waiter는 하나이며 위의 순서로 handoff한다. Batch를 처리한 source는
+대기열 tail로 이동한다.
 
 Batch나 1:N callback도
 확보한 permit 수보다 많은 application job을 게시하지 않는다.
@@ -397,6 +413,8 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   계산한다.**
   - 상태가 바뀌면 지원 socket snapshot에 새 절대 상태를 적용한다. 상태를 바꾼 실행 흐름이 바로 적용하며, 작업 queue,
     thread pool이나 timer로 넘기지 않는다. 늦게 적용하면 그동안 상대가 계속 보낸다.
+  - 한 socket에 적용하는 일은 한 번에 하나만 한다. 적용하는 쪽은 그 차례를 얻은 뒤에 현재 상태를 읽어 적용한다. 그래서 두 전이가
+    겹쳐도 마지막에 적용된 값이 현재 상태다.
   - 같은 상태를 반복 적용하지 않고, stale transition이 최신 상태를 덮어쓰지 못하게 한다.
   - Shutdown은 마지막 상태 적용을 무기한 기다리지 않으며, 관측 counter를 정리해도 현재
     상태와 pause duration은 유지한다.
@@ -407,7 +425,7 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   알리는 것일 뿐, 이미 떠난 것을 되돌리지는 못하기 때문이다. 상대 queue와 OS buffer,
   network, 그리고 이쪽 Core queue에 이미 들어와 있던 것은 경계를 넘은 뒤에도 계속 도착한다.
 
-  도착한 것은 `PAUSED`인 동안에도 §3 순서대로 받아 하나도 빠짐없이 handler로 보낸다.
+  도착한 것은 `PAUSED`인 동안에도 §3 순서대로 받는다. 받은 application record를 포화를 이유로 버리거나 거부하지 않는다.
 
   Job memory가 상한에 닿으면 더 받지 않는다([§3](#job-memory)). 받지 않은 것은 이쪽 Core queue에
   그대로 쌓인다. 그러면 Core가 byte 상한에 걸리고, 보내는 쪽이 거기서 막힌다(§1).
@@ -458,15 +476,15 @@ server→client outbound에는 적용하지 않는다.
 |---|---|---|
 | Core HWM | 방향별 queued/accounted byte | Core queue에서 sender까지 backpressure |
 | Application job queue의 memory | host instance의 job memory([§3](#job-memory)) | cancellable shared-cap wait |
-| Application job queue의 수 | STREAM·PUB/SUB·Classic fanout에서 온 대기 job 수 | 그 source만 cancellable wait |
+| Application job queue의 수 | STREAM·PUB/SUB·Classic fanout의 합한 수([§3](#job-memory)) | 이 세 종류의 source만 cancellable wait |
 
 어느 경로도 별도 unbounded backlog, polling, busy-spin이나 silent replay를 만들지 않는다.
 
 ## 9. 큰 payload
 
 - **Pressure count는 job의 수만 센다.** 빈 payload와 큰 payload는 각각 job 하나다.
-- **받은 job의 memory는 [§3](#job-memory)의 상한이 막는다.** 큰 payload가 몰리면 수가 적어도 이 상한에 먼저 닿아
-  receive를 멈춘다. 그러면 byte가 local Core queue에 쌓이고, Core HWM과 TCP 흐름 제어가 보내는 쪽을 막는다.
+- **받은 job의 memory는 [§3](#job-memory)의 상한이 막는다.** 큰 payload가 몰리면 수가 적어도 이 상한에 닿아
+  receive를 멈춘다. 그러면 byte가 local Core queue에 쌓이고, 그 뒤는 Core HWM의 계약을 따른다.
   `MaxQueuedApplicationJobs`를 payload 크기에 맞춰 조절할 필요가 없다.
 - Job memory는 이미 받은 job만 센다. Core queue의 byte를 읽거나 Core HWM 값을 바꾸지 않는다.
 - 단일 message 크기는 `MaxMessageSize`로 따로 제한한다. Core profile을 Framework profile에
@@ -476,15 +494,19 @@ server→client outbound에는 적용하지 않는다.
 
 공개 표면(send·publish·request 결과 값, [Application job queue](../00-foundation/02-glossary.ko.md#application-job-queue)
 pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../06-observability/02-runtime-metrics.ko.md)
-이름)만으로 다음을 확인한다. 각 항목은 contract test 하나로 이어진다.
+이름)만으로 다음을 확인한다. 각 항목은 contract test 하나로 이어진다. Job memory의 값과 합한 수는 공개 표면에 없으므로, 그
+값을 보는 항목만 내부 계상값을 읽는 시험으로 확인한다.
 
 **두 capacity authority의 설정**
 
 - Core profile과 Application job queue profile을 서로 다르게 설정할 수 있고, 둘의 기본값은
   각각 `Balanced`다.
-- Pressure count는 record를 받아 owner queue에 넣을 때 늘고 callback의 첫 instruction 직전에 준다. 미리 확보한 supply
+- Pressure count는 record를 받아 owner queue에 넣을 때 늘고 callback의 첫 instruction 직전에 감소한다. 미리 확보한 supply
   permit은 세지 않는다. 받을 record가 없는 host는 `MaxQueuedApplicationJobs`가 `1`이어도 `RUNNING`을 유지한다.
-- Job memory의 상한이 [§3](#job-memory)의 식과 같다. Core가 memory limit을 알지 못하면 512 MiB다.
+- Job memory의 상한이 [§3](#job-memory)의 식과 같다. 5%가 512 MiB보다 작을 때와 클 때, 알려진 값이 없을 때, Java와 Kotlin에서
+  heap의 최댓값이 더 작을 때를 확인한다.
+- Job memory는 빈 payload, 여러 part, 1:N, 같은 host에서 만든 job에서 [§3](#job-memory)의 식과 같다. Callback 전에 끝난 job은
+  한 번만 뺀다. 모든 job이 끝나면 0이다.
 
 **Permit 획득과 순서**
 
@@ -494,11 +516,15 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - 답을 기다리는 handler 뒤에 `MaxQueuedApplicationJobs`보다 많은 job이 쌓여도, 같은 host의 다른 owner로 이미 도착한 record를 받는다. 이때 host는
   `PAUSED`이므로 상대가 새로 보내는 것은 확인하지 않는다.
 - Job memory가 상한에 닿으면 모든 ordinary source가 받기를 멈추고, 내려가면 바로 다시 받는다. 작은 payload와 큰 payload에서
-  모두 확인한다.
-- STREAM·PUB/SUB·Classic fanout에서 온 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿으면 그 source만 멈추고 RouteMesh와
-  ClientServer Server는 계속 받는다. RouteMesh에서 온 job이 밀려 있어도 STREAM은 자기 수가 상한 아래이면 받는다.
-- STREAM에서 받아 같은 host의 Actor로 넘긴 job이 밀려도 STREAM이 이 수에서 멈춘다.
-- Job memory가 상한에 닿아 있어도 보관했던 record는 다시 실행된다.
+  모두 확인한다. 상한을 넘기 전에 얻은 permit으로 받은 record는 모두 handler로 간다.
+- STREAM·PUB/SUB·Classic fanout을 함께 쓸 때 합한 수가 effective maximum에 닿으면 이 셋만 멈추고 RouteMesh와
+  ClientServer Server는 계속 받는다. 세 source가 동시에 permit을 확보해도 합한 수가 effective maximum을 넘지 않는다. RouteMesh에서 온
+  job이 밀려 있어도 STREAM은 합한 수가 effective maximum 아래이면 받는다.
+- STREAM에서 받아 같은 host의 Actor로 relay한 job이 밀려도 STREAM이 합한 수에서 멈춘다.
+- 합한 수 때문에 기다리는 source가 있어도 뒤에 온 RouteMesh의 waiter가 permit을 얻는다. 두 source가 모두 조건을 만족하면 먼저 기다린
+  쪽이 얻고, 기다리던 source를 닫거나 취소하면 다음 source가 얻는다.
+- Job memory와 합한 수가 모두 상한에 닿아 있어도 1:N의 나머지 job, STREAM에서 온 relay와 보관했던 record는 기다리지 않고 실행 순서에
+  들어가며, 대기 job의 수, job memory와 합한 수에 더해진다.
 - 확인에 실패한 send·request는 owner queue의 sequence 관측값을 바꾸지 않는다.
 - Permit을 기다리는 ordinary ingress는 cancellable하게 기다리고, 그동안에도 terminal
   reply·error completion은 계속 진행한다.
@@ -515,7 +541,9 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 **Pressure 상태와 socket**
 
 - 80% pause, 60% resume과 경계 사이 hysteresis가 정확하다.
-- 새 socket 동기화, close 경쟁과 stale transition이 최신 절대 상태를 깨지 않는다.
+- 새 socket 동기화, close 경쟁과 stale transition이 최신 절대 상태를 깨지 않는다. `PAUSED`와 `RUNNING` 전이가 겹쳐도 마지막에 적용된
+  값이 현재 상태와 같다.
+- 작업 queue와 timer를 막아 둔 채로도 상태를 바꾼 실행 흐름이 socket에 적용한다(내부 확인 조건).
 - RouteMesh ROUTER-ROUTER socket과 ClientServer Server ROUTER에만 receive-flow state를
   적용하고, ClientServer Client DEALER에는 어떤 상태도 적용하지 않는다.
 - Host가 `PAUSED`인 동안에도 Client가 보낸 request의 답이 Client에 도착한다.
@@ -531,8 +559,9 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - Core receive byte HWM이 찼을 때 sender까지 backpressure가 전달되며 record를 버리지
   않는다.
 - RouteMesh ROUTER-ROUTER Completion supply는 ordinary permit 포화와 독립적으로 진행한다.
-- 송신 공간을 기다리다 deadline이 지나거나 취소된 request는 자리가 난 뒤에도 전송되지 않는다. 기한이 지난 request가 많이
-  쌓인 뒤에도 새 request가 그 뒤에서 기다리지 않는다([Submit과 완료 §9](01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)).
+- 송신 공간을 기다리다 재제출이 시작되기 전에 deadline이 지나거나 취소된 request는 자리가 난 뒤에도 전송되지 않는다. RouteMesh와
+  ClientServer에서 각각 확인한다. 그런 request가 많이 쌓인 뒤 자리가 나면 살아 있는 request만 전송된다([Submit과 완료 §9](01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)).
+- 재제출의 시작과 deadline·취소가 겹치면 그 request는 전송될 수 있지만 caller의 결과는 하나다.
 - ClientServer DEALER-ROUTER reply는 Core single FIFO의 앞선 DATA와 HWM·PAUSED 뒤에서 늦어질 수
   있으며 configured request timeout이 먼저 끝나면 late reply가 두 번째 terminal을 만들지 않는다.
 - Framework가 retained receive, `send_ready` waiter 또는 별도 send retry를 사용하지

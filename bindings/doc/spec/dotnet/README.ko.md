@@ -328,8 +328,8 @@ receive-path 값을 캐시할 수 있지만, equality와 공개 동작은 오직
   completion을 사용한다.
 - Request의 `Submit()`과 `Async(CancellationToken)`은 reply·timeout·typed error까지 기다린다.
   Builder의 `Timeout(...)`은 Core request timeout을 설정한다.
-- `CancellationToken`은 native 호출 전 차단 또는 successful submit 뒤 caller wait cancellation만
-  표현한다. Late completion은 runtime drain이 payload와 operation state를 정리한다.
+- `CancellationToken`은 native 호출 전 차단, 재제출을 기다리는 REQUEST의 철회 또는 successful submit 뒤 caller wait
+  cancellation을 표현한다([비동기 실행 모델 §6](../async-execution-model.ko.md#6-caller-wait-cancellation)). Late completion은 runtime drain이 payload와 operation state를 정리한다.
 - Publish는 별도 operation의 synchronous `Submit()`을 유지한다.
 
 ## Contract 폴더 레이아웃

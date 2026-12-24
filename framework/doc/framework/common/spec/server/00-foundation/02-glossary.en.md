@@ -1106,7 +1106,8 @@ bypasses this permit; ordinary receive cannot gain a bypass after classification
 Every other application, control, or malformed ordinary ingress record acquires a
 permit before receive/claim. An application record releases it at the handler's first
 instruction; a control or malformed record releases it immediately after internal
-processing. When the memory of the waiting jobs reaches its limit, a cancellable wait propagates backpressure;
+processing. When the memory of the waiting jobs reaches its limit, or the combined number of STREAM, PUB/SUB, and
+Classic fanout reaches its limit ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory)), a cancellable wait propagates backpressure;
 there is no generic capacity reject, drop, polling, busy-spin, or unbounded bypass queue.
 
 At or above the configured pause boundary, the number of jobs that wait for a handler to start changes the host pressure

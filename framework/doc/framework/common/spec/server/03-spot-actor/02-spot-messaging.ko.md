@@ -752,7 +752,7 @@ Join·leave와 lifecycle control이 업무 payload가 밀려 실패하면 그 �
 자체가 사라지기 때문이다.
 
 **control claim에는 자기 몫의 한도가 없다.** application queue와 실행 순서를 나눌 뿐,
-얼마나 쌓였는지는 host의 job 수 하나로 센다. control이 계속 도착하면 그 수가 올라 `PAUSED`가
+얼마나 쌓였는지는 host 한 곳에서 job의 수와 memory로 센다. control이 계속 도착하면 그 수가 올라 `PAUSED`가
 나가고, 아래 우선순위 규칙의 연속 상한이 application payload에도 실행 기회를 준다.
 
 ### 5.4 Spot turn과 callback 순서

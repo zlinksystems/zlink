@@ -1046,7 +1046,8 @@ Core가 실제 budget과 queue별 HWM을 계산한다. 이 이름의 `CoreHwmPro
 Framework host instance가 application callback 시작 전까지 보유하는 공유 supply permit queue다.
 Pre-receive에 terminal reply/error completion으로 식별되는 supply만 이 permit을 우회한다. 그 밖의 application, control, malformed ordinary
 ingress는 receive/claim 전에 permit을 확보한다. Application record의 permit은 실제 handler 첫 instruction에서
-반환하고, control·malformed record는 내부 처리를 마친 직후 반환한다. 대기하는 job의 memory가 상한에 닿으면 cancellable wait로
+반환하고, control·malformed record는 내부 처리를 마친 직후 반환한다. 대기하는 job의 memory가 상한에 닿거나, STREAM·PUB/SUB·Classic
+fanout에서 합한 수가 상한에 닿으면([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)) cancellable wait로
 backpressure를 전파하며 일반 capacity reject, drop, polling, busy-spin이나 무제한 우회 queue를 만들지 않는다.
 
 Handler의 시작을 기다리는 job의 수가 configured pause 경계 이상이면 host pressure state가 `paused`, configured resume 경계

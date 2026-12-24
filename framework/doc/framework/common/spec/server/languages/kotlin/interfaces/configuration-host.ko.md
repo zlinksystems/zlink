@@ -150,7 +150,7 @@ StreamNode의 Core STREAM inbound에서 client→server complete message에만 �
 
 Core profile과 Application job queue profile은 Java 공개 계약의 독립된 enum과 계산을 그대로 사용한다.
 두 profile의 기본값은 `BALANCED`이고 pressure threshold 기본값은 pause `80`, resume `60`이다. Pause는
-`1..100`, resume은 `0..99`의 정수이며 resume은 pause보다 작아야 한다. Manual job cap, startup CPU
+`1..100`, resume은 `0..99`의 정수이며 resume은 pause보다 작아야 한다. 직접 정하는 job 수, startup CPU
 snapshot과 bind 전 범위·순서·overflow 검증도 Java 공개 계약과 같다.
 
 ## Kotlin source signature

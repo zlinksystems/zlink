@@ -801,7 +801,7 @@ existing C++ `configure_core_hwm()` remains a Core-only surface, while the job p
 cap, and 80/60 pressure thresholds are owned only by the inbound-dispatch surface. Core memory
 limit, manual budget, and profile are forwarded unchanged. The Core HWM fields on the two surfaces are compatibility views of the same startup state;
 they do not create separate profiles or controllers. The Core and job-queue profiles both default
-to `balanced` but are independent enums and calculations. Manual job cap is `1..2,147,483,647`;
+to `balanced` but are independent enums and calculations. The manual number of jobs is `1..2,147,483,647`;
 omission uses the common startup CPU snapshot
 and 32/64/128/256 coefficients. Pressure thresholds default to pause `80` and resume `60`; pause
 is an integer in `1..100`, resume is an integer in `0..99`, and resume must be less than pause.
