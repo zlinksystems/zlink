@@ -585,6 +585,8 @@ service_mailbox_t::cut_owners (const std::vector<std::string> &owners,
             source.bytes -= bytes;
             --source.messages;
             records.push_back (std::move (*slot));
+            if (_state->application_withdrawn)
+                _state->application_withdrawn ();
         }
         queue.records.erase (queue.unclaimed, queue.records.end ());
         queue.unclaimed = queue.records.end ();
@@ -711,12 +713,14 @@ bool service_mailbox_t::finish_locked (state_t &state, const service_mailbox_cla
 
 void service_mailbox_t::bind_application_dispatch (application_prepare_t prepare,
                                                    application_ready_t ready,
-                                                   stateful_ready_t stateful_ready)
+                                                   stateful_ready_t stateful_ready,
+                                                   std::function<void ()> withdrawn)
 {
     std::lock_guard lock (_state->mutex);
     _state->application_prepare = std::move (prepare);
     _state->application_ready = std::move (ready);
     _state->stateful_ready = std::move (stateful_ready);
+    _state->application_withdrawn = std::move (withdrawn);
 }
 
 task_t<bool> service_mailbox_t::notify_stateful_ready (const std::string &owner,

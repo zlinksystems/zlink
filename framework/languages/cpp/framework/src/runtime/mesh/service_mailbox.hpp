@@ -599,9 +599,11 @@ class service_mailbox_t
                                                        application_job_queue_t::permit_t)>;
     using stateful_take_t = std::function<bool (const application_dispatch_t &)>;
     using stateful_ready_t = std::function<task_t<bool> (const std::string &, stateful_take_t)>;
+    // withdrawn follows each prepared record that a cut takes before any claim of it.
     void bind_application_dispatch (application_prepare_t prepare,
                                     application_ready_t ready,
-                                    stateful_ready_t stateful_ready = {});
+                                    stateful_ready_t stateful_ready = {},
+                                    std::function<void ()> withdrawn = {});
     task_t<bool> notify_stateful_ready (const std::string &owner, stateful_take_t take);
     bool has_application_dispatch () const;
     void begin_application_receive_turn ();
@@ -774,6 +776,7 @@ class service_mailbox_t
         domain_t infrastructure;
         bool closed = false;
         application_prepare_t application_prepare;
+        std::function<void ()> application_withdrawn;
         application_ready_t application_ready;
         stateful_ready_t stateful_ready;
         bool application_receive_turn = false;

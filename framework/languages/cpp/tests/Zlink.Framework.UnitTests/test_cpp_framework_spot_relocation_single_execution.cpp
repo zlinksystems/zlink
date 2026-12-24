@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-// Relocation flow §4.2, §4.4, §5.2 and §10 on two hosts: every message and request accepted for
+// Relocation flow §4.2, §4.4, §5.2, §10 and §13 on two hosts: every item accepted for
 // a Spot and its Actors runs once in accepted order, each request is answered to its sender, and
 // the source starts no application work after the Location Store holds the target's commit. Both
 // relocation coordination modes and both execution modes follow the same rule. A source that
@@ -63,6 +63,11 @@ struct asked_t
     static constexpr const char *packet_name = "single-execution-asked";
     int item = 0;
 };
+struct published_t
+{
+    static constexpr const char *packet_name = "single-execution-published";
+    int item = 0;
+};
 struct actor_sent_t
 {
     static constexpr const char *packet_name = "single-execution-actor-sent";
@@ -86,6 +91,10 @@ template <> struct zlink::json::dto_traits<asked_t>
 {
     static constexpr auto fields = std::tuple{zlink::json::field ("item", &asked_t::item)};
 };
+template <> struct zlink::json::dto_traits<published_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("item", &published_t::item)};
+};
 template <> struct zlink::json::dto_traits<actor_sent_t>
 {
     static constexpr auto fields = std::tuple{zlink::json::field ("item", &actor_sent_t::item)};
@@ -102,6 +111,8 @@ using coordination_t = fw::spot_relocation_coordination_mode_t;
 using execution_t = fw::user_spot_execution_mode_t;
 
 constexpr auto mesh_name = "single-execution";
+constexpr auto channel_name = "single-execution-events";
+constexpr auto topic = "items";
 constexpr auto room_type = "room";
 constexpr auto room_id = "single-execution-room";
 constexpr auto actor_type = "member";
@@ -377,6 +388,7 @@ class room_t final : public fw::spot_t<member_t>
         _context.handlers ().add_handler<&room_t::sent> ();
         _context.handlers ().add_handler<&room_t::asked> ();
         _context.handlers ().add_actor_send<&room_t::actor_sent> ();
+        _context.handlers ().add_subscribe<&room_t::published> (channel_name, topic);
     }
 
     fw::task_t<void> ready (const ready_t &)
@@ -387,6 +399,7 @@ class room_t final : public fw::spot_t<member_t>
         _context.relocation_ready ().defer ();
     }
     void sent (const sent_t &message) { scenario.record (message.item, node); }
+    void published (const published_t &event) { scenario.record (event.item, node); }
     asked_t asked (const asked_t &request)
     {
         scenario.record (request.item, node);
@@ -460,7 +473,8 @@ class two_hosts_t
     {
         configure (source, source_rid, node_t::source, _scenario.source_view);
         ASSERT_TRUE (source.start (mesh_name));
-        auto services = source.app.advanced ().services ().build_provider ();
+        auto &services =
+          source_services.emplace (source.app.advanced ().services ().build_provider ());
         const auto created = services.get_required<fw::spot_manager_t> ()
                                .get_or_create (fw::spot_id_t (room_id), room_type)
                                .async ()
@@ -499,10 +513,15 @@ class two_hosts_t
         route.emplace (target.app.advanced ().zlink ().route_client (
           target_services->get_required<fw::serializer_registry_t> ()));
 
-        const auto state =
-          fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
-            .front ()
-            ->spot_state;
+        const auto spot_state = [] (host_t &host) {
+            return fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+              .front ()
+              ->spot_state;
+        };
+        const auto native = [] (const auto &state) {
+            return state->lane.run ([&] { return state->native_node.lock (); }).get ();
+        };
+        const auto state = spot_state (source);
         const fw::detail::spot_node_runtime_t runtime (state);
         spots = state;
         gate = runtime.spot_execution_queue (room_id).result ().value ();
@@ -512,8 +531,9 @@ class two_hosts_t
               runtime.actor_application_queue (member_ids[member]).result ().value ());
             ASSERT_FALSE (member_queues.back ().expired ());
         }
-        _native = state->lane.run ([&] { return state->native_node.lock (); }).get ();
-        ASSERT_FALSE (_native.expired ());
+        _native = native (state);
+        _target_native = native (spot_state (target));
+        ASSERT_FALSE (_native.expired () || _target_native.expired ());
     }
 
     // A SpotWide member starts through the Spot's queue. Any other Actor has only its own.
@@ -534,6 +554,15 @@ class two_hosts_t
           route->send_to_spot (fw::spot_id_t (room_id), sent_t{item}).async ().result ());
     }
 
+    // The source host publishes to its own Spots and to the other host's.
+    bool publish (int item)
+    {
+        return static_cast<bool> (source_services->get_required<fw::spot_publisher_client_t> ()
+                                    .publish (channel_name, topic, published_t{item})
+                                    .async ()
+                                    .result ());
+    }
+
     bool send_to_member (std::size_t member, int item)
     {
         return static_cast<bool> (target_services->get_required<fw::actor_client_t> ()
@@ -547,6 +576,19 @@ class two_hosts_t
     std::size_t waiting_in_member (std::size_t member) const
     {
         return waiting_in (member_queues[member]);
+    }
+
+    // Items that a relocating node keeps for the Spot: the source's saved work and ingress hold,
+    // or the queue of the Spot that the target restores.
+    std::size_t kept_by (node_t node) const
+    {
+        namespace sf = fw::runtime::stateful;
+        const auto native = (node == node_t::source ? _native : _target_native).lock ();
+        if (!native)
+            return 0;
+        const auto spot =
+          native->objects ().find (sf::object_kind_t::user_spot, room_id, std::nullopt);
+        return spot ? native->objects ().pending (*spot, sf::turn_domain_t::application) : 0;
     }
 
     auto relocate ()
@@ -565,7 +607,7 @@ class two_hosts_t
     }
 
     host_t source, target;
-    std::optional<fw::service_provider_t> target_services;
+    std::optional<fw::service_provider_t> source_services, target_services;
     std::optional<fw::route_client_t> route;
     // The source host alone decides how long its own objects live.
     std::weak_ptr<fw::detail::spot_node_builder_state_t> spots;
@@ -599,6 +641,7 @@ class two_hosts_t
                       reported = true;
               });
         auto mesh = options.add_route_mesh (mesh_name);
+        mesh.channel_name (channel_name).server ();
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
@@ -628,7 +671,7 @@ class two_hosts_t
     coordination_t _coordination;
     std::shared_ptr<fw::runtime::in_memory_relocation_store_t> _relocations =
       std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
-    std::weak_ptr<fw::runtime::host::public_host_runtime_t> _native;
+    std::weak_ptr<fw::runtime::host::public_host_runtime_t> _native, _target_native;
     std::uint64_t _generation = 0;
 };
 
@@ -1037,6 +1080,136 @@ INSTANTIATE_TEST_SUITE_P (Owners,
                           [] (const auto &info) {
                               return std::string (info.param ? "PerActorSpot" : "EntrySpot");
                           });
+
+// Publishes and messages of one Spot (§4.4, §13). Every publish matches the Spot on one node.
+class SpotRelocationPublish : public testing::Test
+{
+  protected:
+    // Even items are publishes, odd items are messages.
+    bool submit (int item) { return item % 2 == 0 ? hosts.publish (item) : hosts.send (item); }
+
+    // Items 1 to saved wait in the source queue when the source stops, and the rest arrive before
+    // its boundary.
+    void accept_items (int saved, int accepted)
+    {
+        ASSERT_NO_FATAL_FAILURE (hosts.start ());
+        hosts.start_items (false);
+        for (int item = 1; item <= saved; ++item) {
+            ASSERT_TRUE (submit (item));
+            ASSERT_TRUE (
+              observe ([&] { return hosts.waiting_in_spot () == static_cast<std::size_t> (item); }))
+              << "the source queue must accept item " << item;
+        }
+        moving.emplace (hosts.relocate ());
+        ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+        hosts.start_items (true);
+        for (int item = saved + 1; item <= accepted; ++item) {
+            ASSERT_TRUE (submit (item));
+            ASSERT_TRUE (observe (
+              [&] { return hosts.kept_by (node_t::source) == static_cast<std::size_t> (item); }))
+              << "the sealed source must keep item " << item;
+        }
+        scenario_t::raise (scenario.capture_release);
+    }
+
+    // Publishes one more item while the target's commit waits at the Location Store.
+    void publish_before_commit (int item)
+    {
+        ASSERT_TRUE (
+          observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }))
+          << scenario.executions.describe ();
+        const auto kept = hosts.kept_by (node_t::source);
+        const auto restored = static_cast<std::size_t> (item) - 1;
+        ASSERT_EQ (hosts.kept_by (node_t::target), restored)
+          << "the target must hold every item accepted before the boundary";
+        ASSERT_TRUE (hosts.publish (item));
+        ASSERT_TRUE (observe ([&] { return hosts.kept_by (node_t::target) == restored + 1; }))
+          << "the target must match the publish after its cutover is verified";
+        EXPECT_EQ (hosts.kept_by (node_t::source), kept)
+          << "the source must match no publish after its boundary";
+        EXPECT_EQ (scenario.executions.total (item), 0)
+          << "the target must start nothing before its commit";
+    }
+
+    void finish (fw::relocation_outcome_t outcome)
+    {
+        ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving->await_ready (); },
+                                                           relocation_budget))
+          << scenario.executions.describe ();
+        const auto moved = moving->result ();
+        ASSERT_TRUE (moved);
+        ASSERT_EQ (moved.value ().outcome, outcome)
+          << "reason=" << static_cast<int> (moved.value ().reason);
+    }
+
+    void expect_order (std::vector<int> items, node_t node)
+    {
+        (void) observe ([&] { return scenario.executions.total (items.back ()) != 0; });
+        EXPECT_EQ (scenario.executions.order_of (items, node), items)
+          << scenario.executions.describe ();
+        for (const int item : items)
+            EXPECT_EQ (scenario.executions.total (item), 1)
+              << "item " << item << " must run exactly once\n"
+              << scenario.executions.describe ();
+    }
+
+    scenario_t scenario;
+    two_hosts_t hosts{scenario, coordination_t::framework_managed};
+    std::optional<decltype (std::declval<two_hosts_t &> ().relocate ())> moving;
+    fw::test::scope_exit_t release_steps{[this] { release_steps_of (scenario); }};
+};
+
+TEST_F (SpotRelocationPublish, AcceptedPublishesRunOnceOnTheTarget)
+{
+    ASSERT_NO_FATAL_FAILURE (accept_items (4, 7));
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_NO_FATAL_FAILURE (finish (fw::relocation_outcome_t::relocated));
+    // The fence follows every item in the target's queue.
+    ASSERT_TRUE (hosts.send (fence));
+    expect_order ({1, 2, 3, 4, 5, 6, 7, fence}, node_t::target);
+}
+
+TEST_F (SpotRelocationPublish, AcceptedPublishesRunOnceOnTheSourceThatKeepsTheSpot)
+{
+    scenario.capture_fails = true;
+    ASSERT_NO_FATAL_FAILURE (accept_items (4, 7));
+    ASSERT_NO_FATAL_FAILURE (finish (fw::relocation_outcome_t::blocked));
+    ASSERT_TRUE (observe ([&] { return scenario.executions.total (7) != 0; }))
+      << scenario.executions.describe ();
+    // The source still matches publishes, and the next one follows the returned work.
+    ASSERT_TRUE (hosts.publish (8));
+    expect_order ({1, 2, 3, 4, 5, 6, 7, 8}, node_t::source);
+}
+
+TEST_F (SpotRelocationPublish, TargetAloneMatchesAfterTheBoundary)
+{
+    ASSERT_NO_FATAL_FAILURE (accept_items (2, 5));
+    ASSERT_NO_FATAL_FAILURE (publish_before_commit (6));
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_NO_FATAL_FAILURE (finish (fw::relocation_outcome_t::relocated));
+    ASSERT_TRUE (hosts.send (fence));
+    expect_order ({1, 2, 3, 4, 5, 6, fence}, node_t::target);
+}
+
+TEST_F (SpotRelocationPublish, SourceThatKeepsTheSpotEndsWhatTheTargetMatched)
+{
+    ASSERT_NO_FATAL_FAILURE (accept_items (2, 5));
+    ASSERT_NO_FATAL_FAILURE (publish_before_commit (6));
+    auto stopping = hosts.source.app.shutdown (10s);
+    ASSERT_NO_FATAL_FAILURE (finish (fw::relocation_outcome_t::blocked));
+    ASSERT_TRUE (
+      fw::test::host_lifecycle::wait_until ([&] { return stopping.await_ready (); }, stop_budget))
+      << scenario.executions.describe ();
+    // The target's delayed commit reaches the Store after the source has kept the Spot.
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_TRUE (
+      observe ([&] { return scenario.locations->commit_applied.task ().await_ready (); }));
+    ASSERT_FALSE (scenario.committed ());
+    expect_order ({1, 2, 3, 4, 5}, node_t::source);
+    EXPECT_TRUE (observe ([&] { return hosts.kept_by (node_t::target) == 0; }))
+      << "the target must discard the Spot that its source keeps";
+    EXPECT_EQ (scenario.executions.total (6), 0) << scenario.executions.describe ();
+}
 
 TEST (SpotRelocationSealedSource, CloseEndsWhatTheQueueStillHolds)
 {

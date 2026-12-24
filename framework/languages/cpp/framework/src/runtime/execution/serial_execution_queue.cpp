@@ -725,6 +725,13 @@ class serial_turn_handle_impl_t final
         return handler && handler->withdraw ? &handler->withdraw : nullptr;
     }
 
+    // Set only for work that leaves in its own form (serial_work_options_t::relocatable).
+    std::shared_ptr<relocatable_work_t> relocatable () const noexcept
+    {
+        const auto *handler = std::get_if<serial_execution_queue_t::new_handler_t> (&_origin);
+        return handler ? handler->relocatable : nullptr;
+    }
+
     std::shared_ptr<serial_turn_handle_impl_t> handler ()
     {
         if (const auto *resume = std::get_if<serial_execution_queue_t::handler_resume_t> (&_origin))
@@ -1914,7 +1921,7 @@ bool serial_execution_queue_t::application_can_leave_owned ()
     // A continuation belongs to a started handler, and an Actor head stands for its own queue.
     const auto stays = [] (const work_item_t &item) {
         return item.lane == serial_work_lane_t::application && !item.application_record
-               && !item.turn->withdraw () && !item.actor_mailbox
+               && !item.turn->withdraw () && !item.turn->relocatable () && !item.actor_mailbox
                && !item.turn->accepted_continuation ();
     };
     {
@@ -1956,6 +1963,8 @@ serial_execution_queue_t::take_application_suffix (
           if (owns_shared_gate ())
               import_publications ();
           std::vector<std::shared_ptr<serial_application_record_t>> suffix;
+          // Each keeps its place in the suffix until the boundary has passed.
+          std::vector<std::pair<std::size_t, std::shared_ptr<relocatable_work_t>>> leaving;
           std::vector<work_item_t> withdrawn;
           if (binding && !application_can_leave_owned ())
               return suffix;
@@ -1963,7 +1972,10 @@ serial_execution_queue_t::take_application_suffix (
               const auto bytes = item.byte_cost;
               if (item.application_record)
                   suffix.push_back (std::move (item.application_record));
-              else if (binding && item.turn->withdraw ())
+              else if (auto work = binding ? item.turn->relocatable () : nullptr) {
+                  leaving.emplace_back (suffix.size (), std::move (work));
+                  suffix.emplace_back ();
+              } else if (binding && item.turn->withdraw ())
                   withdrawn.push_back (std::move (item));
               else
                   return false;
@@ -1974,7 +1986,7 @@ serial_execution_queue_t::take_application_suffix (
               if (shared_spot_gate () && seal)
                   seal ();
               std::unique_lock lock (_mutex, std::defer_lock);
-              if (!owns_shared_gate () || shared_spot_gate () || producer_cut)
+              if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
                   lock.lock ();
               if (binding)
                   std::atomic_store (&_relocation_seal, binding);
@@ -2009,6 +2021,8 @@ serial_execution_queue_t::take_application_suffix (
           for (const auto &item : withdrawn)
               (*item.turn->withdraw ()) ();
           withdrawn.clear ();
+          for (const auto &[index, work] : leaving)
+              suffix[index] = work->leave ();
           for (auto &record : suffix) {
               record->take_over ();
               auto &owned =
@@ -2093,9 +2107,7 @@ task_t<std::shared_ptr<stateful::relocation_seal_binding_t>>
 serial_execution_queue_t::hold_relocation_restore ()
 {
     return control_async<std::shared_ptr<stateful::relocation_seal_binding_t>> ([this] {
-        std::unique_lock lock (_mutex, std::defer_lock);
-        if (!owns_shared_gate ())
-            lock.lock ();
+        std::lock_guard lock (_mutex);
         if (!_relocation_seal) {
             auto seal = std::make_shared<stateful::relocation_seal_binding_t> ();
             seal->bound.store (true, std::memory_order_release);
@@ -2116,8 +2128,13 @@ task_t<bool> serial_execution_queue_t::release_relocation_seal (
             lock.lock ();
         if (_relocation_seal != binding)
             return false;
-        std::atomic_store (&_relocation_seal,
-                           std::shared_ptr<stateful::relocation_seal_binding_t>{});
+        {
+            std::unique_lock producer (_mutex, std::defer_lock);
+            if (!lock.owns_lock ())
+                producer.lock ();
+            std::atomic_store (&_relocation_seal,
+                               std::shared_ptr<stateful::relocation_seal_binding_t>{});
+        }
         // A sealed Actor had no start to place in the gate's order.
         if (_lane_policy.owns_spot_gate ())
             for (const auto &actor : gate_actors ())
@@ -3240,11 +3257,17 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                                std::function<void ()> resume)
 {
     auto *const starting = std::get_if<new_handler_t> (&origin);
+    // The caller holds this queue's mutex, which every change of its own seal takes.
+    const auto sealed = [this] {
+        return shared_spot_gate () ? relocation_sealed () : bool (_relocation_seal);
+    };
     if (options.lane == serial_work_lane_t::application && starting
-        && (execution_paused () || (options.withdraw && relocation_sealed ())))
+        && (execution_paused () || ((options.withdraw || options.relocatable) && sealed ())))
         return false;
-    if (starting)
+    if (starting) {
         starting->withdraw = std::move (options.withdraw);
+        starting->relocatable = std::move (options.relocatable);
+    }
     auto &lane = lane_locked (options.lane);
     work_item_t item;
     std::shared_ptr<serial_turn_handle_impl_t> admitted_turn;

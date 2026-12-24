@@ -103,6 +103,16 @@ using instance_spot_close_begin_callback_t = std::function<task_t<service::spot_
   const spot_id_t &, std::string_view, std::uint64_t, std::uint64_t)>;
 using user_spot_close_begin_callback_t = std::function<task_t<service::spot_close_commit_t> (
   const spot_id_t &, std::uint64_t, std::uint64_t)>;
+// A publish on its way into its Spot's queue.
+struct spot_publish_t
+{
+    std::string topic;
+    // The publisher's own parts, which a relocation carries unchanged.
+    std::vector<zlink::message_t> parts;
+    // Set when a queue sealed for a relocation refuses the publish: the record to hold for it.
+    std::shared_ptr<runtime::serial_application_record_t> refused;
+};
+
 struct instance_spot_retained_message_t
 {
     std::shared_ptr<const runtime::protocol::instance_activation_recovery_t> original_activation;
@@ -1420,17 +1430,19 @@ class spot_node_runtime_t
                                           bool entry) const;
     std::vector<spot_context_t> active_contexts () const;
     // Empty success means no handler matched; an admitted handler owns the returned task.
-    result_t<std::optional<task_t<zlink::message_t>>>
-    dispatch_subscription (const spot_context_t &context,
-                           std::string topic,
-                           const std::vector<zlink::message_t> &parts,
-                           service_provider_t &services,
-                           serializer_registry_t &serializers,
-                           runtime::handler_entry_t before_application_handler = {},
-                           std::function<void ()> transfer_owner_reservation = {},
-                           std::size_t transferred_owner_byte_cost = 0,
-                           const service::receive_record_t *multicast = nullptr,
-                           std::function<void ()> on_application_export = {}) const;
+    result_t<std::optional<task_t<zlink::message_t>>> dispatch_subscription (
+      const spot_context_t &context,
+      std::string topic,
+      std::vector<zlink::message_t> parts,
+      service_provider_t &services,
+      serializer_registry_t &serializers,
+      runtime::handler_entry_t before_application_handler = {},
+      std::function<void ()> transfer_owner_reservation = {},
+      std::size_t transferred_owner_byte_cost = 0,
+      const service::receive_record_t *multicast = nullptr,
+      std::function<void ()> on_application_export = {},
+      bool returned = false,
+      std::shared_ptr<runtime::serial_application_record_t> *refused = nullptr) const;
     bool dispatch_mesh_record (
       const service::ready_record_t &owner,
       const service::receive_record_t &record,
@@ -1443,7 +1455,8 @@ class spot_node_runtime_t
       runtime::handler_entry_t before_application_handler = {},
       runtime::serial_execution_queue_t::async_completion_t application_completed = {},
       runtime::application_dispatch_terminal_owner_t *local_terminal = nullptr,
-      bool returned = false);
+      bool returned = false,
+      std::shared_ptr<runtime::serial_application_record_t> *refused_publish = nullptr);
     void set_route_client (route_client_t route_client);
     void on_destroy_actor (spot_node_builder_state_t::actor_close_authority_t close,
                            spot_node_builder_state_t::actor_delete_authority_t remove);

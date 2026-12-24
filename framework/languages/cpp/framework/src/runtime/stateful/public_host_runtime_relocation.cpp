@@ -45,6 +45,7 @@ public_host_runtime_detail::session_relocation_key (
 }
 
 using public_host_runtime_detail::is_stateful_application;
+using public_host_runtime_detail::is_unqueued_publish;
 using public_host_runtime_detail::local_application_query;
 using public_host_runtime_detail::stateful_failure_pair;
 using public_host_runtime_detail::trace_mesh_host_enabled;
@@ -1516,11 +1517,12 @@ public_host_runtime_t::cut_relocation_source (
           participant.kind == stateful::object_kind_t::actor ? owner_kind_t::actor
                                                              : owner_kind_t::spot,
           participant.key));
-    // The cut takes only originals the stateful ingress places in a source FIFO.
+    // The cut takes only originals that a source FIFO can hold.
     const auto admits = [] (const mesh::service_mailbox_record_t &original) {
         if (original.application) {
             const auto &record = original.application->record;
-            return !record.application_record && is_stateful_application (record.kind);
+            return is_unqueued_publish (record)
+                   || (!record.application_record && is_stateful_application (record.kind));
         }
         if (original.parts ().size () != 2)
             return false;
@@ -1579,6 +1581,7 @@ public_host_runtime_t::cut_relocation_source (
             else if (record->payload ()) {
                 turn = std::move (*record->payload ());
                 record->payload ().reset ();
+                name_publish_source (turn);
             }
             turn.accepted_owner = std::move (record);
             exported[index].push_back (std::move (turn));
@@ -1594,6 +1597,21 @@ task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t 
         auto retained = co_await _objects.retained_relocation_source (owner);
         (void) co_await _stateful_dispatch->ingest_claimed (std::move (owner), std::move (original),
                                                             std::move (retained));
+        co_return;
+    }
+    if (is_unqueued_publish (original.application->record)) {
+        const auto credit = std::exchange (original.transferred, {});
+        auto publish = std::move (*original.application);
+        handler_entry_t admission (std::move (original.before_application_handler),
+                                   original.application_permit
+                                     ? std::move (*original.application_permit)
+                                     : std::move (publish.application_permit));
+        co_await hold_publish (std::move (owner),
+                               accepted_publish (std::move (publish.record),
+                                                 std::move (publish.parts), std::move (admission)),
+                               true);
+        if (credit)
+            (void) credit ();
         co_return;
     }
     std::optional<mesh::service_mailbox_record_t> taken;

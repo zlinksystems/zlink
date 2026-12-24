@@ -561,6 +561,33 @@ TEST_F (RelocationPublishReceive, IsDiscardedWhenTheSourceKeepsTheSpot)
     EXPECT_TRUE (room->executed ().empty ()) << "discarded work must not run";
 }
 
+TEST_F (RelocationPublishReceive, MatchesPublishesFromTheVerifiedCutover)
+{
+    const auto matches = [this] {
+        return !await_task (target->objects ().multicast_local_targets (channel, topic)).empty ();
+    };
+    set_store_available (false);
+    ASSERT_TRUE (restore (room_object (), {publish (1)}));
+    const auto spot = target->objects ().find (sf::object_kind_t::user_spot, room_id, std::nullopt);
+    ASSERT_TRUE (spot);
+    ASSERT_EQ (target->objects ().set_subscription (*spot, channel, topic),
+               sf::stateful_error_t::none);
+    EXPECT_FALSE (matches ()) << "a Spot being restored must match no publish";
+    cut_over ({message (2)});
+    ASSERT_TRUE (pump_until ([this] { return commit_attempts () >= 1; }));
+    EXPECT_TRUE (matches ());
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->source_preserved = true;
+    }
+    ASSERT_TRUE (pump_until ([this] { return !target_holds (room_object ()); }));
+    EXPECT_FALSE (matches ());
+    // A repeated cutover changes nothing. The later restore request is answered behind it.
+    cut_over ({message (2)});
+    (void) restore (member_object (), {member_message ()});
+    EXPECT_FALSE (matches ());
+}
+
 TEST_F (RelocationPublishReceive, ActorParticipantCannotCarryItInTheSavedWork)
 {
     EXPECT_FALSE (restore (member_object (), {publish (1)}));

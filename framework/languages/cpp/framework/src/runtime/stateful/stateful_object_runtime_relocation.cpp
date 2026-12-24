@@ -341,6 +341,9 @@ stateful_object_runtime_t::begin_relocation_boundary (
               return {stateful_error_t::backpressured, {}};
           }
 
+          // The publishes accepted so far are in the batch. No later one matches here (§4.4).
+          for (const auto &key : seal->second.keys)
+              set_subscription_open (_objects.at (key), false);
           seal->second.deliver = std::move (deliver);
           seal->second.source_fence = std::move (source_fence);
           seal->second.ingress_phase = relocation_ingress_phase_t::post_boundary;
@@ -390,6 +393,7 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
                 accepted.accepted_owner->admission.take_over ();
             }
             record.barrier_generation = 0;
+            set_subscription_open (record, true);
         }
         seal->second.binding->bound.store (false, std::memory_order_release);
         reopen = std::move (seal->second.binding->reopen);
@@ -581,6 +585,7 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
                     record.stable_type = frozen.stable_type;
                     record.state = object_state_t::recovering;
                     record.restore_identity = identity;
+                    set_subscription_open (record, false);
                     if (target_spot)
                         record.membership = target_spot->key;
                     for (const auto &pending : frozen.pending_application) {
@@ -1028,6 +1033,7 @@ stateful_object_runtime_t::restore_relocation_aggregate (std::vector<frozen_obje
                         record.stable_type = frozen[index].stable_type;
                         record.state = object_state_t::recovering;
                         record.restore_identity = identity;
+                        set_subscription_open (record, false);
                         if (record.reference.kind == object_kind_t::actor && user_spot_key)
                             record.membership = *user_spot_key;
                         for (const auto &pending : frozen[index].pending_application) {

@@ -59,6 +59,7 @@ namespace detail
 {
 class spot_node_builder_state_t;
 class spot_context_state_t;
+struct spot_publish_t;
 class spot_context_access_t;
 class actor_dispatch_admission_token_t;
 struct mesh_node_builder_state_t;
@@ -1718,7 +1719,8 @@ class spot_handler_registry_t
       std::shared_ptr<const void> retained_message = {},
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       std::function<void ()> on_application_export = {},
-      std::string_view actor_execution_id = {}) const;
+      std::string_view actor_execution_id = {},
+      detail::spot_publish_t *publish = nullptr) const;
 
     void register_actor_admission_erased (std::type_index actor_type,
                                           detail::spot_actor_admission_callbacks_t callbacks);

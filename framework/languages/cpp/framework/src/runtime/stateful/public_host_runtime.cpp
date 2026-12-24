@@ -128,10 +128,17 @@ local_application_dispatch_t local_application_query (const local_application_di
     query.source_spot_id = original.source_spot_id;
     return query;
 }
+
+bool is_unqueued_publish (const receive_record_t &record)
+{
+    return record.kind == record_kind_t::spot_multicast && record.spot_route
+           && !record.application_record;
+}
 } // namespace public_host_runtime_detail
 
 using public_host_runtime_detail::is_actor_application;
 using public_host_runtime_detail::is_stateful_application;
+using public_host_runtime_detail::is_unqueued_publish;
 using public_host_runtime_detail::local_application_query;
 using public_host_runtime_detail::trace_mesh_host_enabled;
 using ::zlink::framework::detail::mesh_trace_enabled;
@@ -926,16 +933,22 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
                     continue;
                 if (pending->record.kind == record_kind_t::spot_multicast
                     && pending->record.spot_route) {
-                    const auto &target = *pending->record.spot_route;
-                    const stateful::object_ref_t reference{
-                      stateful::object_kind_t::user_spot,
-                      target.spot_id,
-                      target.object_generation,
-                      target.authority_owner_generation,
-                      _options.mesh.descriptor.mesh_name,
-                      zlink::routing_id_t::from (target.target_node_routing_id).to_string ()};
-                    if (!co_await _objects.contains_async (reference))
+                    using route_t = stateful::stateful_object_runtime_t::publish_route_t;
+                    auto target = publish_target (*pending->record.spot_route);
+                    const auto route = co_await _objects.publish_route_async (target);
+                    if (route == route_t::closed)
                         continue;
+                    if (route == route_t::object_queue) {
+                        handler_entry_t admission (
+                          std::move (pending->record.before_application_handler),
+                          std::move (pending->application_permit));
+                        co_await hold_publish (std::move (target),
+                                               accepted_publish (std::move (pending->record),
+                                                                 std::move (pending->parts),
+                                                                 std::move (admission)));
+                        ++count;
+                        continue;
+                    }
                 }
                 dispatch (pending->owner, pending->record, std::move (pending->parts),
                           std::move (pending->application_permit));
@@ -1160,6 +1173,12 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                         metadata.emplace (entry.key, entry.value);
                     record.metadata = std::make_shared<const std::map<std::string, std::string>> (
                       std::move (metadata));
+                }
+                // The saved form keeps the publisher's parts when this Spot moves again.
+                if (delivery->turn.application_record) {
+                    delivery->turn.frozen_record =
+                      protocol::freeze_saved_record (*delivery->turn.application_record);
+                    delivery->turn.application_record.reset ();
                 }
                 break;
             case protocol::frozen_record_kind_t::instance_spot_activation:
@@ -1878,6 +1897,7 @@ public_host_runtime_t::dispatch_application_claim (
                 application.record.release_mailbox_reservation = release_mailbox_reservation;
                 application.record.retain_mailbox_reservation = retain_mailbox_reservation;
                 application.record.transferred_owner_byte_cost = claim->records[index].byte_cost;
+                const bool publish = is_unqueued_publish (application.record);
                 batch->handoff (
                   application.owner, application.record, std::move (application.parts),
                   mailbox_record.application_permit ? std::move (*mailbox_record.application_permit)
@@ -1885,6 +1905,29 @@ public_host_runtime_t::dispatch_application_claim (
                 ++batch->count;
                 if (!entry.retained.load (std::memory_order_acquire))
                     release_mailbox_reservation ();
+                if (publish && application.record.application_record) {
+                    // The Spot's queue is sealed. The claim goes on after the publish is held,
+                    // so a later publish of this owner stays behind it.
+                    const auto hold =
+                      [] (
+                        std::shared_ptr<public_host_runtime_t> self,
+                        std::shared_ptr<application_claim_batch_t> batch,
+                        stateful::object_ref_t spot,
+                        std::shared_ptr<serial_application_record_t> held) -> task_t<std::size_t> {
+                        try {
+                            co_await self->hold_publish (std::move (spot), std::move (held));
+                        }
+                        catch (...) {
+                            self->_options.mesh.runtime_failures->report (
+                              std::current_exception ());
+                        }
+                        ++batch->index;
+                        co_return co_await self->continue_application_claim (batch, nullptr);
+                    };
+                    return hold (shared_from_this (), batch,
+                                 publish_target (*application.record.spot_route),
+                                 std::move (application.record.application_record));
+                }
                 continue;
             }
             if (mailbox_record.parts ().size () < 2)
@@ -2383,6 +2426,60 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
         throw protocol::service_wire_error_t ("local accepted Actor enqueue failed");
     co_return authority->committed_target ? authority->committed_target->target
                                           : std::move (*owner);
+}
+
+stateful::object_ref_t
+public_host_runtime_t::publish_target (const protocol::spot_route_fence_t &route) const
+{
+    return {stateful::object_kind_t::user_spot,
+            route.spot_id,
+            route.object_generation,
+            route.authority_owner_generation,
+            _options.mesh.descriptor.mesh_name,
+            zlink::routing_id_t::from (route.target_node_routing_id).to_string ()};
+}
+
+void public_host_runtime_t::name_publish_source (stateful::turn_record_t &turn) const
+{
+    if (!turn.application_record
+        || turn.application_record->kind != protocol::frozen_record_kind_t::spot_multicast)
+        return;
+    auto &source = turn.application_record->source;
+    source.node_routing_id = _options.mesh.descriptor.node_routing_id;
+    source.node_generation = _options.mesh.descriptor.lifecycle_generation;
+    if (const auto lease = _local_lease_observation ? _local_lease_observation () : nullptr) {
+        source.owner_id = lease->owner_id;
+        source.lease_generation = static_cast<std::uint64_t> (lease->lease_generation);
+    }
+}
+
+std::shared_ptr<serial_application_record_t> public_host_runtime_t::accepted_publish (
+  receive_record_t record, std::vector<zlink::message_t> parts, handler_entry_t admission) const
+{
+    auto accepted = std::make_shared<serial_application_record_t> ();
+    accepted->admission.retain_initial (std::move (admission));
+    accepted->payload () = stateful::accepted_publish_turn (
+      std::move (record.channel_name), std::move (record.topic),
+      record.metadata ? *record.metadata : std::map<std::string, std::string>{},
+      encode_application (std::move (parts)));
+    return accepted;
+}
+
+task_t<void>
+public_host_runtime_t::hold_publish (stateful::object_ref_t spot,
+                                     std::shared_ptr<serial_application_record_t> publish,
+                                     bool before_cut)
+{
+    // The relocation owns the publish from here, so its job permit returns.
+    publish->take_over ();
+    auto turn = std::move (*publish->payload ());
+    publish->payload ().reset ();
+    name_publish_source (turn);
+    turn.accepted_owner = std::move (publish);
+    const bool held = co_await _objects.accept_publish_async (spot, std::move (turn), before_cut);
+    // The Spot may have opened meanwhile. Its queue then takes the publish behind its own work.
+    if (held && _relocation_resume)
+        (void) co_await dispatch_stateful_owner (spot, _relocation_resume);
 }
 
 task_t<void> public_host_runtime_t::enqueue_local_multicast (

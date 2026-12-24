@@ -4,6 +4,8 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 
+#include <map>
+#include <string>
 #include <utility>
 
 namespace zlink::framework::runtime::stateful
@@ -47,4 +49,10 @@ accepted_spot_record (const protocol::spot_message_header_t &header,
                       protocol::request_source_fence_t source,
                       protocol::application_payload_t application,
                       bool request);
+// A publish matched to a Spot. It carries the publisher's own parts and no operation or reply
+// route. The node that gives it to a relocation names itself as the source.
+turn_record_t accepted_publish_turn (std::string channel_name,
+                                     std::string topic,
+                                     const std::map<std::string, std::string> &metadata,
+                                     protocol::application_payload_t application);
 } // namespace zlink::framework::runtime::stateful

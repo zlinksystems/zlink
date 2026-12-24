@@ -1576,6 +1576,18 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     mesh::service_mailbox_t::application_dispatch_t _relocation_resume;
     std::function<void (const std::string &)> _relocation_reopened;
     void publish_local_application (mesh::service_mailbox_application_t dispatch);
+    stateful::object_ref_t publish_target (const protocol::spot_route_fence_t &route) const;
+    // Gives a publish to the relocation of its Spot: the source's ingress hold, or the queue
+    // that a restored Spot opens after its saved work (relocation flow §4.4).
+    task_t<void> hold_publish (stateful::object_ref_t spot,
+                               std::shared_ptr<serial_application_record_t> publish,
+                               bool before_cut = false);
+    // A publish that has not entered its Spot's queue, as the record a relocation holds.
+    std::shared_ptr<serial_application_record_t>
+    accepted_publish (receive_record_t record,
+                      std::vector<zlink::message_t> parts,
+                      handler_entry_t admission) const;
+    void name_publish_source (stateful::turn_record_t &turn) const;
     task_t<void> ingest_cut_original (stateful::object_ref_t owner,
                                       mesh::service_mailbox_record_t original);
     // dispatch is the query of the shared original application, which stays read-only until

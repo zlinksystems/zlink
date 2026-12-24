@@ -287,17 +287,19 @@ std::optional<std::string> spot_node_runtime_t::actor_route_transport_name () co
       .get ();
 }
 
-result_t<std::optional<task_t<zlink::message_t>>>
-spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
-                                            std::string topic,
-                                            const std::vector<zlink::message_t> &parts,
-                                            service_provider_t &services,
-                                            serializer_registry_t &serializers,
-                                            runtime::handler_entry_t before_application_handler,
-                                            std::function<void ()> transfer_owner_reservation,
-                                            std::size_t transferred_owner_byte_cost,
-                                            const runtime::host::receive_record_t *multicast,
-                                            std::function<void ()> on_application_export) const
+result_t<std::optional<task_t<zlink::message_t>>> spot_node_runtime_t::dispatch_subscription (
+  const spot_context_t &context,
+  std::string topic,
+  std::vector<zlink::message_t> parts,
+  service_provider_t &services,
+  serializer_registry_t &serializers,
+  runtime::handler_entry_t before_application_handler,
+  std::function<void ()> transfer_owner_reservation,
+  std::size_t transferred_owner_byte_cost,
+  const runtime::host::receive_record_t *multicast,
+  std::function<void ()> on_application_export,
+  bool returned,
+  std::shared_ptr<runtime::serial_application_record_t> *refused) const
 {
     using submission_t = std::optional<task_t<zlink::message_t>>;
     if (!context._state || !context._state->spot_instance) {
@@ -413,15 +415,33 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
     inbound.channel_name = std::move (channel_name);
     if (multicast && multicast->metadata)
         inbound.values = *multicast->metadata;
-    return result_t<submission_t>::success (registry.invoke_erased (
+    auto record = multicast ? multicast->application_record
+                            : std::shared_ptr<runtime::serial_application_record_t>{};
+    // A publish that a relocation returned keeps its first admission (Host relocation §14).
+    std::function<void ()> admission_terminal;
+    if (returned) {
+        if (!context._state->admit (true, nullptr, {}, true))
+            return detail::result_access_t::failure<submission_t> (
+              context._state->admission_error ());
+        // The claim also ends when no queue takes the publish.
+        admission_terminal = [claim =
+                                std::shared_ptr<void> (nullptr, [state = context._state] (void *) {
+                                    state->leave_callback ();
+                                })] () mutable { claim.reset (); };
+    }
+    spot_publish_t publish{std::move (topic), std::move (parts), {}};
+    const bool relocatable = refused && !record;
+    auto submission = registry.invoke_erased (
       std::move (before_application_handler), spot_handler_kind_t::subscription, *packet_name,
-      topic, std::type_index (typeid (void)), context._state->spot_instance.get (), nullptr,
+      publish.topic, std::type_index (typeid (void)), context._state->spot_instance.get (), nullptr,
       services, serializers, message, std::move (inbound), true, {}, {}, {},
       spot_handler_registry_t::actor_queue_dispatch_t::acquire, {},
-      std::move (transfer_owner_reservation), transferred_owner_byte_cost, {}, {}, {},
-      multicast ? multicast->application_record
-                : std::shared_ptr<runtime::serial_application_record_t>{},
-      std::move (on_application_export)));
+      std::move (transfer_owner_reservation), transferred_owner_byte_cost,
+      std::move (admission_terminal), {}, {}, std::move (record), std::move (on_application_export),
+      {}, relocatable ? &publish : nullptr);
+    if (relocatable)
+        *refused = std::move (publish.refused);
+    return result_t<submission_t>::success (std::move (submission));
 }
 
 } // namespace zlink::framework::detail

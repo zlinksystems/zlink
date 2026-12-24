@@ -80,6 +80,23 @@ accepted_spot_record (const protocol::spot_message_header_t &header,
     return record;
 }
 
+turn_record_t accepted_publish_turn (std::string channel_name,
+                                     std::string topic,
+                                     const std::map<std::string, std::string> &metadata,
+                                     protocol::application_payload_t application)
+{
+    turn_record_t turn;
+    turn.application_payload_bytes = protocol::application_payload_hwm_bytes (application);
+    auto &record = turn.application_record.emplace ();
+    record.kind = protocol::frozen_record_kind_t::spot_multicast;
+    record.source_kind = protocol::frozen_source_kind_t::node;
+    for (const auto &[key, value] : metadata)
+        record.metadata.push_back ({key, value});
+    record.body = protocol::frozen_spot_multicast_body_t{
+      std::move (channel_name), std::move (topic), std::move (application)};
+    return turn;
+}
+
 namespace
 {
 

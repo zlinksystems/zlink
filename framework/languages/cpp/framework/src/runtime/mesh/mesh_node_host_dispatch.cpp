@@ -234,7 +234,8 @@ void mesh_node_host_service_t::dispatch_application (
             before = terminal.take_application_entry ();
         const auto handled = application_spot_runtime.dispatch_mesh_record (
           owner, record, parts, decoded_header.value (), *services, *serializers, {},
-          &terminal_deferred, std::move (before), application_completed, &terminal, returned);
+          &terminal_deferred, std::move (before), application_completed, &terminal, returned,
+          &record.application_record);
         trace_mesh_application ("framework-dispatch", record, parts.size (),
                                 handled ? "handled" : "not-handled", dispatch_options);
         if (!handled && decoded_header.value ()

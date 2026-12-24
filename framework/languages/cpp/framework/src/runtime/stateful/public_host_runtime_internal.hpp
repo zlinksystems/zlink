@@ -17,6 +17,8 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 void trace_mesh_host_enabled (std::string_view stage, std::string_view detail);
 bool is_actor_application (record_kind_t kind);
 bool is_stateful_application (record_kind_t kind);
+// A publish matched to a Spot that has not entered the Spot's queue yet.
+bool is_unqueued_publish (const receive_record_t &record);
 local_application_dispatch_t local_application_query (const local_application_dispatch_t &original);
 std::tuple<std::uint64_t, std::uint64_t, std::string>
 session_relocation_key (const protocol::session_relocation_route_t &route);

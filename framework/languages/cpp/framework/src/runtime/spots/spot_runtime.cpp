@@ -743,8 +743,10 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     detail::observe_task_terminal (terminal, [owner = state_lane_owner (), weak = weak_from_this (),
                                               queue,
                                               id = std::string (spot_id)] (const result_t<void> &) {
-        // A Close that left the Spot open keeps its queue.
-        if (const auto self = weak.lock (); self && !self->closed)
+        // A Close that left the Spot open keeps its queue. Another owner may close the Spot
+        // meanwhile, so its state is read where it is written.
+        if (const auto self = weak.lock ();
+            self && !self->state_sync ([&self] { return self->closed.has_value (); }))
             return;
         auto ended = cancel_sealed_application (owner, queue, id);
         detail::observe_task_terminal (ended, [] (const result_t<void> &) {});

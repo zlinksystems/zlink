@@ -212,6 +212,249 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
     }
 }
 
+// Relocation flow §4.4: a publish that waits in the Spot's queue leaves in its place, and a sealed
+// queue gives a later one back to the relocation.
+TEST (FrameworkRelocationSealContract, relocation_cut_takes_a_queued_publish_in_its_place)
+{
+    using namespace zlink::framework::runtime;
+    struct publish_t final : relocatable_work_t
+    {
+        std::shared_ptr<serial_application_record_t> leave () override { return record; }
+        std::shared_ptr<serial_application_record_t> record =
+          std::make_shared<serial_application_record_t> ();
+    };
+    zlink::framework::test::manual_internal_scheduler_t worker;
+    auto gate = std::make_shared<serial_execution_queue_t> (
+      worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+      serial_lane_policy_t::spot_wide ());
+    gate->set_application_start_policy ([] (const auto &) { return false; });
+    int ran = 0;
+    const auto post = [&] (std::shared_ptr<serial_application_record_t> record,
+                           std::shared_ptr<relocatable_work_t> publish) {
+        serial_work_options_t options;
+        options.application_record = std::move (record);
+        options.relocatable = std::move (publish);
+        return gate->try_post ("item", [&ran] { ++ran; }, std::move (options));
+    };
+    const auto first = std::make_shared<serial_application_record_t> ();
+    const auto last = std::make_shared<serial_application_record_t> ();
+    const auto publish = std::make_shared<publish_t> ();
+    ASSERT_TRUE (post (first, nullptr));
+    ASSERT_TRUE (post (nullptr, publish));
+    ASSERT_TRUE (post (last, nullptr));
+    worker.run_all ();
+    auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+    auto cut = gate->take_application_suffix (
+      [&] { binding->bound.store (true, std::memory_order_release); },
+      [] (const std::function<void ()> &step) {
+          step ();
+          return true;
+      },
+      binding);
+    worker.run_until (cut);
+    EXPECT_EQ (cut.result ().value (), (std::vector<std::shared_ptr<serial_application_record_t>>{
+                                         first, publish->record, last}));
+    EXPECT_FALSE (post (nullptr, std::make_shared<publish_t> ()));
+    gate->set_application_start_policy ({});
+    auto released = gate->release_relocation_seal (binding);
+    worker.run_until (released);
+    ASSERT_TRUE (released.result ().value ());
+    EXPECT_TRUE (post (nullptr, std::make_shared<publish_t> ()));
+    worker.run_all ();
+    EXPECT_EQ (ran, 1);
+    gate->drain ();
+}
+
+// Relocation flow §4.2, §4.4: the cut takes the publishes and messages that the Spot's mailbox
+// holds in one accepted order, and counts none of them as waiting on this host.
+TEST (FrameworkRelocationSealContract, relocation_cut_takes_mailbox_publishes_in_accepted_order)
+{
+    using namespace zlink::framework::runtime;
+    auto host = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = test_descriptor ("\x01"),
+        .runtime_failures = std::make_shared<runtime_failure_collector_t> ()}});
+    const auto lease = std::make_shared<const location_owner_token_t> (
+      location_owner_token_t{"relocating-owner", 3});
+    host->configure_stateful_dispatch ([lease] { return lease; });
+    const stateful::object_ref_t spot{
+      stateful::object_kind_t::user_spot, "publish-spot", 1, 1, "mesh", "source"};
+    const auto created = begin_reserved_object (host->objects (), spot, "room", {});
+    ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
+    auto &mailbox = host->transport ().mailbox ();
+    int waiting = 0;
+    mailbox.bind_application_dispatch ([&] (auto &) { ++waiting; }, [] (const auto &) {}, {},
+                                       [&] { --waiting; });
+    const auto publish = [&] (std::string topic) {
+        host::local_application_dispatch_t dispatch;
+        dispatch.owner.owner_kind = host::owner_kind_t::spot;
+        dispatch.owner.spot_id = spot.key;
+        dispatch.record.kind = host::record_kind_t::spot_multicast;
+        dispatch.record.channel_name = "events";
+        dispatch.record.topic = std::move (topic);
+        dispatch.record.spot_route = protocol::spot_route_fence_t{spot.key, 1, {1}, 1, 1, 3};
+        dispatch.parts.push_back (zlink::message_t::from ("published"));
+        mesh::service_mailbox_record_t record;
+        record.owner = mesh::service_mailbox_t::application_owner (dispatch.owner);
+        record.domain = mesh::service_mailbox_domain_t::application;
+        record.application.emplace (std::move (dispatch));
+        return mailbox.try_enqueue (std::move (record));
+    };
+    ASSERT_TRUE (publish ("first"));
+    auto message = native_spot_record (*host, spot, 1, std::nullopt);
+    message.source_original = mesh::local_request_source_t{lease, nullptr};
+    ASSERT_TRUE (mailbox.try_enqueue (std::move (message)));
+    ASSERT_TRUE (publish ("last"));
+    ASSERT_EQ (waiting, 3);
+
+    const auto sealed = host->objects ().try_seal_relocation_aggregate ({spot}).result ().value ();
+    ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
+    EXPECT_EQ (waiting, 0);
+    std::vector<std::string> saved;
+    for (const auto &turn : sealed.seal.participants.front ().pending_application) {
+        ASSERT_TRUE (turn.frozen_record);
+        const auto record = protocol::project_saved_record (*turn.frozen_record);
+        const bool published = record.kind == protocol::frozen_record_kind_t::spot_multicast;
+        saved.push_back (published ? record.topic : "message");
+        if (!published)
+            continue;
+        EXPECT_EQ (record.source, (protocol::request_source_fence_t{"relocating-owner", 3, {1}, 1}))
+          << "the relocating host is the source";
+        EXPECT_FALSE (record.reply_route_id);
+        ASSERT_TRUE (record.application);
+        const auto parts = protocol::decode_application_parts (*record.application);
+        ASSERT_EQ (parts.size (), 1u);
+        EXPECT_EQ (parts.front ().to_string (), "published");
+    }
+    EXPECT_EQ (saved, (std::vector<std::string>{"first", "message", "last"}));
+    mailbox.bind_application_dispatch ({}, {});
+    ASSERT_EQ (
+      host->objects ().abort_relocation_before_cutover (sealed.seal.token).result ().value (),
+      stateful::stateful_error_t::none);
+    host->close ();
+}
+
+// Relocation flow §4.4: the unit that moves a Spot's authority moves its subscription.
+TEST (FrameworkRelocationSealContract, relocation_moves_the_subscription_with_its_spot)
+{
+    using route_t = stateful::stateful_object_runtime_t::publish_route_t;
+    stateful::stateful_object_runtime_t objects;
+    objects.replace_placement_candidates ({{.mesh_name = "mesh",
+                                            .node_id = "node",
+                                            .stable_types = {"room", "member"},
+                                            .active_capacity = 4,
+                                            .pending_capacity = 4}});
+    objects.configure_relocation_state (
+      [] (const auto &, const auto &, std::stop_token) -> task_t<stateful::frozen_object_state_t> {
+          co_return stateful::frozen_object_state_t{};
+      },
+      [] (const auto &, const auto &, std::stop_token) -> task_t<bool> { co_return true; });
+    const auto create = [&] (stateful::object_kind_t kind, const char *type) {
+        const auto created = objects.begin_create ({.kind = kind,
+                                                    .key = type,
+                                                    .stable_type = type,
+                                                    .mesh_name = std::string ("mesh"),
+                                                    .exclusive = true});
+        EXPECT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
+        return created.object;
+    };
+    const auto matches = [&] {
+        return !objects.multicast_local_targets ("events", "items").result ().value ().empty ();
+    };
+    const auto route = [&] (const stateful::object_ref_t &spot) {
+        return objects.publish_route_async (spot).result ().value ();
+    };
+    const auto accepts = [&] (const stateful::object_ref_t &spot) {
+        return objects
+          .accept_publish_async (
+            spot, stateful::accepted_publish_turn ("events", "items", {{"trace", "1"}},
+                                                   protocol::application_payload_t::from_parts (
+                                                     std::vector{zlink::message_t::from ("item")})))
+          .result ()
+          .value ();
+    };
+    const auto seal = [&] (const stateful::object_ref_t &owner) {
+        const auto sealed = objects.try_seal_relocation_aggregate ({owner}).result ().value ();
+        EXPECT_EQ (sealed.error, stateful::stateful_error_t::none);
+        return sealed.seal.token;
+    };
+    const auto bound = [&] (std::uint64_t token) {
+        const auto [error, batch] = objects.begin_relocation_boundary (token, {});
+        EXPECT_EQ (error, stateful::stateful_error_t::none);
+        return batch.participants.front ().records.size ();
+    };
+    const auto room = create (stateful::object_kind_t::user_spot, "room");
+    const auto member = create (stateful::object_kind_t::actor, "member");
+    ASSERT_EQ (objects.set_subscription (room, "events", "items"),
+               stateful::stateful_error_t::none);
+    ASSERT_TRUE (matches ());
+
+    const auto actor_token = seal (member);
+    (void) bound (actor_token);
+    EXPECT_TRUE (matches ()) << "a unit without the Spot leaves its subscription";
+    ASSERT_EQ (objects.abort_relocation_before_cutover (actor_token).result ().value (),
+               stateful::stateful_error_t::none);
+
+    const auto undone = seal (room);
+    EXPECT_TRUE (matches ());
+    EXPECT_TRUE (accepts (room)) << "a sealed source holds a publish until its boundary";
+    EXPECT_EQ (bound (undone), 1u);
+    EXPECT_FALSE (matches ());
+    EXPECT_EQ (route (room), route_t::closed);
+    EXPECT_FALSE (accepts (room));
+    ASSERT_EQ (objects.abort_relocation_before_cutover (undone).result ().value (),
+               stateful::stateful_error_t::none);
+    EXPECT_TRUE (matches ()) << "the source that keeps the Spot matches its publishes again";
+    EXPECT_EQ (route (room), route_t::execution_queue);
+    EXPECT_TRUE (objects.try_claim (room, stateful::turn_domain_t::application).second)
+      << "the held publish returns to the source";
+    ASSERT_EQ (objects.complete_claim (room, stateful::turn_domain_t::application),
+               stateful::stateful_error_t::none);
+
+    const auto committed = seal (room);
+    EXPECT_EQ (bound (committed), 0u);
+    ASSERT_EQ (objects.finalize_relocation_cutover (committed).result ().value (),
+               stateful::stateful_error_t::none);
+    EXPECT_FALSE (matches ());
+    EXPECT_EQ (route (room), route_t::closed);
+
+    // The target side of the same rule.
+    const stateful::relocation_restore_identity_t identity{"subscription", 1};
+    const stateful::object_ref_t source{
+      stateful::object_kind_t::user_spot, "arriving", 1, 1, "mesh", "other"};
+    auto target = source;
+    target.node_id = "node";
+    ++target.authority_owner_generation;
+    for (const bool commits : {false, true}) {
+        SCOPED_TRACE (commits);
+        ASSERT_EQ (
+          objects.restore_relocation ({source, "room"}, target, identity).result ().value (),
+          stateful::stateful_error_t::none);
+        ASSERT_EQ (objects.set_subscription (target, "events", "items"),
+                   stateful::stateful_error_t::none);
+        EXPECT_FALSE (matches ());
+        objects.open_subscriptions_async ({target}, {"another relocation", 1}).result ().value ();
+        EXPECT_FALSE (matches ());
+        objects.open_subscriptions_async ({target}, identity).result ().value ();
+        EXPECT_TRUE (matches ());
+        EXPECT_EQ (route (target), route_t::object_queue);
+        EXPECT_TRUE (accepts (target));
+        EXPECT_EQ (objects.try_claim (target, stateful::turn_domain_t::application).first,
+                   stateful::stateful_error_t::moving);
+        if (!commits) {
+            ASSERT_EQ (objects.abort_relocation_restore_async (target, identity).result ().value (),
+                       stateful::stateful_error_t::none);
+            EXPECT_FALSE (matches ());
+            continue;
+        }
+        ASSERT_EQ (objects.commit_relocation_restore (target, identity),
+                   stateful::stateful_error_t::none);
+        EXPECT_TRUE (matches ());
+        EXPECT_EQ (route (target), route_t::execution_queue);
+        EXPECT_EQ (objects.pending (target, stateful::turn_domain_t::application), 1u);
+    }
+}
+
 TEST (FrameworkRelocationSealContract, relocation_callbacks_are_immutable_after_transport_start)
 {
     auto host = std::make_shared<host::public_host_runtime_t> (

@@ -4,6 +4,8 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/execution/serial_application_record.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -49,13 +51,10 @@ struct spot_handler_terminal_t : task_completion_source_t<zlink::message_t>
     std::optional<std::pair<zlink::message_t, spot_inbound_message_t>> carrier;
 };
 
-void settle_handler_admission_once (
-  const std::shared_ptr<spot_handler_terminal_t> &terminal) noexcept
+void settle_handler_admission_once (spot_handler_terminal_t &terminal) noexcept
 {
-    if (!terminal)
-        return;
-    terminal->before_application_handler = {};
-    auto owned = std::move (terminal->release_admission);
+    terminal.before_application_handler = {};
+    auto owned = std::move (terminal.release_admission);
     if (!owned)
         return;
     try {
@@ -64,6 +63,40 @@ void settle_handler_admission_once (
     catch (...) {
     }
 }
+
+void settle_handler_admission_once (
+  const std::shared_ptr<spot_handler_terminal_t> &terminal) noexcept
+{
+    if (terminal)
+        settle_handler_admission_once (*terminal);
+}
+
+// A publish that waits in its Spot's queue. Its accepted record exists only from the moment it
+// leaves with a relocation.
+struct spot_publish_terminal_t final : spot_handler_terminal_t, runtime::relocatable_work_t
+{
+    explicit spot_publish_terminal_t (detail::spot_publish_t &&accepted) :
+        publish (std::move (accepted))
+    {
+    }
+
+    std::shared_ptr<runtime::serial_application_record_t> leave () override
+    {
+        auto &metadata = carrier->second;
+        auto record = std::make_shared<runtime::serial_application_record_t> ();
+        record->payload () = runtime::stateful::accepted_publish_turn (
+          std::move (metadata.channel_name).value_or (std::string{}), std::move (publish.topic),
+          metadata.values,
+          runtime::protocol::application_payload_t::from_parts (std::move (publish.parts)));
+        if (auto enter = std::exchange (before_application_handler, {}))
+            enter ();
+        settle_handler_admission_once (*this);
+        complete (result_t<zlink::message_t>::success (zlink::message_t{}));
+        return record;
+    }
+
+    detail::spot_publish_t publish;
+};
 
 } // namespace
 
@@ -232,7 +265,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
   std::shared_ptr<const void> retained_message,
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   std::function<void ()> on_application_export,
-  std::string_view actor_execution_id) const
+  std::string_view actor_execution_id,
+  detail::spot_publish_t *publish) const
 {
     const auto selected = find_handler (
       kind, packet_name, topic, actor_type,
@@ -279,7 +313,13 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
               detail::handler_invocation_phase_t::before_admission, packet_name,
               actor_execution_spot_id, actor_execution_id);
         }
-        auto completion = std::make_shared<spot_handler_terminal_t> ();
+        std::shared_ptr<spot_publish_terminal_t> relocatable;
+        std::shared_ptr<spot_handler_terminal_t> completion;
+        if (publish)
+            completion = relocatable =
+              std::make_shared<spot_publish_terminal_t> (std::move (*publish));
+        else
+            completion = std::make_shared<spot_handler_terminal_t> ();
         if (application_record && before_application_handler)
             application_record->admission.retain_initial (std::move (before_application_handler));
         auto task = completion->task ();
@@ -411,6 +451,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
         }
         if (application_record)
             work_options.application_record = application_record;
+        work_options.relocatable = relocatable;
         auto dispatch_flow = runtime::flow_context_t::current ();
         auto trace_serial_queue = coordinator ? coordinator->spot_queue () : state->serial_queue;
         std::function<bool (std::string, runtime::serial_execution_queue_t::async_work_t,
@@ -449,6 +490,11 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
         if (!admission_preclaimed
             && !state->admit (true, static_cast<const detail::instance_spot_retained_message_t *> (
                                       retained_message.get ()))) {
+            // Relocation ingress is held before this admission is asked (Host relocation §14).
+            if (relocatable && state->serial_queue && state->serial_queue->relocation_sealed ()) {
+                publish->refused = relocatable->leave ();
+                return task;
+            }
             return task_t<zlink::message_t> (
               detail::result_access_t::failure<zlink::message_t> (state->admission_error ()));
         }
@@ -721,6 +767,10 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
               detail::handler_invocation_phase_t::after_queue_submission, packet_name,
               callback_spot_id, actor_execution_id);
         if (!posted) {
+            if (relocatable && !state->serial_queue->closed ()) {
+                publish->refused = relocatable->leave ();
+                return task;
+            }
             // The queue did not take the work: its admission ends here.
             if (!admission_preclaimed)
                 settle_handler_admission_once (admission_terminal);

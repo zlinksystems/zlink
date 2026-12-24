@@ -257,6 +257,8 @@ struct receive_record_t
     mailbox_callback_t release_mailbox_reservation;
     std::function<void ()> complete_stateful_dispatch;
     std::function<void ()> before_application_handler;
+    // A publish enters dispatch without one. When the Spot's sealed queue refuses it, dispatch
+    // leaves the record that the relocation holds here.
     std::shared_ptr<serial_application_record_t> application_record;
     std::optional<std::chrono::steady_clock::time_point> operation_deadline;
     std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now ();

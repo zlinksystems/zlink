@@ -929,6 +929,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           });
                           return item;
                       });
+              },
+              [node] {
+                  node->application_work_started ();
+                  node->application_work_finished ();
               });
             if (!_application_dispatch->start_role (std::move (role)))
                 throw std::logic_error ("MeshNode receive executor is stopped");

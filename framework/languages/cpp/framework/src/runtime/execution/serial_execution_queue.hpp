@@ -130,6 +130,15 @@ struct serial_execution_queue_options_t
     std::size_t lifecycle_burst_limit = dispatch_limits::lifecycle_burst_limit;
 };
 
+// Application work that becomes an accepted record only when it leaves with a relocation.
+class relocatable_work_t
+{
+  public:
+    virtual ~relocatable_work_t () = default;
+    // Ends the work on this node and returns it as the record that leaves.
+    virtual std::shared_ptr<serial_application_record_t> leave () = 0;
+};
+
 struct serial_work_options_t
 {
     serial_work_lane_t lane = serial_work_lane_t::application;
@@ -151,6 +160,9 @@ struct serial_work_options_t
     // Work that its owner keeps and submits again, such as the due fires of a timer. A queue
     // sealed for a relocation hands it back here and refuses it until the seal opens.
     std::function<void ()> withdraw;
+    // Work that a relocation cut takes in this form. A sealed queue refuses it, and its owner
+    // gives it to the relocation instead.
+    std::shared_ptr<relocatable_work_t> relocatable;
 };
 
 using serial_submission_id_t = std::uint64_t;
@@ -313,6 +325,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     {
         std::shared_ptr<serial_turn_chain_t> handler;
         std::function<void ()> withdraw;
+        std::shared_ptr<relocatable_work_t> relocatable;
     };
     struct handler_resume_t
     {
@@ -574,7 +587,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Producers store it at acceptance; the gate owner lowers it by compare-exchange
     // and raises it only inside the producer boundary.
     std::atomic<std::uint64_t> _application_tail{0};
-    // The execution owner writes and reads it; other queues read it through relocation_sealed.
+    // The execution owner writes it under _mutex and reads it. A producer of this queue reads it
+    // under _mutex, and any other thread through relocation_sealed.
     std::shared_ptr<stateful::relocation_seal_binding_t> _relocation_seal;
     std::size_t _application_barriers = 0;
     // P changes tail; the shared-gate consumer changes cursor. The cursor

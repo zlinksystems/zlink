@@ -41,7 +41,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
   runtime::handler_entry_t before_application_handler,
   runtime::serial_execution_queue_t::async_completion_t application_completed,
   runtime::application_dispatch_terminal_owner_t *local_terminal,
-  bool returned)
+  bool returned,
+  std::shared_ptr<runtime::serial_application_record_t> *refused_publish)
 {
     std::shared_ptr<runtime::application_dispatch_terminal_owner_t> promoted_terminal;
     const auto defer_terminal = [&] () -> std::function<void ()> {
@@ -90,9 +91,10 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         if (accepted)
             on_export = [accepted] { accepted->reset (); };
         auto submission = dispatch_subscription (
-          *context, record.topic, parts, services, serializers,
+          *context, record.topic, std::move (parts), services, serializers,
           std::move (before_application_handler), record.release_mailbox_reservation,
-          record.transferred_owner_byte_cost, &record, std::move (on_export));
+          record.transferred_owner_byte_cost, &record, std::move (on_export), returned,
+          refused_publish);
         auto dispatched =
           submission && submission.value ()
             ? std::move (*submission.value ())
