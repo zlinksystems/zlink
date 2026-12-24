@@ -26,6 +26,11 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();
     }
 
+    /** What the application holds while a request is sent for it. */
+    public static ZLinkServiceOperationRegistry.Operation<Object> applicationOperation() {
+        return ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next());
+    }
+
     public static CompletionStage<List<Message>> requestInstanceSpot(
             ZLinkInternalMeshNode node,
             ZLinkServiceM6BWireCodec.InstanceRoute route,
