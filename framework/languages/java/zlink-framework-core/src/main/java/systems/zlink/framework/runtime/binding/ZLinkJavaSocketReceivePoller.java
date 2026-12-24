@@ -45,6 +45,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     private final Object wakeLock = new Object();
     private SocketMonitor attachedMonitor;
     private boolean monitorRegistered;
+    private boolean readableEnabled = true;
     private volatile boolean registered;
     private volatile boolean closed;
     // Last physical timer registration; null means an explicit owner notification is pending.
@@ -143,6 +144,60 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
         }
     }
 
+    synchronized void setReadableEnabled(boolean enabled) {
+        if (closed || this.readableEnabled == enabled) {
+            return;
+        }
+        this.readableEnabled = enabled;
+        if (!registered) {
+            return;
+        }
+        poller.modify(socket, socketEventsFor(enabled));
+    }
+
+    private PollEventFlags[] socketEventsFor(boolean includeReadable) {
+        if (observesRoutes) {
+            return includeReadable
+                    ? new PollEventFlags[] {
+                        PollEventFlags.POLLIN,
+                        PollEventFlags.POLLOUT,
+                        PollEventFlags.POLLCOMPLETION,
+                        PollEventFlags.POLLROUTE,
+                        PollEventFlags.POLLCONNECT
+                    }
+                    : new PollEventFlags[] {
+                        PollEventFlags.POLLOUT,
+                        PollEventFlags.POLLCOMPLETION,
+                        PollEventFlags.POLLROUTE,
+                        PollEventFlags.POLLCONNECT
+                    };
+        }
+        if (observesConnections && ownsCompletionQueue) {
+            return includeReadable
+                    ? new PollEventFlags[] {
+                        PollEventFlags.POLLIN,
+                        PollEventFlags.POLLOUT,
+                        PollEventFlags.POLLCOMPLETION,
+                        PollEventFlags.POLLCONNECT
+                    }
+                    : new PollEventFlags[] {
+                        PollEventFlags.POLLOUT,
+                        PollEventFlags.POLLCOMPLETION,
+                        PollEventFlags.POLLCONNECT
+                    };
+        }
+        if (ownsCompletionQueue) {
+            return includeReadable
+                    ? new PollEventFlags[] {
+                        PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION
+                    }
+                    : new PollEventFlags[] {PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION};
+        }
+        return includeReadable
+                ? new PollEventFlags[] {PollEventFlags.POLLIN}
+                : new PollEventFlags[0];
+    }
+
     void ensureRegistered() {
         if (registered) {
             return;
@@ -156,33 +211,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
             // the receive owner first needs readiness. For socket kinds that
             // support it, the binding owns async DONTWAIT retry and completion
             // draining on this public poller.
-            if (observesRoutes) {
-                poller.add(
-                        socket,
-                        SOCKET_SLOT,
-                        PollEventFlags.POLLIN,
-                        PollEventFlags.POLLOUT,
-                        PollEventFlags.POLLCOMPLETION,
-                        PollEventFlags.POLLROUTE,
-                        PollEventFlags.POLLCONNECT);
-            } else if (observesConnections && ownsCompletionQueue) {
-                poller.add(
-                        socket,
-                        SOCKET_SLOT,
-                        PollEventFlags.POLLIN,
-                        PollEventFlags.POLLOUT,
-                        PollEventFlags.POLLCOMPLETION,
-                        PollEventFlags.POLLCONNECT);
-            } else if (ownsCompletionQueue) {
-                poller.add(
-                        socket,
-                        SOCKET_SLOT,
-                        PollEventFlags.POLLIN,
-                        PollEventFlags.POLLOUT,
-                        PollEventFlags.POLLCOMPLETION);
-            } else {
-                poller.add(socket, SOCKET_SLOT, PollEventFlags.POLLIN);
-            }
+            poller.add(socket, SOCKET_SLOT, socketEventsFor(readableEnabled));
             if (wakeTimer != null) poller.add(wakeTimer, WAKE_SLOT);
             if (attachedMonitor != null && !monitorRegistered) {
                 poller.add(attachedMonitor, MONITOR_SLOT, PollEventFlags.POLLIN);

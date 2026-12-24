@@ -1064,19 +1064,26 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
         private static final Object UNREGISTERED = new Object();
         private static final Object REGISTERING = new Object();
+        private static final Object ENDED = new Object();
         private static final VarHandle OWNER;
+        private static final VarHandle SENT;
 
         static {
             try {
                 OWNER =
                         MethodHandles.lookup()
                                 .findVarHandle(Operation.class, "owner", Object.class);
+                SENT = MethodHandles.lookup().findVarHandle(Operation.class, "sent", Object.class);
             } catch (ReflectiveOperationException failure) {
                 throw new ExceptionInInitializerError(failure);
             }
         }
 
         private volatile Object owner;
+
+        /** Null, the count this request is in, or {@code ENDED} after its terminal. */
+        private volatile Object sent;
+
         private final UUID id;
 
         private ZLinkFlowContext.State flow;
@@ -1100,6 +1107,18 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         @Override
         protected void beforeCompletion(Throwable failure) {
             observeTerminal(failure);
+            if (SENT.getAndSet(this, ENDED) instanceof ZLinkSentRequests requests) requests.end();
+        }
+
+        /** Counts this request as sent until its terminal, which may have come first. */
+        public void beginSent(ZLinkSentRequests requests) {
+            requests.begin();
+            if (!SENT.compareAndSet(this, null, requests)) requests.end();
+        }
+
+        /** Takes back {@link #beginSent}: the transport did not accept the request yet. */
+        public void retractSent(ZLinkSentRequests requests) {
+            if (SENT.compareAndSet(this, requests, null)) requests.end();
         }
 
         <V> Entry<V> newEntry(Consumer<? super V> discardValue) {

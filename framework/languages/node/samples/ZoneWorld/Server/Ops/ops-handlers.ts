@@ -49,7 +49,7 @@ class ReportNodeStatusHandler implements ZLinkRouteSendHandler<ReportNodeStatusM
   ) {}
 
   async handle(message: ReportNodeStatusMsg, context: ZLinkRouteMessageContext): Promise<void> {
-    console.log(`node status received node=${message.nodeId}`);
+    console.log(`node status received node=${message.nodeId} rid=${context.sourceNodeRid}`);
     this.consoles.publish(this.nodes.report(message, context.sourceNodeRid));
   }
 }

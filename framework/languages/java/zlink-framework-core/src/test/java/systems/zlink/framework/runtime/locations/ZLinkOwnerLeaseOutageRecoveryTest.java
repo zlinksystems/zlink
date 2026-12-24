@@ -353,14 +353,36 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             assertTrue(get(recovery), () -> f.locations.lastError());
             f.awaitOutageEnd();
             created.exceptionally(lost -> null).get(20, TimeUnit.SECONDS);
-            String key = RetainedHost.key(id);
-            RetainedHost.awaitCondition(
-                    () -> "the record of a discarded object stayed: " + f.describe(id),
-                    () ->
-                            f.provider.read(key, () -> false).toCompletableFuture().join()
-                                    instanceof ZLinkAuthorityMissing);
-            assertFalse(f.isLocal(id));
-            Reply next = get(f.start(id));
+            f.awaitDiscardedRecord(id);
+            Reply next;
+            if (id.equals(RetainedHost.INSTANCE)) {
+                // Its lost activation can still be registering the Spot.
+                next = f.awaitReplacement(id);
+            } else {
+                assertFalse(f.isLocal(id));
+                next = get(f.start(id));
+            }
+            assertEquals(1, next.handled());
+            assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
+        }
+    }
+
+    /** The host tracks the Ready of a Spot before it registers the Spot for its messages. */
+    @Test
+    void anInstanceSpotLostBeforeItIsRegisteredDoesNotStay() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var beforeRegistration = f.stopAfterReadyIsTracked(id);
+            var created = f.start(id);
+            get(beforeRegistration.started());
+            var ready = f.authorityOf(id);
+            f.failRenewal();
+            f.overwriteAsClosing(id);
+            f.recover();
+            f.awaitDiscardedRecord(id);
+            beforeRegistration.release().complete(null);
+            assertNotFound(created);
+            Reply next = f.awaitReplacement(id);
             assertEquals(1, next.handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
         }
@@ -780,6 +802,44 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                 }
                             })
                     .toCompletableFuture();
+        }
+
+        void awaitDiscardedRecord(String id) throws Exception {
+            String key = key(id);
+            awaitCondition(
+                    () -> "the record of a discarded object stayed: " + describe(id),
+                    () ->
+                            provider.read(key, () -> false).toCompletableFuture().join()
+                                    instanceof ZLinkAuthorityMissing);
+        }
+
+        /**
+         * Starts the Instance Spot again after its loss. A request that joins the lost activation
+         * while that is still ending fails with it, but the ID must become usable.
+         */
+        Reply awaitReplacement(String id) throws Exception {
+            long until = System.nanoTime() + WAIT.toNanos();
+            while (true) {
+                var started = start(id);
+                if (get(started.handle((reply, failure) -> failure == null))) return started.join();
+                assertNotFound(started);
+                assertTrue(System.nanoTime() < until, "the lost Spot kept its ID");
+                Thread.sleep(5);
+            }
+        }
+
+        /** Stops the activation in the read that directly follows the tracking of its Ready. */
+        HeldRead stopAfterReadyIsTracked(String id) {
+            var held = holdReadAfterReady(id);
+            StoreCalls holding = calls;
+            calls =
+                    (host, method, arguments, call) -> {
+                        boolean first = !held.started().isDone();
+                        var result = holding.invoke(host, method, arguments, call);
+                        if (first && held.started().isDone()) held.release().join();
+                        return result;
+                    };
+            return held;
         }
 
         /** Holds the first read of the authority after the Store applied its steady Ready. */
@@ -2306,6 +2366,16 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         0, f.store.reads, "reclaim before local expiration submits no exact read");
             }
         }
+    }
+
+    /** The caller of a request to a lost object gets NOT_FOUND, here or from the wire. */
+    private static void assertNotFound(CompletionStage<?> request) throws Exception {
+        Throwable failure = get(request.handle((reply, lost) -> lost));
+        while ((failure instanceof CompletionException || failure instanceof ExecutionException)
+                && failure.getCause() != null) failure = failure.getCause();
+        assertEquals(
+                ZLinkFrameworkErrorKind.NOT_FOUND,
+                assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
     }
 
     private static void assertStale(CompletionStage<?> stage) {

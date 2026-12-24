@@ -85,13 +85,13 @@ final class ZLinkApplicationJobQueueRuntimeMonitoringTest {
             var permit =
                     queue.acquire(
                                     systems.zlink.framework.runtime.internal.dispatch
-                                            .ZLinkApplicationJobQueue.Origin.REMOTE)
+                                            .ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             var waiter =
                     queue.acquire(
                                     systems.zlink.framework.runtime.internal.dispatch
-                                            .ZLinkApplicationJobQueue.Origin.REMOTE)
+                                            .ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture();
             var before = runtime.status().capacity();
 

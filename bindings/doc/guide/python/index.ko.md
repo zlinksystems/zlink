@@ -12,14 +12,11 @@ title: "Python 바인딩 가이드"
 > 다룬다. 이 장은 그 계약을 실제 샘플 코드로 보여준다.
 
 이 문서는 `zlink` Python package로 Core raw messaging을 사용하는 방법을 설명한다. Python 3.9
-이상을 지원하며, 현재 Core 0.9.0 wheel의 native runtime target은 Linux x86_64이다. 다른 운영체제나
-CPU architecture는 별도 Core 0.9.0 candidate와 clean consumer 검증이 끝날 때까지 지원 target으로
-간주하지 않는다.
+이상을 지원하며, package에 포함된 native Core는 Linux x86_64용이다.
 
 ## 설치와 첫 송수신
 
-> **아직 배포하지 않았습니다.** 이 바인딩은 아직 PyPI에 없습니다. 성능 작업을 마친 뒤 배포합니다.
-> 아래 명령은 배포 뒤의 설치 방법입니다. 지금 `pip install zlink`를 실행하지 마세요. PyPI의 `zlink` 패키지는 다른 프로젝트의 것입니다.
+> **아직 배포하지 않았습니다.** 이 바인딩은 PyPI에 없습니다. PyPI의 `zlink` 패키지는 다른 프로젝트의 것이므로 `pip install zlink`를 실행하지 마세요.
 
 ```python
 import zlink
