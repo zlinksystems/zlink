@@ -9,11 +9,13 @@ const net = require('node:net');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
+const protobuf = require('protobufjs');
 
 const { ZLinkHttpClient } = require('../../packages/http-client/dist');
 const { ZLinkFrameworkException, ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const frameworkInternal = require('../../packages/framework/dist/internal');
 const frameworkIntegration = require('../../packages/framework/dist/nest-integration');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
 
 const TLS_DIR = path.join(__dirname, '..', 'fixtures', 'tls');
 const tlsPath = (name) => path.join(TLS_DIR, name);
@@ -885,5 +887,101 @@ test('presents client certificate for mTLS', async () => {
   } finally {
     await client.close();
     await server.close();
+  }
+});
+
+test('typed HTTP body keeps the JSON.stringify result of an ordinary DTO', { timeout: 15000 }, async () => {
+  const received = [];
+  const server = await startServer(async (req, res) => {
+    received.push(await readBody(req));
+    res.end();
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  class Ordinary {
+    constructor() {
+      this.text = 'ordinary';
+    }
+  }
+  const values = [
+    {
+      date: new Date(0),
+      missing: undefined,
+      items: [undefined, () => 1, NaN, { toJSON: (key) => ({ key }) }],
+      nested: { instance: new Ordinary(), bytes: new Uint8Array([1, 2]) }
+    },
+    { toJSON: () => 'root' },
+    'text',
+    null
+  ];
+  try {
+    for (const value of values) await client.post('/json').body(value).submitRaw();
+    assert.deepEqual(received, values.map((value) => JSON.stringify(value)));
+
+    await client.post('/json').body(undefined).submitRaw();
+    assert.equal(received.at(-1), '');
+
+    const cycle = {};
+    cycle.self = cycle;
+    for (const value of [cycle, 1n, { id: 1n }]) {
+      let expected;
+      try {
+        JSON.stringify(value);
+      } catch (error) {
+        expected = error;
+      }
+      assert.throws(() => client.post('/json').body(value), {
+        name: 'TypeError',
+        message: expected.message
+      });
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('typed HTTP body refuses every generated Protobuf class before sending', { timeout: 60000 }, async (t) => {
+  const generate = createPbjsFixture(t);
+  const staticProbe = (name, options) => require(generate(name, options)).zlink.codec.generated.Probe;
+  const classes = {
+    reflection: protobuf
+      .parse('syntax = "proto3"; package zlink.codec.generated; message Probe { string text = 1; }')
+      .root.lookupType('zlink.codec.generated.Probe').ctor,
+    'static with toJSON': staticProbe('http-probe.js', []),
+    'static without toJSON': staticProbe('http-probe-no-convert.js', ['--no-convert'])
+  };
+  const shapes = {
+    'value itself': (message) => message,
+    field: (message) => ({ body: message }),
+    'list value': (message) => [message],
+    'two levels deep': (message) => ({ outer: { items: [null, { body: message }] } }),
+    'result of toJSON': (message) => ({ body: { toJSON: () => message } })
+  };
+  let requests = 0;
+  const server = await startServer((_req, res) => {
+    requests += 1;
+    res.end();
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  for (const [className, Probe] of Object.entries(classes)) {
+    for (const [shape, wrap] of Object.entries(shapes)) {
+      await t.test(`${className} / ${shape}`, async () => {
+        requests = 0;
+        await assert.rejects(
+          async () => client.post('/json').body(wrap(new Probe({ text: 'example' }))).submitRaw(),
+          (error) => {
+            assert.ok(error instanceof ZLinkFrameworkException, String(error));
+            assert.equal(error.kind, ZLinkFrameworkErrorKind.ProtocolError);
+            assert.match(error.message, /Protobuf message '(?:zlink\.codec\.generated\.)?Probe'/);
+            return true;
+          }
+        );
+        assert.equal(requests, 0);
+      });
+    }
   }
 });
