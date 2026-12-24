@@ -92,7 +92,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
@@ -2527,7 +2526,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return requestDurable(
                 request.targetNodeRid(),
                 () -> canRequestCanonicalActorJoin(request) ? record : null,
-                (prepared, remaining, admission, terminal, progress) ->
+                (prepared, remaining, admission, terminal) ->
                         port.requestMessagesTo(
                                 requireStarted(),
                                 request.targetNodeRid(),
@@ -2542,7 +2541,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 terminal,
                                 null,
                                 admission,
-                                progress),
+                                caller),
                 timeout,
                 null,
                 request.targetNodeGeneration(),
@@ -3121,7 +3120,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         terminal,
                                         frames,
                                         requestAdmission,
-                                        (admittedTimeout, progress) ->
+                                        admittedTimeout ->
                                                 port.requestMessagesTo(
                                                         requireStarted(),
                                                         targetNodeRid,
@@ -3143,7 +3142,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                         List.of()),
                                                         terminal,
                                                         null,
-                                                        requestAdmission),
+                                                        requestAdmission,
+                                                        operation),
                                         targetNodeGeneration);
                             })
                     .whenComplete(
@@ -3765,7 +3765,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             },
                             List.of(),
                             requestAdmission,
-                            (admittedTimeout, progress) -> {
+                            admittedTimeout -> {
                                 BiConsumer<List<byte[]>, Throwable> finished =
                                         (replyFrames, failure) ->
                                                 finishInstanceSpotRequest(
@@ -3799,7 +3799,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                     admittedTimeout,
                                                     requestAdmission,
                                                     finished,
-                                                    progress);
+                                                    operation);
                                 } catch (RuntimeException | Error failure) {
                                     finished.accept(null, failure);
                                     submitted = CompletableFuture.completedStage(null);
@@ -4240,7 +4240,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                             receiver,
                                                             frames,
                                                             requestAdmission,
-                                                            (admittedTimeout, progress) ->
+                                                            admittedTimeout ->
                                                                     port.requestMessagesTo(
                                                                             current,
                                                                             actor.nodeRid(),
@@ -4256,7 +4256,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                             receiver,
                                                                             null,
                                                                             requestAdmission,
-                                                                            progress),
+                                                                            completion),
                                                             target.targetNodeGeneration());
                                                 },
                                                 discardReply)
@@ -5096,7 +5096,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             },
                             List.of(),
                             null,
-                            (admittedTimeout, progress) ->
+                            admittedTimeout ->
                                     port.requestTo(
                                             requireStarted(),
                                             targetNodeRid,
@@ -5119,7 +5119,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                         replyFrames == null
                                                                 ? List.of()
                                                                 : replyFrames);
-                                            }),
+                                            },
+                                            operation),
                             intent.reservation().targetNodeGeneration());
                     return operation.completion();
                 });
@@ -5267,7 +5268,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             },
                             List.of(),
                             null,
-                            (admittedTimeout, progress) ->
+                            admittedTimeout ->
                                     port.requestTo(
                                             requireStarted(),
                                             targetNodeRid,
@@ -5290,7 +5291,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                         replyFrames == null
                                                                 ? List.of()
                                                                 : replyFrames);
-                                            }),
+                                            },
+                                            operation),
                             intent.target().targetNodeGeneration());
                     return operation.completion();
                 });
@@ -5751,7 +5753,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         terminal,
                                         frames,
                                         requestAdmission,
-                                        (admittedTimeout, progress) ->
+                                        admittedTimeout ->
                                                 port.requestMessagesTo(
                                                         router,
                                                         target,
@@ -5771,7 +5773,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                         List.of()),
                                                         terminal,
                                                         admission,
-                                                        requestAdmission)),
+                                                        requestAdmission,
+                                                        completion)),
                         ZLinkBackendReceived::close,
                         completion)
                 .whenComplete(
@@ -5874,6 +5877,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public void cancelPendingOperations() {
         operations.cancelPendingOperations();
+    }
+
+    @Override
+    public CompletionStage<Void> awaitSentRequests() {
+        return port.sentRequests.awaitAnswered();
     }
 
     @Override
@@ -9778,7 +9786,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return requestDurable(
                 target,
                 prepare,
-                (frames, remaining, bindingAdmission, terminal, progress) ->
+                (frames, remaining, bindingAdmission, terminal) ->
                         port.requestTo(
                                 requireStarted(),
                                 target,
@@ -9787,7 +9795,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 decodeReply,
                                 bindingAdmission,
                                 terminal,
-                                progress),
+                                caller),
                 timeout,
                 admission,
                 targetLifecycleGeneration,
@@ -9797,7 +9805,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private <P, T> CompletionStage<T> requestDurable(
             RoutingId target,
             Supplier<P> prepare,
-            ZLinkJavaDurableRequest.ProgressSubmit<P, T> submit,
+            ZLinkJavaDurableRequest.PreparedSubmit<P, T> submit,
             Duration timeout,
             CompletableFuture<Void> admission,
             long targetLifecycleGeneration,
@@ -9879,7 +9887,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             BiConsumer<T, Throwable> terminal,
             List<Message> frames,
             CompletableFuture<Void> requestAdmission,
-            BiFunction<Duration, ZLinkServiceRequestProgress, CompletionStage<?>> submit) {
+            Function<Duration, CompletionStage<?>> submit) {
         return admitRequest(
                 target, registry, caller, terminal, frames, requestAdmission, submit, 0);
     }
@@ -9891,7 +9899,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             BiConsumer<T, Throwable> terminal,
             List<Message> frames,
             CompletableFuture<Void> requestAdmission,
-            BiFunction<Duration, ZLinkServiceRequestProgress, CompletionStage<?>> submit,
+            Function<Duration, CompletionStage<?>> submit,
             long targetLifecycleGeneration) {
         if (requestAdmission != null)
             caller.whenComplete(
@@ -9900,8 +9908,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     });
         return ZLinkJavaDurableRequest.attempt(
                 List::of,
-                (ignored, remaining, admission, completed, progress) ->
-                        submit.apply(remaining, progress),
+                (ignored, remaining, admission, completed) -> submit.apply(remaining),
                 () -> observePeerRoute(target, targetLifecycleGeneration),
                 () -> connectionAttemptsFor(target),
                 (changed, ended) -> onPeerStateChanged(target, changed, ended),

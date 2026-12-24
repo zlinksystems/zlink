@@ -83,6 +83,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
@@ -1939,8 +1940,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .DATA_LOST) {
                                                     return CompletableFuture.failedFuture(failure);
                                                 }
-                                                return locations
-                                                        .abort(reservation, () -> false)
+                                                return ZLinkStoreLifetime.afterFailure(
+                                                                error,
+                                                                locations.abort(
+                                                                        reservation, () -> false))
                                                         .thenCompose(
                                                                 ignored ->
                                                                         CompletableFuture

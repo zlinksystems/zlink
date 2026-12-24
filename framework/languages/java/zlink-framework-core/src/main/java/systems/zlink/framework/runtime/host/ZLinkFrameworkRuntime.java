@@ -2760,7 +2760,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                     ? CompletableFuture
                                                                             .completedFuture(null)
                                                                     : channels()
-                                                                            .awaitClientServerQuiescence()));
+                                                                            .awaitClientServerQuiescence()))
+                                    .thenCompose(
+                                            barrierStep ->
+                                                    traceDrainStage(
+                                                            "sent_requests", awaitSentRequests()));
                     applicationBarrier.whenComplete(
                             (barrierIgnored, barrierFailure) -> {
                                 if (barrierFailure != null) {
@@ -2848,6 +2852,27 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         });
                             });
                 });
+    }
+
+    /**
+     * Completes when every request this host already sent has its result (05-host-relocation-flow
+     * §14 step 3). The forced stop ends them too, and the drain must not continue behind it.
+     */
+    private CompletionStage<Void> awaitSentRequests() {
+        var transports = new ArrayList<CompletableFuture<Void>>();
+        if (channels() != null) {
+            transports.add(channels().awaitSentRequests().toCompletableFuture());
+        }
+        for (var node : meshNodes.nodesByName().values()) {
+            transports.add(node.awaitSentRequests().toCompletableFuture());
+        }
+        return CompletableFuture.allOf(transports.toArray(CompletableFuture[]::new))
+                .thenCompose(
+                        ignored ->
+                                hostStop.forcing()
+                                        ? hostStop.forced()
+                                                .thenCompose(CompletableFuture::failedFuture)
+                                        : CompletableFuture.completedFuture(null));
     }
 
     private <T> CompletionStage<T> traceDrainStage(String stage, CompletionStage<T> work) {
