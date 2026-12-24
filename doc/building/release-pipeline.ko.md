@@ -191,9 +191,9 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | 플랫폼 | Core 릴리스 | Framework C++ prebuilt | Node prebuild | .NET runtimes | 비고 |
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13, glibc ≥ 2.38 필요 |
-| linux-arm64 | ✅ | ✅ | ✅ | Core 아카이브 | ubuntu-24.04-arm, GCC 13, glibc ≥ 2.38 필요 |
-| macos-arm64 | ✅ | ✅ | ✅ | Core 아카이브 | macos-15(arm64), Xcode 16.4 / Apple Clang. Core도 이 runner에서 빌드하고 시험한다. Framework C++ prebuilt는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
-| windows-x64 | ✅ | ✅ | ✅ | Core 아카이브 | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
+| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13, glibc ≥ 2.38 필요 |
+| macos-arm64 | ✅ | ✅ | ✅ | ✅ | macos-15(arm64), Xcode 16.4 / Apple Clang. Core도 이 runner에서 빌드하고 시험한다. Framework C++ prebuilt는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
+| windows-x64 | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | 미지원(2026-09-14 결정) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | Core부터 미지원(2026-09-09 결정) |
 
