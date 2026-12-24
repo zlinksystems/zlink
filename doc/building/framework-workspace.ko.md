@@ -97,6 +97,30 @@ Conan을 쓰는 경우 `--conan`을 붙입니다. Conan은 독립 샘플(`conanf
 
 각 샘플 디렉터리에도 같은 이름의 preset이 있어 샘플 하나만 IDE에서 열 수 있습니다.
 
+### 내부 헤더를 고친 뒤 빠르게 다시 빌드하기
+
+내부 헤더 하나를 시험 수백 개가 읽습니다. 개발하는 동안에는 두 옵션으로 다시 컴파일하는 양을 줄입니다.
+
+| CMake 옵션 | `build-windows.ps1` | 하는 일 |
+|---|---|---|
+| `ZLINK_FRAMEWORK_CPP_ONLY_TESTS=<정규식>` | `-OnlyTests <정규식>` | 이름이 맞는 시험만 빌드합니다. CTest에는 나머지 시험이 `Disabled`로 보입니다 |
+| `ZLINK_FRAMEWORK_CPP_BATCH_KB=<KB>` | `-BatchKB <KB>` | 소스를 그 크기까지 묶어 한 번에 컴파일합니다. `0`이면 하나씩 컴파일합니다 |
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -BatchKB 256 -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+```bash
+cmake --preset linux-ninja -S framework/languages/cpp -DZLINK_FRAMEWORK_CPP_BATCH_KB=256 \
+  -DZLINK_FRAMEWORK_CPP_ONLY_TESTS='^test_cpp_framework_fanout_subscription$'
+cmake --build --preset linux-ninja --target zlink_framework zlink_cpp_picked_tests
+```
+
+- 고른 시험이 통과해도 나머지 시험은 확인하지 않은 것입니다. push한 뒤 CI가 전부 빌드하고 돌립니다.
+- 묶음에서는 소스 하나만 고쳐도 그 묶음 전체를 다시 컴파일합니다. 한 `.cpp`만 되풀이해 고칠 때는 묶지 않는 빌드 폴더가 빠릅니다.
+- 한 묶음에 든 소스끼리 파일 안에서만 쓰는 이름이 겹치면 컴파일 오류가 납니다. 새 이름을 붙여 고칩니다.
+- 설치하는 빌드(`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`)는 묶을 수 없습니다.
+
 ## 5. WSL과 Windows
 
 명령은 WSL과 Windows에서 같습니다. 차이는 script 확장자(`.sh`/`.ps1`)와 preset 이름

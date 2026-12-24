@@ -103,6 +103,30 @@ followed by `cmake --preset conan`. The repository build defaults to the vcpkg m
 Each sample directory carries presets with the same names, so one sample can be opened alone in an
 IDE.
 
+### Rebuilding quickly after an edit of an internal header
+
+Hundreds of tests read each internal header. While developing, two options cut what is compiled again.
+
+| CMake option | `build-windows.ps1` | What it does |
+|---|---|---|
+| `ZLINK_FRAMEWORK_CPP_ONLY_TESTS=<regex>` | `-OnlyTests <regex>` | Builds only the tests whose name matches. CTest lists the others as `Disabled` |
+| `ZLINK_FRAMEWORK_CPP_BATCH_KB=<KB>` | `-BatchKB <KB>` | Compiles sources of up to that size together. `0` compiles each one alone |
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -BatchKB 256 -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+```bash
+cmake --preset linux-ninja -S framework/languages/cpp -DZLINK_FRAMEWORK_CPP_BATCH_KB=256 \
+  -DZLINK_FRAMEWORK_CPP_ONLY_TESTS='^test_cpp_framework_fanout_subscription$'
+cmake --build --preset linux-ninja --target zlink_framework zlink_cpp_picked_tests
+```
+
+- When the picked tests pass, the other tests are still unchecked. CI builds and runs all of them after a push.
+- In a batched build, an edit of one source compiles its whole batch again. To edit one `.cpp` over and over, a build folder without batches is faster.
+- Two sources of a batch that use one file-local name for different things are a compile error. Rename one.
+- A build that installs (`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`) cannot be batched.
+
 ## 5. WSL and Windows
 
 Commands are the same on WSL and Windows. The only differences are the script extension

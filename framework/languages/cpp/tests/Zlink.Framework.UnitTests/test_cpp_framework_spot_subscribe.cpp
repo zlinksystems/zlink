@@ -32,27 +32,29 @@ namespace messaging = fw::runtime::messaging;
 constexpr auto channel = "border";
 constexpr auto other_channel = "other";
 
-struct event_t
+struct subscribed_event_t
 {
     static constexpr const char *packet_name = "NamedChannelEvent";
     int value = 0;
 };
 }
 
-template <> struct zlink::json::dto_traits<event_t>
+template <> struct zlink::json::dto_traits<subscribed_event_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &event_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &subscribed_event_t::value)};
 };
 
 namespace
 {
 
 template <typename TContext>
-concept accepts_implicit_publish =
-  requires (TContext &context, event_t event) { context.publish (std::string{}, event); };
+concept accepts_implicit_publish = requires (TContext &context, subscribed_event_t event) {
+    context.publish (std::string{}, event);
+};
 static_assert (!accepts_implicit_publish<fw::spot_context_t>);
 static_assert (std::same_as<decltype (std::declval<fw::spot_context_t &> ().publish (
-                              std::string{}, std::string{}, event_t{})),
+                              std::string{}, std::string{}, subscribed_event_t{})),
                             fw::publish_call_t>);
 
 struct subscriber_t
@@ -62,7 +64,7 @@ struct subscriber_t
     std::vector<int> values;
     int other_calls = 0;
     std::shared_ptr<std::atomic_size_t> received_calls;
-    void receive (const fw::publish_message_context_t &context, const event_t &event)
+    void receive (const fw::publish_message_context_t &context, const subscribed_event_t &event)
     {
         channels.push_back (context.channel_name.value_or (""));
         topics.push_back (context.topic);
@@ -70,7 +72,8 @@ struct subscriber_t
         if (received_calls)
             received_calls->fetch_add (1, std::memory_order_release);
     }
-    void receive_other (const fw::publish_message_context_t &context, const event_t &event)
+    void receive_other (const fw::publish_message_context_t &context,
+                        const subscribed_event_t &event)
     {
         ++other_calls;
         receive (context, event);
@@ -108,7 +111,7 @@ class SpotSubscribe : public testing::Test
 
     fw::result_t<bool> deliver (const std::string &target_channel,
                                 const std::string &topic,
-                                const std::string &packet_name = event_t::packet_name)
+                                const std::string &packet_name = subscribed_event_t::packet_name)
     {
         messaging::envelope_header_t header;
         header.kind = messaging::message_kind_t::publish;
@@ -159,7 +162,7 @@ TEST_F (SpotSubscribe, ClosedTurnDoesNotEnterApplicationHandler)
     header.kind = messaging::message_kind_t::publish;
     header.channel_name = channel;
     header.topic = "closed-turn";
-    header.message_name = event_t::packet_name;
+    header.message_name = subscribed_event_t::packet_name;
     header.content_type = messaging::envelope_codec_t::default_content_type;
     auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
       header, zlink::message_t::from (std::string ("{\"value\":1}")));
@@ -269,7 +272,7 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
             source->channel_runtime = node->channel_runtime;
             source_lifetime = source;
             auto publisher_context = detail::spot_context_access_t::create (source);
-            return publisher_context.publish (channel, topic, event_t{1}).async ();
+            return publisher_context.publish (channel, topic, subscribed_event_t{1}).async ();
         }());
         EXPECT_FALSE (source_lifetime.expired ());
     }
@@ -325,7 +328,7 @@ TEST_F (SpotSubscribe, ContextPublishChecksRelocationReadinessAtSubmission)
       fw::runtime::serial_lane_policy_t::spot_wide ());
     std::optional<fw::result_t<void>> result;
     const auto ran = state->run_serial_sync ("publish-after-relocation-ready", [&] {
-        auto call = context.publish (channel, "runtime-topic", event_t{1});
+        auto call = context.publish (channel, "runtime-topic", subscribed_event_t{1});
         context.relocation_ready ().defer ();
         result = call.async ().result ();
     });
@@ -361,7 +364,8 @@ TEST_F (SpotSubscribe, WirePacketNameIsPartOfTheSubscriptionKey)
 {
     const auto topic = std::string ("spot:") + std::to_string (7);
     subscribe (channel, topic);
-    auto rejected = deliver (channel, topic, std::string (event_t::packet_name) + ".other");
+    auto rejected =
+      deliver (channel, topic, std::string (subscribed_event_t::packet_name) + ".other");
     ASSERT_TRUE (rejected);
     EXPECT_FALSE (rejected.value ());
     EXPECT_TRUE (subscriber->channels.empty ());
@@ -492,7 +496,7 @@ void SpotSubscribe::verify_pre_ready (bool reject, bool fail_initialize)
     header.kind = messaging::message_kind_t::publish;
     header.channel_name = channel;
     header.topic = topic;
-    header.message_name = event_t::packet_name;
+    header.message_name = subscribed_event_t::packet_name;
     header.content_type = messaging::envelope_codec_t::default_content_type;
     auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
       header, zlink::message_t::from (std::string ("{\"value\":37}")));
@@ -603,7 +607,7 @@ class membership_entry_t final : public fw::entry_spot_t<fw::actor_t>
         _context.handlers ().add_subscribe<&membership_entry_t::receive> (_channel,
                                                                           "runtime-topic");
     }
-    void receive (const event_t &) {}
+    void receive (const subscribed_event_t &) {}
     fw::task_t<void> on_actor_joined (fw::actor_t &) override { co_return; }
     fw::task_t<void> on_leave_actor (fw::actor_t &) override { co_return; }
 

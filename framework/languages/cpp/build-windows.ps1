@@ -10,6 +10,11 @@ param(
     [int]$Parallel = 8,
     [string[]]$Target = @(),
     [switch]$IncludeTests,
+    # Builds the libraries and only the tests whose name matches this regular expression.
+    [string]$OnlyTests = "",
+    # In a build with tests, sources of up to this many KB compile together. 0 compiles each one alone.
+    [ValidateRange(0, 4096)]
+    [int]$BatchKB = 0,
     [switch]$Install
 )
 
@@ -122,6 +127,15 @@ if (-not (Test-Path $Toolchain)) {
 if ($IncludeTests -and $Install) {
     throw "-IncludeTests enables test probes; use a separate build without -IncludeTests to install."
 }
+if (-not $IncludeTests -and ($OnlyTests -or $BatchKB)) {
+    throw "-OnlyTests and -BatchKB need -IncludeTests."
+}
+if ($OnlyTests -and $Target.Count -gt 0) {
+    throw "Give -OnlyTests or -Target, not both."
+}
+if ($OnlyTests) {
+    $Target = @("zlink_framework", "zlink_http_client", "zlink_stream_connector", "zlink_cpp_picked_tests")
+}
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
 
@@ -149,6 +163,8 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
+    "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=$OnlyTests",
+    "-DZLINK_FRAMEWORK_CPP_BATCH_KB=$BatchKB",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 )
 if ($IncludeTests) {

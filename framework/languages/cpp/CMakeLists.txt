@@ -9,6 +9,13 @@ if(ZLINK_FRAMEWORK_CPP_TEST_PROBES AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   message(FATAL_ERROR
     "ZLINK_FRAMEWORK_CPP_TEST_PROBES requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
 endif()
+set(ZLINK_FRAMEWORK_CPP_BATCH_KB 0 CACHE STRING
+  "Compile sources of up to this many KB together (cmake/zlink-cpp-batches.cmake); 0 compiles each alone")
+# Packages keep one object per source.
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
+  message(FATAL_ERROR
+    "ZLINK_FRAMEWORK_CPP_BATCH_KB requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
+endif()
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
 
 # IDE project trees (Visual Studio, Xcode): group targets into solution
@@ -33,6 +40,8 @@ find_package(Threads REQUIRED)
 
 option(ZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE "Build bindings/cpp from the workspace (explicit opt-in)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_TESTS "Build C++ framework tests" ON)
+set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
+  "Regular expression of the only tests to build (cmake/zlink-cpp-test-programs.cmake); empty builds all")
 option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
 option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
@@ -321,6 +330,9 @@ if(APPLE)
 endif()
 
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-shared-library.cmake")
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB)
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-batches.cmake")
+endif()
 
 add_library(zlink_framework_provider_abstractions ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/dispatch/provider_task_context.cpp)
@@ -547,7 +559,8 @@ if(APPLE)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
 zlink_framework_cpp_configure_msvc_target(zlink_framework)
-if(MSVC)
+# CMake never compiles a source with options of its own together with others.
+if(MSVC AND NOT ZLINK_FRAMEWORK_CPP_BATCH_KB)
   set_property(SOURCE ${ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES} APPEND PROPERTY
     COMPILE_OPTIONS
       "$<$<CONFIG:Release>:/O1>"
@@ -819,6 +832,20 @@ function(zlink_framework_cpp_add_test)
   endif()
   if(ZLINK_TEST_PROPERTIES)
     set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES ${ZLINK_TEST_PROPERTIES})
+  endif()
+  if(ZLINK_FRAMEWORK_CPP_ONLY_TESTS)
+    if(NOT ZLINK_TEST_NAME MATCHES "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" AND
+        NOT command_target MATCHES "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}")
+      set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES DISABLED TRUE)
+    elseif(TARGET "${command_target}")
+      get_property(picked GLOBAL PROPERTY ZLINK_PICKED_TESTS)
+      if(test_program AND NOT command_target IN_LIST picked)
+        zlink_framework_cpp_link_picked_test("${command_target}")
+      endif()
+      set_property(GLOBAL APPEND PROPERTY ZLINK_PICKED_TESTS "${command_target}")
+      list(GET ZLINK_TEST_COMMAND 0 picked_executable)
+      set_property(GLOBAL APPEND PROPERTY ZLINK_PICKED_TEST_TARGETS "${picked_executable}")
+    endif()
   endif()
 endfunction()
 
@@ -5563,4 +5590,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       LABELS "framework-unit;framework-foundation;execution"
       TIMEOUT 60)
   endforeach()
+endif()
+
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB)
+  zlink_framework_cpp_batch_targets()
 endif()

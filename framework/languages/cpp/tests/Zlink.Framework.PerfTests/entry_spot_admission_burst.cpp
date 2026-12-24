@@ -40,16 +40,16 @@ class player_actor_t final
     std::size_t index{};
 };
 
-struct admission_request_t
+struct burst_request_t
 {
     int packet{};
 };
 }
 
-template <> struct zlink::json::dto_traits<admission_request_t>
+template <> struct zlink::json::dto_traits<burst_request_t>
 {
     static constexpr auto fields =
-      std::tuple{zlink::json::field ("packet", &admission_request_t::packet)};
+      std::tuple{zlink::json::field ("packet", &burst_request_t::packet)};
 };
 
 namespace
@@ -68,7 +68,7 @@ struct admission_entry_spot_t
 
     void on_admission (player_actor_t &actor,
                        const zlink::framework::message_context_t &context,
-                       const admission_request_t &request)
+                       const burst_request_t &request)
     {
         admitted.fetch_add (1, std::memory_order_relaxed);
         std::lock_guard lock (mutex);
@@ -128,13 +128,13 @@ struct fixture_t
                 *state->serial_executor);
         }
 
-        serializers.add<admission_request_t> (
-          [] (const admission_request_t &value) {
+        serializers.add<burst_request_t> (
+          [] (const burst_request_t &value) {
               return zlink::framework::encoded_payload_t::from_string (
                 std::to_string (value.packet));
           },
           [] (const zlink::framework::encoded_payload_t &payload) {
-              return admission_request_t{std::stoi (payload.to_string ())};
+              return burst_request_t{std::stoi (payload.to_string ())};
           });
         actors.reserve (actor_count);
         for (std::size_t index = 0; index < actor_count; ++index) {
@@ -169,7 +169,7 @@ benchmark_result_t run_burst (fixture_t &fixture, std::size_t packets_per_actor_
                 const auto packet_started = std::chrono::steady_clock::now ();
                 zlink::framework::spot_inbound_message_t metadata;
                 metadata.content_type =
-                  fixture.serializers.content_type (std::type_index (typeid (admission_request_t)));
+                  fixture.serializers.content_type (std::type_index (typeid (burst_request_t)));
                 auto result = fixture.context.handlers ().invoke_actor_packet (
                   "admission.move", fixture.spot, actor, fixture.services, fixture.serializers,
                   zlink::message_t::from (std::to_string (packet)), std::move (metadata));

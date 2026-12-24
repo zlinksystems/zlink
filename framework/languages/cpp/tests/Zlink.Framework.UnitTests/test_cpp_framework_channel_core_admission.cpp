@@ -51,31 +51,31 @@ namespace
 {
 using namespace std::chrono_literals;
 
-struct request_t
+struct core_request_t
 {
     static constexpr const char *packet_name = "channel.core.admission.request";
     int value = 0;
 };
 }
 
-template <> struct zlink::json::dto_traits<request_t>
+template <> struct zlink::json::dto_traits<core_request_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &request_t::value)};
+    static constexpr auto fields = std::tuple{zlink::json::field ("value", &core_request_t::value)};
 };
 
 namespace
 {
 
 
-struct reply_t
+struct core_reply_t
 {
     int value = 0;
 };
 }
 
-template <> struct zlink::json::dto_traits<reply_t>
+template <> struct zlink::json::dto_traits<core_reply_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &reply_t::value)};
+    static constexpr auto fields = std::tuple{zlink::json::field ("value", &core_reply_t::value)};
 };
 
 namespace
@@ -110,7 +110,7 @@ class gated_request_handler_t
   public:
     explicit gated_request_handler_t (gated_request_state_t &state) : state (state) {}
 
-    reply_t handle (const request_t &request)
+    core_reply_t handle (const core_request_t &request)
     {
         if (request.value == 1) {
             std::unique_lock lock (state._mutex);
@@ -125,7 +125,7 @@ class gated_request_handler_t
     gated_request_state_t &state;
 };
 
-std::string unique_inproc_endpoint ()
+std::string unique_core_endpoint ()
 {
     static std::atomic<unsigned> counter{0};
     std::ostringstream value;
@@ -134,9 +134,9 @@ std::string unique_inproc_endpoint ()
     return value.str ();
 }
 
-bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
-                             zlink::monitor_event expected,
-                             std::chrono::milliseconds timeout)
+bool wait_for_core_event (zlink::socket_monitor_t &monitor,
+                          zlink::monitor_event expected,
+                          std::chrono::milliseconds timeout)
 {
     zlink::poller_t poller;
     poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
@@ -156,20 +156,20 @@ bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
 
 void add_serializers (zlink::framework::serializer_registry_t &serializers)
 {
-    serializers.add<request_t> (
-      [] (const request_t &request) {
+    serializers.add<core_request_t> (
+      [] (const core_request_t &request) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (request.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return request_t{std::stoi (payload.to_string ())};
+          return core_request_t{std::stoi (payload.to_string ())};
       },
       "application/json");
-    serializers.add<reply_t> (
-      [] (const reply_t &reply) {
+    serializers.add<core_reply_t> (
+      [] (const core_reply_t &reply) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (reply.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return reply_t{std::stoi (payload.to_string ())};
+          return core_reply_t{std::stoi (payload.to_string ())};
       },
       "application/x-zlink-test-channel-core-admission-reply");
 }
@@ -193,7 +193,7 @@ int decode_reply (zlink::framework::serializer_registry_t &serializers,
     const auto body = codec.decode_body (message);
     if (!body)
         return -1;
-    return serializers.get<reply_t> ()
+    return serializers.get<core_reply_t> ()
       .deserialize (zlink::framework::detail::encoded_payload_from_raw (body.value ()))
       .value;
 }
@@ -209,7 +209,7 @@ TEST (ChannelCoreAdmission, WeightZeroServerStillRunsRequestsItAlreadyReceived)
 {
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-weight";
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_core_endpoint ();
     const auto server_rid = zlink::routing_id_t::from ("framework-core-admission-server");
 
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
@@ -225,9 +225,9 @@ TEST (ChannelCoreAdmission, WeightZeroServerStillRunsRequestsItAlreadyReceived)
     auto provider = services.build_provider ();
     auto &handler = provider.get_required<gated_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<gated_request_handler_t, request_t, reply_t> (
+    handlers.on_request<gated_request_handler_t, core_request_t, core_reply_t> (
       channel, "request", &gated_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = core_request_t::packet_name});
 
     // One application job at a time: while request 1 runs, the receive loop
     // cannot take the next record, so records 2 and 3 are already received
@@ -246,18 +246,18 @@ TEST (ChannelCoreAdmission, WeightZeroServerStillRunsRequestsItAlreadyReceived)
         source.set_routing_id (zlink::routing_id_t::from ("framework-core-admission-source"));
         auto monitor = source.monitor_open (zlink::monitor_event::connection_ready);
         source.connect (endpoint);
-        ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 2s));
+        ASSERT_TRUE (wait_for_core_event (monitor, zlink::monitor_event::connection_ready, 2s));
 
         std::vector<zlink::async_result_t<std::vector<zlink::message_t>>> pending;
         const auto submit = [&] (int value) {
             zlink::framework::runtime::messaging::envelope_header_t header;
             header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
             header.channel_name = channel;
-            header.message_name = request_t::packet_name;
+            header.message_name = core_request_t::packet_name;
             header.topic = "request";
             header.correlation_id = "core-admission-" + std::to_string (value);
             auto parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
-              header, request_t{value}, serializers);
+              header, core_request_t{value}, serializers);
             auto record = zlink::framework::runtime::protocol::encode_record_parts (
               zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
             pending.push_back (
@@ -289,7 +289,7 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
 {
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-permit-wait";
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_core_endpoint ();
     const auto server_rid = zlink::routing_id_t::from ("framework-permit-wait-server");
 
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
@@ -305,9 +305,9 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
     auto provider = services.build_provider ();
     auto &handler = provider.get_required<gated_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<gated_request_handler_t, request_t, reply_t> (
+    handlers.on_request<gated_request_handler_t, core_request_t, core_reply_t> (
       channel, "request", &gated_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = core_request_t::packet_name});
 
     auto jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (
       zlink::framework::runtime::application_job_queue_configuration_t{
@@ -323,17 +323,17 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
         source.set_routing_id (zlink::routing_id_t::from ("framework-permit-wait-source"));
         auto monitor = source.monitor_open (zlink::monitor_event::connection_ready);
         source.connect (endpoint);
-        ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 2s));
+        ASSERT_TRUE (wait_for_core_event (monitor, zlink::monitor_event::connection_ready, 2s));
 
         const auto submit = [&] (int value) {
             zlink::framework::runtime::messaging::envelope_header_t header;
             header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
             header.channel_name = channel;
-            header.message_name = request_t::packet_name;
+            header.message_name = core_request_t::packet_name;
             header.topic = "request";
             header.correlation_id = "permit-wait-" + std::to_string (value);
             auto parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
-              header, request_t{value}, serializers);
+              header, core_request_t{value}, serializers);
             auto record = zlink::framework::runtime::protocol::encode_record_parts (
               zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
             return source.request (server_rid).message (record).timeout (5s).async ().reply;
@@ -372,7 +372,7 @@ TEST (ChannelCoreAdmission, ClientRequestWaitsOnCoreAdmissionNotFrameworkReadine
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-late";
 
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_core_endpoint ();
 
     zlink::framework::serializer_registry_t serializers;
     add_serializers (serializers);
@@ -380,9 +380,9 @@ TEST (ChannelCoreAdmission, ClientRequestWaitsOnCoreAdmissionNotFrameworkReadine
     services.add_singleton<gated_request_state_t> ();
     auto provider = services.build_provider ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<gated_request_handler_t, request_t, reply_t> (
+    handlers.on_request<gated_request_handler_t, core_request_t, core_reply_t> (
       channel, "request", &gated_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = core_request_t::packet_name});
 
     zlink::framework::zlink_builder_t client_builder =
       zlink::framework::test::runtime_failure_builder ();
@@ -409,9 +409,9 @@ TEST (ChannelCoreAdmission, ClientRequestWaitsOnCoreAdmissionNotFrameworkReadine
     });
 
     const auto reply = client_builder.request_client (channel)
-                         .request (request_t{7})
+                         .request (core_request_t{7})
                          .timeout (10s)
-                         .async<reply_t> ()
+                         .async<core_reply_t> ()
                          .result ();
     late_server.join ();
     host.stop ();
@@ -441,7 +441,7 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
     constexpr auto admission_observation = 200ms;
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-reply-budget";
-    const auto endpoint = unique_inproc_endpoint ();
+    const auto endpoint = unique_core_endpoint ();
     zlink::framework::serializer_registry_t serializers;
     add_serializers (serializers);
     zlink::framework::service_collection_t services;
@@ -449,9 +449,9 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
     auto provider = services.build_provider ();
     auto &handler = provider.get_required<gated_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<gated_request_handler_t, request_t, reply_t> (
+    handlers.on_request<gated_request_handler_t, core_request_t, core_reply_t> (
       channel, "request", &gated_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = core_request_t::packet_name});
     zlink::framework::zlink_builder_t client = zlink::framework::test::runtime_failure_builder ();
     client.channel (channel).enable_client ().connect (endpoint);
     auto client_runtime = zlink::framework::detail::channel_runtime_t::from (client.message_bus ());
@@ -466,9 +466,9 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
       server.message_bus (), server_runtime.channel_snapshots (), handlers, serializers, {});
     auto pending = client.request_client (channel)
-                     .request (request_t{1})
+                     .request (core_request_t{1})
                      .timeout (reply_budget)
-                     .async<reply_t> ();
+                     .async<core_reply_t> ();
     // No server can admit the request yet. Waiting longer than the reply
     // budget must leave the public task pending without cancelling it.
     const auto before_admission = pending.result_for (admission_observation);
@@ -494,15 +494,15 @@ TEST (ChannelCoreAdmission, MissingServerExpiresAtRequestTimeout)
     add_serializers (serializers);
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
     const std::string channel = "core-admission-missing";
-    builder.channel (channel).enable_client ().connect (unique_inproc_endpoint ());
+    builder.channel (channel).enable_client ().connect (unique_core_endpoint ());
     auto runtime = zlink::framework::detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_core_context (context);
     runtime.bind_serializers (serializers);
     const auto started = std::chrono::steady_clock::now ();
     const auto result = builder.request_client (channel)
-                          .request (request_t{7})
+                          .request (core_request_t{7})
                           .timeout (200ms)
-                          .async<reply_t> ()
+                          .async<core_reply_t> ()
                           .result ();
     const auto elapsed = std::chrono::steady_clock::now () - started;
     EXPECT_FALSE (result);
@@ -519,7 +519,7 @@ struct counted_send_state_t
 struct counted_send_handler_t
 {
     explicit counted_send_handler_t (counted_send_state_t &state) : state (state) {}
-    void handle (const request_t &) { state.calls.fetch_add (1, std::memory_order_relaxed); }
+    void handle (const core_request_t &) { state.calls.fetch_add (1, std::memory_order_relaxed); }
     counted_send_state_t &state;
 };
 
@@ -528,7 +528,7 @@ TEST (ChannelCoreAdmission, SendWaitsBeyondThreeSecondsAndAdmitsExactlyOnce)
     auto context = std::make_shared<zlink::context_t> ();
     zlink::framework::serializer_registry_t serializers;
     add_serializers (serializers);
-    const auto endpoint = unique_inproc_endpoint ();
+    const auto endpoint = unique_core_endpoint ();
     const std::string channel = "core-send-no-deadline";
     zlink::framework::zlink_builder_t client = zlink::framework::test::runtime_failure_builder ();
     client.channel (channel).enable_client ().connect (endpoint);
@@ -545,12 +545,13 @@ TEST (ChannelCoreAdmission, SendWaitsBeyondThreeSecondsAndAdmitsExactlyOnce)
     auto provider = services.build_provider ();
     auto &handler = provider.get_required<counted_send_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_send<counted_send_handler_t, request_t> (
-      channel, "command", &counted_send_handler_t::handle, {.packet_name = request_t::packet_name});
+    handlers.on_send<counted_send_handler_t, core_request_t> (
+      channel, "command", &counted_send_handler_t::handle,
+      {.packet_name = core_request_t::packet_name});
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
       server.message_bus (), server_runtime.channel_snapshots (), handlers, serializers, {});
-    auto pending = client.message_bus ().send (channel, request_t{7}).async ();
+    auto pending = client.message_bus ().send (channel, core_request_t{7}).async ();
     const auto before_capacity = pending.result_for (3100ms);
     host.start (provider);
     const auto admitted = pending.result_for (2s);
@@ -572,11 +573,11 @@ TEST (ChannelCoreAdmission, SendShutdownEndsShuttingDown)
     add_serializers (serializers);
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
     const std::string channel = "core-send-shutdown";
-    builder.channel (channel).enable_client ().connect (unique_inproc_endpoint ());
+    builder.channel (channel).enable_client ().connect (unique_core_endpoint ());
     auto runtime = zlink::framework::detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_core_context (context);
     runtime.bind_serializers (serializers);
-    auto pending = builder.message_bus ().send (channel, request_t{7}).async ();
+    auto pending = builder.message_bus ().send (channel, core_request_t{7}).async ();
     EXPECT_FALSE (pending.result_for (100ms).has_value ());
     runtime.shutdown ();
     const auto result = pending.result_for (2s);
@@ -601,7 +602,7 @@ TEST (ChannelCoreAdmission, PublisherTimeoutConfigurationRoundsUpAndRejectsInval
         zlink::framework::zlink_framework_options_t configured_options (
           configured_services, configured_handlers, configured_serializers, configured_builder);
         configured_options.add_fanout_channel ("publisher-timeout-values")
-          .enable_publisher (unique_inproc_endpoint ())
+          .enable_publisher (unique_core_endpoint ())
           .set_send_timeout (configured);
         configured_options.apply ();
         EXPECT_EQ (expected, zlink::framework::detail::channel_runtime_t::from (
@@ -634,9 +635,9 @@ TEST (ChannelCoreAdmission, OnlyPublisherSnapshotCarriesSendTimeout)
     zlink::framework::handler_registry_t handlers;
     zlink::framework::serializer_registry_t serializers;
     zlink::framework::zlink_framework_options_t options (services, handlers, serializers, builder);
-    builder.channel ("client").enable_client ().connect (unique_inproc_endpoint ());
+    builder.channel ("client").enable_client ().connect (unique_core_endpoint ());
     options.add_fanout_channel ("publisher")
-      .enable_publisher (unique_inproc_endpoint ())
+      .enable_publisher (unique_core_endpoint ())
       .set_send_timeout (137ms);
     options.apply ();
     const auto snapshots =
