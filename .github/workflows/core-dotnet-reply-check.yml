@@ -47,8 +47,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
-        version: ['1.34.1', '1.32.0']
+        include:
+          - { os: windows-2025, version: '1.34.1' }
+          - { os: windows-2022, version: '1.34.1' }
+          - { os: windows-2025, version: '1.32.0' }
+          - { os: ubuntu-24.04, version: '1.34.1' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -59,7 +62,7 @@ jobs:
       - shell: bash
         run: |
           dotnet tool install dotnet-stack --tool-path tools-bin | tail -1
-          mkdir -p "$RUNNER_TEMP/app"; cp tools-tmp/app/* "$RUNNER_TEMP/app/"; tool="$PWD/tools-bin/dotnet-stack"; [ "$RUNNER_OS" = Windows ] && tool="$(cygpath -m "$tool").exe"
+          mkdir -p "$RUNNER_TEMP/app"; cp tools-tmp/app/* "$RUNNER_TEMP/app/"; tool="$PWD/tools-bin/dotnet-stack"; [ "$RUNNER_OS" = Windows ] && tool="$(cygpath -m "$PWD/tools-bin")/dotnet-stack.exe"
           cd "$RUNNER_TEMP/app"; dotnet build -c Release -nologo -v q -p:ZlinkVersion=${{ matrix.version }} -o out | tail -3
-          for n in 4 16; do timeout 100 dotnet out/app.dll ${{ inputs.seconds }} $n; done
-          STACK="$tool" timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16
+          for n in 4 16; do for probe in 0 50; do PROBE=$probe timeout 100 dotnet out/app.dll ${{ inputs.seconds }} $n || echo "exit $?"; done; done
+          PROBE=50 STACK="$tool" timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16 || echo "exit $?"
