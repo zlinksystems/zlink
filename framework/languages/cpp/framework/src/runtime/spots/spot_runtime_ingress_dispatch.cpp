@@ -304,16 +304,16 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
                                                 "spot context is not registered");
     }
     if (parts.empty ()) {
-        return result_t<submission_t>::failure (framework_error_kind_t::protocol_error,
-                                                "spot subscription frame is empty");
+        report_spot_dispatch_error (
+          _state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
+          dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop, std::nullopt,
+          topic, std::string (context._state->spot_id));
+        return result_t<submission_t>::success (std::nullopt);
     }
     /* Fan-out wire envelope (flow-correlation §4.1): the decoded header
      * carries the publisher's flow pair, so every subscriber line — including
-     * skip/drop lines — shares the tree's flow id. The frame is either the
-     * framework's self-delimited single part (['Z''L''F''E'][u32 BE
-     * header_len][header JSON][body]), a true two-part envelope from a
-     * parts-preserving wire, or a bare payload from a non-framework publisher
-     * (dispatched without a flow pair). */
+     * skip/drop lines — shares the tree's flow id. Framework publish records
+     * have a ChannelHeader part followed by the encoded body part. */
     const runtime::messaging::envelope_codec_t codec;
     /* flow-correlation §4: at Off the publisher's flow pair is neither
      * validated nor materialized from the fan-out envelope. */
@@ -325,7 +325,7 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
     std::string channel_name;
     std::string content_type = runtime::messaging::envelope_codec_t::default_content_type;
     bool report_decode_failure = false;
-    if (parts.size () >= 2) {
+    if (parts.size () == 2) {
         const runtime::messaging::message_parts_t envelope_parts{std::vector (parts)};
         auto header = codec.decode_header (envelope_parts, capture_flow);
         auto decoded_body = codec.decode_body (envelope_parts);
@@ -342,49 +342,13 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
             report_decode_failure = true;
         }
     } else {
-        const auto &frame = parts.front ();
-        const auto bytes = frame.to_bytes ();
-        const bool framed = bytes.size () >= 8 && bytes[0] == static_cast<std::uint8_t> ('Z')
-                            && bytes[1] == static_cast<std::uint8_t> ('L')
-                            && bytes[2] == static_cast<std::uint8_t> ('F')
-                            && bytes[3] == static_cast<std::uint8_t> ('E');
-        if (framed) {
-            /* The 'ZLFE' prefix is reserved by the fanout wire contract for
-             * framework frames — a raw publisher whose payload begins with
-             * it is out of contract (CPP-FANOUT-WIRE-001 tracks the final
-             * cross-language wire). On a magic match any failure past this
-             * point drops the message instead of handing a corrupted body
-             * to the application handler. header_size is compared against
-             * the remainder (never added to the prefix width) so an
-             * adversarial length cannot wrap std::size_t. */
-            const std::size_t header_size = (static_cast<std::size_t> (bytes[4]) << 24)
-                                            | (static_cast<std::size_t> (bytes[5]) << 16)
-                                            | (static_cast<std::size_t> (bytes[6]) << 8)
-                                            | static_cast<std::size_t> (bytes[7]);
-            report_decode_failure = true;
-            if (header_size > 0 && header_size <= bytes.size () - 8) {
-                auto header = codec.decode_header (
-                  zlink::message_t::from (std::vector<std::uint8_t> (
-                    bytes.begin () + 8,
-                    bytes.begin () + 8 + static_cast<std::ptrdiff_t> (header_size))),
-                  capture_flow);
-                if (header) {
-                    body = zlink::message_t::from (std::vector<std::uint8_t> (
-                      bytes.begin () + 8 + static_cast<std::ptrdiff_t> (header_size),
-                      bytes.end ()));
-                    flow_id = header.value ().flow_id;
-                    flow_origin = header.value ().flow_origin;
-                    content_type = header.value ().content_type;
-                    channel_name = std::move (header.value ().channel_name);
-                    if (!header.value ().message_name.empty ()) {
-                        packet_name = header.value ().message_name;
-                    }
-                    report_decode_failure = false;
-                }
-            }
-        }
+        report_decode_failure = true;
     }
     if (report_decode_failure) {
+        report_spot_dispatch_error (
+          _state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
+          dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop, packet_name, topic,
+          std::string (context._state->spot_id));
         return result_t<submission_t>::success (std::nullopt);
     }
     if (multicast)

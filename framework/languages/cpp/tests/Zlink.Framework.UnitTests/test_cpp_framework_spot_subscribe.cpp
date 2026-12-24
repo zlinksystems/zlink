@@ -188,6 +188,32 @@ TEST_F (SpotSubscribe, RuntimeTopicReachesNamedChannel)
     EXPECT_EQ ((std::vector<std::string>{topic}), subscriber->topics);
 }
 
+TEST_F (SpotSubscribe, SinglePartPublishIsDroppedWithInvalidFrameDiagnostic)
+{
+    constexpr auto topic = "single-part";
+    subscribe (channel, topic);
+    std::atomic_int invalid_frame_diagnostics{0};
+    fw::logging_builder_t logging;
+    logging.use_provider ("single-part-publish", [&] (const fw::log_record_t &record) {
+        const auto has_field = [&] (std::string_view key, std::string_view value) {
+            return std::ranges::any_of (record.fields, [&] (const auto &field) {
+                return field.key == key && field.value == value;
+            });
+        };
+        if (has_field ("event_id", "zlink.dispatch_error") && has_field ("reason", "invalid_frame"))
+            invalid_frame_diagnostics.fetch_add (1, std::memory_order_relaxed);
+    });
+    detail::dispatch_options_access_t::set_logger (node->dispatch,
+                                                   logging.create_logger ("single-part-publish"));
+    std::vector<zlink::message_t> parts{zlink::message_t::from (std::string ("{\"value\":1}"))};
+    const auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
+      context, topic, parts, provider, serializers);
+    ASSERT_TRUE (submitted);
+    EXPECT_FALSE (submitted.value ());
+    EXPECT_TRUE (subscriber->values.empty ());
+    EXPECT_EQ (1, invalid_frame_diagnostics.load (std::memory_order_relaxed));
+}
+
 TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
 {
     namespace host = fw::runtime::host;
