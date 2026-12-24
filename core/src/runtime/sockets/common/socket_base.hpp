@@ -1487,6 +1487,16 @@ class socket_base_t : public own_t,
         return _test_admit_send_parts_scoped_count.load (
           std::memory_order_acquire);
     }
+    // Counts the blocking sends that are registered as waiting.
+    uint32_t test_blocking_send_waiter_count ()
+    {
+        socket_blocking_send_runtime_t &runtime = blocking_send_runtime ();
+        scoped_lock_t lock (runtime.sync);
+        uint32_t waiters = 0;
+        for (const auto &wait : runtime.logical_waits)
+            waiters += wait.second.waiters;
+        return waiters;
+    }
     uint64_t test_send_attempt_part_copy_count () const
     {
         return _test_send_attempt_part_copy_count.load (

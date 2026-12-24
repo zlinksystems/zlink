@@ -16,6 +16,8 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 - A message of several parts whose last part exceeds the receive HWM is received once the messages before it have been read. Before, if an earlier message was still unread when it arrived, it was never received, and neither was anything behind it on that connection. This also affected a published event with one body part, because the topic is a part of its own (#56).
 - A STREAM send with `ZLINK_SEND_FLAGS_NONE` to a RID whose connection is gone returns `ZLINK_SUBMIT_NOT_CONNECTED` at once. Before, it waited for the whole `SNDTIMEO` and returned `ZLINK_SUBMIT_BACKPRESSURED`. A STREAM reconnect uses a new RID, so the wait could never succeed (#1023).
+- A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
+- A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
 
 ## [1.34.0]
 

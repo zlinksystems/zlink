@@ -1116,7 +1116,7 @@ Core는 대기 토큰을 등록하지 않는다. 호출은 그대로 `ZLINK_SUBM
 | `DONTWAIT` 즉시 admission | `ZLINK_SUBMIT_OK` | 0 | 없음 |
 | `DONTWAIT` backpressure 또는 target 준비 전 | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | nonzero 대기 토큰 | WRITABLE 한 건 |
 | STREAM RID에 route 없음 | `ZLINK_SUBMIT_NOT_CONNECTED`, `EHOSTUNREACH` | 0 | 없음 |
-| STREAM `NONE`이 기다리는 중에 연결이 끊김 | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | 없음 |
+| STREAM `NONE`이 기다리는 중에 물리 연결이 끊김 | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | 없음 |
 | ROUTER directed send에서 route 없음 | [ROUTER option §5](07-router.ko.md#5-router-option) | §5 | §5 |
 | completion reservation 상한 초과 | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | 0 | 없음 |
 | validation·target 실패 | 해당 submit result | 0 | 없음 |

@@ -1189,7 +1189,7 @@ no WRITABLE record. A REQUEST keeps its wait token and WRITABLE record in the sa
 | Immediate `DONTWAIT` admission | `ZLINK_SUBMIT_OK` | 0 | none |
 | `DONTWAIT` backpressured or target not ready yet | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | nonzero wait token | one WRITABLE record |
 | STREAM RID with no route | `ZLINK_SUBMIT_NOT_CONNECTED`, `EHOSTUNREACH` | 0 | none |
-| STREAM connection ends during a `NONE` wait | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | none |
+| STREAM physical connection ends during a `NONE` wait | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | none |
 | ROUTER directed send with no route | [ROUTER options §5](07-router.en.md#5-router-options) | §5 | §5 |
 | Completion reservation limit exceeded | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | 0 | none |
 | Validation or target failure | applicable submit result | 0 | none |
