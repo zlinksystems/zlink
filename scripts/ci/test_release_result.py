@@ -165,6 +165,7 @@ class WorkflowTest(unittest.TestCase):
         for workflow, publish, gates in (
                 ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
                 ("framework-release", "publish-node", ["test-node", "build-node", "examples-node"]),
+                ("framework-release", "publish-java", ["test-java", "build-java", "examples-java"]),
                 ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
             with self.subTest(publish):
                 body = self.job_bodies(workflow)[publish]
