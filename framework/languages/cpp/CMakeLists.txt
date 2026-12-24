@@ -4093,6 +4093,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_application_job_queue PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
+    test_cpp_framework_application_job_queue_limits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_application_job_queue_limits.cpp
+    "framework-unit;framework-regression;execution;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_application_job_queue_limits)
+  target_include_directories(test_cpp_framework_application_job_queue_limits PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
     test_cpp_framework_spot_subscribe
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_subscribe.cpp
     "framework-unit;framework-contract;spot"
