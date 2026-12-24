@@ -76,7 +76,7 @@ public sealed class EmptyProtobufPayloadTests
             {
                 try
                 {
-                    return await SubmitAsync(value);
+                    return await SubmitAsync(value, warm ? null : $"value:{Filled}");
                 }
                 catch (Exception) when (warm && DateTime.UtcNow < deadline)
                 {
@@ -91,7 +91,7 @@ public sealed class EmptyProtobufPayloadTests
             }
         }
 
-        Task<string> SubmitAsync(string value)
+        Task<string> SubmitAsync(string value, string? skip)
         {
             var message = new StringValue { Value = value };
             var routes = client.Services.GetRequiredService<IZLinkRouteClient>();
@@ -102,12 +102,17 @@ public sealed class EmptyProtobufPayloadTests
                     var channel = path == "mesh-channel" ? MeshWork : Work;
                     return kind switch
                     {
-                        "send" => SentAsync(() => routes.SendToChannel(channel, message).Async()),
-                        "request" => RequestedAsync(async () =>
-                            await routes
-                                .RequestToChannel(channel, message)
-                                .Timeout(Wait)
-                                .Async<Handled>()
+                        "send" => SentAsync(
+                            skip,
+                            () => routes.SendToChannel(channel, message).Async()
+                        ),
+                        "request" => RequestedAsync(
+                            skip,
+                            async () =>
+                                await routes
+                                    .RequestToChannel(channel, message)
+                                    .Timeout(Wait)
+                                    .Async<Handled>()
                         ),
                         _ => RepliedAsync(async () =>
                             await routes
@@ -119,12 +124,17 @@ public sealed class EmptyProtobufPayloadTests
                 case "node":
                     return kind switch
                     {
-                        "send" => SentAsync(() => routes.SendToNode(Mesh, rid, message).Async()),
-                        "request" => RequestedAsync(async () =>
-                            await routes
-                                .RequestToNode(Mesh, rid, message)
-                                .Timeout(Wait)
-                                .Async<Handled>()
+                        "send" => SentAsync(
+                            skip,
+                            () => routes.SendToNode(Mesh, rid, message).Async()
+                        ),
+                        "request" => RequestedAsync(
+                            skip,
+                            async () =>
+                                await routes
+                                    .RequestToNode(Mesh, rid, message)
+                                    .Timeout(Wait)
+                                    .Async<Handled>()
                         ),
                         _ => RepliedAsync(async () =>
                             await routes
@@ -134,20 +144,22 @@ public sealed class EmptyProtobufPayloadTests
                         ),
                     };
                 case "fanout":
-                    return SentAsync(() =>
-                        client
-                            .Services.GetRequiredService<IZLinkFanoutClient>()
-                            .Publish(Events, message)
-                            .Async()
+                    return SentAsync(
+                        skip,
+                        () =>
+                            client
+                                .Services.GetRequiredService<IZLinkFanoutClient>()
+                                .Publish(Events, message)
+                                .Async()
                     );
                 case "stream":
-                    return StreamAsync(message);
+                    return StreamAsync(message, skip);
                 default:
-                    return SpotAsync(message);
+                    return SpotAsync(message, skip);
             }
         }
 
-        async Task<string> SpotAsync(StringValue message)
+        async Task<string> SpotAsync(StringValue message, string? skip)
         {
             var spotId = $"empty-{Guid.NewGuid():N}";
             var caller = path == "spot-local" ? server : client;
@@ -157,29 +169,35 @@ public sealed class EmptyProtobufPayloadTests
                 .InMesh(Mesh)
                 .Timeout(Wait);
             if (kind == "create")
-                return await SentAsync(async () => await creation.Request(message).Async());
+                return await SentAsync(skip, async () => await creation.Request(message).Async());
             await creation.Async();
             probe.Drain();
             var spots = caller.Services.GetRequiredService<IZLinkSpotClient>();
             return kind switch
             {
-                "send" => await SentAsync(() =>
-                    // One Spot cannot take the same packet as both a send and a request.
-                    spots
-                        .SendToSpot(
-                            spotId,
-                            new BytesValue { Value = ByteString.CopyFromUtf8(message.Value) }
-                        )
-                        .Async()
+                "send" => await SentAsync(
+                    skip,
+                    () =>
+                        // One Spot cannot take the same packet as both a send and a request.
+                        spots
+                            .SendToSpot(
+                                spotId,
+                                new BytesValue { Value = ByteString.CopyFromUtf8(message.Value) }
+                            )
+                            .Async()
                 ),
-                "request" => await RequestedAsync(async () =>
-                    await spots.RequestToSpot(spotId, message).Timeout(Wait).Async<Handled>()
+                "request" => await RequestedAsync(
+                    skip,
+                    async () =>
+                        await spots.RequestToSpot(spotId, message).Timeout(Wait).Async<Handled>()
                 ),
-                "publish" => await SentAsync(() =>
-                    server
-                        .Services.GetRequiredService<IZLinkSpotPublisherClient>()
-                        .Publish(MeshWork, Topic, message)
-                        .Async()
+                "publish" => await SentAsync(
+                    skip,
+                    () =>
+                        server
+                            .Services.GetRequiredService<IZLinkSpotPublisherClient>()
+                            .Publish(MeshWork, Topic, message)
+                            .Async()
                 ),
                 _ => await RepliedAsync(async () =>
                     await spots
@@ -190,7 +208,7 @@ public sealed class EmptyProtobufPayloadTests
             };
         }
 
-        async Task<string> StreamAsync(StringValue message)
+        async Task<string> StreamAsync(StringValue message, string? skip)
         {
             var state = await server.Runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
             await using var connector = ZlinkStreamConnectorFactory.Create(
@@ -206,15 +224,18 @@ public sealed class EmptyProtobufPayloadTests
             await connector.Connect.Async();
             var result = kind switch
             {
-                "send" => await SentAsync(async () =>
-                    await connector.Send(message).PacketName("record").Async()
+                "send" => await SentAsync(
+                    skip,
+                    async () => await connector.Send(message).PacketName("record").Async()
                 ),
-                "request" => await RequestedAsync(async () =>
-                    await connector
-                        .Request(message)
-                        .PacketName("record-and-reply")
-                        .Timeout(Wait)
-                        .Async<StringValue>()
+                "request" => await RequestedAsync(
+                    skip,
+                    async () =>
+                        await connector
+                            .Request(message)
+                            .PacketName("record-and-reply")
+                            .Timeout(Wait)
+                            .Async<StringValue>()
                 ),
                 _ => await RepliedAsync(async () =>
                     await connector
@@ -228,16 +249,16 @@ public sealed class EmptyProtobufPayloadTests
             return result;
         }
 
-        async Task<string> SentAsync(Func<ValueTask> submit)
+        async Task<string> SentAsync(string? skip, Func<ValueTask> submit)
         {
             await submit();
-            return await probe.ReadAsync();
+            return await probe.ReadAsync(skip);
         }
 
-        async Task<string> RequestedAsync<TReply>(Func<Task<TReply>> request)
+        async Task<string> RequestedAsync<TReply>(string? skip, Func<Task<TReply>> request)
         {
             await request();
-            return await probe.ReadAsync();
+            return await probe.ReadAsync(skip);
         }
 
         static async Task<string> RepliedAsync(Func<Task<StringValue>> request) =>
@@ -258,11 +279,16 @@ public sealed class EmptyProtobufPayloadTests
                 message is null ? "null" : $"value:{message.Value.ToStringUtf8()}"
             );
 
-        internal async Task<string> ReadAsync()
+        internal async Task<string> ReadAsync(string? skip)
         {
             // Cancel the read itself: an abandoned read would take the next message.
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            return await _received.Reader.ReadAsync(timeout.Token);
+            while (true)
+            {
+                var received = await _received.Reader.ReadAsync(timeout.Token);
+                if (received != skip)
+                    return received;
+            }
         }
 
         internal void Drain()
@@ -365,8 +391,14 @@ public sealed class EmptyProtobufPayloadTests
 
         public async ValueTask DisposeAsync()
         {
-            await hosted.StopAsync(CancellationToken.None);
-            await provider.DisposeAsync();
+            try
+            {
+                await hosted.StopAsync(CancellationToken.None);
+            }
+            finally
+            {
+                await provider.DisposeAsync();
+            }
         }
     }
 
