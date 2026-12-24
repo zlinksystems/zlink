@@ -995,12 +995,14 @@ export function encodeLogicalMulticastHeader(
   channelName: string,
   topic: string,
   sourceSpotId: string,
-  payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
+  payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>,
+  metadataFrame?: ServiceMetadataWire
 ): Buffer {
   return encodeServiceRecord(logicalMulticastCommand, {
     channelName,
     topic,
     sourceSpotId,
+    metadata: metadataFrame,
     payloadDescriptor:
       payload === undefined
         ? undefined
