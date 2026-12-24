@@ -163,6 +163,7 @@ internal sealed class ZLinkSpotActivationFactory(
     }
 
     public async ValueTask<ZLinkSpotActivation> CreateInstanceAsync(
+        string stableType,
         Type spotType,
         IZLinkBackendSpot nativeSpot,
         string spotId,
@@ -180,6 +181,7 @@ internal sealed class ZLinkSpotActivationFactory(
             spotScope = services.CreateAsyncScope();
             scopeCreated = true;
             activation = new ZLinkInstanceSpotActivation(
+                stableType,
                 runtime,
                 spotScope,
                 nativeSpot,
