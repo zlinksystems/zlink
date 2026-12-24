@@ -86,7 +86,7 @@ for (const count of [1, 16]) {
     const permits = [];
     for (let i = 0; i <= count; i++) {
       const permit = await queue.acquire(undefined, 'remote');
-      permit.markApplicationQueued();
+      permit.markApplicationQueued(0);
       permits.push(permit);
     }
     let ready;
@@ -256,7 +256,7 @@ test('a record after an idle period does not spend a timer yield', async (t) => 
       // Each record arrives after the pump has been idle longer than its budget.
       now += 50;
       const permit = await queue.acquire(undefined, 'remote');
-      permit.markApplicationQueued();
+      permit.markApplicationQueued(0);
       permits.push(permit);
       assert.equal(
         mailbox.tryEnqueue({
