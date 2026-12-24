@@ -3,6 +3,7 @@ using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Locations;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -222,7 +223,7 @@ public sealed class ActorRemoteDestroyAcceptanceTests
 
         await hosts.AssertFailureAsync(ZLinkFrameworkErrorKind.DeadlineExceeded);
 
-        Assert.True(closing.Started.Task.IsCompleted);
+        await closing.Started.Task.WaitAsync(DestroyHost.Limit);
         Assert.Equal("ready", await hosts.Owner.AuthorityAsync());
         Assert.Equal(1UL, hosts.Commands);
         await hosts.Owner.RequestActorAsync(DestroyHost.Target);
@@ -261,11 +262,13 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
             await caller.WaitForRouteAsync(owner);
             return new RemoteDestroyHosts(owner, caller, target);
         }
-        catch
+        catch (Exception failure)
         {
+            var failures = new ZLinkFailureCollector(failure);
             if (caller is not null)
-                await caller.DisposeAsync();
-            await owner.DisposeAsync();
+                await failures.CaptureAsync(caller.DisposeAsync);
+            await failures.CaptureAsync(owner.DisposeAsync);
+            failures.ThrowIfAny();
             throw;
         }
     }
@@ -297,8 +300,10 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _monitor.Dispose();
-        await Caller.DisposeAsync();
-        await Owner.DisposeAsync();
+        var failures = new ZLinkFailureCollector();
+        failures.Capture(_monitor.Dispose);
+        await failures.CaptureAsync(Caller.DisposeAsync);
+        await failures.CaptureAsync(Owner.DisposeAsync);
+        failures.ThrowIfAny();
     }
 }

@@ -237,13 +237,15 @@ internal sealed partial class ZLinkActorSessionManager
     {
         if (transaction.OwnsExecution)
         {
-            var teardown = StartActorTeardown(
-                state,
-                nativeActor,
-                transaction,
-                callerTurnEnd: null,
-                closingPublished: false,
-                cancellationToken
+            var teardown = state.BeginHandlerActivationAsyncCompletion(
+                PrepareActorTeardown(
+                    state,
+                    nativeActor,
+                    transaction,
+                    callerTurnEnd: null,
+                    closingPublished: false,
+                    cancellationToken
+                )
             );
             if (state.OwnsCurrentDispatch)
             {
@@ -270,7 +272,7 @@ internal sealed partial class ZLinkActorSessionManager
     /// Runs steps 2 to 4 of Actor model §6.8 after the Actor's accepted turns and
     /// <paramref name="callerTurnEnd"/>, and returns their failure.
     /// </summary>
-    private Task<Exception?> StartActorTeardown(
+    private Func<ValueTask<Exception?>> PrepareActorTeardown(
         ZLinkActorRuntimeState state,
         ZLinkBackendActorRef nativeActor,
         ZLinkActorTeardownOperation transaction,
@@ -278,7 +280,7 @@ internal sealed partial class ZLinkActorSessionManager
         bool closingPublished,
         CancellationToken cancellationToken
     ) =>
-        state.BeginHandlerActivationAsyncCompletion<Exception?>(async () =>
+        async () =>
         {
             if (callerTurnEnd is not null)
                 await callerTurnEnd.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -351,7 +353,7 @@ internal sealed partial class ZLinkActorSessionManager
                 return failure;
             }
             return null;
-        });
+        };
 
     private async Task ObserveActorTeardownAsync(
         ZLinkActorRuntimeState state,
