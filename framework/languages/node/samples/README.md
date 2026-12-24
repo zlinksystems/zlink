@@ -24,7 +24,8 @@ reachable from inside the repository; not needed to run the samples).
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **Node.js 22 or newer.** `@zlink-systems/zlink` declares `"engines": { "node": ">=22" }`.
   Check with `node --version`. Starting at `@zlink-systems/framework` 0.18.1, it pins
@@ -46,25 +47,33 @@ That directory contains `Bingo.Ts/`, `TicTacToe.Ts/`, … the seven samples. Eac
 `@zlink-systems/*` from the npm registry at the version that sample pins. Samples are not an npm
 workspace, so install each one separately.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
-cd Bingo.Ts
-npm install
-npm run browser:install   # only for samples that use Chromium (all but ShoppingMall.Ts)
+(cd Bingo.Ts && npm install)
+(cd DeliveryDispatch.Ts && npm install)
+(cd GameQuest.Ts && npm install)
+(cd ShoppingMall.Ts && npm install)
+(cd SupportChat.Ts && npm install)
+(cd TicTacToe.Ts && npm install)
+(cd ZoneWorld && npm install)
+(cd Bingo.Ts && npm run browser:install)   # shared by the samples that use Chromium (all but ShoppingMall.Ts)
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Set-Location Bingo.Ts
-npm install
-npm run browser:install   # only for samples that use Chromium (all but ShoppingMall.Ts)
+Push-Location Bingo.Ts; npm install; Pop-Location
+Push-Location DeliveryDispatch.Ts; npm install; Pop-Location
+Push-Location GameQuest.Ts; npm install; Pop-Location
+Push-Location ShoppingMall.Ts; npm install; Pop-Location
+Push-Location SupportChat.Ts; npm install; Pop-Location
+Push-Location TicTacToe.Ts; npm install; Pop-Location
+Push-Location ZoneWorld; npm install; Pop-Location
+Push-Location Bingo.Ts; npm run browser:install; Pop-Location   # shared by the samples that use Chromium (all but ShoppingMall.Ts)
 ```
 
-Repeat with the other sample names in place of `Bingo.Ts` (`DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`). Installing only the samples you
-plan to check is fine.
+Installing only the samples you plan to check is fine.
 
 Inside the repository, sharing the Node framework workspace, you can prepare everything at once
 from the workspace root instead. Build the local binding and HTTP client packages before `npm ci`:
@@ -113,24 +122,33 @@ Linux/WSL has no separate build step — `run_sample.sh` in "Run" below builds i
 ## Run
 
 Each sample has a `run_sample.sh` (Linux/WSL) and `run_sample.ps1` (Windows); one invocation runs
-one sample. Call it from this directory as-is.
+one sample. Call it from this directory as-is. The block below runs the seven in turn.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
+./Bingo.Ts/run_sample.sh
+./DeliveryDispatch.Ts/run_sample.sh
+./GameQuest.Ts/run_sample.sh
+./ShoppingMall.Ts/run_sample.sh
+./SupportChat.Ts/run_sample.sh
 ./TicTacToe.Ts/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
+./Bingo.Ts/run_sample.ps1
+./DeliveryDispatch.Ts/run_sample.ps1
+./GameQuest.Ts/run_sample.ps1
+./ShoppingMall.Ts/run_sample.ps1
+./SupportChat.Ts/run_sample.ps1
 ./TicTacToe.Ts/run_sample.ps1
+./ZoneWorld/run_sample.ps1
 ```
 
-Checking all seven means seven invocations. Put `DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld` in place of `Bingo.Ts` in turn to
-run them one at a time (only `ZoneWorld` has no `.Ts` suffix). The detailed criteria for how a
-run works are owned by the repository's
+The detailed criteria for how a run works are owned by the repository's
 [common sample document](../../../doc/framework/common/sample/README.en.md), in the section on
 sample run scripts and Redis isolation.
 

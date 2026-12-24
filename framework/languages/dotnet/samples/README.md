@@ -11,7 +11,8 @@ Korean canonical version is [README.ko.md](README.ko.md).
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **.NET SDK 8.0** -- `dotnet --version` reports an `8.0.x` SDK, on PATH.
 - **Docker Desktop** (or another Docker Engine), running and reachable from
@@ -41,7 +42,7 @@ Each `run_sample.sh`/`run_sample.ps1` builds its own sample before running
 it -- there is no separate build step to run first. To build one sample by
 hand (for example to check it compiles without running it):
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 dotnet build TicTacToe/TicTacToe.sln
@@ -78,26 +79,31 @@ section; what follows is only the command for this language, run from this
 `samples` directory (`framework/languages/dotnet/samples` in a repository
 checkout, or `samples/` in the cloned examples repository). The runner
 starts its own Redis container in Docker itself -- do not start one by hand.
-This saves the run's own output to a file the next section checks.
+The block below runs the seven in turn.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
-set -o pipefail
-./TicTacToe/run_sample.sh 2>&1 | tee tictactoe-run.log
+./Bingo/run_sample.sh
+./DeliveryDispatch/run_sample.sh
+./GameQuest/run_sample.sh
+./ShoppingMall/run_sample.sh
+./SupportChat/run_sample.sh
+./TicTacToe/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-.\TicTacToe\run_sample.ps1 *>&1 | Tee-Object -FilePath tictactoe-run.log
-if ($LASTEXITCODE -ne 0) { throw "run_sample.ps1 failed with exit $LASTEXITCODE" }
+.\Bingo\run_sample.ps1
+.\DeliveryDispatch\run_sample.ps1
+.\GameQuest\run_sample.ps1
+.\ShoppingMall\run_sample.ps1
+.\SupportChat\run_sample.ps1
+.\TicTacToe\run_sample.ps1
+.\ZoneWorld\run_sample.ps1
 ```
-
-There are seven .NET samples, so checking them all takes seven invocations.
-Substitute `Bingo`, `DeliveryDispatch`, `GameQuest`, `ShoppingMall`,
-`SupportChat`, `TicTacToe`, and `ZoneWorld` (and each one's own completion
-marker below) in turn, one at a time.
 
 The runner creates
 role-specific configuration files, starts each role as a separate process,
@@ -122,22 +128,21 @@ and prints that sample's completion marker as its last line before exiting
 | GameQuest | `gamequest-placement=completed` |
 | ZoneWorld | `zoneworld=completed` |
 
-For TicTacToe, that means `tictactoe-run.log` from "Run" above ends with
-`tictactoe-placement=completed`:
+The block below checks this with TicTacToe alone.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
-grep -q 'tictactoe-placement=completed' tictactoe-run.log
+set -o pipefail
+./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'
 echo "tictactoe=ok"
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-if (-not (Select-String -Path tictactoe-run.log -Pattern 'tictactoe-placement=completed' -Quiet)) {
-  throw "tictactoe verify failed"
-}
+$lines = @(& .\TicTacToe\run_sample.ps1 *>&1 | ForEach-Object { "$_" })
+if ($lines[-1] -ne 'tictactoe-placement=completed') { throw ('TicTacToe failed: ' + $lines[-1]) }
 Write-Output 'tictactoe=ok'
 ```
 

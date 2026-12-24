@@ -398,6 +398,7 @@ physical pipe 선택·교체는 [Core ROUTER §10.1](../../../../../../../core/d
 - ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — kind `0x02`, head `ChannelHeader`, 뒤에 payload인 한 part record([§2](#record-구성)) — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
 - ClientServer application metadata의 내부 wire 표현은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 정한다.
 - RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command message에는 `metadata` 필드가 없으며, 별도 metadata나 header와 metadata 중 하나를 고르는 처리는 없다. `.proto`가 이 금지를 표현한다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.
+- `logicalMulticast`(23)의 application payload는 [Framework multipart application profile](#framework-multipart-application-profile)이며 part는 둘이다. Part 0은 `ChannelHeader`이고 part 1은 그 header의 codec으로 만든 payload다. Application metadata는 이 command의 `MetadataFrame` 필드에만 싣는다. 받는 쪽은 part 0을 `ChannelHeader`로만 decode하며, part가 둘이 아니거나 decode에 실패한 message는 invalid frame으로 처리한다.
 - node 여럿이 이름으로 서로를 찾는 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 record를 ClientServer connection에 재사용하거나 반대로 재사용하면 protocol error다.
 
 ## 5. Service liveness
@@ -680,7 +681,9 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   connection으로 운반한다. 그 record의 application payload는 다른 command와 같이 head 뒤 raw bytes로 싣고,
   packet name과 content type은 frozen record의 `payload_descriptor`가 싣는다(`payload-descriptor-frame`, [07 §8](07-service-wire-schema.ko.md#8-생성된-validator)). Saved queue 작업이나 timer는 결코 담지 않으며 그것들은 오직 command
   52 chunk로만 이동한다. Saved queue prefix와 timer를 포함하지 않으며 record별 ACK나
-  numeric high-water를 만들지 않는다.
+  numeric high-water를 만들지 않는다. `object`에는 같은 relocation의 command 40과 34에 적은 이동 단위를 적는다. User Spot과
+  member Actor가 한 이동 단위로 이동할 때는 member Actor의 record에도 그 Spot을 적으며, 어느 Actor의 것인지는 frozen record의 target이 나타낸다. Target은
+  `object`가 그 이동 단위와 다른 record를 protocol error로 거부한다.
 - Source는 현재 ingress-hold relay prefix 뒤에 command 34 `relocationCutover`를 `[send]`로
   넣는다. Body에는 그 boundary가 마감하는 정확한 relay batch를 설명하는 `boundary_record_count`와
   `boundary_checksum_crc32c`가 추가된다. Target은 response를 보내지 않는다. Reserved ID 32, 35와

@@ -86,6 +86,7 @@ set(unittests
     unittest_auto_hwm_policy
     unittest_flow_state_frame
     unittest_pipe_byte_charge
+    unittest_asio_connecter_connect_drain
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
     unittest_asio_write_turn_policy
@@ -322,8 +323,7 @@ set_tests_properties(unittest_windows_fdpair PROPERTIES
 set(SERIAL_UNIT_TESTS
     unittest_core_receive_wake_paths # wake-up < 250 ms
     unittest_core_send_structure # each refused send < 50 ms
-    unittest_inproc_unbind_peer_async # unbind < 100 ms
-    unittest_submit_retry) # SNDTIMEO 40 ms ends < 200 ms
+    unittest_inproc_unbind_peer_async) # unbind < 100 ms
 set_tests_properties(${SERIAL_UNIT_TESTS} PROPERTIES
   RUN_SERIAL TRUE LABELS "unittest;serial")
 

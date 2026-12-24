@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -79,6 +80,16 @@ public record ZLinkAuthoritySnapshot(
         return relocation.prepared()
                 ? ownRelocation.getAsBoolean()
                 : relocation.phase().equals("preparing") || relocation.captured();
+    }
+
+    /** Whether the owner lease that this record names is valid now (Location runtime §6.1). */
+    public CompletionStage<Boolean> hasLiveOwner(ZLinkLocationRepository locations) {
+        return locations
+                .readOwnerLease(ownerId)
+                .thenApply(
+                        owner ->
+                                owner instanceof ZLinkOwnerLeaseFound found
+                                        && found.isLiveFor(ownerId, ownerLeaseGeneration));
     }
 
     public boolean relocationInProgress() {

@@ -188,7 +188,7 @@ public final class ZLinkActorCreationCoordinator
                                                             && authority.state()
                                                                     != ZLinkActorAuthorityPayloadCodec
                                                                             .State.CREATING) {
-                                                        return hasLiveOwner(snapshot)
+                                                        return snapshot.hasLiveOwner(locations)
                                                                 .thenCompose(
                                                                         live ->
                                                                                 live
@@ -446,17 +446,6 @@ public final class ZLinkActorCreationCoordinator
         return Duration.ofMillis(remainingMillis);
     }
 
-    private CompletionStage<Boolean> hasLiveOwner(ZLinkAuthoritySnapshot snapshot) {
-        return locations
-                .readOwnerLease(snapshot.ownerId())
-                .thenApply(
-                        owner ->
-                                owner instanceof ZLinkOwnerLeaseFound found
-                                        && found.isLiveFor(
-                                                snapshot.ownerId(),
-                                                snapshot.ownerLeaseGeneration()));
-    }
-
     private CompletionStage<ZLinkActorCreateResult> existing(
             ZLinkAuthoritySnapshot snapshot,
             String actorId,
@@ -467,11 +456,13 @@ public final class ZLinkActorCreationCoordinator
         if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
             return failed("Actor authority identity does not match");
         }
-        if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
+        boolean closing = authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+        if (closing && getOrCreate) {
             return awaitConflict().thenCompose(ignored -> observe.get());
         }
-        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
-                || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE) {
+        if (!closing
+                && (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
+                        || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE)) {
             return failed("Actor authority is not Ready");
         }
         if (!getOrCreate) {
@@ -736,7 +727,14 @@ public final class ZLinkActorCreationCoordinator
                                                 actor.actorId(),
                                                 published)
                                         .thenCompose(
-                                                ignored -> actors.confirmReady(actor.actorId()))
+                                                ignored ->
+                                                        actors.confirmReady(
+                                                                actor.actorId(),
+                                                                ZLinkAuthorityStored.created(
+                                                                                snapshot, ready)
+                                                                        .snapshot(
+                                                                                reservation
+                                                                                        .authorityKey())))
                                         .thenCompose(ignored -> response(envelope));
                             }
                             return actors.discardReservedActor(

@@ -70,6 +70,8 @@ export interface ZLinkActorManagerOptions {
     publishClosing: () => Promise<void>,
     terminal: () => Promise<void>
   ) => ZLinkActorDestroyOperation;
+  /** The Spot turn this call runs in, when the Actor's Entry Spot owns that turn. */
+  readonly currentEntrySpotTurn?: (actor: ZLinkActor) => object | undefined;
   readonly publishActorAuthority?: (
     actorType: string,
     actorRef: ActorRef,

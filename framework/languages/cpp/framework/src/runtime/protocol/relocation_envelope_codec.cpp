@@ -14,6 +14,7 @@
 #include <google/protobuf/io/coded_stream.h>
 #include <charconv>
 #include <set>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 
@@ -562,12 +563,12 @@ std::span<const std::uint8_t> write_record (std::vector<std::uint8_t> &stream,
     // The stream bounds apply to the serialized header and cumulative frame extent.
     const auto serialized_size = header.ByteSizeLong ();
     if (serialized_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
-        throw service_wire_error_t ("Relocation header exceeds the wire bound");
+        throw std::length_error ("Relocation header exceeds the wire bound");
     const auto header_size = static_cast<std::uint32_t> (serialized_size);
     const auto prefix_size = CodedOutputStream::VarintSize32 (header_size);
     const auto next_size = stream.size () + prefix_size + header_size + payload_size;
     if (next_size > service_wire::BOUNDS.relocationEnvelopeBytes)
-        throw service_wire_error_t ("Relocation stream exceeds the wire bound");
+        throw std::length_error ("Relocation stream exceeds the wire bound");
     const auto offset = stream.size ();
     const auto payload_offset = offset + prefix_size + header_size;
     stream.resize (new_join ? next_size : payload_offset);

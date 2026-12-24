@@ -1566,7 +1566,14 @@ export class ServiceStatefulRuntime {
       );
     }
     if (target === null) {
-      this.failExpiredSpotMessageFollow(state);
+      // A target can hold a copy of this work, so the requester must not resubmit it.
+      this.failExpiredSpotMessageFollow(
+        state,
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          `Spot '${state.source.spot.spotId}' relocation ended without a Message Follow route.`
+        )
+      );
       return true;
     }
     for (let index = 0; index < state.frozenCount; index++) {
@@ -6216,7 +6223,10 @@ export class ServiceStatefulRuntime {
       return undefined;
     }
     if (state.expiresAtMs !== undefined && state.expiresAtMs <= performance.now()) {
-      this.failExpiredSpotMessageFollow(state);
+      this.failExpiredSpotMessageFollow(
+        state,
+        new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+      );
       return null;
     }
     return state;
@@ -6426,7 +6436,7 @@ export class ServiceStatefulRuntime {
     }
   }
 
-  private failExpiredSpotMessageFollow(state: ServiceSpotMessageFollowState): void {
+  private failExpiredSpotMessageFollow(state: ServiceSpotMessageFollowState, error: Error): void {
     this.removeSpotMessageFollow(state);
     while (state.queuedCount > 0) {
       const current = this.peekSpotMessageFollow(state)!;
@@ -6435,7 +6445,7 @@ export class ServiceStatefulRuntime {
         const spotId = state.source.spot.spotId;
         this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
       } else if (correlation !== undefined) {
-        const result = failure(new ServiceStaleGenerationError('spot', state.source.spot.spotId));
+        const result = failure(error);
         (current.localReply ?? this.replyPort(current.ingress, correlation))(
           result.terminalResult,
           result.failureCode

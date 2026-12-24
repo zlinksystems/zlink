@@ -10,8 +10,8 @@
 > and this document fixes the **exact public surface** that meaning
 > has in TypeScript.
 
-The TypeScript connector is a browser client connector provided as the
-`@zlink-systems/stream-connector` package.
+The TypeScript connector is a client connector for browsers and React
+Native, provided as the `@zlink-systems/stream-connector` package.
 It's a module separate from the server framework, letting client code
 use request/reply, dispatch (`Manual`/`Immediate`), and a typed payload
 API. JSON, MessagePack, Protobuf, or a custom codec is injected as one
@@ -25,7 +25,7 @@ the injected codec.
 [Common Spec §2](../../32-stream-connector.en.md).** Per that
 assignment, what the TypeScript connector is responsible for is the
 **browser family** (web client, Unity WebGL, Cocos Creator web, Godot
-Web). A Node.js process isn't the connector's product execution
+Web) and **React Native apps** (0.80 or later, Hermes). A Node.js process isn't the connector's product execution
 environment.
 
 **Every engine building for web (browser/WASM) uses this connector
@@ -86,15 +86,27 @@ is never exposed as a public C# value. Connector type-based `Send<T>`/`Request<T
 
 The public entrypoint is a single package root,
 `@zlink-systems/stream-connector`. This entrypoint directly exports the
-browser implementation using the platform `WebSocket` and the ESM type
-declaration. A `/browser` subpath and a Node conditional export aren't
-provided.
+implementation using the platform `WebSocket` and the ESM type
+declaration. Browsers and React Native use the same file. `/browser` and
+`/react-native` subpaths and a Node conditional export aren't provided.
 
 **Contract:**
 
 - The package root's bundle graph **doesn't include a Node-only
   module such as `net`/`tls`/`Buffer`.** The verification scope is
   owned by §7's document.
+- In the `exports` of the package root and the public codec packages, the
+  `import` and `default` conditions point to the same client file.
+- **Importing and using the package root and the public codec packages
+  doesn't need the environment's `TextDecoder`.** UTF-8 decoding is as
+  follows in every execution environment.
+  - JSON payload: invalid bytes are rejected. A BOM isn't removed, so JSON
+    parsing rejects it.
+  - A string in a control frame: invalid bytes are rejected, and a leading
+    BOM is removed.
+  - Error payload: invalid bytes are replaced with U+FFFD and reading
+    continues, and a leading BOM is removed, so that a remote error isn't
+    turned into a decode error.
 - The common wire layer (`@zlink-systems/stream-wire`) runs as **the
   same code** in both runtimes. The browser ESM and server CommonJS
   deliverables use the same source and wire constants, and their
@@ -110,9 +122,17 @@ transport the TypeScript connector can use is **`ws` and `wss`.**
 immediately with `ZlinkStreamErrorCode.ConfigurationError`.** It
 doesn't attempt to connect and silently fail at runtime.
 
-In the browser, `ws`/`wss` are implemented with the **platform's
-native `WebSocket`.** Since the browser performs the handshake and
-framing, the connector doesn't implement it directly.
+`ws`/`wss` are implemented with the **platform's native `WebSocket`.**
+Since the platform performs the handshake and framing, the connector
+doesn't implement it directly.
+
+- The endpoint's scheme is case-insensitive, and an endpoint without a
+  host fails with `ConfigurationError`. The decision on the scheme and
+  host doesn't depend on the platform's `URL` implementation.
+- When the `WebSocket` of a connection attempt that has already ended by a
+  connect timeout, a cancellation, or `close()` opens later, the connector
+  closes it at once. The state, close reason, and reconnect of the current
+  connection don't change.
 
 ### 3.1 Transport Factory Injection
 
@@ -321,8 +341,8 @@ class ZlinkStreamException extends Error {
 }
 ```
 
-**`TlsValidationFailed` does not occur in a browser runtime**, because the
-browser's WebSocket API does not distinguish a TLS failure from an ordinary
+**`TlsValidationFailed` does not occur in this connector's execution
+environments**, because the platform's WebSocket API does not distinguish a TLS failure from an ordinary
 connection failure. The code stays in the closed enum above and simply goes
 unused there; the set itself does not change
 ([Common Spec §9.1](../../32-stream-connector.en.md#91-the-closed-error-code-set)).
@@ -527,7 +547,22 @@ The verification scope of common behavior is owned by
 [Common Stream Connector Spec §12](../../32-stream-connector.en.md#12-regression-test).
 The TypeScript surface must verify that item with the same meaning in
 the browser's WS/WSS environment. This document fixes the public
-TypeScript signature and browser execution environment.
+TypeScript signature and execution environments.
+
+React Native is checked with an app that adds no polyfill.
+
+- The app runs on an Android emulator, connects through the native
+  `WebSocket`, and completes JSON and Protobuf requests, a server push,
+  and a reconnect after the connection is lost.
+- The package root and the public codec packages, bundled with Metro, are
+  imported in Hermes, and for each of JSON, control frames, and error
+  payloads, input with invalid bytes and input with a BOM give the result
+  that §2 defines. Browsers are checked against the same expected values.
+- An uppercase scheme such as `WS://` is accepted, and an endpoint without
+  a host fails with `ConfigurationError`.
+- When the `WebSocket` of an attempt ended by each of a timeout, a
+  cancellation, and `close()` opens later, it is closed and no further
+  `Connected` event is raised.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->

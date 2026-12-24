@@ -25,11 +25,15 @@ on:
         default: false
         type: boolean
       cpp_platform:
-        description: 'C++ prebuilt platform (a single one rebuilds its files for a release that already exists)'
+        description: 'C++ prebuilt platform (a single one only in a run that does not publish)'
         required: true
         default: all
         type: choice
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
+  # Once a day (03:00 KST) main builds what a release would, without publishing. The owner allowed this
+  # automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -59,7 +63,9 @@ jobs:
       java_version: ${{ steps.version.outputs.java_version }}
       cpp_version: ${{ steps.version.outputs.cpp_version }}
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
+      cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
+      cpp_commit: ${{ steps.version.outputs.cpp_commit }}
       publish_registry: ${{ steps.version.outputs.publish_registry }}
     steps:
       - uses: actions/checkout@v5
@@ -86,7 +92,7 @@ jobs:
           else
             target="${REQUESTED_TARGET:-all}"
             version="${REQUESTED_VERSION}"
-            publish_registry="${REQUESTED_PUBLISH}"
+            publish_registry="${REQUESTED_PUBLISH:-false}"
             cpp_platform="${REQUESTED_CPP_PLATFORM:-all}"
           fi
           case "${target}" in cpp|java|node|all) ;; *) echo "Invalid target: ${target}" >&2; exit 1 ;; esac
@@ -96,6 +102,13 @@ jobs:
               ;;
             linux-x64|linux-arm64|macos-arm64|windows-x64)
               [ "${target}" = cpp ] || { echo "A single cpp_platform requires target=cpp" >&2; exit 1; }
+              # A release publishes every platform. examples-cpp needs the packages of two platforms,
+              # so it does not run here, and release-result.py reads the same output.
+              if [ "${publish_registry}" = true ]; then
+                echo "::error::cpp_platform=${cpp_platform} cannot be published: a release publishes every platform. Run again with cpp_platform=all, or without publish_registry." >&2
+                exit 1
+              fi
+              echo "cpp_single_platform=true" >> "${GITHUB_OUTPUT}"
               cpp_platforms="$(python3 -c 'import json,sys; entries=[entry for entry in json.load(open("framework/languages/cpp/packaging/prebuilt-platforms.json"))["include"] if entry["platform"] == sys.argv[1]]; len(entries) == 1 or sys.exit("missing platform definition: " + sys.argv[1]); print(json.dumps({"include": entries}, separators=(",", ":")))' "${cpp_platform}")"
               ;;
             *) echo "Invalid C++ platform: ${cpp_platform}" >&2; exit 1 ;;
@@ -125,16 +138,19 @@ jobs:
           echo "target=${target}" >> "${GITHUB_OUTPUT}"
           echo "cpp_platforms=${cpp_platforms}" >> "${GITHUB_OUTPUT}"
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
+            # The build, the tests and the examples all take this commit, so a tag that moves while the
+            # release runs cannot split them. Only a run that publishes needs the tag; without one it
+            # may not exist yet.
+            cpp_commit="$(git rev-parse HEAD)"
             if [ "${GITHUB_EVENT_NAME}" = push ]; then
               cpp_release_ref="${GITHUB_REF_NAME}"
             elif [ "${publish_registry}" = true ]; then
               cpp_release_ref="framework-cpp/v${cpp_version}"
-            else
-              # Like Node and Java, a run that does not publish builds the dispatched commit;
-              # the tag may not exist yet.
-              cpp_release_ref="${GITHUB_SHA}"
+              git fetch --quiet --depth 1 origin "refs/tags/${cpp_release_ref}"
+              cpp_commit="$(git rev-parse "FETCH_HEAD^{commit}")"
             fi
             echo "cpp_release_ref=${cpp_release_ref}" >>"${GITHUB_OUTPUT}"
+            echo "cpp_commit=${cpp_commit}" >>"${GITHUB_OUTPUT}"
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
@@ -275,6 +291,18 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
+  # Runs next to the build jobs and makes its own build of the same commit.
+  test-node:
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    name: Test the Node framework
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/framework-node.yml
+    with:
+      full: true
+      concurrency_key: release-node-${{ github.run_id }}
+
   # Only builds, in every run; publish-node publishes the tarballs this job packed.
   build-node:
     name: Build Node framework packages
@@ -289,6 +317,21 @@ jobs:
         with:
           node-version: 22
 
+      # A run that does not publish uses the binding of this commit, as framework-node.yml does: main
+      # can use binding API that no published binding has yet.
+      - name: Prepare the Core release runtime for the binding of this commit
+        id: core
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
       # `npm pack` decides the published bytes, so pack with the npm that publishes them.
       - name: Install the npm that publish-node uses
         run: npm install -g npm@latest
@@ -296,6 +339,7 @@ jobs:
       # A framework release usually follows a binding release by minutes; the
       # registry's metadata appears before its tarball is served (up to ~30 min).
       - name: Wait for the binding package on npm
+        if: needs.resolve.outputs.publish_registry == 'true'
         shell: bash
         run: |
           version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
@@ -328,6 +372,13 @@ jobs:
             && cd "$(dirname "${pin#file:}")" && pwd -P)"
           npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
           test -f "${dest}/$(basename "${pin#file:}")"
+
+      # Changes only the private workspace manifest and its lock file; the packages keep their
+      # dependency on the binding version.
+      - name: Pin the workspace to the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
       # The framework package carries the connect token addon and the Core UDP issuer
       # (native/lib on Linux, native/bin on Windows) so STREAM connect token verification
@@ -421,13 +472,26 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
+  # Runs the examples on the tarballs that build-node uploaded, which publish-node then publishes.
+  examples-node:
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    name: Run the Node examples on the unpublished packages
+    needs: [resolve, build-node]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["node"]'
+      packages_artifact: framework-node-${{ needs.resolve.outputs.node_version }}
+
   # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
   # workflow file, so this job cannot move to another one.
   publish-node:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-node]
+    needs: [resolve, check-mirror-access, test-node, build-node, examples-node]
     permissions:
       id-token: write
     steps:
@@ -611,6 +675,20 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: dist/framework-node/com.zlink.stream-connector.webgl-*.tgz
 
+  # Runs next to the build job and makes its own build of the commit that publish-java publishes.
+  test-java:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Test the Java framework
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/framework-java.yml
+    with:
+      full: true
+      # Without a key of its own, the tests of every language in this run would share one
+      # concurrency group and cancel each other.
+      concurrency_key: release-java-${{ github.run_id }}
+
   build-java-udp-issuer-windows:
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
     name: Build the Core UDP issuer (Windows x64) for the Java framework JAR
@@ -674,6 +752,42 @@ jobs:
           path: ${{ runner.temp }}/java-win-x64-udp-issuer
           if-no-files-found: error
 
+      # The examples of a run that does not publish use the binding of this commit, on Windows too.
+      - uses: actions/setup-java@v5
+        if: needs.resolve.outputs.publish_registry != 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/setup-python@v6
+        if: needs.resolve.outputs.publish_registry != 'true'
+        with:
+          python-version: '3.x'
+
+      - name: Build the Java binding of this commit (Windows x64)
+        if: needs.resolve.outputs.publish_registry != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
+          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform windows-x64 `
+            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") | Select-Object -Last 1).Trim()
+          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
+            throw "Core release prefix was not created: $corePrefix"
+          }
+          .\scripts\local-package\java\build-windows.ps1 -CorePrefix $corePrefix
+
+      - uses: actions/upload-artifact@v6
+        if: needs.resolve.outputs.publish_registry != 'true'
+        with:
+          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
+          path: |
+            .artifacts/windows/maven/systems/zlink/zlink/*/zlink-*.jar
+            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-sources.jar
+            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-javadoc.jar
+          if-no-files-found: error
+
   # Only builds, in every run; publish-java signs and uploads the repository this job staged.
   build-java:
     name: Build Java framework packages
@@ -721,18 +835,35 @@ jobs:
           mkdir -p "${HOME}/.gradle/init.d"
           cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
-      # Gradle resolves the binding only from the local package repository.
+      # Gradle resolves the binding only from the local package repository, which one of the next two
+      # steps fills: the published binding for a run that publishes, otherwise the binding of this
+      # commit, because main can use binding API that no published binding has yet.
       - name: Materialize the published Java binding
+        if: needs.resolve.outputs.publish_registry == 'true'
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
+
+      - name: Download the Windows files of the Java binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
+          path: ${{ runner.temp }}/java-windows-binding
+
+      - name: Build the Java binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZLINK_WINDOWS_NATIVE_JAR="$(find "${RUNNER_TEMP}/java-windows-binding" -name 'zlink-*.jar' -print -quit)"
+          export ZLINK_WINDOWS_NATIVE_JAR
+          test -s "${ZLINK_WINDOWS_NATIVE_JAR}"
+          bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
 
       # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
 
-      # The Java/Kotlin test suites are load-sensitive (turn-ordering and timing
-      # assertions) and each run on the shared 4-vCPU runner failed a different
-      # test that passes on the local framework gate (D-BP51). The release job
-      # therefore builds what the local gate validated; tests run in the gate.
+      # test-java runs the tests, on a build of its own.
       - name: Build
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
@@ -758,18 +889,38 @@ jobs:
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
 
+      # Only for the examples: a run that publishes takes the binding from Maven Central, as users do.
+      - name: Add the Java binding of this commit to the packages
+        if: needs.resolve.outputs.publish_registry != 'true'
+        run: |
+          mkdir -p dist/framework-java/central-staging/systems/zlink
+          cp -r "${ZLINK_LOCAL_PACKAGE_ROOT}/maven/systems/zlink/zlink" dist/framework-java/central-staging/systems/zlink/
+
       - uses: actions/upload-artifact@v6
         with:
           name: framework-java-${{ needs.resolve.outputs.java_version }}
           path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # Runs the examples on the files that build-java uploaded, which publish-java then publishes.
+  examples-java:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Run the Java and Kotlin examples on the unpublished packages
+    needs: [resolve, build-java]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["java","kotlin"]'
+      packages_artifact: framework-java-${{ needs.resolve.outputs.java_version }}
+
   # No status function in the `if`, as in publish-cpp.
   publish-java:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-java]
+    needs: [resolve, check-mirror-access, test-java, build-java, examples-java]
     permissions:
       contents: read
     steps:
@@ -841,6 +992,23 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
       language: kotlin
 
+  # Runs next to the build jobs and makes its own build of the commit that publish-cpp publishes.
+  test-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Test the C++ framework
+    needs: resolve
+    # framework-cpp.yml deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/framework-cpp.yml
+    with:
+      full: true
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
+      # Without a key of its own, the tests of every language in this run would share one
+      # concurrency group and cancel each other.
+      concurrency_key: release-cpp-${{ github.run_id }}
+
   # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
   source-cpp:
     if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
@@ -852,7 +1020,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
 
       - uses: actions/setup-node@v5
         with:
@@ -920,20 +1088,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
           fetch-depth: 0
 
       - name: Fetch the zlink-wire generated module
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Verify the checkout is the resolved release commit
-        shell: bash
-        env:
-          CPP_RELEASE_REF: ${{ needs.resolve.outputs.cpp_release_ref }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${CPP_RELEASE_REF}^{commit}")"
 
       - uses: actions/setup-node@v5
         with:
@@ -1044,13 +1204,29 @@ jobs:
           path: dist/framework-cpp-prebuilt/*
           if-no-files-found: error
 
+  # Runs the examples on the files that prebuilt-cpp uploaded, which publish-cpp then publishes.
+  examples-cpp:
+    if: >-
+      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
+      needs.resolve.outputs.cpp_single_platform != 'true'
+    name: Run the C++ examples on the unpublished packages
+    needs: [resolve, prebuilt-cpp]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
+      languages: '["cpp"]'
+      packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
-  # including the mirror check, and a skipped one also holds the publication back.
+  # including the mirror check, the tests and the examples, and a skipped one also holds the
+  # publication back.
   publish-cpp:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish the C++ framework release
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, source-cpp, prebuilt-cpp]
+    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp]
     permissions:
       contents: write
     steps:
@@ -1060,18 +1236,6 @@ jobs:
           pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
           path: dist/framework-cpp
           merge-multiple: true
-
-      # One platform only replaces its files in a public release; it must not start one.
-      - name: Require the release for a single platform
-        if: github.event_name == 'workflow_dispatch' && inputs.cpp_platform != 'all'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.resolve.outputs.cpp_release_ref }}
-        run: |
-          if [ "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)" != false ]; then
-            echo "::error::${TAG} has no public release. Run again with cpp_platform=all." >&2
-            exit 1
-          fi
 
       - name: Create or complete the GitHub Release
         uses: softprops/action-gh-release@v3
@@ -1146,21 +1310,27 @@ jobs:
       - resolve
       - check-mirror-access
       - build-node-udp-issuer-windows
+      - test-node
       - build-node
+      - examples-node
       - publish-node
       - wait-tutorial-node
       - tutorial-node
       - mirror-node
       - release-unity
+      - test-java
       - build-java-udp-issuer-windows
       - build-java
+      - examples-java
       - publish-java
       - wait-tutorial-java
       - tutorial-java
       - mirror-java
       - mirror-kotlin
+      - test-cpp
       - source-cpp
       - prebuilt-cpp
+      - examples-cpp
       - publish-cpp
       - wait-tutorial-cpp
       - tutorial-cpp
@@ -1175,6 +1345,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           TARGET: ${{ needs.resolve.outputs.target }}
           PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
+          CPP_SINGLE_PLATFORM: ${{ needs.resolve.outputs.cpp_single_platform }}
         run: python3 scripts/ci/release-result.py framework-release
 
 # The .NET framework packages are intentionally not pushed here. nuget.org's

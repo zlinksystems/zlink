@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <vector>
 
@@ -348,7 +349,7 @@ class gamequest_session_t final : public packet_stream_session_t
                 if (error.kind () == framework_error_kind_t::unavailable) {
                     const std::string line = std::format ("gamequest-owner unavailable player={}\n",
                                                           request.player_id);
-                    std::cout << line;
+                    std::osyncstream (std::cout) << line << std::flush;
                 }
                 throw;
             }
@@ -417,7 +418,7 @@ class gamequest_session_t final : public packet_stream_session_t
         _store.record_event (event);
         const std::string line = std::format ("gamequest-api event-routed player={}\n",
                                               event.player_id);
-        std::cout << line;
+        std::osyncstream (std::cout) << line << std::flush;
         co_return;
     }
 
@@ -452,6 +453,9 @@ int main (int argc, char **argv)
 {
     using namespace zlink::framework;
     using namespace zlink::samples::gamequest;
+
+    // The runner reads this output while the server runs, and Windows has no stdbuf.
+    std::cout << std::unitbuf;
 
     auto app = app_t::create ();
     const auto configuration = load_sample_configuration (app, argc, argv);

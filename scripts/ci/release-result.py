@@ -12,6 +12,7 @@ import sys
 
 # When a job has to run, once its target is selected.
 EVERY_RUN = "every run"
+ALL_PLATFORMS_RUN = "runs that build every C++ platform"
 PUBLISHING_RUN = "publishing runs"  # What only publishes, guards a publication or follows one.
 TAG_PUSH = "tag pushes"  # What works on the GitHub Release of the pushed tag.
 
@@ -23,21 +24,27 @@ JOBS = {
         "resolve": (ANY, EVERY_RUN),
         "check-mirror-access": (ANY, PUBLISHING_RUN),
         "build-node-udp-issuer-windows": ("node", EVERY_RUN),
+        "test-node": ("node", EVERY_RUN),
         "build-node": ("node", EVERY_RUN),
+        "examples-node": ("node", EVERY_RUN),
         "publish-node": ("node", PUBLISHING_RUN),
         "wait-tutorial-node": ("node", PUBLISHING_RUN),
         "tutorial-node": ("node", PUBLISHING_RUN),
         "mirror-node": ("node", PUBLISHING_RUN),
         "release-unity": ("node", TAG_PUSH),
+        "test-java": ("java", EVERY_RUN),
         "build-java-udp-issuer-windows": ("java", EVERY_RUN),
         "build-java": ("java", EVERY_RUN),
+        "examples-java": ("java", EVERY_RUN),
         "publish-java": ("java", PUBLISHING_RUN),
         "wait-tutorial-java": ("java", PUBLISHING_RUN),
         "tutorial-java": ("java", PUBLISHING_RUN),
         "mirror-java": ("java", PUBLISHING_RUN),
         "mirror-kotlin": ("java", PUBLISHING_RUN),
+        "test-cpp": ("cpp", EVERY_RUN),
         "source-cpp": ("cpp", EVERY_RUN),
         "prebuilt-cpp": ("cpp", EVERY_RUN),
+        "examples-cpp": ("cpp", ALL_PLATFORMS_RUN),
         "publish-cpp": ("cpp", PUBLISHING_RUN),
         "wait-tutorial-cpp": ("cpp", TAG_PUSH),
         "tutorial-cpp": ("cpp", TAG_PUSH),
@@ -48,7 +55,9 @@ JOBS = {
         "prepare-dotnet-windows-native": ("binding", EVERY_RUN),
         "release-dotnet": ("binding", EVERY_RUN),
         "check-mirror-access": ("framework", PUBLISHING_RUN),
+        "test-dotnet": ("framework", EVERY_RUN),
         "build-framework-dotnet": ("framework", EVERY_RUN),
+        "examples-dotnet": ("framework", EVERY_RUN),
         "publish-framework-dotnet": ("framework", PUBLISHING_RUN),
         "release-network-sync-unity": ("framework", TAG_PUSH),
         "wait-tutorial-dotnet": ("framework", PUBLISHING_RUN),
@@ -62,7 +71,7 @@ def targets(workflow):
     return {target for target, _ in JOBS[workflow].values()} - {ANY}
 
 
-def judge(workflow, needs, target, publishing, tag_push):
+def judge(workflow, needs, target, publishing, tag_push, cpp_single_platform=False):
     """Returns ([(job, result, must run, problem or None)], [problem without a job])."""
     problems = []
     if target != "all" and target not in targets(workflow):
@@ -71,7 +80,8 @@ def judge(workflow, needs, target, publishing, tag_push):
         where = "this script's table" if job in needs else "the needs of the result job"
         problems.append(f"{job} is missing from {where}")
 
-    active = {EVERY_RUN: True, PUBLISHING_RUN: publishing, TAG_PUSH: tag_push}
+    active = {EVERY_RUN: True, ALL_PLATFORMS_RUN: not cpp_single_platform,
+              PUBLISHING_RUN: publishing, TAG_PUSH: tag_push}
     rows = []
     for job, (owner, when) in JOBS[workflow].items():
         if job not in needs:
@@ -92,7 +102,9 @@ def main():
     target = os.environ["TARGET"]
     publishing = os.environ["PUBLISHING"] == "true"
     tag_push = os.environ["GITHUB_EVENT_NAME"] == "push"
-    rows, problems = judge(workflow, json.loads(os.environ["NEEDS"]), target, publishing, tag_push)
+    cpp_single_platform = os.environ.get("CPP_SINGLE_PLATFORM") == "true"
+    rows, problems = judge(workflow, json.loads(os.environ["NEEDS"]), target, publishing, tag_push,
+                           cpp_single_platform)
 
     problems += [problem for *_, problem in rows if problem]
     for problem in problems:

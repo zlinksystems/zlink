@@ -10,7 +10,6 @@ data class ClientOptions(
     val opsEndpoint: String,
     val scenarios: String,
     val streamTrace: Boolean,
-    val faultArmFile: String,
     val testD1SourceLeaveFile: String,
 ) {
     companion object {
@@ -27,7 +26,6 @@ data class ClientOptions(
                 opsEndpoint = required(properties, "sample.ops-endpoint"),
                 scenarios = properties.getProperty("sample.scenarios", "all"),
                 streamTrace = properties.getProperty("sample.stream-trace", "false").toBoolean(),
-                faultArmFile = properties.getProperty("sample.fault-arm-file", ""),
                 testD1SourceLeaveFile =
                     properties.getProperty("sample.test-d1-source-leave-file", ""),
             )

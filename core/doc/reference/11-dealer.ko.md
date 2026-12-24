@@ -165,7 +165,7 @@ zlink_reply_part(router, source_rid, reply_token, &reply_part, ZLINK_PART_FINAL)
 capability다. Wire sequence가 아니며 합성하거나 해석하지 않는다.
 
 **Return과 errno.** `zlink_reply_part()`는 source RID, token과 owner ROUTER를 검증한다.
-성공한 FINAL만 token을 소비하며 실패하면 request lifecycle이 유지되는 동안 완전한 reply를
+성공한 FINAL은 token을 소비한다. 실패하면 REQUEST가 들어온 연결 쌍이 끝나기 전까지 완전한 reply를
 재시도할 수 있다.
 
 **선택 기준.** DEALER request submit은 ROUTER responder와 짝지어 쓴다. DEALER의
