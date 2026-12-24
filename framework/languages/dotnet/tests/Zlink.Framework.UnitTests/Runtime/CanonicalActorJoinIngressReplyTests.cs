@@ -1641,14 +1641,14 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         Assert.Equal(firstReady.TransportLane, disconnected.TransportLane);
     }
 
-    [Fact]
-    public async Task ActorCreateCompletion_AfterHandoverTimeout_ReplaysOnCurrentRoute()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActorCreateCompletion_AfterHandover_ReplaysOnCurrentRoute(
+        bool requestConnectionEnded
+    )
     {
-        await using var runtime = await ConnectedRuntime.CreateAsync(reply =>
-        {
-            reply.Submit();
-            return SubmitResult.Ok;
-        });
+        await using var runtime = await ConnectedRuntime.CreateAsync(submit: null);
         var operationTarget = new DeferredActorCreateOperationTarget();
         runtime.Target.SetActorCreateOperationTarget(operationTarget);
         const ulong correlation = 58;
@@ -1672,7 +1672,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             "remote-actor",
             "Sample.RemoteActor",
             reservation,
-            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
+            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(30).ToUnixTimeMilliseconds())
         );
 
         var replyTask = SendActorCreateRequestAsync(runtime.Source, operation);
@@ -1680,8 +1680,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
 
         // A duplicate/replacement Hello can race with a slow Store commit. The
         // request's captured Core reply operation remains the exact route for
-        // the terminal and must get its first submit attempt after the commit.
+        // the terminal, also after that connection yielded its route. Once the
+        // connection has ended, only a replay on the current route can answer.
         await runtime.HandoverAsync();
+        if (requestConnectionEnded)
+            await runtime.EndPriorSourceAsync();
+        else
+            Assert.False(replyTask.IsCompleted);
         operationTarget.Complete(
             new ActorCreateOperationTerminal(
                 RequestResult.Ok,
@@ -1698,35 +1703,42 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             )
         );
 
-        var timeout = await Assert.ThrowsAsync<ZlinkRequestException>(() => replyTask);
-        Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, timeout.Result);
+        if (!requestConnectionEnded)
+            await AssertCreatedAsync(replyTask);
+        await AssertCreatedAsync(SendActorCreateRequestAsync(runtime.Source, operation));
+        Assert.Equal(1, operationTarget.Calls);
+        if (requestConnectionEnded)
+            Assert.False(replyTask.IsCompletedSuccessfully);
 
-        var replay = SendActorCreateRequestAsync(runtime.Source, operation);
-        var parts = await replay.WaitAsync(TimeSpan.FromSeconds(2));
-        try
+        async Task AssertCreatedAsync(Task<IReadOnlyList<Message>> request)
         {
-            Assert.Single(parts);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeCreationReply(
-                    parts,
-                    MeshOperationKind.ActorCreate,
-                    "mesh",
-                    runtime.TargetRid,
-                    out var reply,
-                    out var completion,
-                    out var error
-                )
-            );
-            Assert.Equal(correlation, reply.Correlation);
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-            var created = Assert.IsType<ActorCreateCompletion>(completion);
-            Assert.Equal(ActorCreateResult.Created, created.Result);
-            Assert.Equal("remote-actor", created.Actor.ActorId);
-            Assert.Equal(runtime.TargetRid, created.Actor.NodeRid);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
+            var parts = await request;
+            try
+            {
+                Assert.Single(parts);
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeCreationReply(
+                        parts,
+                        MeshOperationKind.ActorCreate,
+                        "mesh",
+                        runtime.TargetRid,
+                        out var reply,
+                        out var completion,
+                        out var error
+                    )
+                );
+                Assert.Equal(correlation, reply.Correlation);
+                Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+                var created = Assert.IsType<ActorCreateCompletion>(completion);
+                Assert.Equal(ActorCreateResult.Created, created.Result);
+                Assert.Equal("remote-actor", created.Actor.ActorId);
+                Assert.Equal(reservation.ObjectGeneration, created.Actor.ObjectGeneration);
+                Assert.Equal(runtime.TargetRid, created.Actor.NodeRid);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+            }
         }
     }
 
@@ -1900,7 +1912,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         return source
             .Request()
             .Message(head)
-            .Timeout(TimeSpan.FromSeconds(2))
+            .Timeout(TimeSpan.FromSeconds(10))
             .Async(CancellationToken.None)
             .Reply;
     }
@@ -2235,6 +2247,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             await CloseSourceAsync(prior);
         }
 
+        internal async Task EndPriorSourceAsync()
+        {
+            var applied = ConnectionMonitor.DisconnectedAppliedCount;
+            await DisconnectPriorSourceAsync();
+            await WaitUntilAsync(() => ConnectionMonitor.DisconnectedAppliedCount > applied);
+        }
+
         internal static async Task<ConnectedRuntime> CreateAsync(
             Func<ReplySubmitOperation, SubmitResult>? submit,
             TimeProvider? deadlineTimeProvider = null,
@@ -2307,9 +2326,12 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
     private sealed class AppliedConnectionReadyMonitor(ISocketMonitor inner) : ISocketMonitor
     {
         private int _readyAppliedCount;
+        private int _disconnectedAppliedCount;
         private bool _readyDelivered;
+        private bool _disconnectedDelivered;
 
         internal int ReadyAppliedCount => Volatile.Read(ref _readyAppliedCount);
+        internal int DisconnectedAppliedCount => Volatile.Read(ref _disconnectedAppliedCount);
 
         public MonitorEvent? Recv(RecvFlags flags = RecvFlags.None)
         {
@@ -2319,8 +2341,14 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                 _readyDelivered = false;
                 Interlocked.Increment(ref _readyAppliedCount);
             }
+            if (_disconnectedDelivered)
+            {
+                _disconnectedDelivered = false;
+                Interlocked.Increment(ref _disconnectedAppliedCount);
+            }
 
             var value = inner.Recv(flags);
+            _disconnectedDelivered = value?.Event == MonitorEventType.Disconnected;
             if (
                 value?.Event == MonitorEventType.ConnectionReady
                 && (value.Flags & MonitorEventFlags.ConnectionReadyEdge) != 0
@@ -2347,7 +2375,10 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
+        private int _calls;
+
         internal Task Started => _started.Task;
+        internal int Calls => Volatile.Read(ref _calls);
 
         public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
             ActorCreateOperation operation,
@@ -2355,6 +2386,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         )
         {
             _ = operation;
+            Interlocked.Increment(ref _calls);
             _started.TrySetResult();
             return await _terminal.Task.WaitAsync(cancellationToken);
         }

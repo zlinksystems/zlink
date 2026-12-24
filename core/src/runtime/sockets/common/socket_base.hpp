@@ -623,9 +623,13 @@ class socket_base_t : public own_t,
       const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
       unsigned char lane_count_, uint64_t *pair_id_out_,
       uint64_t *generation_out_);
-    void release_accepted_transport_pair (
-      const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
-      uint64_t pair_id_, uint64_t generation_);
+    //  Ends the RID association of the set that lane_ belonged to. lane_ is the
+    //  socket-side pipe of the ending lane, or NULL when it never had one.
+    void release_accepted_transport_pair (const pipe_t *lane_,
+                                          const unsigned char *peer_routing_id_,
+                                          size_t peer_routing_id_size_,
+                                          uint64_t pair_id_,
+                                          uint64_t generation_);
     //  A physical lane uses this snapshot when its pair-fence timer expires.
     //  The pair key includes the generation, so a stale lane cannot observe a
     //  replacement pair as its own admission.
@@ -1656,6 +1660,9 @@ class socket_base_t : public own_t,
     //  pairs keep their physical identity in _transport_pairs; they are never
     //  candidates for a later handshake, even if the RID is unchanged.
     accepted_transport_pairs_t _accepted_transport_pairs;
+    //  True when a count-2 network lane reaches the table after its lane set
+    //  ended. Requires _transport_pairs_sync.
+    bool transport_lane_set_ended_locked (const pipe_t *pipe_) const;
     std::deque<transport_pair_key_t> _ready_completion_pairs;
     std::set<transport_pair_key_t> _ready_completion_pair_set;
     //  Lock-free producer head for count-1 shared Application pipes. The

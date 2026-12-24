@@ -63,6 +63,15 @@ class distinct_pipe_lifetime_refs_t
 };
 }
 
+namespace
+{
+std::string transport_peer_key (const unsigned char *data_, size_t size_)
+{
+    return size_ == 0 ? std::string ()
+                      : std::string (reinterpret_cast<const char *> (data_), size_);
+}
+}
+
 int zlink::socket_base_t::adopt_accepted_transport_pair (
   const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
   unsigned char lane_count_, uint64_t *pair_id_out_,
@@ -75,11 +84,7 @@ int zlink::socket_base_t::adopt_accepted_transport_pair (
         return -1;
     }
 
-    const std::string peer_key =
-      peer_routing_id_size_ == 0
-        ? std::string ()
-        : std::string (reinterpret_cast<const char *> (peer_routing_id_),
-                       peer_routing_id_size_);
+    const std::string peer_key = transport_peer_key (peer_routing_id_, peer_routing_id_size_);
     scoped_lock_t lock (_transport_pairs_sync);
     const accepted_transport_pairs_t::iterator existing =
       _accepted_transport_pairs.find (peer_key);
@@ -96,11 +101,6 @@ int zlink::socket_base_t::adopt_accepted_transport_pair (
             return 0;
         }
     }
-
-    // The old pair retains its ID in the pair table. Its ID-qualified release
-    // cannot erase the replacement handshake's association.
-    if (existing != _accepted_transport_pairs.end ())
-        _accepted_transport_pairs.erase (existing);
 
     uint64_t pair_id = 0;
     bool collision = false;
@@ -132,33 +132,73 @@ int zlink::socket_base_t::adopt_accepted_transport_pair (
     } while (collision);
 
     const uint64_t generation = 1;
-    _accepted_transport_pairs.ZLINK_MAP_INSERT_OR_EMPLACE (
-      peer_key, accepted_transport_pair_identity_t (pair_id, generation));
+    // Only a two-lane set needs its RID to find the other lane. A single-lane
+    // connection must not take the RID away from a set that is still waiting.
+    // An older ready pair keeps its ID in the pair table, and its ID-qualified
+    // release cannot erase the new association.
+    if (lane_count_ == 2u)
+        _accepted_transport_pairs[peer_key] =
+          accepted_transport_pair_identity_t (pair_id, generation);
     *pair_id_out_ = pair_id;
     *generation_out_ = generation;
     return 0;
 }
 
-void zlink::socket_base_t::release_accepted_transport_pair (
-  const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
-  uint64_t pair_id_, uint64_t generation_)
+void zlink::socket_base_t::release_accepted_transport_pair (const pipe_t *lane_,
+                                                            const unsigned char *peer_routing_id_,
+                                                            size_t peer_routing_id_size_,
+                                                            uint64_t pair_id_,
+                                                            uint64_t generation_)
 {
     if ((!peer_routing_id_ && peer_routing_id_size_ != 0)
         || pair_id_ == 0 || generation_ == 0)
         return;
 
-    const std::string peer_key =
-      peer_routing_id_size_ == 0
-        ? std::string ()
-        : std::string (reinterpret_cast<const char *> (peer_routing_id_),
-                       peer_routing_id_size_);
+    const std::string peer_key = transport_peer_key (peer_routing_id_, peer_routing_id_size_);
     scoped_lock_t lock (_transport_pairs_sync);
+    // A registered lane takes its siblings down with it. A lane that dies
+    // before it is registered takes down nobody, so while the set still has a
+    // lane the RID keeps naming it and the missing lane can complete it.
+    const transport_pairs_t::const_iterator set =
+      _transport_pairs.find (transport_pair_key_t (pair_id_, generation_));
+    if (set != _transport_pairs.end ()) {
+        const pipe_t *const application = set->second.application;
+        const pipe_t *const completion = set->second.completion;
+        const bool registered = lane_ && (lane_ == application || lane_ == completion);
+        if (!registered && (application || completion))
+            return;
+    }
     const accepted_transport_pairs_t::iterator it =
       _accepted_transport_pairs.find (peer_key);
     if (it != _accepted_transport_pairs.end ()
         && it->second.pair_id == pair_id_
         && it->second.generation == generation_)
         _accepted_transport_pairs.erase (it);
+}
+
+bool zlink::socket_base_t::transport_lane_set_ended_locked (const pipe_t *pipe_) const
+{
+    if (!pipe_->is_session_pipe () || pipe_->get_transport_lane_count () != 2u)
+        return false;
+
+    const uint64_t pair_id = pipe_->get_transport_pair_id ();
+    if (!pipe_->is_locally_initiated ()) {
+        // The RID names an accepted set from its first lane until it ends.
+        const blob_t &peer = pipe_->get_transport_peer_identity ();
+        const accepted_transport_pairs_t::const_iterator it =
+          _accepted_transport_pairs.find (transport_peer_key (peer.data (), peer.size ()));
+        return it == _accepted_transport_pairs.end () || it->second.pair_id != pair_id;
+    }
+
+    // Each attempt of a connect intent has its own generation.
+    for (const auto &entry : endpoint_runtime ().endpoints) {
+        const std::shared_ptr<transport_pair_connect_intent_t> &intent =
+          entry.second.transport_pair_connect_intent;
+        if (intent && intent->pair_id == pair_id)
+            return intent->pair_state->current_generation ()
+                   != pipe_->get_transport_pair_generation ();
+    }
+    return false;
 }
 
 void zlink::socket_base_t::finish_close_handoff (int handoff_timeout_ms_)
@@ -323,6 +363,7 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
     //  reaches other objects and must not run under this mutex.
     pipe_t *reject_pipes[3] = {NULL, NULL, NULL};
     bool reject_attached_application = false;
+    bool set_ended = false;
     if (pair_id != 0) {
         const unsigned char lane_count = pipe_->get_transport_lane_count ();
         // An active connector and a connect-before-bind inproc endpoint both
@@ -357,7 +398,12 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (!invalid_lane_count && pair.expected_lane_count == 0u)
             pair.expected_lane_count = lane_count;
         pipe_t *&lane_pipe = completion ? pair.completion : pair.application;
-        if (invalid_lane_count || (lane_pipe && lane_pipe != pipe_)) {
+        // A lane can arrive after its set ended. Its siblings are gone or
+        // about to go, so close whatever is left of the set with it. A ready
+        // set lives on after its RID names a newer set: there a late lane is
+        // a duplicate.
+        set_ended = !pair.ready && transport_lane_set_ended_locked (pipe_);
+        if (invalid_lane_count || set_ended || (lane_pipe && lane_pipe != pipe_)) {
             reject_pipes[0] = pipe_;
             reject_pipes[1] = pair.application;
             reject_pipes[2] = pair.completion;
@@ -460,8 +506,9 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         // Duplicate count-two lanes and cross-lane identity/topology conflicts
         // are only knowable when socket admission compares both validated
         // physical connections. Publish the READY protocol failure for every
-        // network connection before terminating the related lane set.
-        for (size_t i = 0; i < 3; ++i) {
+        // network connection before terminating the related lane set. A late
+        // lane of a set that already ended broke no protocol rule.
+        for (size_t i = 0; !set_ended && i < 3; ++i) {
             pipe_t *const rejected = reject_pipes[i];
             if (!rejected || rejected->get_transport_connection_id () == 0)
                 continue;
@@ -1910,7 +1957,6 @@ void zlink::socket_base_t::pipe_peer_terminating (pipe_t *pipe_)
 
 void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_complete_)
 {
-    LIBZLINK_UNUSED (drain_complete_);
     const uint64_t pair_id = pipe_->get_transport_pair_id ();
     const uint64_t pair_generation = pipe_->get_transport_pair_generation ();
     const bool completion =
@@ -1924,11 +1970,26 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
         const blob_t &accepted_identity =
           pipe_->get_transport_peer_identity ();
         release_accepted_transport_pair (
-          accepted_identity.size () != 0 ? accepted_identity.data ()
-                                         : routing_id_data,
-          accepted_identity.size () != 0 ? accepted_identity.size ()
-                                         : routing_id_size,
-          pair_id, pair_generation);
+          pipe_, accepted_identity.size () != 0 ? accepted_identity.data () : routing_id_data,
+          accepted_identity.size () != 0 ? accepted_identity.size () : routing_id_size, pair_id,
+          pair_generation);
+    }
+    if (!drain_complete_ && !completion && pair_id != 0) {
+        // The pipe now waits until its inbound records are read. An
+        // Application lane that never entered the receive scheduler has no
+        // reader, and with one lane gone its set can never become ready, so
+        // the application could not have received these records. Drop them to
+        // finish the termination, which also closes the sibling lane.
+        bool unread_forever = false;
+        {
+            scoped_lock_t lock (_transport_pairs_sync);
+            const transport_pairs_t::const_iterator it =
+              _transport_pairs.find (transport_pair_key_t (pair_id, pair_generation));
+            unread_forever = it != _transport_pairs.end () && it->second.application == pipe_
+                             && !it->second.application_attached;
+        }
+        if (unread_forever)
+            pipe_->terminate (false);
     }
     if (!completion
         && (options.type == ZLINK_CORE_SOCKET_PAIR

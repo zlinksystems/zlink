@@ -399,13 +399,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     .ReadAuthorityAsync(spot.AuthorityKey, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (IOException)
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
             {
-                // The Store response is indeterminate; the next read owns the decision.
-            }
-            catch (ZLinkFrameworkException)
-            {
-                // A Store read failure cannot decide the relocation authority.
+                // The Store gave no answer; the next read owns the decision.
             }
             if (
                 read is ZLinkAuthorityReadResult.Found found
@@ -457,28 +454,117 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     "The source owner lease expired before SPOT relocation settled.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            if (registration.TimeProvider.GetUtcNow() >= restoreDeadline)
-            {
-                ZLinkAggregateAbortResult? abort = null;
-                try
-                {
-                    abort = await store
-                        .AbortAggregateAsync(relocation.Fence, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (IOException) { }
-                catch (ZLinkFrameworkException) { }
-                if (
-                    abort
-                    is ZLinkAggregateAbortResult.Aborted
-                        or ZLinkAggregateAbortResult.AlreadyAborted
-                )
-                    throw new ZLinkCanonicalRelocationDurablyAbortedException(
-                        "The target did not publish before the durable aggregate abort won."
-                    );
-            }
+            // Location runtime §10: from the Restore deadline on, the source settles with its
+            // Preserve fence on the authority row that the target commit expects.
+            if (
+                registration.TimeProvider.GetUtcNow() >= restoreDeadline
+                && read is ZLinkAuthorityReadResult.Found { Snapshot: { } source }
+                && await PreserveAsync(source).ConfigureAwait(false)
+            )
+                throw new ZLinkCanonicalRelocationDurablyAbortedException(
+                    "The source Preserve fence won before the target commit."
+                );
             await Task.Delay(registration.Locations.Options.PollingInterval, cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        async ValueTask<bool> PreserveAsync(ZLinkAuthoritySnapshot source)
+        {
+            try
+            {
+                return await TryPreserveSourceAsync(
+                        store,
+                        runtime,
+                        spot.AuthorityKey,
+                        source,
+                        relocation.Fence,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Location runtime §6.1/§10: the source keeps the authority and ends this relocation in one
+    /// write, so no later target commit can win. False means that the row changed first and the
+    /// caller reads it again.
+    /// </summary>
+    internal static async ValueTask<bool> TryPreserveSourceAsync(
+        IZLinkLocationRepository store,
+        ZLinkFrameworkRuntime? runtime,
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot source,
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            source.Relocation is not { } progress
+            || progress.RelocationId != fence.AggregateId
+            || progress.Phase
+                is not (
+                    Pb.RelocationPhase.Preparing
+                    or Pb.RelocationPhase.Captured
+                    or Pb.RelocationPhase.Prepared
+                    or Pb.RelocationPhase.Aborted
+                )
+        )
+            throw new ZLinkRelocationDataLostException(
+                "SPOT relocation progress changed before the source Preserve."
+            );
+        if (progress.Phase == Pb.RelocationPhase.Aborted)
+            return true;
+        var result = await store
+            .CompareExchangeAuthorityAsync(
+                key,
+                source.StoreVersion,
+                new ZLinkAuthorityMutation.Put(
+                    source.Payload,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    null,
+                    null
+                )
+                {
+                    Relocation = progress with { Phase = Pb.RelocationPhase.Aborted },
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
+        {
+            if (runtime is not null)
+                await runtime.RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
+            return true;
+        }
+        // An ended aggregate can leave its mark on the row, and the row takes no write until
+        // the mark is gone.
+        await ReleaseEndedAggregateAsync(store, fence, cancellationToken).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
+    /// Clears what the aggregate left in the Store. The authority row alone decides the
+    /// relocation, so the answer is not used.
+    /// </summary>
+    internal static async ValueTask ReleaseEndedAggregateAsync(
+        IZLinkLocationRepository store,
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            _ = await store.AbortAggregateAsync(fence, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ZLinkRelocationDataLostException exception)
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("spot-relocation-aggregate-release", exception);
         }
     }
 
@@ -807,6 +893,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     if (await EndUnverifiedTargetAsync(fence, stage, settled).ConfigureAwait(false))
                         return;
                 }
+                catch (Exception error)
+                    when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
+                {
+                    // The staging stays until the Store answers.
+                    ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-target-fence", error);
+                }
                 finally
                 {
                     stage.PublishGate.Release();
@@ -907,7 +999,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return true;
         if (Volatile.Read(ref stage.AuthorityPublished) != 0)
             return false;
-        if (runtime.DrainAdmission.IsSealedForShutdown)
+        if (runtime.DrainAdmission.IsTerminallySealed)
         {
             return await AbortLocalTargetStageAsync(fence, stage).ConfigureAwait(false);
         }
@@ -943,7 +1035,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             TryCleanupExpiredStageAsync(
                 stage,
                 forceStopToken => ConfirmStageAuthorityAsync(stage, forceStopToken),
-                forceStopToken => authorityStore.AbortAggregateAsync(fence, forceStopToken),
+                forceStopToken => ReleaseEndedAggregateAsync(authorityStore, fence, forceStopToken),
                 remove,
                 () => runtime.AbortInboundSpotAggregateAsync(stage),
                 () => runtime.ForceStopToken
@@ -2500,7 +2592,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     internal static async ValueTask<bool> TryCleanupExpiredStageAsync(
         TargetStage stage,
         Func<CancellationToken, ValueTask<bool>> reconcileAuthority,
-        Func<CancellationToken, ValueTask<ZLinkAggregateAbortResult>> abortAggregate,
+        Func<CancellationToken, ValueTask> releaseAggregate,
         Func<bool> remove,
         Func<ValueTask> abort,
         Func<CancellationToken> getForceStopToken
@@ -2508,7 +2600,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     {
         ArgumentNullException.ThrowIfNull(stage);
         ArgumentNullException.ThrowIfNull(reconcileAuthority);
-        ArgumentNullException.ThrowIfNull(abortAggregate);
+        ArgumentNullException.ThrowIfNull(releaseAggregate);
         ArgumentNullException.ThrowIfNull(remove);
         ArgumentNullException.ThrowIfNull(abort);
         ArgumentNullException.ThrowIfNull(getForceStopToken);
@@ -2517,22 +2609,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             var forceStopToken = getForceStopToken();
             try
             {
-                var published = await reconcileAuthority(forceStopToken).ConfigureAwait(false);
-                if (published || Volatile.Read(ref stage.AuthorityPublished) != 0)
-                    return false;
-                forceStopToken.ThrowIfCancellationRequested();
-                var durableAbort = await abortAggregate(forceStopToken).ConfigureAwait(false);
-                if (durableAbort == ZLinkAggregateAbortResult.Stale)
-                {
-                    _ = await reconcileAuthority(forceStopToken).ConfigureAwait(false);
-                    return false;
-                }
+                // No commit of this stage can follow the release, so one read of the authority
+                // rows decides whether the target owns them or the staging ends.
+                await releaseAggregate(forceStopToken).ConfigureAwait(false);
                 if (
-                    durableAbort
-                    is not (
-                        ZLinkAggregateAbortResult.Aborted
-                        or ZLinkAggregateAbortResult.AlreadyAborted
-                    )
+                    await reconcileAuthority(forceStopToken).ConfigureAwait(false)
+                    || Volatile.Read(ref stage.AuthorityPublished) != 0
                 )
                     return false;
             }
@@ -2736,17 +2818,41 @@ internal sealed record TargetStage(
         IEnumerable<KeyValuePair<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>> publication
     )
     {
-        if (_authorityPublication is not null)
-            return;
-        _authorityPublication = publication.ToFrozenDictionary();
+        // The local authority admits new binds, so the binding that relocated is committed first,
+        // and only once. A repeat after a failure opens the authorities that are still missing.
+        _authorityPublication ??= CommitRelocatedBindings(publication.ToFrozenDictionary());
         foreach (var actor in ActorStates)
-        {
-            var authority = GetPublishedActorAuthority(actor.RuntimeActorId);
             Node.Node.SetLocalActorAuthority(
                 actor.NativeActorRef!.Value,
-                authority.AuthorityOwnerGeneration
+                GetPublishedActorAuthority(actor.RuntimeActorId).AuthorityOwnerGeneration
             );
-        }
+    }
+
+    private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot> CommitRelocatedBindings(
+        FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot> published
+    )
+    {
+        var actors = ActorStates
+            .Select(actor =>
+            {
+                var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.RuntimeActorId.Value);
+                return published.TryGetValue(key, out var authority)
+                    ? (State: actor, Ref: actor.NativeActorRef!.Value, Authority: authority)
+                    : throw new ZLinkRelocationDataLostException(
+                        "Published target authority is missing from its inventory."
+                    );
+            })
+            .ToArray();
+        foreach (var actor in actors)
+            actor.State.MarkRelocationSessionAuthorityCommitted(
+                Envelope.AggregateId.ToString("N"),
+                actor.Ref,
+                actor.Authority.AuthorityOwnerGeneration,
+                ZLinkMeshName.FromBoundary(TargetMeshName, nameof(TargetMeshName)),
+                TargetNodeLifecycleGeneration,
+                TargetOwnerLeaseGeneration
+            );
+        return published;
     }
 
     internal ZLinkAuthoritySnapshot GetPublishedActorAuthority(ZLinkActorId actorId) =>

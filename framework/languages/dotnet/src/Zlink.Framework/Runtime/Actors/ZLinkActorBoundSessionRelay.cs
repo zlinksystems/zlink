@@ -111,7 +111,7 @@ internal static class ZLinkActorBoundSessionRelay
         }
         // A bindingAbsent participant has no target binding to compare. Only a
         // different current binding fences its in-flight disconnect (§8.3).
-        if (!state.TryGetBoundSessionForInbound(out var current))
+        if (!state.TryGetBoundSession(out var current))
             return true;
         if (
             (current.SessionNodeRid ?? state.NativeActorRef?.NodeRid) != sessionOwnerNodeRid
@@ -365,7 +365,8 @@ internal static class ZLinkActorBoundSessionRelay
     )
     {
         var sourceBindingToken = sourceSessionRid.IsEmpty
-            ? runtime.TryGetActorBoundSessionForOutbound(actorId, out var current)
+            ? runtime.GetOrCreateActorState(actorId).ResolveBoundSessionPush(close: false).Route
+                is { } current
                 ? current.BindingToken
                 : throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.InvalidOperation,
