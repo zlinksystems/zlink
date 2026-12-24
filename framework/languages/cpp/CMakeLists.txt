@@ -94,13 +94,15 @@ if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp")
   message(FATAL_ERROR "Missing generated wire headers; run scripts/wire/fetch-wire.sh or build the C++ source archive with scripts/package-source.py")
 endif()
+# framework/src headers include <service_wire_constants.hpp>; every target built here sees it.
+include_directories(${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -225,6 +227,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/foundation/operation_registry.cpp
   framework/src/runtime/dispatch/coroutine_executor.cpp
   framework/src/runtime/dispatch/offload_executor.cpp
+  framework/src/runtime/execution/actor_execution_context.cpp
   framework/src/runtime/execution/state_lane.cpp
   framework/src/runtime/messaging/call_facade_runtime.cpp
   framework/src/runtime/messaging/logical_multicast_runtime.cpp
@@ -302,9 +305,9 @@ function(zlink_framework_cpp_configure_msvc_target target_name)
   endif()
 endfunction()
 
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   # Xcode 16.4's libc++ keeps C++20 stop_token behind this switch. Apply it
-  # before creating the object libraries and export it to archive consumers.
+  # before creating the object libraries and export it to consumers.
   add_compile_options(-fexperimental-library)
   add_link_options(-fexperimental-library)
 endif()
@@ -531,7 +534,7 @@ add_library(zlink::framework ALIAS zlink_framework)
 set_target_properties(zlink_framework PROPERTIES EXPORT_NAME framework)
 zlink_framework_cpp_configure_shared_library(zlink_framework)
 target_compile_features(zlink_framework PUBLIC cxx_std_20)
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   target_compile_options(zlink_framework INTERFACE -fexperimental-library)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()

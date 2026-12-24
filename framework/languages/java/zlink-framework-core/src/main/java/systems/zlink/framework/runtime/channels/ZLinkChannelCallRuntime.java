@@ -2,16 +2,19 @@ package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -64,6 +67,10 @@ final class ZLinkChannelCallRuntime {
                 CompletableFuture<Void> requestAdmission);
     }
 
+    static final String SOCKET_SUBMISSIONS = "socket submissions";
+
+    final ZLinkMeshDrainCoordinator socketSubmissions =
+            new ZLinkMeshDrainCoordinator(List.of(SOCKET_SUBMISSIONS));
     private final ZLinkMessageFlowTracer flow;
     final ZLinkServiceOperationRegistry operations;
     private final LongSupplier nanoTime;
@@ -107,6 +114,22 @@ final class ZLinkChannelCallRuntime {
         this.replyDecoder = replyDecoder;
         this.spotSend = spotSend;
         this.spotRequest = spotRequest;
+    }
+
+    boolean publish(
+            ZLinkBackendPublisherSocket publisher,
+            String topic,
+            List<Message> parts,
+            SendFlags flags) {
+        if (!socketSubmissions.tryAcquire(SOCKET_SUBMISSIONS)) {
+            return false;
+        }
+        try {
+            publisher.publish(topic, parts, flags);
+            return true;
+        } finally {
+            socketSubmissions.release(SOCKET_SUBMISSIONS);
+        }
     }
 
     long nanoTime() {

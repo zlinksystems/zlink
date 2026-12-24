@@ -848,11 +848,7 @@ internal static class ZLinkEnvelopeCodec
         // The span reads native storage; keep its owner reachable until decoding ends.
         try
         {
-            var body = bodyMessage.AsReadOnlySpan();
-            if (body.IsEmpty)
-                return bodyType.IsValueType ? Activator.CreateInstance(bodyType) : null;
-
-            return DeserializeSpan(serializer, body, bodyType);
+            return DeserializeSpan(serializer, bodyMessage.AsReadOnlySpan(), bodyType);
         }
         finally
         {
@@ -877,8 +873,6 @@ internal static class ZLinkEnvelopeCodec
             return ZLinkMessage.FromEncoded(contentType, body.ToArray(), codecs);
         if (bodyType == typeof(ReadOnlyMemory<byte>))
             return (ReadOnlyMemory<byte>)body.ToArray();
-        if (body.IsEmpty)
-            return bodyType.IsValueType ? Activator.CreateInstance(bodyType) : null;
 
         return DeserializeSpan(serializer, body, bodyType);
     }
@@ -951,10 +945,12 @@ internal static class ZLinkEnvelopeCodec
     private static Message EncodeProtocolPart<T>(T value) =>
         Message.From(EncodeProtocolJsonBytes(value));
 
-    private static IZLinkMessageSerializer? ResolveBodySerializer(
+    // A null body has no value to serialize. It travels as zero bytes of JSON, which the
+    // JSON serializer reads as null.
+    internal static IZLinkMessageSerializer? ResolveBodySerializer(
         object? body,
         Type? bodyType,
-        ZLinkCodecRegistryBuilder? codecs,
+        IZLinkMessageCodecResolver? codecs,
         out string contentType
     )
     {
