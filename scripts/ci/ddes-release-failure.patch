@@ -1,0 +1,10 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -222,6 +222,7 @@
+             {
+                 // A Closing record is an accepted destroy, whatever happens to its release.
+                 runtime.ErrorSink.ReportRuntimeTaskException("actor-closing-release", failure);
++                throw;
+             }
+             if (closing && (!ownedHere || !ownerLive))
+                 return true;

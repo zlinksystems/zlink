@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
+@@ -576,7 +576,7 @@
+         CancellationToken cancellationToken
+     )
+     {
+-        using var dispatch = actorState.EnterDeferredJoinExecution(actorTurn);
++        using var dispatch = actorState.EnterDeferredJoinExecution();
+         await activation
+             ._invoker.InvokeActorLifecycleAsync(descriptor, actor, request, cancellationToken)
+             .ConfigureAwait(false);

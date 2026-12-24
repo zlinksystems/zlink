@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -165,7 +165,7 @@
+     /// </summary>
+     private static Task? CallerTurnEnd(ZLinkActorRuntimeState state, object[] callerTurns)
+     {
+-        var spotTurnEnd = callerTurns.OfType<ZLinkSerialTurn>().SingleOrDefault()?.Item.Completion;
++        var spotTurnEnd = callerTurns.OfType<ZLinkSerialTurn>().SingleOrDefault()is null ? null : Task.CompletedTask;
+         if (!callerTurns.OfType<ZLinkActorRuntimeState.DispatchOwnership>().Any())
+             return spotTurnEnd;
+         var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

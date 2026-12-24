@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -154,7 +154,7 @@
+         var spotTurn = state.NativeActorRef is { } nativeActor
+             ? ZLinkEntrySpotActivation.CurrentTurnOf(nativeActor.NodeRid)
+             : null;
+-        return new object?[] { spotTurn, state.CurrentDispatch }
++        return new object?[] { (object?)state.CurrentDispatch ?? spotTurn }
+             .OfType<object>()
+             .ToArray();
+     }

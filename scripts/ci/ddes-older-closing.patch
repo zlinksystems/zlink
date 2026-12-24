@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -284,7 +284,7 @@
+                 if (
+                     observed is not ZLinkAuthorityReadResult.Found current
+                     || current.Snapshot.ObjectGeneration > actor.ObjectGeneration
+-                    || current.Snapshot.ObjectGeneration == actor.ObjectGeneration
++                    || current.Snapshot.ObjectGeneration <= actor.ObjectGeneration
+                         && ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot)
+                 )
+                     return true;
