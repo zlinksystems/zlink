@@ -2774,9 +2774,20 @@ internal sealed record TargetStage(
         IEnumerable<KeyValuePair<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>> publication
     )
     {
-        if (_authorityPublication is not null)
-            return;
-        var published = publication.ToFrozenDictionary();
+        // The local authority admits new binds, so the binding that relocated is committed first,
+        // and only once. A repeat after a failure opens the authorities that are still missing.
+        _authorityPublication ??= CommitRelocatedBindings(publication.ToFrozenDictionary());
+        foreach (var actor in ActorStates)
+            Node.Node.SetLocalActorAuthority(
+                actor.NativeActorRef!.Value,
+                GetPublishedActorAuthority(actor.RuntimeActorId).AuthorityOwnerGeneration
+            );
+    }
+
+    private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot> CommitRelocatedBindings(
+        FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot> published
+    )
+    {
         var actors = ActorStates
             .Select(actor =>
             {
@@ -2788,7 +2799,6 @@ internal sealed record TargetStage(
                     );
             })
             .ToArray();
-        // The local authority admits new binds, so the binding that relocated is committed first.
         foreach (var actor in actors)
             actor.State.MarkRelocationSessionAuthorityCommitted(
                 Envelope.AggregateId.ToString("N"),
@@ -2798,9 +2808,7 @@ internal sealed record TargetStage(
                 TargetNodeLifecycleGeneration,
                 TargetOwnerLeaseGeneration
             );
-        _authorityPublication = published;
-        foreach (var actor in actors)
-            Node.Node.SetLocalActorAuthority(actor.Ref, actor.Authority.AuthorityOwnerGeneration);
+        return published;
     }
 
     internal ZLinkAuthoritySnapshot GetPublishedActorAuthority(ZLinkActorId actorId) =>

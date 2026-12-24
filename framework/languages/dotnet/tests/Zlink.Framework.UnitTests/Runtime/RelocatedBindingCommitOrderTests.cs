@@ -64,6 +64,43 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Spot_relocation_opens_the_local_authority_again_after_a_failed_open()
+    {
+        var fixture = await CreateSpotCommitOrderFixtureAsync(withRelocatedBinding: true);
+        try
+        {
+            var boundAtOpen = new List<string?>();
+            fixture.Node.OnSetLocalActorAuthority = (_, _) =>
+            {
+                boundAtOpen.Add(
+                    fixture.ActorState.TryGetBoundSession(out var bound) ? bound.BindingToken : null
+                );
+                if (boundAtOpen.Count == 1)
+                    throw new InvalidOperationException("Injected open failure.");
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+                fixture.Stage.RememberAuthorityPublication(fixture.PublishedAuthorities)
+            );
+            BindOnCommittedTarget(
+                fixture.ActorState,
+                fixture.ActorRef.Generation,
+                fixture.TargetAuthorityOwnerGeneration,
+                fixture.OwnerLeaseGeneration,
+                fixture.Node.LifecycleGeneration,
+                "rebound"
+            );
+            fixture.Stage.RememberAuthorityPublication(fixture.PublishedAuthorities);
+
+            Assert.Equal(["relocated", "rebound"], boundAtOpen);
+        }
+        finally
+        {
+            await fixture.Runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Spot_relocation_without_a_binding_keeps_a_new_bind_after_retry_before_published()
     {
         var fixture = await CreateSpotCommitOrderFixtureAsync(withRelocatedBinding: false);
