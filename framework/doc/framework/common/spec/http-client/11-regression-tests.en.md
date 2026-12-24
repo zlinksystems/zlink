@@ -29,7 +29,8 @@ Basic/Bearer injection.
 **body**: typed JSON round trip · raw · form · multipart · body source
 exclusion violation → `ProtocolError` · a Protobuf message as the value
 itself, in a field, a list, a map, or two levels deep of a typed JSON body
-→ `ProtocolError` and no request reaches the server · whether streaming
+→ `ProtocolError` on the JSON path and no request reaches the server
+(in C++, a compile failure) · whether streaming
 upload is actually chunked (raw socket verification).
 
 **Response**: HEAD empty body · typed null body for 204/empty success ·

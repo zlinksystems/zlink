@@ -25,7 +25,7 @@ default 헤더 + 요청별 override · Basic/Bearer 주입.
 
 **body**: typed JSON 왕복 · raw · form · multipart · 바디 소스 배타 위반 →
 `ProtocolError` · typed JSON body의 값 자체, 필드, 목록, map, 두 단계 아래에 Protobuf
-message가 있으면 `ProtocolError`이고 서버에 요청이 오지 않음 · streaming 업로드가 실제
+message가 있으면 JSON 경로에서 `ProtocolError`이고 서버에 요청이 오지 않음(C++는 compile 실패) · streaming 업로드가 실제
 chunked인지(raw socket 검증).
 
 **응답**: HEAD 빈 body · 204/빈 성공의 typed null body · typed status ≥ 400 →
