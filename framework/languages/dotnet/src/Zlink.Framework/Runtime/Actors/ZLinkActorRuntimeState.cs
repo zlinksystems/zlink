@@ -1608,6 +1608,9 @@ internal sealed class ZLinkActorRuntimeState(
             );
         }
 
+        if (publishClosing && _dispatchMailbox.IsDisposed)
+            throw RuntimeGenerationStopped();
+
         var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
         if (!closingPending)
             FenceTeardownExecution();
