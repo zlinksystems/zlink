@@ -1367,7 +1367,7 @@ export class ZLinkSpotNodeRuntimeManager {
           topic,
           packetName,
           event,
-          undefined,
+          { serializers: this.options.registration.messageSerializers },
           this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
           metadata
         )
@@ -1420,7 +1420,7 @@ export class ZLinkSpotNodeRuntimeManager {
           topic,
           packetName,
           event,
-          undefined,
+          { serializers: this.options.registration.messageSerializers },
           this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
           metadata
         )

@@ -3,6 +3,7 @@ import {
   ZLinkFrameworkException
 } from '../../contracts/Errors/ZLinkFrameworkException';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
+import { rejectProtobufMessageType } from '@zlink-systems/stream-wire/internal/json';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -36,6 +37,7 @@ import {
 import {
   FRAMEWORK_PROTOBUF_CONTENT_TYPE,
   frameworkProtobufMessageSerializer,
+  frameworkProtobufMessageTypes,
   isProtobufjsGeneratedMessageType
 } from './protobuf-payload-codec';
 
@@ -210,6 +212,7 @@ export function decodeFrameworkPayloadMessage<T>(
 
   const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
+    rejectProtobufMessageType(frameworkProtobufMessageTypes.ofDeclaredType(type));
     const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
     return materializeZLinkMessageValue(
       parseFrameworkJsonV1(

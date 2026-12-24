@@ -40,14 +40,14 @@ export class ZLinkSourceSpotRouter {
       operation,
       (receiver) => {
         throwIfAborted(signal);
-        parts = [
-          encodeSpotDirectEnvelope(
-            ZLinkChannelMessageKind.Request,
-            target.routerChannelId,
-            packetName,
-            request
-          )
-        ] as readonly Message[];
+        parts = encodeSpotDirectEnvelope(
+          ZLinkChannelMessageKind.Request,
+          target.routerChannelId,
+          packetName,
+          request,
+          undefined,
+          codecs
+        ) as readonly Message[];
         sourceSpot.requestToSpot(
           target.targetNodeRid,
           target.spotId,
@@ -76,17 +76,17 @@ export class ZLinkSourceSpotRouter {
     target: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    codecs?: ZLinkChannelEnvelopeCodecRegistry
   ): Promise<void> {
-    const parts = [
-      encodeSpotDirectEnvelope(
-        ZLinkChannelMessageKind.Command,
-        target.routerChannelId,
-        packetName,
-        message,
-        metadata
-      )
-    ] as readonly Message[];
+    const parts = encodeSpotDirectEnvelope(
+      ZLinkChannelMessageKind.Command,
+      target.routerChannelId,
+      packetName,
+      message,
+      metadata,
+      codecs
+    ) as readonly Message[];
     try {
       await sourceSpot.sendToSpot(target.targetNodeRid, target.spotId, parts);
     } finally {
