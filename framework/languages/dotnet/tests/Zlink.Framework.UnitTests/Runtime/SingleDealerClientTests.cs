@@ -818,11 +818,11 @@ public sealed class SingleDealerClientTests
             // Keep Core's real timeout well beyond the test watchdog.
             var timeout = TimeSpan.FromMinutes(1);
             var route = client.GetRequiredService<IZLinkRouteClient>();
-            var reqTask = route
+            var request = route
                 .RequestToChannel("work", new EchoReq("late-admit"))
                 .Timeout(timeout)
-                .Async<EchoRep>()
-                .AsTask();
+                .Async<EchoRep>();
+            var reqTask = request.AsTask();
             await WaitUntilAsync(
                 () => transport.DeadlineRegistrationCount == 1,
                 TimeSpan.FromSeconds(5)
@@ -831,6 +831,7 @@ public sealed class SingleDealerClientTests
             time.Advance(TimeSpan.FromSeconds(40));
             server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 100;
             await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await request.Admitted.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(reqTask.IsCompleted);
 
             time.Advance(TimeSpan.FromSeconds(20));
