@@ -8,7 +8,7 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 
 function hostOptions(store) {
   const options = nestjs.zlinkFramework().addLocationStore(store);
-  options.configureLocations().ownerLeaseFencingMarginMs(1);
+  options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   options
     .addRouteMesh('startup-conflict')
     .listen('tcp://127.0.0.1:*')

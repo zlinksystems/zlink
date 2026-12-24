@@ -67,8 +67,8 @@ class ClockModel {
   process(
     {
       responseDelay = () => 0,
+      writeResponseDelay = 0,
       suspendFirstSleep = 0,
-      wall = () => 9000000000000n,
       operationTimeoutMs
     } = {},
     Engine = ClockEngine
@@ -98,18 +98,19 @@ class ClockModel {
         this.observe();
         if (revision !== this.revision.toString()) {
           this.conflicts++;
-          return false;
+          return undefined;
         }
         this.value = value;
-        this.revision++;
+        const written = (++this.revision).toString();
         this.writes.push({ at: this.scheduler.now, value });
         this.observe();
-        return true;
+        await this.scheduler.sleep(writeResponseDelay);
+        return written;
       }
     };
     const time = {
       monotonicMs: () => (this.scheduler.now * 2001n) / 2000n,
-      wallMs: () => wall(this.scheduler.now),
+
       sleep: async (milliseconds) => {
         const suspension = sleeps++ === 0 ? suspendFirstSleep : 0;
         await this.scheduler.sleep(BigInt(milliseconds) + BigInt(suspension));
@@ -137,9 +138,9 @@ class ClockModel {
         const elapsed = last.at - first.at;
         const increase = last.value - first.value;
         assert.ok(increase >= 0n, `Store clock decreased between observations ${i} and ${j}`);
-        // 1.01 * 1.0005 = 202101 / 200000; all quantities are integer milliseconds.
+        // 1.0005 = 2001 / 2000; all quantities are integer milliseconds.
         assert.ok(
-          increase * 200000n <= 202101n * elapsed + 202000000n,
+          increase * 2000n <= 2001n * elapsed + 2000000n,
           `Store clock exceeded bound: interval=${elapsed}ms increase=${increase}ms`
         );
       }
@@ -164,7 +165,7 @@ test('etcd clock: response delay starts elapsed measurement at the first respons
     [model.process({ responseDelay: (read) => (read === 1 ? 20000 : read === 2 ? 3500 : 17) })],
     5
   );
-  assert.equal(model.writes[0].value - 1700000000000n, 1010n);
+  assert.equal(model.writes[0].value - 1700000000000n, 1000n);
   model.checkBounds();
 });
 
@@ -174,13 +175,13 @@ async function pausedAfterRead(Engine = ClockEngine) {
   return model;
 }
 
-test('etcd clock: a process suspended for 20 seconds after reading adds at most 1010ms', async () => {
+test('etcd clock: a process suspended for 20 seconds after reading adds at most one second', async () => {
   const model = await pausedAfterRead();
-  assert.equal(model.writes[0].value - 1700000000000n, 1010n);
+  assert.equal(model.writes[0].value - 1700000000000n, 1000n);
   model.checkBounds();
 });
 
-test('etcd clock: all processes stopped for 60 seconds do not recover the missing interval at once', async () => {
+test('etcd clock: the time all processes were stopped is never added', async () => {
   const model = new ClockModel();
   await model.steps([model.process(), model.process(), model.process()], 4);
   const beforeRestart = model.value;
@@ -188,41 +189,38 @@ test('etcd clock: all processes stopped for 60 seconds do not recover the missin
   model.observe();
   const writeCount = model.writes.length;
   await model.steps([model.process(), model.process(), model.process()], 6);
-  assert.equal(model.writes[writeCount].value - beforeRestart, 1010n);
+  assert.equal(model.writes[writeCount].value - beforeRestart, 1000n);
+  // Every write after the restart adds at most the second it measured itself.
+  const written = BigInt(model.writes.length - writeCount);
+  assert.ok(model.value - beforeRestart <= written * 1000n);
   model.checkBounds();
 });
 
-test('etcd clock: wall clock changes only affect the bounded catch-up correction', async () => {
+test('etcd clock: a slow write leaves the clock behind and later writes do not catch up', async () => {
   const model = new ClockModel();
   const initial = model.value;
-  await model.steps(
-    [
-      model.process({
-        wall: (at) =>
-          at < 3000n ? initial + 100000000n : at < 6000n ? 0n : initial + 100000000000n
-      })
-    ],
-    10
-  );
+  await model.steps([model.process({ writeResponseDelay: 400 })], 10);
   const increments = model.writes.map(
     (write, index) => write.value - (index ? model.writes[index - 1].value : initial)
   );
-  assert.ok(
-    increments.some((value) => value === 1000n),
-    'wall clock retreat must remove catch-up'
-  );
-  assert.ok(
-    increments.some((value) => value === 1010n),
-    'wall clock advance must exercise catch-up'
-  );
+  assert.deepEqual(increments, Array(10).fill(1000n));
+  // The next measurement starts at the response, so the write time is not part of any increment.
+  assert.ok(model.scheduler.now >= 14000n);
   model.checkBounds();
 });
 
-test('etcd clock: catch-up does not advance beyond a wall clock less than 10ms ahead', async () => {
+test('etcd clock: a successful write is the next sample without another read', async () => {
   const model = new ClockModel();
-  const initial = model.value;
-  await model.steps([model.process({ wall: () => initial + 1005n })], 1);
-  assert.equal(model.value - initial, 1005n);
+  let reads = 0;
+  const engine = model.process({
+    responseDelay: () => {
+      reads++;
+      return 0;
+    }
+  });
+  await model.steps([engine], 5);
+  assert.equal(model.writes.length, 5);
+  assert.equal(reads, 6);
   model.checkBounds();
 });
 
@@ -252,14 +250,11 @@ test('etcd clock: the interval check rejects an engine with the elapsed-time cap
       await this.time.sleep(1000);
       const second = await this.store.readClock();
       if (first.revision !== second.revision) return;
-      let elapsed = this.time.monotonicMs() - a;
-      const wall = this.time.wallMs();
-      if (wall > first.value + elapsed)
-        elapsed = elapsed + 10n < wall - first.value ? elapsed + 10n : wall - first.value;
+      const elapsed = this.time.monotonicMs() - a;
       await this.store.compareClock(first.revision, first.value + elapsed);
     }
   }
   const model = await pausedAfterRead(UncappedEngine);
-  assert.ok(model.writes[0].value - 1700000000000n > 1010n);
+  assert.ok(model.writes[0].value - 1700000000000n > 1000n);
   assert.throws(() => model.checkBounds(), /Store clock exceeded bound/);
 });

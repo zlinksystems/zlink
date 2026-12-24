@@ -1,6 +1,7 @@
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import {
   type ZLinkLocationOwnerToken,
@@ -30,7 +31,7 @@ interface OwnerLeaseRefresh {
 export class ZLinkOwnerLeaseTracker {
   private readonly lane = new ZLinkStateLane();
   private readonly store: ZLinkOwnerLeaseStore;
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly monotonicNowMs: () => number;
   private readonly snapshots = new Map<string, OwnerLeaseTrackerSnapshot>();
   private readonly refreshes = new Map<string, OwnerLeaseRefresh>();

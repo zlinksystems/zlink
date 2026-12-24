@@ -82,7 +82,7 @@ test(
     const builder = nestjs
       .zlinkFramework()
       .addLocationStore(new ZLinkInMemoryProviderLocationStore());
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     builder.configureDispatch().messageFlow('normal');
     builder
       .addRouteMesh(mesh)
