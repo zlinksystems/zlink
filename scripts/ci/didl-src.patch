@@ -1,0 +1,1538 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
+index e283ff68de..104b9b8b56 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
+@@ -187,7 +187,10 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+ 
+     internal async ValueTask UnregisterSpotAsync(string spotId, SpotDispatchState state)
+     {
+-        RemoveSpotRegistration(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)), state);
++        // A route is queued under the same lock while its state is registered, so nothing is
++        // queued behind the drain below.
++        lock (state.Routes)
++            RemoveSpotRegistration(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)), state);
+         var failures = new ZLinkFailureCollector();
+         var pending = new List<Task>();
+         if (!state.Routes.IsEmpty && state.DispatchHandler is not null)
+@@ -687,9 +690,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+         ref SpotDispatchState? routeDispatch
+     )
+     {
+-        var state = ResolveSpotState(
+-            string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId
+-        );
++        var targetSpotId = string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId;
+         var reply = record.Kind
+             is MeshRecordKind.NodeRequest
+                 or MeshRecordKind.ChannelRequest
+@@ -720,8 +721,36 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+             instanceIntent: record.InstanceIntent,
+             readyInstanceRoute: record.ReadyInstanceRoute
+         );
+-        state.Routes.Enqueue(route);
+-        routeDispatch = state;
++        if (TryQueueRoute(targetSpotId, route) is { } state)
++            routeDispatch = state;
++        else
++            // This node accepted the message for a Spot that stopped receiving before the
++            // message left the node mailbox.
++            ((ZLinkManagedMeshNode)_node).EndUnreceivedSpotMessage(targetSpotId, record, route);
++    }
++
++    private SpotDispatchState? TryQueueRoute(string spotId, ZLinkBackendRouteReceived route)
++    {
++        var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
++        while (true)
++        {
++            if (
++                !_spots.TryGetValue(key, out var state)
++                && _node is ZLinkManagedMeshNode node
++                && !node.IsSpotActive(key)
++            )
++                return null;
++            state ??= RegisterSpot(key);
++            lock (state.Routes)
++                if (
++                    _spots.TryGetValue(key, out var registered)
++                    && ReferenceEquals(registered, state)
++                )
++                {
++                    state.Routes.Enqueue(route);
++                    return state;
++                }
++        }
+     }
+ 
+     // Node/channel-addressed records (owned by the node). Requests carry the reply
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/FrameworkServiceTypes.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/FrameworkServiceTypes.cs
+index 467923c61a..310ae59d77 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/FrameworkServiceTypes.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/FrameworkServiceTypes.cs
+@@ -442,6 +442,21 @@ internal interface IInstanceSpotActivationTarget
+         IReadOnlyList<ReadOnlyMemory<byte>> payload,
+         CancellationToken cancellationToken
+     );
++
++    /// <summary>Whether this owner is closing the Instance Spot (Spot messaging §7).</summary>
++    bool IsClosing(string spotId) => false;
++
++    /// <summary>
++    /// Takes a message on a Ready route whose Spot stopped receiving because this owner closes
++    /// it. Null means that the authority was already released or moved when the message arrived.
++    /// </summary>
++    Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
++        InstanceSpotActivationOperation operation,
++        bool instanceIntent,
++        Pb.MetadataFrame? metadata,
++        IReadOnlyList<ReadOnlyMemory<byte>> payload,
++        CancellationToken cancellationToken
++    ) => Task.FromResult<InstanceSpotActivationTerminal?>(null);
+ }
+ 
+ internal sealed record UserSpotOperationTerminal(
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
+index d9eee4ac05..85abe63eea 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
+@@ -5666,6 +5666,59 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+             )
+         )
+         {
++            if (
++                readyRoute is { InstanceIntent: true }
++                && (!request || operation is not null)
++                && TryFollowInstanceSpotClose(
++                    targetSpotId,
++                    instanceIntent: true,
++                    _routingId,
++                    _lifecycleGeneration,
++                    sourceSpotId,
++                    operation?.OperationId ?? default,
++                    operation?.OperationId.Low ?? 0,
++                    operation?.DeadlineUnixMs,
++                    request,
++                    metadata,
++                    () => parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()),
++                    () =>
++                        RefuseReadyInstanceSpot(
++                            targetSpotId,
++                            targetSpotGeneration,
++                            spot,
++                            _routingId,
++                            request
++                        ),
++                    terminal =>
++                        _ = CompleteManagedOperationAsync(
++                            operation!,
++                            terminal.Result,
++                            (int)terminal.FailureCode,
++                            ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts)
++                        )
++                )
++            )
++                return SubmitResult.Ok;
++            if (readyRoute is { InstanceIntent: true } && (!request || operation is not null))
++            {
++                // A refusal has the same result as one from a remote owner: a request follows the
++                // current authority, and a send leaves its record.
++                var refusal = RefuseReadyInstanceSpot(
++                    targetSpotId,
++                    targetSpotGeneration,
++                    spot,
++                    _routingId,
++                    request
++                );
++                if (request)
++                    CompleteManagedOperation(
++                        operation!,
++                        RequestResult.Conflict,
++                        (int)refusal,
++                        Array.Empty<Message>()
++                    );
++                return SubmitResult.Ok;
++            }
+             if (
+                 !request
+                 || operation is null
+@@ -5752,6 +5805,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+                         "Spot requests require an absolute deadline."
+                     )
+                 : 0,
++            terminalReply: request && operation is not null
++                ? (result, failure) =>
++                {
++                    _ = CompleteManagedOperationAsync(operation, result, (int)failure, []);
++                    return SubmitResult.Ok;
++                }
++                : null,
+             readyInstanceRoute: readyRoute
+         );
+         record.ApplicationPayloadBytes = SumParts(retained, 1);
+@@ -9618,17 +9678,57 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+                 ZLinkFrameworkDebugLog.SpotDiscovery(
+                     $"stateful_spot_rejected source={sourceRid} target_node={stateful.TargetNodeRid} spot={stateful.TargetSpotId} wire_spot_gen={stateful.TargetSpotGeneration} wire_authority_gen={stateful.AuthorityOwnerGeneration} wire_lease_gen={stateful.OwnerLeaseGeneration} has_spot={hasTargetSpot} local_spot_gen={(hasTargetSpot ? spot!.LifecycleGeneration : 0)} local_authority_gen={(hasTargetSpot ? spot!.AuthorityOwnerGeneration : 0)} local_lease_gen={localOwnerLeaseGeneration}"
+                 );
++                if (
++                    stateful.MessageFollowHopCount == 0
++                    && stateful.ReadyInstanceRoute is { } readyRoute
++                    && (request || readyRoute.InstanceIntent)
++                )
++                {
++                    var arrived = rawPayload;
++                    if (
++                        TryFollowInstanceSpotClose(
++                            stateful.TargetSpotId,
++                            readyRoute.InstanceIntent,
++                            sourceRid,
++                            sourceGeneration,
++                            sourceSpotId,
++                            stateful.OperationId,
++                            stateful.Correlation,
++                            deadlineUnixMs: null,
++                            request,
++                            rawMetadata,
++                            () =>
++                                Enumerable
++                                    .Range(0, arrived.Count)
++                                    .Select(index =>
++                                        (ReadOnlyMemory<byte>)arrived.GetSpan(index).ToArray()
++                                    ),
++                            () =>
++                                RefuseReadyInstanceSpot(
++                                    stateful.TargetSpotId,
++                                    stateful.TargetSpotGeneration,
++                                    spot,
++                                    sourceRid,
++                                    request
++                                ),
++                            terminal =>
++                                ReplyAndDispose(
++                                    terminal,
++                                    parts => Reply(terminal.Result, 0, parts),
++                                    (result, code) => Reply(result, code, Array.Empty<Message>())
++                                )
++                        )
++                    )
++                        return false;
++                }
+                 if (instanceReadyRoute)
+                 {
+-                    var failureCode =
+-                        hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
+-                            ? Pb.FrameworkErrorCode.SpotGenerationStale
+-                            : Pb.FrameworkErrorCode.SpotMoving;
+-                    ReportReadyInstanceSpotRejection(
++                    var failureCode = RefuseReadyInstanceSpot(
+                         stateful.TargetSpotId,
++                        stateful.TargetSpotGeneration,
++                        spot,
+                         sourceRid,
+-                        request,
+-                        failureCode
++                        request
+                     );
+                     if (request)
+                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
+@@ -9775,6 +9875,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
+             messageFollowHopCount: stateful.MessageFollowHopCount,
+             replyRouteId: stateful.Correlation,
++            terminalReply: request
++                ? (result, failure) => Reply(result, failure, Array.Empty<Message>())
++                : null,
+             instanceIntent: instanceFollow,
+             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
+             applicationPayloadView: rawPayload,
+@@ -9855,28 +9958,241 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+         }
+     }
+ 
++    internal bool IsSpotActive(ZLinkSpotId spotId) =>
++        _spots.TryGetValue(spotId, out var spot) && spot.IsActive;
++
++    // The message was accepted while its Spot received, and the Spot is gone now. It ends as a
++    // message that arrives for an absent Spot does.
++    internal void EndUnreceivedSpotMessage(
++        string targetSpotId,
++        MeshReceiveRecord record,
++        ZLinkBackendRouteReceived route
++    )
++    {
++        using var received = route;
++        var request = record.Kind == MeshRecordKind.SpotRequest;
++        var readyRoute = record.MessageFollowHopCount == 0 ? record.ReadyInstanceRoute : null;
++        if (
++            readyRoute is not null
++            && (request || readyRoute.InstanceIntent)
++            && TryFollowInstanceSpotClose(
++                targetSpotId,
++                readyRoute.InstanceIntent,
++                record.SourceNodeRid,
++                record.SourceBindingGeneration,
++                record.SourceSpotId,
++                record.OperationId,
++                record.ReplyRouteId,
++                record.DeadlineUnixMs == 0 ? null : record.DeadlineUnixMs,
++                request,
++                record.ApplicationMetadata,
++                () => route.Parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()),
++                Refuse,
++                Reply
++            )
++        )
++            return;
++
++        var notFound = readyRoute is null || IsLocalTarget(record.SourceNodeRid);
++        if (notFound && !(readyRoute is { InstanceIntent: true }))
++        {
++            if (request)
++                record.ReplyTerminal(
++                    RequestResult.NotFound,
++                    (uint)Pb.FrameworkErrorCode.SpotRouteNotFound
++                );
++            else
++                ReportReadyInstanceSpotRejection(
++                    targetSpotId,
++                    record.SourceNodeRid,
++                    request,
++                    Pb.FrameworkErrorCode.SpotRouteNotFound,
++                    surface: readyRoute is null
++                        ? ZLinkDispatchErrorSurface.SpotRoute
++                        : ZLinkDispatchErrorSurface.InstanceSpot
++                );
++            return;
++        }
++        var refusal = Refuse();
++        if (request)
++            record.ReplyTerminal(RequestResult.Conflict, (uint)refusal);
++
++        Pb.FrameworkErrorCode Refuse() =>
++            RefuseReadyInstanceSpot(
++                targetSpotId,
++                readyRoute!.Authority.ObjectGeneration,
++                null,
++                record.SourceNodeRid,
++                request
++            );
++
++        void Reply(InstanceSpotActivationTerminal terminal) =>
++            ReplyAndDispose(
++                terminal,
++                parts => record.Reply(parts),
++                (result, code) => record.ReplyTerminal(result, code)
++            );
++    }
++
++    private static void ReplyAndDispose(
++        InstanceSpotActivationTerminal terminal,
++        Func<IReadOnlyList<Message>, SubmitResult> reply,
++        Func<RequestResult, uint, SubmitResult> replyFailure
++    )
++    {
++        if (terminal.Result != RequestResult.Ok)
++        {
++            replyFailure(terminal.Result, (uint)terminal.FailureCode);
++            return;
++        }
++        var parts = ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
++        try
++        {
++            reply(parts);
++        }
++        finally
++        {
++            DisposeParts(parts);
++        }
++    }
++
++    // Spot messaging §7: a message on a Ready route can arrive while this owner closes the
++    // Spot and no longer receives for it. The activation target then decides where it runs.
++    // False means that this owner is not closing the Spot.
++    private bool TryFollowInstanceSpotClose(
++        string targetSpotId,
++        bool instanceIntent,
++        RoutingId sourceRid,
++        ulong sourceGeneration,
++        string sourceSpotId,
++        MeshOperationId operationId,
++        ulong replyRouteId,
++        ulong? deadlineUnixMs,
++        bool request,
++        Pb.MetadataFrame? metadata,
++        Func<IEnumerable<ReadOnlyMemory<byte>>> copyPayload,
++        Func<Pb.FrameworkErrorCode> refuse,
++        Action<InstanceSpotActivationTerminal> reply
++    )
++    {
++        if (
++            Volatile.Read(ref _instanceSpotActivationTarget) is not { } target
++            || !target.IsClosing(targetSpotId)
++        )
++            return false;
++        var followed = target.FollowCloseAsync(
++            new InstanceSpotActivationOperation(
++                new InstanceSpotActivationTarget(
++                    _meshName,
++                    _routingId,
++                    _lifecycleGeneration,
++                    targetSpotId,
++                    string.Empty,
++                    "0"
++                ),
++                sourceRid,
++                sourceGeneration,
++                sourceSpotId,
++                request ? operationId : NextStandaloneOperationId(),
++                request,
++                request ? replyRouteId : 0,
++                deadlineUnixMs
++                    ?? checked(
++                        (ulong)
++                            _deadlineTimeProvider
++                                .GetUtcNow()
++                                .Add(DefaultServiceRequestTimeout)
++                                .ToUnixTimeMilliseconds()
++                    )
++            ),
++            instanceIntent,
++            metadata,
++            copyPayload().ToArray(),
++            _stop?.Token ?? CancellationToken.None
++        );
++        if (!RunInboundOperation(CompleteAsync))
++            _ = CompleteAsync();
++        return true;
++
++        async Task CompleteAsync()
++        {
++            try
++            {
++                var terminal = await followed.ConfigureAwait(false);
++                if (!request)
++                {
++                    if (terminal is null)
++                        refuse();
++                    return;
++                }
++                reply(
++                    terminal
++                        ?? new InstanceSpotActivationTerminal(RequestResult.Conflict, refuse(), [])
++                );
++            }
++            catch (Exception error)
++            {
++                var failure = ZLinkRequestFailureMapper.TargetFailureReply(error);
++                ReportReadyInstanceSpotRejection(
++                    targetSpotId,
++                    sourceRid,
++                    request,
++                    failure.FailureCode,
++                    error
++                );
++                if (request)
++                    reply(
++                        new InstanceSpotActivationTerminal(failure.Result, failure.FailureCode, [])
++                    );
++            }
++        }
++    }
++
++    // The one refusal of a Ready Instance Spot route that this owner no longer serves
++    // (Spot messaging §9), for local and remote callers.
++    private Pb.FrameworkErrorCode RefuseReadyInstanceSpot(
++        string targetSpotId,
++        ulong targetSpotGeneration,
++        ZLinkManagedSpot? spot,
++        RoutingId sourceRid,
++        bool request
++    )
++    {
++        var failureCode =
++            spot is not null && spot.LifecycleGeneration < targetSpotGeneration
++                ? Pb.FrameworkErrorCode.SpotGenerationStale
++                : Pb.FrameworkErrorCode.SpotMoving;
++        ReportReadyInstanceSpotRejection(targetSpotId, sourceRid, request, failureCode);
++        return failureCode;
++    }
++
+     private void ReportReadyInstanceSpotRejection(
+         string targetSpotId,
+         RoutingId sourceRid,
+         bool request,
+-        Pb.FrameworkErrorCode failureCode
++        Pb.FrameworkErrorCode failureCode,
++        Exception? failure = null,
++        ZLinkDispatchErrorSurface surface = ZLinkDispatchErrorSurface.InstanceSpot
+     )
+     {
+         if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
+             reporter.Report(
+                 new ZLinkDispatchFailure(
+-                    ZLinkDispatchErrorSurface.InstanceSpot,
++                    surface,
+                     request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
+-                    ZLinkDispatchErrorReason.StaleTarget,
++                    failure is null
++                        ? ZLinkDispatchErrorReason.StaleTarget
++                        : ZLinkDispatchErrorReporter.ReasonFrom(failure),
+                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
+                     PacketName: null,
+                     SpotId: targetSpotId,
+                     SourceRid: sourceRid.ToString(),
+-                    Exception: ZLinkRequestFailureMapper.CreateCompletionException(
+-                        RequestResult.Conflict,
+-                        (int)failureCode,
+-                        "Ready Instance Spot owner fence"
+-                    ),
++                    Exception: failure
++                        ?? ZLinkRequestFailureMapper.CreateCompletionException(
++                            RequestResult.Conflict,
++                            (int)failureCode,
++                            "Ready Instance Spot owner fence"
++                        ),
+                     MeshName: _logicalMulticastMeshName
+                 )
+             );
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkInstanceSpotActivationTarget.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkInstanceSpotActivationTarget.cs
+index 5e66e365fa..3d6beea083 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkInstanceSpotActivationTarget.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkInstanceSpotActivationTarget.cs
+@@ -539,11 +539,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
+         Task<Task<InstanceSpotActivationTerminal>> ActivateEntryAsync() =>
+             operation.IsRequest
+                 ? RunBeforeDeadlineAsync(
+-                    deadlineToken => ActivateCoreAsync(operation, metadata, payload, deadlineToken),
++                    deadlineToken =>
++                        ActivateCoreAsync(operation, false, metadata, payload, deadlineToken),
+                     operation.DeadlineUnixMs,
+                     cancellationToken
+                 )
+-                : ActivateCoreAsync(operation, metadata, payload, cancellationToken);
++                : ActivateCoreAsync(operation, false, metadata, payload, cancellationToken);
+     }
+ 
+     private async Task<Task<InstanceSpotActivationTerminal>> RunBeforeDeadlineAsync(
+@@ -581,6 +582,111 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
+         }
+     }
+ 
++    public bool IsClosing(string spotId) => catalog.IsClosing(spotId);
++
++    public async Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
++        InstanceSpotActivationOperation operation,
++        bool instanceIntent,
++        Pb.MetadataFrame? metadata,
++        IReadOnlyList<ReadOnlyMemory<byte>> payload,
++        CancellationToken cancellationToken
++    )
++    {
++        // Read at arrival: a message that came before the release belongs to the next
++        // incarnation, however long it then waits for its turn.
++        var arrival = Task.Run(ReadOwnedAsync, cancellationToken);
++        if (!instanceIntent)
++            return
++                await arrival.ConfigureAwait(false)
++                    is { State: ZLinkInstanceSpotAuthorityState.Closing }
++                ? new InstanceSpotActivationTerminal(
++                    RequestResult.NotFound,
++                    Pb.FrameworkErrorCode.SpotRouteNotFound,
++                    []
++                )
++                : null;
++
++        // The gate of this Spot ID is entered before the first await, so messages keep their
++        // arrival order with each other and with cold activations.
++        var terminal = await operationGate
++            .RunAsync(operation.Target.TargetSpotId, FollowAsync, _ => FollowAsync())
++            .ConfigureAwait(false);
++        return ReferenceEquals(terminal, NotClosing) ? null : await terminal.ConfigureAwait(false);
++
++        async Task<Task<InstanceSpotActivationTerminal>> FollowAsync()
++        {
++            try
++            {
++                if (await arrival.ConfigureAwait(false) is not { } authority)
++                    return NotClosing;
++                var followed = operation with
++                {
++                    Target = operation.Target with
++                    {
++                        MeshName = registration.SpotNodeName,
++                        StableType = authority.StableType,
++                    },
++                };
++                return followed.IsRequest
++                    ? await RunBeforeDeadlineAsync(
++                            token => ActivateCoreAsync(followed, true, metadata, payload, token),
++                            followed.DeadlineUnixMs,
++                            cancellationToken
++                        )
++                        .ConfigureAwait(false)
++                    : await ActivateCoreAsync(followed, true, metadata, payload, cancellationToken)
++                        .ConfigureAwait(false);
++            }
++            catch (Exception error)
++            {
++                // The failure belongs to this message, not to the ones behind it.
++                return Task.FromException<InstanceSpotActivationTerminal>(error);
++            }
++        }
++
++        async Task<ZLinkInstanceSpotAuthorityPayload?> ReadOwnedAsync() =>
++            await authorityStore
++                .ReadAuthorityAsync(
++                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId),
++                    cancellationToken
++                )
++                .ConfigureAwait(false)
++                is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
++                ? OwnedActive(snapshot)
++                : null;
++    }
++
++    private static readonly Task<InstanceSpotActivationTerminal> NotClosing =
++        new TaskCompletionSource<InstanceSpotActivationTerminal>().Task;
++
++    // The incarnation refuses before admission once step 3 of its Close decided to release it.
++    private static bool IsRefusedByClose(Task<InstanceSpotActivationTerminal> admitted) =>
++        admitted.IsFaulted
++        && admitted.Exception.InnerException
++            is ZLinkFrameworkException
++            {
++                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.SpotMoving
++            };
++
++    // The Instance Spot authority that this node's lifecycle owns as an active object.
++    private ZLinkInstanceSpotAuthorityPayload? OwnedActive(ZLinkAuthoritySnapshot snapshot)
++    {
++        var generation = node.MeshStatus().LifecycleGeneration;
++        return
++            snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
++            && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
++            && snapshot.Allocation.Descriptor.Rid == node.RoutingId
++            && snapshot.Allocation.DescriptorLifecycleGeneration == generation
++            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
++                snapshot.Payload.Span,
++                out var payload
++            )
++            && payload.NodeRid == node.RoutingId
++            && payload.NodeGeneration == generation
++            ? payload
++            : null;
++    }
++
+     internal ZLinkInstanceSpotOperationSnapshot MonitoringSnapshot(string stableType) =>
+         monitoring.Snapshot(stableType);
+ 
+@@ -597,113 +703,150 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
+ 
+     private async Task<Task<InstanceSpotActivationTerminal>> ActivateCoreAsync(
+         InstanceSpotActivationOperation operation,
++        bool followsClose,
+         Pb.MetadataFrame? metadata,
+         IReadOnlyList<ReadOnlyMemory<byte>> payload,
+         CancellationToken cancellationToken
+     )
+     {
+         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId);
+-        var read = await authorityStore
+-            .ReadAuthorityAsync(key, cancellationToken)
+-            .ConfigureAwait(false);
+-        ValidateTarget(operation);
+-        if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
+-            throw new ZLinkFrameworkException(
+-                ZLinkFrameworkErrorKind.TypeMismatch,
+-                $"Instance Spot type '{operation.Target.StableType}' is not registered."
+-            );
++        ZLinkServiceWireCodec.RequestSourceFence? acceptedSource = null;
++        string? versionWithoutSpot = null;
++        for (; ; followsClose = true)
++        {
++            var read = await authorityStore
++                .ReadAuthorityAsync(key, cancellationToken)
++                .ConfigureAwait(false);
++            ValidateTarget(operation);
++            if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
++                throw new ZLinkFrameworkException(
++                    ZLinkFrameworkErrorKind.TypeMismatch,
++                    $"Instance Spot type '{operation.Target.StableType}' is not registered."
++                );
+ 
+-        var requestSource = await ZLinkRequestSourceFenceResolver
+-            .AcceptOrUnavailableAsync(
+-                node,
+-                operation.SourceNodeRid,
+-                operation.SourceNodeGeneration,
+-                cancellationToken
+-            )
+-            .ConfigureAwait(false);
++            acceptedSource ??= await ZLinkRequestSourceFenceResolver
++                .AcceptOrUnavailableAsync(
++                    node,
++                    operation.SourceNodeRid,
++                    operation.SourceNodeGeneration,
++                    cancellationToken
++                )
++                .ConfigureAwait(false);
++            var requestSource = acceptedSource.Value;
+ 
+-        string? savedReference = null;
+-        if (
+-            read is ZLinkAuthorityReadResult.Found saved
+-            && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+-            && saved.Snapshot.Allocation.Descriptor.Rid == node.RoutingId
+-            && saved.Snapshot.Allocation.DescriptorLifecycleGeneration
+-                == node.MeshStatus().LifecycleGeneration
+-        )
+-        {
+-            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+-                saved.Snapshot.Payload.Span,
+-                out var savedAuthority
+-            );
++            string? savedReference = null;
+             if (
+-                saved.Snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+-                && savedAuthority is { } existing
+-                && existing.NodeRid == node.RoutingId
+-                && existing.NodeGeneration == node.MeshStatus().LifecycleGeneration
++                read is ZLinkAuthorityReadResult.Found saved
++                && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
++                && saved.Snapshot.Allocation.Descriptor.Rid == node.RoutingId
++                && saved.Snapshot.Allocation.DescriptorLifecycleGeneration
++                    == node.MeshStatus().LifecycleGeneration
+             )
+             {
+-                if (existing.StableType != operation.Target.StableType)
+-                    throw new ZLinkFrameworkException(
+-                        ZLinkFrameworkErrorKind.TypeMismatch,
+-                        "Instance Spot type does not match."
+-                    );
+-                var activation = await catalog
+-                    .TryGetInstanceActivationAsync(
+-                        existing.SpotId,
+-                        existing.StableType,
+-                        // Ready Instance intent belongs to the owner queue; Close
+-                        // transfers accepted messages to its current incarnation.
+-                        existing.State == ZLinkInstanceSpotAuthorityState.Ready
+-                            ? null
+-                            : saved.Snapshot.ObjectGeneration
+-                    )
+-                    .ConfigureAwait(false);
+-                if (activation is not null)
+-                    return await AdmitMessageAsync(
+-                            activation,
+-                            operation,
+-                            requestSource,
+-                            saved.Snapshot,
+-                            metadata,
+-                            payload,
+-                            cancellationToken
++                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
++                    saved.Snapshot.Payload.Span,
++                    out var savedAuthority
++                );
++                if (OwnedActive(saved.Snapshot) is { } existing)
++                {
++                    if (existing.StableType != operation.Target.StableType)
++                        throw new ZLinkFrameworkException(
++                            ZLinkFrameworkErrorKind.TypeMismatch,
++                            "Instance Spot type does not match."
++                        );
++                    var activation = await catalog
++                        .TryGetInstanceActivationAsync(
++                            existing.SpotId,
++                            existing.StableType,
++                            // Ready Instance intent belongs to the owner queue; Close
++                            // transfers accepted messages to its current incarnation.
++                            existing.State == ZLinkInstanceSpotAuthorityState.Ready
++                                ? null
++                                : saved.Snapshot.ObjectGeneration
+                         )
+                         .ConfigureAwait(false);
++                    if (
++                        activation is not null
++                        && await AdmitMessageAsync(
++                                activation,
++                                operation,
++                                requestSource,
++                                saved.Snapshot,
++                                metadata,
++                                payload,
++                                cancellationToken
++                            )
++                            .ConfigureAwait(false)
++                            is var admitted
++                        && !IsRefusedByClose(admitted)
++                    )
++                        return admitted;
++                    // Spot messaging §7: step 3 of this Close is already decided. The message runs
++                    // in the incarnation that follows, so the result of the Close comes first.
++                    var close = catalog.FindClose(
++                        existing.SpotId,
++                        activation?.ObjectGeneration ?? saved.Snapshot.ObjectGeneration
++                    );
++                    if (close is not null)
++                        await close
++                            .WaitAsync(cancellationToken)
++                            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
++                    cancellationToken.ThrowIfCancellationRequested();
++                    // The Close can also end between the read and the lookup. The same record
++                    // read twice without a Spot is the current one.
++                    if (
++                        close is not null
++                        || activation is not null
++                        || versionWithoutSpot != saved.Snapshot.StoreVersion
++                    )
++                    {
++                        versionWithoutSpot = saved.Snapshot.StoreVersion;
++                        continue;
++                    }
++                }
++
++                savedReference =
++                    saved.Snapshot.ReservedCreation?.RequestContentReference
++                    ?? savedAuthority?.ActivationRecovery?.Reference;
+             }
+ 
+-            savedReference =
+-                saved.Snapshot.ReservedCreation?.RequestContentReference
+-                ?? savedAuthority?.ActivationRecovery?.Reference;
+-        }
++            if (
++                followsClose
++                && catalog.Runtime.DrainAdmission.DrainOwner
++                    is not ZLinkDrainOwner.None
++                        and var drain
++            )
++                throw ZLinkSpotNodeCatalog.ReleasedWithoutReincarnate(drain);
+ 
+-        // One-way activation deadline applies only to recovery and reservation
+-        // work, not to admission against an already-Ready owner (spec §5).
+-        return operation.IsRequest
+-            ? await ActivateColdAsync(
+-                    operation,
+-                    key,
+-                    requestSource,
+-                    savedReference,
+-                    metadata,
+-                    payload,
+-                    cancellationToken
+-                )
+-                .ConfigureAwait(false)
+-            : await RunBeforeDeadlineAsync(
+-                    deadlineToken =>
+-                        ActivateColdAsync(
+-                            operation,
+-                            key,
+-                            requestSource,
+-                            savedReference,
+-                            metadata,
+-                            payload,
+-                            deadlineToken
+-                        ),
+-                    operation.DeadlineUnixMs,
+-                    cancellationToken
+-                )
+-                .ConfigureAwait(false);
++            // One-way activation deadline applies only to recovery and reservation
++            // work, not to admission against an already-Ready owner (spec §5).
++            return operation.IsRequest
++                ? await ActivateColdAsync(
++                        operation,
++                        key,
++                        requestSource,
++                        savedReference,
++                        metadata,
++                        payload,
++                        cancellationToken
++                    )
++                    .ConfigureAwait(false)
++                : await RunBeforeDeadlineAsync(
++                        deadlineToken =>
++                            ActivateColdAsync(
++                                operation,
++                                key,
++                                requestSource,
++                                savedReference,
++                                metadata,
++                                payload,
++                                deadlineToken
++                            ),
++                        operation.DeadlineUnixMs,
++                        cancellationToken
++                    )
++                    .ConfigureAwait(false);
++        }
+     }
+ 
+     private async Task<Task<InstanceSpotActivationTerminal>> ActivateColdAsync(
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+index 4bca157e66..b35b523530 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+@@ -444,7 +444,7 @@ internal sealed class ZLinkSpotActivationDispatcher
+         string channelName,
+         ZLinkAcceptedWorkAdmission admission,
+         ZLinkFrameworkRuntime runtime,
+-        (string SpotId, string Source, Task Completion)? committedClose = null
++        (string SpotId, string Cause, Task Completion)? committedClose = null
+     )
+     {
+         using (received)
+@@ -502,7 +502,7 @@ internal sealed class ZLinkSpotActivationDispatcher
+                         CorrelationId: header.CorrelationId,
+                         Exception: new ZLinkFrameworkException(
+                             errorKind,
+-                            $"{message} Close reason: {ZLinkSpotCloseReason.ExplicitClose} via {close.Source}."
++                            $"{message} Close reason: {close.Cause}."
+                         ),
+                         ActivationState: "closing",
+                         FlowId: flowValue?.FlowId,
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+index fe96a69122..2fe4cc169e 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+@@ -1120,57 +1120,58 @@ internal abstract partial class ZLinkSpotActivation
+     internal bool HasCommittedClose => _successor is not null;
+     internal bool HasCompletedClose => _successor?.Task.IsCompleted == true;
+ 
+-    private (string SpotId, string Source, Task Completion)? CommittedClose =>
++    private (string SpotId, string Cause, Task Completion)? CommittedClose =>
+         _successor is { Task: { } completion }
+             ? (SpotId, (string)completion.AsyncState!, completion)
+             : null;
+ 
+-    internal void BeginCommittedClose(string source)
++    internal void BeginCommittedClose(string cause)
+     {
+-        _successor = new(source, TaskCreationOptions.RunContinuationsAsynchronously);
++        _successor = new(cause, TaskCreationOptions.RunContinuationsAsynchronously);
+         _serial.SchedulePendingApplications();
+     }
+ 
+     internal ZLinkSpotActivation? CompletedSuccessor =>
+         _successor is { Task.IsCompletedSuccessfully: true } outcome ? outcome.Task.Result : null;
+ 
+-    internal ValueTask SetSuccessorAsync(
++    // The queue turn comes first and `commit` takes the catalog lane inside it. A catalog lane
++    // that waits for a queue turn stops the node when every execution worker waits for that lane.
++    internal async ValueTask SetSuccessorAsync(
+         ZLinkSpotActivation? successor,
+         ZLinkAuthoritySnapshot? authority,
+         ZLinkFrameworkException? intentFailure,
+-        Func<Func<ValueTask>, ValueTask> commit
++        Action<Action> commit
+     )
+     {
+-        return commit(CompleteSuccessorAsync);
+-
+-        async ValueTask CompleteSuccessorAsync()
+-        {
+-            await _serial
+-                .VisitPendingAcceptedStateAsync(
+-                    successor?._serial,
+-                    state =>
++        await _serial
++            .VisitPendingAcceptedStateAsync(
++                successor?._serial,
++                state =>
++                {
++                    if (state is DurableActivationDispatch pending && authority is { } snapshot)
+                     {
+-                        if (state is DurableActivationDispatch pending && authority is { } snapshot)
+-                        {
+-                            pending.Received.RebindAuthority(
+-                                snapshot.Allocation.DescriptorLifecycleGeneration,
+-                                snapshot.AuthorityOwnerGeneration,
+-                                checked((ulong)snapshot.OwnerLeaseGeneration)
+-                            );
+-                            _ = successor!.DispatchDurableActivationAsync(pending);
+-                        }
++                        pending.Received.RebindAuthority(
++                            snapshot.Allocation.DescriptorLifecycleGeneration,
++                            snapshot.AuthorityOwnerGeneration,
++                            checked((ulong)snapshot.OwnerLeaseGeneration)
++                        );
++                        _ = successor!.DispatchDurableActivationAsync(pending);
+                     }
+-                )
+-                .ConfigureAwait(false);
+-            if (intentFailure is null)
+-                _successor!.TrySetResult(successor);
+-            else
+-            {
+-                _successor!.TrySetException(intentFailure);
+-                _ = _successor.Task.Exception;
+-            }
+-            _serial.SchedulePendingApplications();
+-        }
++                },
++                () =>
++                {
++                    if (intentFailure is null)
++                        _successor!.TrySetResult(successor);
++                    else
++                    {
++                        _successor!.TrySetException(intentFailure);
++                        _ = _successor.Task.Exception;
++                    }
++                },
++                commit
++            )
++            .ConfigureAwait(false);
++        _serial.SchedulePendingApplications();
+     }
+ 
+     internal void SetSuccessorFailure(Exception error)
+@@ -1362,12 +1363,6 @@ internal abstract partial class ZLinkSpotActivation
+         CancellationToken cancellationToken
+     )
+     {
+-        if (
+-            reason == ZLinkSpotCloseReason.IdleEvicted
+-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
+-        )
+-            return false;
+-
+         return await _serial
+             .ExecuteQuiescentLifecycleAsync(
+                 async (activation, ct) =>
+@@ -1378,12 +1373,6 @@ internal abstract partial class ZLinkSpotActivation
+                     //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
+                     if (requireNoActors && activation._actors.Count > 0)
+                         return false;
+-                    if (
+-                        reason == ZLinkSpotCloseReason.IdleEvicted
+-                        && activation._serial.HasPendingApplicationWork
+-                    )
+-                        return false;
+-
+                     if (activation.TryBeginClosing())
+                         await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
+                     return true;
+@@ -1397,14 +1386,24 @@ internal abstract partial class ZLinkSpotActivation
+     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
+         _serial.BeginCloseBoundaryAsync(cancellationToken);
+ 
+-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
++    // A Spot that takes part in Message Follow is not idle.
++    internal async ValueTask<bool> TryBeginIdleCloseBoundaryAsync(TimeSpan idleTimeout) =>
++        Volatile.Read(ref _messageFollow) is null
++        && !await _lane
++            .RunAsync(() => _holdIngressForMessageFollow || _messageFollowPending.Count != 0)
++            .ConfigureAwait(false)
++        && await _serial.TryBeginCloseBoundaryAsync(idleTimeout).ConfigureAwait(false);
++
++    internal async ValueTask InvokeCommittedClosingAsync(
++        ZLinkSpotCloseReason reason,
++        ZLinkSpotClosingDeadline deadline
++    )
+     {
+         if (!TryBeginClosing())
+             return;
+         try
+         {
+-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
+-                .ConfigureAwait(false);
++            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
+         }
+         catch (Exception exception)
+         {
+@@ -1412,32 +1411,10 @@ internal abstract partial class ZLinkSpotActivation
+         }
+     }
+ 
+-    internal bool HasIdleRelocationParticipation
+-    {
+-        get
+-        {
+-            if (
+-                _serial.HasRelocationBarrier
+-                || PerActorShellRelocationPlan is not null
+-                || Volatile.Read(ref _messageFollow) is not null
+-            )
+-                return true;
+-            return AwaitStateLane(
+-                _lane.RunAsync(() =>
+-                    _holdIngressForMessageFollow || _messageFollowPending.Count != 0
+-                )
+-            );
+-        }
+-    }
+-
+-    internal bool HasPendingApplicationWork => _serial.HasPendingApplicationWork;
+-
+     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
+ 
+     internal bool HasClosingSeal => _serial.HasClosingSeal;
+ 
+-    internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
+-
+     private ValueTask RunClosingAsync(
+         ZLinkSpotCloseReason reason,
+         ZLinkSpotClosingDeadline deadline
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+index 25d083a50b..8db5b7d066 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+@@ -608,29 +608,34 @@ internal sealed class ZLinkSpotNodeCatalog(
+                         .ConfigureAwait(false)
+                 )
+                 {
+-                    if (!IsIdleInstanceCandidate(activation))
++                    if (!activation.SupportsIdleEviction || activation._serial.DelaysLifecycleTurn)
+                         continue;
+-                    var closed = await CloseCoreAsync(
+-                            activation.SpotId,
+-                            null,
+-                            releaseLocation: true,
+-                            requireNoActors: true,
+-                            ZLinkSpotCloseReason.IdleEvicted,
+-                            _idleEvictionStop.Token
+-                        )
+-                        .ConfigureAwait(false);
+-                    if (!closed)
+-                        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+-                            $"instance_spot_idle_eviction_deferred spot={activation.SpotId}"
++                    try
++                    {
++                        await RunCloseOwnerAsync(
++                                activation,
++                                ZLinkSpotCloseReason.IdleEvicted,
++                                "idle timeout",
++                                transaction: null
++                            )
++                            .ConfigureAwait(false);
++                    }
++                    // A host that refuses new work closes its Spots itself, and a paused owner
++                    // lease can reopen: this Spot waits for the next inspection.
++                    catch (ZLinkFrameworkException refused)
++                        when (refused.Kind == ZLinkFrameworkErrorKind.ShuttingDown) { }
++                    catch (Exception exception)
++                    {
++                        // One Spot's failure does not end the inspection of the others.
++                        runtime.ErrorSink.ReportRuntimeTaskException(
++                            "instance-spot-idle-eviction",
++                            exception
+                         );
++                    }
+                 }
+             }
+         }
+         catch (OperationCanceledException) when (_idleEvictionStop.IsCancellationRequested) { }
+-        catch (Exception exception)
+-        {
+-            runtime.ErrorSink.ReportRuntimeTaskException("instance-spot-idle-eviction", exception);
+-        }
+     }
+ 
+     internal ValueTask<IReadOnlyList<ZLinkSpotActivation>> SnapshotIdleEvictionCandidatesAsync() =>
+@@ -689,20 +694,29 @@ internal sealed class ZLinkSpotNodeCatalog(
+             return candidates.ToArray();
+         });
+ 
+-    private bool IsIdleInstanceCandidate(ZLinkSpotActivation activation)
++    // Runs in the Spot's lifecycle turn. Null leaves the Spot open: it is not idle,
++    // another Close owns it, or the inspection has stopped.
++    private async ValueTask<TaskCompletionSource<bool>?> TryClaimIdleCloseAsync(
++        ZLinkSpotActivation activation
++    )
+     {
+         if (
+-            _instanceSpotIdleTimeout <= TimeSpan.Zero
+-            || !activation.SupportsIdleEviction
+-            || activation.JoinedActorCount != 0
+-            || activation.HasIdleRelocationParticipation
+-            || activation.HasPendingApplicationWork
++            _idleEvictionStop.IsCancellationRequested
++            || !await activation
++                .TryBeginIdleCloseBoundaryAsync(_instanceSpotIdleTimeout)
++                .ConfigureAwait(false)
+         )
+-            return false;
+-
+-        var elapsed = Stopwatch.GetTimestamp() - activation.LastApplicationWorkCompletedAt;
+-        var required = _instanceSpotIdleTimeout.TotalSeconds * Stopwatch.Frequency;
+-        return elapsed >= required;
++            return null;
++        var claimed = RegisterClose(
++            activation.SpotId,
++            activation.ObjectGeneration,
++            activation,
++            CancellationToken.None
++        );
++        if (claimed.Owner is { } owner)
++            return owner.Transaction;
++        activation.AbortCloseBoundary();
++        return null;
+     }
+ 
+     private async ValueTask StopIdleEvictionAsync()
+@@ -1597,18 +1611,27 @@ internal sealed class ZLinkSpotNodeCatalog(
+         var transaction = claimed.Owner!.Value.Transaction;
+         // Only the caller that submits a lifecycle record needs to yield its turn.
+         return callerTurn is null
+-            ? await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false)
++            ? await RunAsync().ConfigureAwait(false)
+             : await callerTurn
+-                .YieldFrameworkCallAsync(
+-                    _ => RunContextCloseOwnerAsync(activation, transaction),
+-                    CancellationToken.None
+-                )
++                .YieldFrameworkCallAsync(_ => RunAsync(), CancellationToken.None)
+                 .ConfigureAwait(false);
++
++        ValueTask<bool> RunAsync() =>
++            RunCloseOwnerAsync(
++                activation,
++                ZLinkSpotCloseReason.ExplicitClose,
++                "Spot context",
++                transaction
++            );
+     }
+ 
+-    private async ValueTask<bool> RunContextCloseOwnerAsync(
++    // A Close that starts inside this node: from the Spot's context or from the idle
++    // inspection. An idle Close has no transaction until its turn finds the Spot idle.
++    private async ValueTask<bool> RunCloseOwnerAsync(
+         ZLinkSpotActivation activation,
+-        TaskCompletionSource<bool> transaction
++        ZLinkSpotCloseReason reason,
++        string source,
++        TaskCompletionSource<bool>? transaction
+     )
+     {
+         ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null;
+@@ -1618,7 +1641,14 @@ internal sealed class ZLinkSpotNodeCatalog(
+                 async (current, ct) =>
+                 {
+                     var turn = ZLinkSerialTurn.Current!;
+-                    await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
++                    if (transaction is not null)
++                        await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
++                    else
++                    {
++                        transaction = await TryClaimIdleCloseAsync(current).ConfigureAwait(false);
++                        if (transaction is null)
++                            return default;
++                    }
+                     try
+                     {
+                         operation = (
+@@ -1634,10 +1664,14 @@ internal sealed class ZLinkSpotNodeCatalog(
+                         current.AbortCloseBoundary();
+                         throw;
+                     }
+-                    return await CloseOnLifecycleLaneAsync(current, null, null, "Spot context", ct)
++                    return await CloseOnLifecycleLaneAsync(current, null, null, reason, source, ct)
+                         .ConfigureAwait(false);
+                 }
+             );
++            if (transaction is null && attempt is not null)
++                await ((Task)attempt).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
++            if (transaction is null)
++                return attempt is not null && (await attempt.ConfigureAwait(false)).Closed;
+             return await CompleteExplicitCloseAsync(activation, transaction, attempt)
+                 .ConfigureAwait(false);
+         }
+@@ -1753,6 +1787,33 @@ internal sealed class ZLinkSpotNodeCatalog(
+ 
+     internal ValueTask<int> CloseTransactionCountAsync() => _lane.RunAsync(() => _closes.Count);
+ 
++    // This node closes the Spot: the registration lives until the Close result is known.
++    internal bool IsClosing(string spotId)
++    {
++        foreach (var close in _closes)
++            if (StringComparer.Ordinal.Equals(close.Key.SpotId, spotId))
++                return true;
++        return false;
++    }
++
++    internal Task? FindClose(string spotId, ulong objectGeneration) =>
++        _closes.TryGetValue((spotId, objectGeneration), out var close) ? close.Task : null;
++
++    // Spot messaging §7 step 3: how an Instance intent ends when Close released the authority
++    // without a next incarnation.
++    internal static ZLinkFrameworkException ReleasedWithoutReincarnate(ZLinkDrainOwner drain) =>
++        ZLinkDispatchErrorReporter.WithBoundary(
++            new ZLinkFrameworkException(
++                drain == ZLinkDrainOwner.Shutdown
++                    ? ZLinkFrameworkErrorKind.ShuttingDown
++                    : ZLinkFrameworkErrorKind.Unavailable,
++                "The Instance Spot Close released authority without Reincarnate."
++            ),
++            drain == ZLinkDrainOwner.Shutdown
++                ? Pb.FrameworkErrorCode.Unspecified
++                : Pb.FrameworkErrorCode.RouteNotConnected
++        );
++
+     private async ValueTask<bool> CloseCoreAsync(
+         string spotId,
+         DateTimeOffset? deadline,
+@@ -1909,9 +1970,9 @@ internal sealed class ZLinkSpotNodeCatalog(
+     private ValueTask<IReadOnlyCollection<ZLinkSpotActivation>> SnapshotActivationsAsync() =>
+         _lane.RunAsync<IReadOnlyCollection<ZLinkSpotActivation>>(() => _spots.Values.ToArray());
+ 
+-    // Operational cleanup (idle eviction, relocation drain, host shutdown and
+-    // owner-lease loss) quiesces and disposes the Spot without the Spot Close
+-    // authority transition of spec 06-spot-address-messaging §7.
++    // Operational cleanup (relocation drain, host shutdown and owner-lease loss)
++    // quiesces and disposes the Spot without the Spot Close authority transition
++    // of spec 06-spot-address-messaging §7.
+     private async ValueTask<bool> ExecuteCloseTransactionAsync(
+         string spotId,
+         ZLinkSpotActivation activation,
+@@ -2022,6 +2083,7 @@ internal sealed class ZLinkSpotNodeCatalog(
+                         current,
+                         fence,
+                         deadline,
++                        ZLinkSpotCloseReason.ExplicitClose,
+                         fence is null ? "local Spot manager" : "remote Spot manager (command 48)",
+                         ct
+                     )
+@@ -2038,7 +2100,8 @@ internal sealed class ZLinkSpotNodeCatalog(
+         ZLinkSpotActivation activation,
+         UserSpotCloseFence? fence,
+         DateTimeOffset? deadline,
+-        string closeSource,
++        ZLinkSpotCloseReason reason,
++        string source,
+         CancellationToken cancellationToken
+     )
+     {
+@@ -2075,12 +2138,13 @@ internal sealed class ZLinkSpotNodeCatalog(
+ 
+         // Closing CAS 이후에는 원 incarnation을 Ready로 되돌리지 않는다.
+         // CAS 전에 설정한 gate boundary를 유지하며 이미 시작한 호출만 완료한다.
+-        activation.BeginCommittedClose(closeSource);
++        activation.BeginCommittedClose($"{reason} via {source}");
+         try
+         {
+             await activation.AwaitStartedCloseCallsAsync(cancellationToken).ConfigureAwait(false);
+             await activation
+-                .InvokeExplicitClosingAsync(
++                .InvokeCommittedClosingAsync(
++                    reason,
+                     deadline is { } wallTime
+                         ? ZLinkSpotClosingDeadline.FromWallTime(
+                             wallTime,
+@@ -2150,24 +2214,26 @@ internal sealed class ZLinkSpotNodeCatalog(
+             outcome = await attempt.ConfigureAwait(false);
+             if (outcome.Closed)
+             {
+-                await activation
+-                    .SetSuccessorAsync(
+-                        outcome.Successor,
+-                        outcome.Authority,
+-                        outcome.IntentFailure,
+-                        completeSuccessor =>
+-                            _lane.RunAsync(async () =>
+-                            {
+-                                if (outcome.Successor is { } successor)
+-                                {
+-                                    lifecycle?.EnsureSpotAvailable(successor.SpotId);
+-                                    _spots[activation.RuntimeSpotId] = successor;
+-                                }
+-                                await ZLinkRuntimeTaskRunner
+-                                    .WithoutExecutionContextFlow(completeSuccessor)
+-                                    .ConfigureAwait(false);
+-                                outcome.Successor?.AttachNativeDispatch();
+-                            })
++                await ZLinkRuntimeTaskRunner
++                    .WithoutExecutionContextFlow(() =>
++                        activation.SetSuccessorAsync(
++                            outcome.Successor,
++                            outcome.Authority,
++                            outcome.IntentFailure,
++                            completeSuccessor =>
++                                AwaitStateLane(
++                                    _lane.RunAsync(() =>
++                                    {
++                                        if (outcome.Successor is { } successor)
++                                        {
++                                            lifecycle?.EnsureSpotAvailable(successor.SpotId);
++                                            _spots[activation.RuntimeSpotId] = successor;
++                                        }
++                                        completeSuccessor();
++                                        outcome.Successor?.AttachNativeDispatch();
++                                    })
++                                )
++                        )
+                     )
+                     .ConfigureAwait(false);
+                 if (outcome.Successor is { } publishedSuccessor)
+@@ -2651,23 +2717,7 @@ internal sealed class ZLinkSpotNodeCatalog(
+                     activation.ObjectGeneration
+                 )
+                 .ConfigureAwait(false);
+-        return (
+-            null,
+-            null,
+-            pendingIntent
+-                ? ZLinkDispatchErrorReporter.WithBoundary(
+-                    new ZLinkFrameworkException(
+-                        drainOwner == ZLinkDrainOwner.Shutdown
+-                            ? ZLinkFrameworkErrorKind.ShuttingDown
+-                            : ZLinkFrameworkErrorKind.Unavailable,
+-                        "The Instance Spot Close released authority without Reincarnate."
+-                    ),
+-                    drainOwner == ZLinkDrainOwner.Shutdown
+-                        ? Pb.FrameworkErrorCode.Unspecified
+-                        : Pb.FrameworkErrorCode.RouteNotConnected
+-                )
+-                : null
+-        );
++        return (null, null, pendingIntent ? ReleasedWithoutReincarnate(drainOwner) : null);
+     }
+ 
+     internal static async ValueTask CloseBeforeReleaseAsync(
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+index 91bd37bbf1..533a74b17a 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+@@ -1,4 +1,5 @@
+ using System.Diagnostics;
++using System.Runtime.ExceptionServices;
+ using Zlink.Framework.Runtime.Execution;
+ using Zlink.Framework.Runtime.Locations;
+ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+@@ -744,20 +745,28 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+     // Spot messaging §7: the lifecycle boundary keeps unstarted message
+     // records behind Close while started continuations retain their turn.
+     internal async ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken)
++    {
++        if (!await TryBeginCloseBoundaryAsync(idleFor: null).ConfigureAwait(false))
++            throw new ZLinkFrameworkException(
++                ZLinkFrameworkErrorKind.Unavailable,
++                "SPOT admission is already sealed by another lifecycle operation."
++            );
++    }
++
++    // An idle Close decides that the Spot is idle in the state-lane turn that places the
++    // seal, so work admitted before the seal keeps the Spot open.
++    internal async ValueTask<bool> TryBeginCloseBoundaryAsync(TimeSpan? idleFor)
+     {
+         var barrier = await TryBeginRelocationBarrierAsync(
+                 ZLinkExecutionSealKind.Close,
+-                allowActorClaims: false
++                allowActorClaims: false,
++                idleFor: idleFor
+             )
+             .ConfigureAwait(false);
+         if (barrier is null)
+-        {
+-            throw new ZLinkFrameworkException(
+-                ZLinkFrameworkErrorKind.Unavailable,
+-                "SPOT admission is already sealed by another lifecycle operation."
+-            );
+-        }
++            return false;
+         MarkBarrierBoundary(barrier.Generation);
++        return true;
+     }
+ 
+     internal bool HasPendingAcceptedState(Func<object, bool> predicate) =>
+@@ -773,15 +782,42 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+             _queue.HasPendingAcceptedStateOrCloseApplicationAdmission(predicate)
+         );
+ 
+-    internal ValueTask<bool> VisitPendingAcceptedStateAsync(
++    // `commit` runs in the queue turn and calls back, possibly from another lane, to visit.
++    // Ingress admits accepted states in a state lane turn, so the visit and `complete` share one:
++    // a state admitted before it is visited, and one after it sees the completion.
++    internal async ValueTask VisitPendingAcceptedStateAsync(
+         ZLinkSpotSerialExecutor? successor,
+-        Action<object> visit
+-    ) =>
+-        _queue.RunOnSharedGateAsync(() =>
+-        {
+-            _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
+-            return true;
+-        });
++        Action<object> visit,
++        Action complete,
++        Action<Action> commit
++    )
++    {
++        var failure = await _queue
++            .RunOnSharedGateAsync(() =>
++            {
++                var turn = ZLinkSerialTurn.Current;
++                try
++                {
++                    commit(() =>
++                    {
++                        using var scope = turn is null ? default : ZLinkSerialTurn.Push(turn);
++                        RunBarrierState(() =>
++                        {
++                            _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
++                            complete();
++                        });
++                    });
++                    return null;
++                }
++                catch (Exception error)
++                {
++                    // The caller owns the failure; the queue does not report it.
++                    return ExceptionDispatchInfo.Capture(error);
++                }
++            })
++            .ConfigureAwait(false);
++        failure?.Throw();
++    }
+ 
+     internal Task PendingApplicationCompletion => _queue.ApplicationDrained;
+ 
+@@ -1407,17 +1443,19 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+             && _activeApplicationClaims - _activeActorClaims == 0
+         );
+ 
+-    // Advisory read for the idle-eviction sweep: a stale atomic read is
+-    // tolerated because eviction re-validates before closing, and taking
+-    // a state-lane turn here would contend with every message's claim/release.
+-    internal bool HasPendingApplicationWork => Volatile.Read(ref _activeApplicationClaims) != 0;
++    // Advisory read that keeps the idle inspection from waiting behind started
++    // work or another seal. It does not decide that the Spot is idle, and a
++    // state-lane turn here would contend with every message's claim/release.
++    internal bool DelaysLifecycleTurn =>
++        Volatile.Read(ref _activeApplicationClaims) != 0
++        || Volatile.Read(ref _relocationBarrier) is not null;
+ 
+-    internal int PendingApplicationCount =>
+-        RunBarrierState(() =>
+-            _queue.ApplicationPendingCount
+-            + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+-            + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+-        );
++    internal int PendingApplicationCount => RunBarrierState(CountPendingApplicationOnStateLane);
++
++    private int CountPendingApplicationOnStateLane() =>
++        _queue.ApplicationPendingCount
++        + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
++        + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount);
+ 
+     internal bool HasRelocationBarrier =>
+         RunBarrierState(static owner => owner._relocationBarrier is not null, this);
+@@ -2247,11 +2285,21 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+     private ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
+         ZLinkExecutionSealKind kind,
+         bool allowActorClaims,
+-        ZLinkSpotCloseReason? closeReason = null
++        ZLinkSpotCloseReason? closeReason = null,
++        TimeSpan? idleFor = null
+     )
+     {
+         return RunBarrierStateAsync<ZLinkExecutionBarrierState?>(() =>
+         {
++            if (
++                idleFor is { } required
++                && (
++                    CountPendingApplicationOnStateLane() != 0
++                    || Stopwatch.GetElapsedTime(LastApplicationWorkCompletedAt) < required
++                )
++            )
++                return null;
++
+             // Host shutdown closes every Spot after the relocation units have ended
+             // (host-relocation §14 steps 3-4). A seal left by an uncertain commit has
+             // no live owner, so HostShutdown takes it over; the new generation fences
