@@ -770,9 +770,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 .hasTransferableQueuedOwnership()) {
             return postTopic(received);
         }
-        long topicBytes =
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
-                        received.parts(), received.applicationMetadataSize(), 0);
+        long topicBytes = topicJobBytes(received);
         host.admitNewApplicationJob(
                         context,
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
@@ -784,6 +782,14 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             if (failure != null) received.parts().forEach(Message::close);
                         });
         return true;
+    }
+
+    static long topicJobBytes(ZLinkBackendTopicMessage received) {
+        return systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
+                received.parts(),
+                received.applicationMetadataSize(),
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget
+                        .utf8Length(received.topic()));
     }
 
     /** Posts one topic child with the permit the current scope carries for it. */
@@ -853,9 +859,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .current()
                                 .isPresent();
-                long subscriptionBytes =
-                        systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget
-                                .bytesOf(received.parts(), received.applicationMetadataSize(), 0);
+                long subscriptionBytes = topicJobBytes(received);
                 systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
                         childOrigin =
                                 systems.zlink.framework.runtime.internal.dispatch

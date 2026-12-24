@@ -77,9 +77,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private static final Path CPU_PERIOD = Path.of("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
 
     // queuedState packing:
-    // - Lower 24 bits: queuedApplicationJobs (exact count up to 16,777,215)
-    // - Upper 40 bits: jobMemoryBytes / 2 (exact half-bytes up to 2 TiB - 2 B; charge is always
-    //   even: 4096 + payloadBytes * 2)
+    // - Lower 24 bits: queuedApplicationJobs (up to 16,777,215)
+    // - Upper 40 bits: jobMemoryBytes / 2 (up to 2 TiB - 2 B; charge is always even)
+    // Waiting sources add >= 4 KiB per job and stop at the 512 MiB cap (~131K jobs below the cap),
+    // so 24-bit count and 40-bit half-bytes leave ample headroom without overflow.
     private static final int QUEUED_COUNT_BITS = 24;
     private static final long QUEUED_COUNT_MASK = (1L << QUEUED_COUNT_BITS) - 1L;
     private static final long MAX_QUEUED_HALF_BYTES = (1L << (64 - QUEUED_COUNT_BITS)) - 1L;
@@ -339,9 +340,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 return CompletableFuture.failedFuture(
                         new CancellationException("Application Job Queue is closed"));
             }
-            if (admitsNowUnderLock(origin)) {
-                immediate = reserveUnderLock(origin);
-            } else {
+            if (peekOldestEligibleWaiterUnderLock() == null) {
+                immediate = tryReserveUnderLock(origin);
+            }
+            if (immediate == null) {
                 Waiter waiter =
                         new Waiter(
                                 this,
@@ -495,7 +497,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 waiter.future.cancelFromQueue();
                 return result;
             }
-            boolean waiting = !admitsNowUnderLock(origin);
+            boolean waiting =
+                    closed
+                            || !canSatisfyNowUnderLock(origin)
+                            || peekOldestEligibleWaiterUnderLock() != null;
             enqueueWaiterUnderLock(waiter);
             if (waiting) {
                 capacityWaitCount = saturatingIncrement(capacityWaitCount);
@@ -597,10 +602,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             }
         }
         synchronized (lock) {
-            if (!admitsNowUnderLock(origin)) {
+            if (closed || peekOldestEligibleWaiterUnderLock() != null) {
                 return null;
             }
-            return reserveUnderLock(origin);
+            return tryReserveUnderLock(origin);
         }
     }
 
@@ -987,13 +992,29 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     /**
-     * The single immediate-admission decision: the queue is open, the caller's own condition is
-     * satisfied, and no eligible waiter is already waiting ahead of it.
+     * Single check-and-reserve under {@code lock}. Returns a new {@link Permit} if the queue is
+     * open and {@code origin}'s admission condition holds, or {@code null} otherwise without
+     * throwing. For {@link Origin#UNPAUSABLE}, the combined count is raised via CAS so it never
+     * exceeds {@code effectiveLimit}.
      */
-    private boolean admitsNowUnderLock(Origin origin) {
-        return !closed
-                && canSatisfyNowUnderLock(origin)
-                && peekOldestEligibleWaiterUnderLock() == null;
+    private Permit tryReserveUnderLock(Origin origin) {
+        if (closed || jobMemoryBytes(queuedState.get()) >= jobMemoryLimitBytes) {
+            return null;
+        }
+        if (origin != Origin.UNPAUSABLE) {
+            return new Permit(this, false);
+        }
+        while (true) {
+            long cur = unpausableSplit.get();
+            if (unpausableInUse(cur) >= effectiveLimit) {
+                return null;
+            }
+            long next = cur + UNPAUSABLE_RESERVED_UNIT;
+            if (unpausableSplit.compareAndSet(cur, next)) {
+                updateMax(peakPermitsInUse, queuedCount(queuedState.get()) + (next >>> 32));
+                return new Permit(this, true);
+            }
+        }
     }
 
     private void enqueueWaiterUnderLock(Waiter waiter) {
@@ -1002,13 +1023,6 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         } else {
             pausableWaiters.addLast(waiter);
         }
-    }
-
-    private Permit reserveUnderLock(Origin origin) {
-        if (!canSatisfyNowUnderLock(origin)) {
-            throw new IllegalStateException("Application Job Queue oversubscribed");
-        }
-        return reserveUnboundedUnderLock(origin);
     }
 
     private Permit reserveUnboundedUnderLock(Origin origin) {
@@ -1021,15 +1035,15 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void queued(Permit permit, long payloadBytes, boolean overridePayload) {
+        long halfBytes =
+                overridePayload
+                        ? jobMemoryHalfBytesForPayload(payloadBytes)
+                        : Integer.toUnsignedLong(permit.chargeHalfBytes);
         if (!permit.beginQueueTransition()) {
             return;
         }
-        long halfBytes;
         if (overridePayload) {
-            halfBytes = jobMemoryHalfBytesForPayload(payloadBytes);
             permit.chargeHalfBytes = (int) halfBytes;
-        } else {
-            halfBytes = Integer.toUnsignedLong(permit.chargeHalfBytes);
         }
         boolean unpausable = permit.isUnpausable();
         if (unpausable) {
@@ -1152,17 +1166,25 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             if (waiter == null) {
                 break;
             }
+            if (waiter.state != WaiterState.WAITING) {
+                if (waiter.origin == Origin.UNPAUSABLE) {
+                    unpausableWaiters.removeFirst();
+                } else {
+                    pausableWaiters.removeFirst();
+                }
+                continue;
+            }
+            Permit permit = tryReserveUnderLock(waiter.origin);
+            if (permit == null) {
+                break;
+            }
             if (waiter.origin == Origin.UNPAUSABLE) {
                 unpausableWaiters.removeFirst();
             } else {
                 pausableWaiters.removeFirst();
             }
-            if (waiter.state != WaiterState.WAITING) {
-                continue;
-            }
             waiter.state = WaiterState.GRANTED;
             recordWaitDurationUnderLock(waiter);
-            Permit permit = reserveUnboundedUnderLock(waiter.origin);
             waiter.permit = permit;
             Grant grant = new Grant(waiter, permit);
             if (waiter.post != null) {

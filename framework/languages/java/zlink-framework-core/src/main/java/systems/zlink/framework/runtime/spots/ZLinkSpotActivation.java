@@ -19,7 +19,6 @@ import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -483,7 +482,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.topic().getBytes(StandardCharsets.UTF_8).length);
+                                ZLinkReceiveBatchBudget.utf8Length(received.topic()));
                 permit.setPayloadBytes(subBytes);
                 batch.record(subBytes);
                 ownership =

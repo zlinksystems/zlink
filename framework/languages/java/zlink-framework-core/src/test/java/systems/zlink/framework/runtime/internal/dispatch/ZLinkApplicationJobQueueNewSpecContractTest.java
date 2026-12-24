@@ -561,6 +561,105 @@ final class ZLinkApplicationJobQueueNewSpecContractTest {
         }
     }
 
+    @Test
+    void concurrentQueuedCrossingLimitNeverThrowsOversubscribed() throws Exception {
+        long limit = 4096L + 200L;
+        try (var queue = queue(100, 80, 60, limit)) {
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500);
+            var stop = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                List<java.util.concurrent.Future<?>> tasks = new ArrayList<>();
+                // Two threads repeatedly push job memory across the cap via lock-free queued()
+                // and immediately release it.
+                for (int t = 0; t < 2; t++) {
+                    tasks.add(
+                            pool.submit(
+                                    () -> {
+                                        while (!stop.get() && failure.get() == null) {
+                                            var p =
+                                                    queue.acquireImmediate(
+                                                            ZLinkApplicationJobQueue.Origin.REMOTE);
+                                            try {
+                                                p.queued(200L);
+                                            } catch (Throwable ex) {
+                                                failure.compareAndSet(null, ex);
+                                                p.abandonReservation();
+                                                return;
+                                            }
+                                            p.close();
+                                        }
+                                    }));
+                }
+                // Two threads hammer reserveAvailable() and acquire() across the same memory edge.
+                for (int t = 0; t < 2; t++) {
+                    final boolean useAcquire = t == 1;
+                    tasks.add(
+                            pool.submit(
+                                    () -> {
+                                        while (!stop.get() && failure.get() == null) {
+                                            try {
+                                                if (useAcquire) {
+                                                    var stage =
+                                                            queue.acquire(
+                                                                    ZLinkApplicationJobQueue.Origin
+                                                                            .REMOTE);
+                                                    var fut = stage.toCompletableFuture();
+                                                    if (fut.isDone()) {
+                                                        fut.join().abandonReservation();
+                                                    } else {
+                                                        fut.cancel(false);
+                                                    }
+                                                } else {
+                                                    var p =
+                                                            queue.reserveAvailable(
+                                                                    ZLinkApplicationJobQueue.Origin
+                                                                            .REMOTE);
+                                                    if (p != null) {
+                                                        p.abandonReservation();
+                                                    }
+                                                }
+                                            } catch (Throwable ex) {
+                                                failure.compareAndSet(null, ex);
+                                                return;
+                                            }
+                                        }
+                                    }));
+                }
+                while (System.nanoTime() < deadlineNanos && failure.get() == null) {
+                    Thread.onSpinWait();
+                }
+                stop.set(true);
+                for (var task : tasks) {
+                    task.get(5, TimeUnit.SECONDS);
+                }
+                assertNull(failure.get(), () -> "unexpected failure: " + failure.get());
+                assertEquals(0L, queue.queuedApplicationJobs());
+                assertEquals(0L, queue.jobMemoryBytes());
+            } finally {
+                stop.set(true);
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
+    void invalidPayloadBytesDoesNotLeavePermitStuckInQueuing() {
+        try (var queue = queue(4, 80, 60, 100L * MIB)) {
+            var permit = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+            assertNotNull(permit);
+            org.junit.jupiter.api.Assertions.assertThrows(
+                    IllegalArgumentException.class, () -> permit.queued(-1L));
+            // Must return immediately (no spin on STATE_QUEUING) and leave counts at zero.
+            permit.close();
+            assertEquals(0L, queue.queuedApplicationJobs());
+            assertEquals(0L, queue.unpausableInUse());
+            assertEquals(0L, queue.jobMemoryBytes());
+        }
+    }
+
     private static void await(CyclicBarrier barrier) {
         try {
             barrier.await(5, TimeUnit.SECONDS);

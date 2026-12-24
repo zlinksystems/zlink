@@ -343,8 +343,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         pumpClaim = (Supplier<ClaimedRecord>) value;
     }
 
-    // The pump executor alone reads and writes it; close reads it after the pump terminates.
-    private RawMulticastFanout pendingRawMulticast;
+    // Pump-confined: mirrors the poller's POLLIN registration so unchanged turns skip state lane.
+    private boolean receiveReadableEnabled = true;
     // Pump-confined: the source connection whose receive this rotation already recorded.
     private ZLinkServiceTopologyRegistry.Peer rotationReceivePeer;
     private long rotationReceiveGeneration;
@@ -5812,12 +5812,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     currentPump.shutdownNow();
                     currentPump.close();
                 }
-                // The pump has stopped, so the children of its unfinished fanout end here.
-                RawMulticastFanout fanout = pendingRawMulticast;
-                pendingRawMulticast = null;
-                if (fanout != null) {
-                    fanout.close();
-                }
                 pendingReplyRelays
                         .values()
                         .forEach(
@@ -5912,6 +5906,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         Thread.ofPlatform().name("zlink-jvm-raw-mesh-" + meshName).factory());
         pumpRotation = () -> pumpTurn(pumpSocket);
         pumpClaim = () -> claimRecord(pumpSocket);
+        receiveReadableEnabled = true;
         pump.execute(pumpRotation);
     }
 
@@ -5927,18 +5922,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         do {
             if (logicalClose.get() != null) return;
             boolean waitingForPermit = pendingReceiveAcquire.get() != null;
-            // Suppress POLLIN while waiting for a host permit so queued readable frames do not
-            // spin the pump thread. Completions, outbound retries, route/connection events, and
-            // management wake timers remain active.
-            port.setReceiveReadableEnabled(pumpSocket, !waitingForPermit);
+            boolean desiredReadable = !waitingForPermit;
+            if (receiveReadableEnabled != desiredReadable) {
+                // Suppress POLLIN while waiting for a host permit so queued readable frames do not
+                // spin the pump thread. Completions, outbound retries, route/connection events, and
+                // management wake timers remain active.
+                port.setReceiveReadableEnabled(pumpSocket, desiredReadable);
+                receiveReadableEnabled = desiredReadable;
+            }
             long waitStartedAt = nanoTime.getAsLong();
             int ready =
-                    pendingRawMulticast != null && !waitingForPermit
-                            ? port.waitForReady(pumpSocket, Duration.ZERO)
-                            : port.waitForManagementReady(
-                                    pumpSocket,
-                                    managementDeadlineNanos(waitStartedAt),
-                                    waitStartedAt);
+                    port.waitForManagementReady(
+                            pumpSocket, managementDeadlineNanos(waitStartedAt), waitStartedAt);
             // The existing pump observes both snapshots before waking logical admission.
             if ((ready
                             & (ZLinkJavaSocketReceivePoller.ROUTE_CHANGED
@@ -5947,9 +5942,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 observeTransportState(ready);
             }
             drainPeerCloseRequests();
-            if (!waitingForPermit
-                    && ((ready & ZLinkJavaSocketReceivePoller.READABLE) != 0
-                            || pendingRawMulticast != null)) {
+            if (!waitingForPermit && (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0) {
                 drainIngressBatch(pumpSocket, null);
             } else {
                 runPumpManagement(port.inStateLane(() -> managePump(pumpManagement)));
@@ -6028,30 +6021,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return nextPermit != null;
             }
 
-            void dispatchFanout() {
-                if (pendingRawMulticast != null
-                        && pendingReceiveAcquire.get() == null
-                        && !exhausted()
-                        && acquirePermit()) {
-                    var permit = nextPermit;
-                    nextPermit = null;
-                    try (var ignored =
-                            permit == null
-                                    ? (ZLinkApplicationJobContext.Scope) () -> {}
-                                    : ZLinkApplicationJobContext.enter(permit)) {
-                        continueRawMulticast(pendingRawMulticast);
-                    } finally {
-                        if (permit != null) permit.abandonReservation();
-                    }
-                    count++;
-                }
-            }
-
             @Override
             public Runnable get() {
                 Runnable afterManagement = grant == null ? managePump(pumpManagement) : null;
                 try {
-                    while (pendingRawMulticast == null && !exhausted()) {
+                    while (!exhausted()) {
                         if (budgetQueue != null && nextPermit == null) {
                             nextPermit =
                                     budgetQueue.reserveAvailable(
@@ -6133,12 +6107,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         rotationReceivePeer = null;
         try (var rotation = new Rotation()) {
             rotation.nextPermit = grant;
-            if (pendingReceiveAcquire.get() == null
-                    && logicalClose.get() == null
-                    && pendingRawMulticast == null) rotation.acquirePermit();
+            if (pendingReceiveAcquire.get() == null && logicalClose.get() == null)
+                rotation.acquirePermit();
             Runnable afterManagement = port.inStateLane(rotation);
             runPumpManagement(afterManagement);
-            rotation.dispatchFanout();
             rotation.dispatchClaimed();
         }
     }
@@ -7500,7 +7472,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     // the 2nd..Nth children are already in memory, so they acquire immediately without waiting
     // while still accounting in queued jobs and job memory.
     private void continueRawMulticast(RawMulticastFanout fanout) {
-        pendingRawMulticast = null;
         try {
             if (fanout.hasNext()) {
                 fanout.postNext();
@@ -7511,7 +7482,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     fanout.postNext();
                     continue;
                 }
-                var childPermit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.REMOTE);
+                ZLinkApplicationJobQueue.Permit childPermit;
+                try {
+                    childPermit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.REMOTE);
+                } catch (java.util.concurrent.CancellationException closed) {
+                    // Normal shutdown: close remaining children quietly instead of logging error.
+                    break;
+                }
                 childPermit.setPayloadBytes(retainedBytes(fanout.parts));
                 try (var ignored = ZLinkApplicationJobContext.enter(childPermit)) {
                     fanout.postNext();

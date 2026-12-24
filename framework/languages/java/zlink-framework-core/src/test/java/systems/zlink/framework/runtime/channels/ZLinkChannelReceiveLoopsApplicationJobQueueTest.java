@@ -38,6 +38,124 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
+    void midBatchHandoffFlushesOnceBeforeRegisteringAndNeverAfterGrant() throws Exception {
+        try (var queue =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(4),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                8192L)) {
+            var loops = new ZLinkChannelReceiveLoops(queue);
+            var recvCount = new AtomicInteger();
+            var staged = new AtomicInteger();
+            var flushedItems = new AtomicInteger();
+            var postHandoffFlush = new AtomicBoolean();
+            var handedOff = new AtomicBoolean();
+            var flushCalls = new AtomicInteger();
+            var firstThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var heldRef =
+                    new java.util.concurrent.atomic.AtomicReference<
+                            ZLinkApplicationJobQueue.Permit>();
+            var done = new CountDownLatch(1);
+            var releaser = Executors.newSingleThreadExecutor();
+            var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var router =
+                    new FakeRouter() {
+                        @Override
+                        public boolean waitForReadable(Duration timeout) {
+                            return recvCount.get() == 0;
+                        }
+
+                        @Override
+                        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+                            if (recvCount.incrementAndGet() == 1) {
+                                return ZLinkTestReceived.populate(target, received("first"));
+                            }
+                            return false;
+                        }
+                    };
+            try {
+                loops.startRequest(
+                        router,
+                        new ZLinkChannelReceiveLoops.RequestHandler() {
+                            @Override
+                            public boolean handle(
+                                    Received received, ZLinkApplicationJobQueue.Permit permit) {
+                                firstThread.compareAndSet(null, Thread.currentThread());
+                                permit.setPayloadBytes(2048L);
+                                permit.queued();
+                                heldRef.set(permit);
+                                staged.incrementAndGet();
+                                // Release immediately once the waiter is registered so the grant
+                                // starts the next turn while the first turn unwinds.
+                                releaser.execute(
+                                        () -> {
+                                            long deadline =
+                                                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                                            while (queue.snapshot().capacityWaiters() == 0
+                                                    && System.nanoTime() < deadline) {
+                                                Thread.onSpinWait();
+                                            }
+                                            handedOff.set(true);
+                                            var p = heldRef.getAndSet(null);
+                                            if (p != null) {
+                                                p.close();
+                                            }
+                                        });
+                                return true;
+                            }
+
+                            @Override
+                            public void flushBatch() {
+                                flushCalls.incrementAndGet();
+                                if (handedOff.get()
+                                        && Thread.currentThread() == firstThread.get()) {
+                                    postHandoffFlush.set(true);
+                                }
+                                int count = staged.getAndSet(0);
+                                if (count > 0) {
+                                    flushedItems.addAndGet(count);
+                                    done.countDown();
+                                }
+                            }
+                        },
+                        error -> {
+                            failure.set(error);
+                            done.countDown();
+                        });
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                // Wait briefly for the first turn to unwind past its finally block.
+                long unwindDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+                while (System.nanoTime() < unwindDeadline
+                        && queue.snapshot().capacityWaiters() > 0) {
+                    Thread.onSpinWait();
+                }
+                loops.close();
+                loops.awaitTermination();
+                assertEquals(null, failure.get());
+                assertEquals(1, flushedItems.get(), "staged record must be flushed exactly once");
+                assertFalse(
+                        postHandoffFlush.get(),
+                        "previous turn must not call flushPending() after handing off to queue");
+                assertEquals(0L, queue.queuedApplicationJobs());
+                assertEquals(0L, queue.jobMemoryBytes());
+            } finally {
+                var p = heldRef.getAndSet(null);
+                if (p != null) {
+                    p.close();
+                }
+                loops.close();
+                loops.awaitTermination();
+                releaser.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void routeRotationDrainsBridgeRecordsBeforeTheNextReadableWait() {
         try (var queue =
                 new ZLinkApplicationJobQueue(

@@ -16,11 +16,33 @@ import systems.zlink.contracts.sockets.Socket;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Contract test for RouteMesh poller POLLIN suppression while waiting for a host permit. */
 final class ZLinkMeshBackpressurePumpContractTest {
+    @Test
+    void signalBetweenWaitingCheckAndManagementWaitWakesImmediately() {
+        try (var context = Zlink.createContext();
+                var router = context.createRouterSocket();
+                var receivePoller = ZLinkJavaSocketReceivePoller.wakeable(router)) {
+            receivePoller.ensureRegistered();
+            // Simulate pumpTurn observing waitingForPermit == true and suppressing POLLIN.
+            receivePoller.setReadableEnabled(false);
+            // Simulate resumeReceiveOwner calling signal() BEFORE waitForManagementReady runs
+            // prepareManagementWait() and enters poller.wait(INFINITE_WAIT).
+            receivePoller.signal();
+            long now = System.nanoTime();
+            receivePoller.prepareManagementWait(now + TimeUnit.SECONDS.toNanos(30), now);
+            int ready = receivePoller.waitForOwnerReady(Duration.ofMillis(-1));
+            assertTrue(
+                    (ready & ZLinkJavaSocketReceivePoller.OWNER_WAKE) != 0,
+                    "signal arriving before prepareManagementWait must not be cleared or lost");
+            receivePoller.consumeOwnerWake();
+        }
+    }
+
     @Test
     void pollerSuppressesPollinWhileWaitingAndRestoresOnWake() {
         AtomicInteger modifyCalls = new AtomicInteger();

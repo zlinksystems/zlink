@@ -4424,6 +4424,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return dispatchLocalSessionActor(actorRef, acceptedRecord, header, payload, Instant.now());
     }
 
+    // Session -> local Actor relay inherits STREAM's UNPAUSABLE source category and acquires
+    // immediately without waiting (spec 04 §3). encodeLocalActorAccepted() already includes
+    // both header and payload bytes inside acceptedRecord.payload().
+    static long relayJobBytes(WireRecord acceptedRecord, Message payload) {
+        return acceptedRecord != null ? acceptedRecord.payload().length : payload.size();
+    }
+
     public CompletionStage<Void> dispatchLocalSessionActor(
             ZLinkBackendActorRef actorRef,
             RoutingId sourceNodeRid,
@@ -4447,11 +4454,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         Instant receivedAt = Instant.now();
         CompletableFuture<Void> admission =
                 header.requestSequence().isEmpty() ? new CompletableFuture<>() : null;
-        // Session -> local Actor relay inherits STREAM's UNPAUSABLE source category and acquires
-        // immediately without waiting (spec 04 §3).
-        long relayBytes =
-                payload.size()
-                        + (long) (acceptedRecord == null ? 0 : acceptedRecord.payload().length);
+        long relayBytes = relayJobBytes(acceptedRecord, payload);
         ZLinkApplicationJobQueue.Permit relayPermit =
                 applicationJobQueue.acquireImmediate(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
         relayPermit.setPayloadBytes(relayBytes);

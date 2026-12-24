@@ -330,6 +330,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
         /** Returns false when this turn ended: the permit wait or a closed queue owns the loop. */
         private boolean receiveBatch(ZLinkApplicationJobQueue.Permit first) {
+            boolean handedOff = false;
             try {
                 batchBoundary();
                 ZLinkReceiveBatchBudget batch =
@@ -345,8 +346,12 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                                 applicationJobQueue.reserveAvailable(
                                         ZLinkApplicationJobQueue.Origin.REMOTE);
                         if (permit == null) {
+                            // Flush any staged records before handing ownership to the queue wait,
+                            // because a concurrent grant can immediately start the next turn.
+                            flushPending();
                             first = reserveBeforeReceive(this);
                             if (first == null) {
+                                handedOff = true;
                                 return false;
                             }
                             permit = first;
@@ -372,7 +377,9 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 return true;
             } finally {
                 try {
-                    flushPending();
+                    if (!handedOff) {
+                        flushPending();
+                    }
                 } finally {
                     if (first != null) {
                         first.abandonReservation();
@@ -427,24 +434,6 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
     }
 
     static int utf8Length(String value) {
-        int length = 0;
-        for (int i = 0; i < value.length(); i++) {
-            char current = value.charAt(i);
-            if (current < 0x80) {
-                length++;
-            } else if (current < 0x800) {
-                length += 2;
-            } else if (Character.isHighSurrogate(current)
-                    && i + 1 < value.length()
-                    && Character.isLowSurrogate(value.charAt(i + 1))) {
-                length += 4;
-                i++;
-            } else if (Character.isSurrogate(current)) {
-                length++;
-            } else {
-                length += 3;
-            }
-        }
-        return length;
+        return ZLinkReceiveBatchBudget.utf8Length(value);
     }
 }

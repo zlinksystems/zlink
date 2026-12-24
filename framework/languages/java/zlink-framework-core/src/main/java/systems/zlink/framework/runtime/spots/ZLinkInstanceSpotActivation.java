@@ -333,10 +333,6 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                 .Origin.LOCAL,
                         routeBytes,
                         () -> {
-                            var rejection = host.spotHostAdmissionFailure(context.spotId());
-                            if (rejection != null) {
-                                return CompletableFuture.failedFuture(rejection);
-                            }
                             try {
                                 ParsedPacket observed = null;
                                 ZLinkFlowContext.State flow = null;

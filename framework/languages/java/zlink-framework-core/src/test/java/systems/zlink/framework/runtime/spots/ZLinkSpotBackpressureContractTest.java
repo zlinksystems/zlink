@@ -6,11 +6,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
@@ -151,6 +161,75 @@ final class ZLinkSpotBackpressureContractTest {
             assertEquals(0L, queue.queuedApplicationJobs());
             assertEquals(0L, queue.jobMemoryBytes());
             assertEquals(0L, queue.unpausableInUse());
+        }
+    }
+
+    @Test
+    void relayBytesUsesAcceptedRecordSizeWithoutDoubleCountingPayload() {
+        byte[] body = "relay-payload-body".getBytes(StandardCharsets.UTF_8);
+        byte[] encodedRecord = new byte[body.length + 64];
+        var accepted =
+                new ZLinkServiceFrozenRecordCodec.WireRecord(
+                        zlink.framework.service.v1.ServiceWireV1.FrozenRecord.getDefaultInstance(),
+                        encodedRecord);
+        try (var payload = Message.from(body);
+                var queue =
+                        ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(4),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                1024L * 1024L)) {
+            long relayBytes = ZLinkSpotRuntime.relayJobBytes(accepted, payload);
+            assertEquals(encodedRecord.length, relayBytes);
+            var permit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+            permit.setPayloadBytes(relayBytes);
+            permit.queued();
+            assertEquals(4096L + 2L * encodedRecord.length, queue.jobMemoryBytes());
+            permit.close();
+
+            // When no accepted record was encoded, fall back to payload.size().
+            assertEquals(body.length, ZLinkSpotRuntime.relayJobBytes(null, payload));
+            assertEquals(0L, queue.jobMemoryBytes());
+        }
+    }
+
+    @Test
+    void localPublishAndSubscriptionFanoutIncludeTopicUtf8Length() {
+        String topic = "채팅.방.\uD83D\uDE80";
+        int expectedTopicBytes = topic.getBytes(StandardCharsets.UTF_8).length;
+        assertEquals(expectedTopicBytes, ZLinkReceiveBatchBudget.utf8Length(topic));
+        byte[] body = "hello".getBytes(StandardCharsets.UTF_8);
+        try (var part = Message.from(body);
+                var queue =
+                        ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(4),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                1024L * 1024L)) {
+            var message =
+                    new ZLinkBackendTopicMessage(
+                            Optional.of(RoutingId.from("pub-node")),
+                            "events",
+                            topic,
+                            MetadataFrame.getDefaultInstance(),
+                            List.of(part));
+            long topicBytes = SpotActivationBase.topicJobBytes(message);
+            assertEquals(
+                    ZLinkReceiveBatchBudget.bytesOf(
+                            List.of(part), message.applicationMetadataSize(), expectedTopicBytes),
+                    topicBytes);
+            var permit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.LOCAL);
+            permit.setPayloadBytes(topicBytes);
+            permit.queued();
+            assertEquals(4096L + 2L * topicBytes, queue.jobMemoryBytes());
+            permit.close();
+            assertEquals(0L, queue.jobMemoryBytes());
         }
     }
 }
