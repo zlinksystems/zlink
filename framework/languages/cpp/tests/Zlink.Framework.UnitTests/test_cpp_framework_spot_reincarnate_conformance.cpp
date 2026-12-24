@@ -36,7 +36,7 @@ namespace
 {
 namespace zf = zlink::framework;
 using namespace std::chrono_literals;
-constexpr const char *mesh = "reincarnate-conformance-mesh";
+constexpr const char *reincarnate_mesh = "reincarnate-conformance-mesh";
 constexpr const char *node = "reincarnate-conformance-node";
 constexpr const char *spot_id = "reincarnate-conformance-spot";
 constexpr const char *stable_type = "reincarnate-conformance";
@@ -93,7 +93,7 @@ struct no_intent_request_t
 {
     static constexpr const char *packet_name = "reincarnate-no-intent";
 };
-struct reply_t
+struct reincarnate_reply_t
 {
     static constexpr const char *packet_name = "reincarnate-reply";
     std::uint64_t generation = 0;
@@ -133,12 +133,12 @@ template <> struct zlink::json::dto_traits<no_intent_request_t>
     static constexpr auto fields = std::tuple{};
 };
 
-template <> struct zlink::json::dto_traits<reply_t>
+template <> struct zlink::json::dto_traits<reincarnate_reply_t>
 {
     static constexpr auto fields =
-      std::tuple{zlink::json::field ("generation", &reply_t::generation),
-                 zlink::json::field ("ownerNode", &reply_t::owner_node),
-                 zlink::json::field ("restoredValue", &reply_t::restored_value)};
+      std::tuple{zlink::json::field ("generation", &reincarnate_reply_t::generation),
+                 zlink::json::field ("ownerNode", &reincarnate_reply_t::owner_node),
+                 zlink::json::field ("restoredValue", &reincarnate_reply_t::restored_value)};
 };
 
 namespace
@@ -466,15 +466,15 @@ class reincarnating_spot_t final : public zf::instance_spot_t
         }
         co_await _evidence->closing_release.task ();
     }
-    reply_t warm (const warm_request_t &) { return reply (); }
-    reply_t close (const close_request_t &)
+    reincarnate_reply_t warm (const warm_request_t &) { return reply (); }
+    reincarnate_reply_t close (const close_request_t &)
     {
         auto operation = _context.close ();
         std::lock_guard lock (_evidence->mutex);
         _evidence->close_completion.emplace (std::move (operation));
         return reply ();
     }
-    reply_t intent (const intent_request_t &)
+    reincarnate_reply_t intent (const intent_request_t &)
     {
         auto response = business_reply (intent_request_t::packet_name);
         if (_evidence->branch == branch_t::successor_close) {
@@ -485,22 +485,22 @@ class reincarnating_spot_t final : public zf::instance_spot_t
         return response;
     }
     void send_intent (const intent_send_t &) { (void) business_reply (intent_send_t::packet_name); }
-    reply_t followup (const followup_intent_request_t &)
+    reincarnate_reply_t followup (const followup_intent_request_t &)
     {
         return business_reply (followup_intent_request_t::packet_name);
     }
-    reply_t without_intent (const no_intent_request_t &)
+    reincarnate_reply_t without_intent (const no_intent_request_t &)
     {
         return business_reply (no_intent_request_t::packet_name);
     }
 
   private:
-    reply_t reply () const
+    reincarnate_reply_t reply () const
     {
         return {_context.object_generation (), std::string (_context.node_rid ().value ()),
                 _projection};
     }
-    reply_t business_reply (std::string packet)
+    reincarnate_reply_t business_reply (std::string packet)
     {
         std::lock_guard lock (_evidence->mutex);
         _evidence->business_generations.push_back (_context.object_generation ());
@@ -517,12 +517,12 @@ class reincarnating_spot_t final : public zf::instance_spot_t
 };
 
 // The terminal observer records request completion before caller continuation scheduling.
-zf::task_t<reply_t> count_completion (zf::task_t<reply_t> task,
-                                      std::shared_ptr<evidence_t> evidence,
-                                      std::string packet)
+zf::task_t<reincarnate_reply_t> count_completion (zf::task_t<reincarnate_reply_t> task,
+                                                  std::shared_ptr<evidence_t> evidence,
+                                                  std::string packet)
 {
     zf::detail::observe_task_terminal (
-      task, [evidence, packet] (const zf::result_t<reply_t> &result) {
+      task, [evidence, packet] (const zf::result_t<reincarnate_reply_t> &result) {
           std::lock_guard lock (evidence->mutex);
           ++evidence->terminals[packet];
           if (!result) {
@@ -541,7 +541,7 @@ zf::task_t<reply_t> count_completion (zf::task_t<reply_t> task,
         co_return reply;
     }
     catch (const zf::framework_exception_t &error) {
-        co_return zf::result_t<reply_t>::failure (error.kind (), error.what ());
+        co_return zf::result_t<reincarnate_reply_t>::failure (error.kind (), error.what ());
     }
 }
 
@@ -563,7 +563,7 @@ class relocation_hold_spot_t final : public zf::spot_t<zf::actor_t>
     {
         _context.handlers ().add_handler<&relocation_hold_spot_t::hold> ();
     }
-    reply_t hold (const warm_request_t &) { return {}; }
+    reincarnate_reply_t hold (const warm_request_t &) { return {}; }
     zf::task_t<zf::spot_create_response_t> on_create (const zf::message_t &) override
     {
         co_return zf::spot_create_response_t::accept ();
@@ -642,10 +642,10 @@ class exercise_t final : public zf::hosted_service_t
         _evidence->activation.reset ();
     }
     std::string failure;
-    std::optional<reply_t> original_reply;
-    std::optional<zf::result_t<reply_t>> intent_result;
-    std::optional<zf::result_t<reply_t>> followup_result;
-    std::optional<zf::result_t<reply_t>> no_intent_result;
+    std::optional<reincarnate_reply_t> original_reply;
+    std::optional<zf::result_t<reincarnate_reply_t>> intent_result;
+    std::optional<zf::result_t<reincarnate_reply_t>> followup_result;
+    std::optional<zf::result_t<reincarnate_reply_t>> no_intent_result;
     std::optional<zf::authority_snapshot_t> original_authority;
     std::optional<zf::authority_snapshot_t> final_authority;
     std::optional<zf::placement_capacity_t> original_capacity;
@@ -653,7 +653,7 @@ class exercise_t final : public zf::hosted_service_t
     bool close_pending_at_clear = false;
     int closing_calls_at_clear = 0;
     bool journal_present_at_clear = false;
-    std::optional<reply_t> clear_marker_reply;
+    std::optional<reincarnate_reply_t> clear_marker_reply;
     std::optional<zf::result_t<bool>> close_result;
     std::optional<zf::result_t<bool>> successor_close_result;
     bool close_pending_during_initializer = false;
@@ -675,7 +675,7 @@ class exercise_t final : public zf::hosted_service_t
             auto task = route.request_to_spot (zf::spot_id_t (spot_id), close_request_t{})
                           .instance_spot (stable_type)
                           .timeout (request_timeout)
-                          .async<reply_t> ();
+                          .async<reincarnate_reply_t> ();
             return count_completion (std::move (task), _evidence, close_request_t::packet_name)
               .result ();
         });
@@ -696,7 +696,7 @@ class exercise_t final : public zf::hosted_service_t
             auto marker_task =
               route.request_to_spot (zf::spot_id_t (spot_id), no_intent_request_t{})
                 .timeout (request_timeout)
-                .async<reply_t> ();
+                .async<reincarnate_reply_t> ();
             const auto marker = count_completion (std::move (marker_task), _evidence,
                                                   no_intent_request_t::packet_name)
                                   .result ();
@@ -737,7 +737,7 @@ class exercise_t final : public zf::hosted_service_t
         const auto warmed = route.request_to_spot (zf::spot_id_t (spot_id), warm_request_t{})
                               .instance_spot (stable_type)
                               .timeout (request_timeout)
-                              .async<reply_t> ()
+                              .async<reincarnate_reply_t> ()
                               .result ();
         if (!warmed)
             throw std::runtime_error ("initial public Instance activation failed");
@@ -755,7 +755,7 @@ class exercise_t final : public zf::hosted_service_t
         try {
             const auto accepted = route.request_to_spot (zf::spot_id_t (spot_id), close_request_t{})
                                     .timeout (request_timeout)
-                                    .async<reply_t> ()
+                                    .async<reincarnate_reply_t> ()
                                     .result ();
             if (!accepted)
                 throw std::runtime_error ("application Close trigger failed");
@@ -768,7 +768,7 @@ class exercise_t final : public zf::hosted_service_t
                     return route.request_to_spot (zf::spot_id_t (spot_id), intent_request_t{})
                       .instance_spot (stable_type)
                       .timeout (request_timeout)
-                      .async<reply_t> ()
+                      .async<reincarnate_reply_t> ()
                       .result ();
                 });
                 require_ready (refused, "late Instance request had no physical owner refusal");
@@ -780,7 +780,7 @@ class exercise_t final : public zf::hosted_service_t
                 intent_result.emplace (
                   route.request_to_spot (zf::spot_id_t (spot_id), intent_request_t{})
                     .timeout (request_timeout)
-                    .async<reply_t> ()
+                    .async<reincarnate_reply_t> ()
                     .result ());
                 _evidence->release_delete_release.complete (zf::result_t<void>::success ());
             }
@@ -832,7 +832,7 @@ class exercise_t final : public zf::hosted_service_t
                               .request_to_spot (zf::spot_id_t ("reincarnate-relocation-hold"),
                                                 warm_request_t{})
                               .timeout (request_timeout)
-                              .async<reply_t> ()
+                              .async<reincarnate_reply_t> ()
                               .result ();
                 if (!held)
                     throw std::runtime_error ("public relocation readiness did not defer");
@@ -843,7 +843,7 @@ class exercise_t final : public zf::hosted_service_t
             auto observed = ready->get_future ();
             auto completed = std::make_shared<std::atomic_bool> (false);
             auto observation = meshes.observe (
-              mesh, runtime_observer_capacity,
+              reincarnate_mesh, runtime_observer_capacity,
               [ready, completed] (const zf::observed_status_t<zf::mesh_node_snapshot_t> &status) {
                   if (status.status.ready_peer_count != 0 && !completed->exchange (true))
                       ready->set_value ();
@@ -854,7 +854,7 @@ class exercise_t final : public zf::hosted_service_t
         const auto warmed = route.request_to_spot (zf::spot_id_t (spot_id), warm_request_t{})
                               .instance_spot (stable_type)
                               .timeout (request_timeout)
-                              .async<reply_t> ()
+                              .async<reincarnate_reply_t> ()
                               .result ();
         if (!warmed)
             throw std::runtime_error ("initial public Instance activation failed");
@@ -863,7 +863,7 @@ class exercise_t final : public zf::hosted_service_t
         const auto initial =
           locations.read_authority (zf::runtime::spot_authority_key (spot_id)).result ().value ();
         original_authority = std::get<zf::authority_snapshot_t> (initial);
-        const auto original_nodes = locations.list_mesh_nodes (mesh).result ().value ();
+        const auto original_nodes = locations.list_mesh_nodes (reincarnate_mesh).result ().value ();
         for (const auto &descriptor : original_nodes.items)
             if (descriptor.rid.to_string () == original_reply->owner_node)
                 original_capacity = descriptor.capacity;
@@ -879,7 +879,7 @@ class exercise_t final : public zf::hosted_service_t
         }
         const auto accepted = route.request_to_spot (zf::spot_id_t (spot_id), close_request_t{})
                                 .timeout (request_timeout)
-                                .async<reply_t> ()
+                                .async<reincarnate_reply_t> ()
                                 .result ();
         if (!accepted)
             throw std::runtime_error (accepted.error () ? accepted.error ()->what ()
@@ -893,18 +893,18 @@ class exercise_t final : public zf::hosted_service_t
             auto task = route.request_to_spot (zf::spot_id_t (spot_id), intent_request_t{})
                           .instance_spot (stable_type)
                           .timeout (request_timeout)
-                          .async<reply_t> ();
+                          .async<reincarnate_reply_t> ();
             return count_completion (std::move (task), _evidence, intent_request_t::packet_name)
               .result ();
         });
         auto no_intent = std::async (std::launch::async, [&] {
             auto task = route.request_to_spot (zf::spot_id_t (spot_id), no_intent_request_t{})
                           .timeout (request_timeout)
-                          .async<reply_t> ();
+                          .async<reincarnate_reply_t> ();
             return count_completion (std::move (task), _evidence, no_intent_request_t::packet_name)
               .result ();
         });
-        std::future<zf::result_t<reply_t>> followup;
+        std::future<zf::result_t<reincarnate_reply_t>> followup;
         std::shared_ptr<zf::task_completion_source_t<void>> cleanup_release;
         std::shared_ptr<std::promise<void>> cleanup_started;
         std::future<void> cleanup_entered;
@@ -1048,7 +1048,7 @@ class exercise_t final : public zf::hosted_service_t
                       route.request_to_spot (zf::spot_id_t (spot_id), followup_intent_request_t{})
                         .instance_spot (stable_type)
                         .timeout (request_timeout)
-                        .async<reply_t> ();
+                        .async<reincarnate_reply_t> ();
                     return count_completion (std::move (task), _evidence,
                                              followup_intent_request_t::packet_name)
                       .result ();
@@ -1092,7 +1092,7 @@ class exercise_t final : public zf::hosted_service_t
                       route.request_to_spot (zf::spot_id_t (spot_id), followup_intent_request_t{})
                         .instance_spot (stable_type)
                         .timeout (request_timeout)
-                        .async<reply_t> ();
+                        .async<reincarnate_reply_t> ();
                     return count_completion (std::move (task), _evidence,
                                              followup_intent_request_t::packet_name)
                       .result ();
@@ -1151,7 +1151,8 @@ class exercise_t final : public zf::hosted_service_t
             final_authority = *snapshot;
         if (_evidence->branch == branch_t::replay
             || _evidence->branch == branch_t::asynchronous_initialization) {
-            const auto final_nodes = locations.list_mesh_nodes (mesh).result ().value ();
+            const auto final_nodes =
+              locations.list_mesh_nodes (reincarnate_mesh).result ().value ();
             for (const auto &descriptor : final_nodes.items)
                 if (descriptor.rid.to_string () == original_reply->owner_node)
                     final_capacity = descriptor.capacity;
@@ -1268,7 +1269,7 @@ void configure_app (zf::app_t &app,
         options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
         options.add_location_store (store);
         options.add_relocation_store (relocations);
-        options.add_route_mesh (mesh)
+        options.add_route_mesh (reincarnate_mesh)
           .set_object_role (zf::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (routing_id))
           .listen ("tcp://127.0.0.1:0")

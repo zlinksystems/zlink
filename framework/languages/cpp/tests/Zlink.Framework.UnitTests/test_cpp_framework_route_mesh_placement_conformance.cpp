@@ -326,7 +326,7 @@ std::string reason_name (const std::optional<fw::topology_reason_t> &reason)
     return "unknown";
 }
 
-struct host_t
+struct placement_host_t
 {
     fw::app_t app = fw::app_t::create ();
     std::shared_ptr<fw::location_store_t> store =
@@ -418,7 +418,7 @@ class reservation_response_gate_store_t final : public fw::location_store_t
     std::promise<void> abort_completed;
 };
 
-bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
+bool wait_for_host_ready (placement_host_t &host, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     while (!host.app.is_ready () && std::chrono::steady_clock::now () < deadline)
@@ -431,7 +431,7 @@ bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
     return true;
 }
 
-void configure_host (host_t &host,
+void configure_host (placement_host_t &host,
                      const nlohmann::json &lease,
                      const nlohmann::json &mesh_nodes,
                      const std::string &prefix,
@@ -495,7 +495,7 @@ void configure_host (host_t &host,
     }
 }
 
-void start_host (host_t &host)
+void start_host (placement_host_t &host)
 {
     // Applying the configuration creates the repository whose clock the startup claim reads.
     host.app.add_zlink_framework ([] (auto &) {});
@@ -510,7 +510,7 @@ void start_host (host_t &host)
     });
 }
 
-void stop_host (host_t &host)
+void stop_host (placement_host_t &host)
 {
     host.app.request_stop ();
     if (host.thread.joinable ())
@@ -592,7 +592,7 @@ bool discovery_transitions (const nlohmann::json &scenarios)
                                {"ttlMs", 30000},
                                {"fencingMarginMs", 200}};
     auto store = std::make_shared<placement_projection_store_t> ();
-    host_t host;
+    placement_host_t host;
     host.store = store;
     // A generated RID lets the host publish before the first scheduled lease renewal.
     configure_host (host, lease, rows, "placement-discovery", std::nullopt, 30s,
@@ -739,7 +739,7 @@ bool run_scenario (const nlohmann::json &lease, const nlohmann::json &scenario, 
     join_spot_id.reset ();
     join_failure.clear ();
 
-    host_t host;
+    placement_host_t host;
     configure_host (host, lease, scenario.at ("meshNodes"), "placement-" + std::to_string (index));
     start_host (host);
     bool ok = wait_for_host_ready (host, operation_timeout);
@@ -956,7 +956,7 @@ bool zero_weight_at_startup (const nlohmann::json &lease)
                                                      {"activationConcurrency", 128},
                                                      {"actorFactory", true},
                                                      {"instanceSpotFactory", false}}});
-    host_t host;
+    placement_host_t host;
     configure_host (host, lease, mesh_nodes, "placement-zero-weight", 0);
     start_host (host);
     bool ok = wait_for_host_ready (host, operation_timeout);
@@ -998,7 +998,7 @@ bool concurrent_actor_handle_lookup (const nlohmann::json &lease)
                                                 {"activationConcurrency", 128},
                                                 {"actorFactory", true},
                                                 {"instanceSpotFactory", false}}});
-    host_t host;
+    placement_host_t host;
     configure_host (host, lease, nodes, "2036-handle-lookup");
     auto &builder = host.app.advanced ().zlink ();
     for (const auto &registration : fw::detail::mesh_node_runtime_t::registrations (builder))
@@ -1060,7 +1060,7 @@ bool actor_creation_releases_completion_workers (const nlohmann::json &lease)
                                                 {"activationConcurrency", workers},
                                                 {"actorFactory", true},
                                                 {"instanceSpotFactory", false}}});
-    host_t host;
+    placement_host_t host;
     configure_host (host, lease, nodes, "2610-completion-progress");
     auto &builder = host.app.advanced ().zlink ();
     for (const auto &registration : fw::detail::mesh_node_runtime_t::registrations (builder))
@@ -1161,7 +1161,7 @@ bool concurrent_actor_creation (const nlohmann::json &lease)
                                                 {"activationConcurrency", 128},
                                                 {"actorFactory", true},
                                                 {"instanceSpotFactory", false}}});
-    host_t host;
+    placement_host_t host;
     const auto store = std::make_shared<conflict_counting_store_t> ();
     host.store = store;
     configure_host (host, lease, nodes, "1304-conflict-recheck");
@@ -1220,7 +1220,7 @@ bool actor_reservation_deadline (const nlohmann::json &lease)
                                                 {"activationConcurrency", 4},
                                                 {"actorFactory", true},
                                                 {"instanceSpotFactory", false}}});
-    host_t host;
+    placement_host_t host;
     auto store = std::make_shared<reservation_response_gate_store_t> ();
     host.store = store;
     configure_host (host, lease, nodes, "6065-reservation-deadline");
@@ -1386,15 +1386,15 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
     auto source_nodes = nodes;
     source_nodes[0]["client"] = true;
     source_nodes[0]["actorFactory"] = false;
-    host_t source;
-    host_t target;
+    placement_host_t source;
+    placement_host_t target;
     auto store = std::make_shared<reservation_response_gate_store_t> ();
     source.store = target.store = store;
     configure_host (target, lease, nodes, "6065-target");
     configure_host (source, lease, source_nodes, "6065-source");
-    const auto stop = [] (host_t *host) { stop_host (*host); };
-    const std::unique_ptr<host_t, decltype (stop)> target_stop (&target, stop);
-    const std::unique_ptr<host_t, decltype (stop)> source_stop (&source, stop);
+    const auto stop = [] (placement_host_t *host) { stop_host (*host); };
+    const std::unique_ptr<placement_host_t, decltype (stop)> target_stop (&target, stop);
+    const std::unique_ptr<placement_host_t, decltype (stop)> source_stop (&source, stop);
     hold.reset ({});
     start_host (target);
     start_host (source);

@@ -9,6 +9,17 @@ if(ZLINK_FRAMEWORK_CPP_TEST_PROBES AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   message(FATAL_ERROR
     "ZLINK_FRAMEWORK_CPP_TEST_PROBES requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
 endif()
+set(ZLINK_FRAMEWORK_CPP_BATCH_KB 0 CACHE STRING
+  "Compile sources of up to this many KB together (cmake/zlink-cpp-batches.cmake); 0 compiles each alone")
+if(NOT ZLINK_FRAMEWORK_CPP_BATCH_KB MATCHES "^[0-9]+$")
+  message(FATAL_ERROR
+    "ZLINK_FRAMEWORK_CPP_BATCH_KB is a number of KB, 0 for no batches, not '${ZLINK_FRAMEWORK_CPP_BATCH_KB}'")
+endif()
+# Packages keep one object per source.
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0 AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
+  message(FATAL_ERROR
+    "ZLINK_FRAMEWORK_CPP_BATCH_KB requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
+endif()
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
 
 # IDE project trees (Visual Studio, Xcode): group targets into solution
@@ -326,6 +337,9 @@ if(APPLE)
 endif()
 
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-shared-library.cmake")
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-batches.cmake")
+endif()
 
 add_library(zlink_framework_provider_abstractions ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/dispatch/provider_task_context.cpp)
@@ -552,7 +566,8 @@ if(APPLE)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
 zlink_framework_cpp_configure_msvc_target(zlink_framework)
-if(MSVC)
+# CMake never compiles a source with options of its own together with others.
+if(MSVC AND NOT ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
   set_property(SOURCE ${ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES} APPEND PROPERTY
     COMPILE_OPTIONS
       "$<$<CONFIG:Release>:/O1>"
@@ -5571,4 +5586,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       LABELS "framework-unit;framework-foundation;execution"
       TIMEOUT 60)
   endforeach()
+endif()
+
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
+  zlink_framework_cpp_batch_targets()
 endif()

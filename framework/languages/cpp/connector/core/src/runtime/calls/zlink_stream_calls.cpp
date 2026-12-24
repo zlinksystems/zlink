@@ -217,7 +217,7 @@ std::variant<error_t, admission_rejection_t> classify_request_error (const packe
     return error_t{error_code_t::remote_error, std::move (remote.value ().message)};
 }
 
-bool has_flag (header_flags_t flags, header_flags_t flag) noexcept
+bool header_has_flag (header_flags_t flags, header_flags_t flag) noexcept
 {
     return (static_cast<std::uint8_t> (flags) & static_cast<std::uint8_t> (flag)) != 0;
 }
@@ -239,7 +239,7 @@ decode_packet (connector_state_t &state,
     using decoded_packet_t = result_t<std::optional<dispatch_envelope_t>>;
     auto payload = std::move (payload_bytes);
     std::function<void ()> actor_event;
-    const bool compressed = has_flag (header.flags, header_flags_t::payload_compressed);
+    const bool compressed = header_has_flag (header.flags, header_flags_t::payload_compressed);
     if (compressed) {
         if (!state.compression_codec) {
             return decoded_packet_t::failure (
@@ -472,7 +472,7 @@ bool is_control_packet (const packet_t &packet)
     return packet.name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix);
 }
 
-void cancel_timer (const std::shared_ptr<boost::asio::steady_timer> &timer)
+void cancel_call_timer (const std::shared_ptr<boost::asio::steady_timer> &timer)
 {
     if (!timer) {
         return;
@@ -513,7 +513,7 @@ std::optional<pending_wait_t> claim_wait (connector_state_t &state, std::uint64_
         return std::nullopt;
     }
     auto wait = std::move (found->second);
-    cancel_timer (wait.timeout_timer);
+    cancel_call_timer (wait.timeout_timer);
     state.pending_waits.erase (found);
     ++state.pending_waits_version;
     return wait;
@@ -731,7 +731,7 @@ result_t<request_reply_t> request_timeout ()
 void cancel_request_alarm (const request_alarm_t &alarm)
 {
     if (const auto timer = std::get_if<std::shared_ptr<boost::asio::steady_timer>> (&alarm)) {
-        cancel_timer (*timer);
+        cancel_call_timer (*timer);
     } else if (const auto cancel = std::get_if<std::function<void ()>> (&alarm);
                cancel && *cancel) {
         (*cancel) ();
@@ -1186,7 +1186,7 @@ void schedule_heartbeat_maintenance (const std::shared_ptr<connector_state_t> &s
     std::lock_guard<std::mutex> lock (state->transport_mutex);
     if (generation != state->heartbeat_generation || state->close_requested.load ()
         || !is_transport_connected (*state)) {
-        cancel_timer (timer);
+        cancel_call_timer (timer);
         return;
     }
     state->heartbeat_timer = std::move (timer);
@@ -1844,7 +1844,7 @@ std::vector<pending_wait_t> take_pending_waits_locked (connector_state_t &state)
     }
     waits.reserve (state.pending_waits.size ());
     for (auto &[_, wait] : state.pending_waits) {
-        cancel_timer (wait.timeout_timer);
+        cancel_call_timer (wait.timeout_timer);
         waits.push_back (std::move (wait));
     }
     state.pending_waits.clear ();
@@ -1939,7 +1939,7 @@ bool connection_ended (const std::shared_ptr<connector_state_t> &state,
         heartbeat_timer = std::move (state->heartbeat_timer);
     }
     deliveries.deliver ();
-    cancel_timer (heartbeat_timer);
+    cancel_call_timer (heartbeat_timer);
     fail_connection_operations (state, std::move (operations), error.message);
     observed_connection->shutdown_and_close_async ([state] (boost::system::error_code close_error) {
         publish_close_error (*state, close_error);
@@ -1961,7 +1961,7 @@ void start_heartbeat_monitor (std::shared_ptr<connector_state_t> state)
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
         if (state->heartbeat_timer) {
-            cancel_timer (state->heartbeat_timer);
+            cancel_call_timer (state->heartbeat_timer);
         }
         generation = ++state->heartbeat_generation;
     }
@@ -1976,7 +1976,7 @@ void stop_heartbeat_monitor (std::shared_ptr<connector_state_t> state)
         ++state->heartbeat_generation;
         timer = std::move (state->heartbeat_timer);
     }
-    cancel_timer (timer);
+    cancel_call_timer (timer);
 }
 
 void submit_request_async (std::shared_ptr<void> state_handle,
@@ -2529,7 +2529,7 @@ void start_wait (const std::shared_ptr<connector_state_t> &state,
         if (found != state->pending_waits.end ()) {
             found->second.timeout_timer = timeout_timer;
         } else if (timeout_timer) {
-            cancel_timer (timeout_timer);
+            cancel_call_timer (timeout_timer);
         }
     }
 }

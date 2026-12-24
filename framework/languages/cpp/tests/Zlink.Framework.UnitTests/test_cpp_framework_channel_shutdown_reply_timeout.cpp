@@ -38,29 +38,31 @@ namespace
 {
 using namespace std::chrono_literals;
 
-struct request_t
+struct shutdown_request_t
 {
     static constexpr const char *packet_name = "channel.shutdown.reply.timeout.request";
     int value = 0;
 };
 } // namespace
 
-template <> struct zlink::json::dto_traits<request_t>
+template <> struct zlink::json::dto_traits<shutdown_request_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &request_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &shutdown_request_t::value)};
 };
 
 namespace
 {
-struct reply_t
+struct shutdown_reply_t
 {
     int value = 0;
 };
 } // namespace
 
-template <> struct zlink::json::dto_traits<reply_t>
+template <> struct zlink::json::dto_traits<shutdown_reply_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &reply_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &shutdown_reply_t::value)};
 };
 
 namespace
@@ -91,7 +93,7 @@ class held_request_handler_t
   public:
     explicit held_request_handler_t (held_request_state_t &state) : _state (state) {}
 
-    reply_t handle (const request_t &request)
+    shutdown_reply_t handle (const shutdown_request_t &request)
     {
         std::unique_lock lock (_state.mutex);
         ++_state.entered;
@@ -104,7 +106,7 @@ class held_request_handler_t
     held_request_state_t &_state;
 };
 
-std::string unique_inproc_endpoint ()
+std::string unique_shutdown_endpoint ()
 {
     static std::atomic<unsigned> counter{0};
     std::ostringstream value;
@@ -113,9 +115,9 @@ std::string unique_inproc_endpoint ()
     return value.str ();
 }
 
-bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
-                             zlink::monitor_event expected,
-                             std::chrono::milliseconds timeout)
+bool wait_for_shutdown_event (zlink::socket_monitor_t &monitor,
+                              zlink::monitor_event expected,
+                              std::chrono::milliseconds timeout)
 {
     zlink::poller_t poller;
     poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
@@ -134,7 +136,7 @@ bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
 }
 
 template <typename Predicate>
-bool wait_until (Predicate predicate, std::chrono::milliseconds timeout)
+bool wait_for_shutdown (Predicate predicate, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     while (std::chrono::steady_clock::now () < deadline) {
@@ -154,20 +156,20 @@ await_reply_parts (zlink::async_result_t<std::vector<zlink::message_t>> pending)
 zlink::framework::serializer_registry_t make_serializers ()
 {
     zlink::framework::serializer_registry_t serializers;
-    serializers.add<request_t> (
-      [] (const request_t &request) {
+    serializers.add<shutdown_request_t> (
+      [] (const shutdown_request_t &request) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (request.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return request_t{std::stoi (payload.to_string ())};
+          return shutdown_request_t{std::stoi (payload.to_string ())};
       },
       "application/json");
-    serializers.add<reply_t> (
-      [] (const reply_t &reply) {
+    serializers.add<shutdown_reply_t> (
+      [] (const shutdown_reply_t &reply) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (reply.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return reply_t{std::stoi (payload.to_string ())};
+          return shutdown_reply_t{std::stoi (payload.to_string ())};
       },
       "application/x-zlink-test-channel-shutdown-reply");
     return serializers;
@@ -182,11 +184,11 @@ encode_request (const zlink::framework::serializer_registry_t &serializers,
     zlink::framework::runtime::messaging::envelope_header_t header;
     header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
     header.channel_name = channel_name;
-    header.message_name = request_t::packet_name;
+    header.message_name = shutdown_request_t::packet_name;
     header.topic = "request";
     header.correlation_id = correlation_id;
     return zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
-      header, request_t{value}, serializers);
+      header, shutdown_request_t{value}, serializers);
 }
 
 class host_cleanup_t
@@ -257,7 +259,7 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
 
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_shutdown_endpoint ();
     const std::string channel_name = "shutdown-reply-live";
     const auto server_rid = zlink::routing_id_t::from ("framework-shutdown-reply-live-server");
 
@@ -274,9 +276,9 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     auto provider = services.build_provider ();
     auto &state = provider.get_required<held_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<held_request_handler_t, request_t, reply_t> (
+    handlers.on_request<held_request_handler_t, shutdown_request_t, shutdown_reply_t> (
       channel_name, "request", &held_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = shutdown_request_t::packet_name});
 
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
@@ -289,7 +291,7 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     zlink::framework::test::completion_poller_driver_t completions (client);
     auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
     client.connect (endpoint);
-    ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 2s));
+    ASSERT_TRUE (wait_for_shutdown_event (monitor, zlink::monitor_event::connection_ready, 2s));
 
     auto parts = encode_request (serializers, channel_name, 41, "live-drain-reply");
     auto record = zlink::framework::runtime::protocol::encode_record_parts (
@@ -332,7 +334,7 @@ TEST (ChannelShutdownReplyTimeout, DisconnectedClientHeldRequestsShutdownWithinS
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
 
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_shutdown_endpoint ();
     const std::string channel_name = "shutdown-reply-disconnected";
     const auto server_rid = zlink::routing_id_t::from ("framework-shutdown-reply-disc-server");
 
@@ -349,9 +351,9 @@ TEST (ChannelShutdownReplyTimeout, DisconnectedClientHeldRequestsShutdownWithinS
     auto provider = services.build_provider ();
     auto &state = provider.get_required<held_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<held_request_handler_t, request_t, reply_t> (
+    handlers.on_request<held_request_handler_t, shutdown_request_t, shutdown_reply_t> (
       channel_name, "request", &held_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = shutdown_request_t::packet_name});
 
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
@@ -365,7 +367,7 @@ TEST (ChannelShutdownReplyTimeout, DisconnectedClientHeldRequestsShutdownWithinS
         zlink::framework::test::completion_poller_driver_t completions (client);
         auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
         client.connect (endpoint);
-        ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 2s));
+        ASSERT_TRUE (wait_for_shutdown_event (monitor, zlink::monitor_event::connection_ready, 2s));
 
         std::vector<zlink::async_result_t<std::vector<zlink::message_t>>> pending;
         pending.reserve (request_count);
@@ -387,7 +389,7 @@ TEST (ChannelShutdownReplyTimeout, DisconnectedClientHeldRequestsShutdownWithinS
         (void) pending;
     }
 
-    ASSERT_TRUE (wait_until (
+    ASSERT_TRUE (wait_for_shutdown (
       [&] {
           return context->core_hwm_budget_snapshot ().active_completion_directional_queue_count ()
                  == 0u;

@@ -24,7 +24,7 @@ namespace
 {
 namespace fw = zlink::framework;
 using namespace std::chrono_literals;
-constexpr auto wait_budget = 5s;
+constexpr auto failure_flow_wait_budget = 5s;
 
 struct snapshot_t
 {
@@ -137,7 +137,7 @@ class user_spot_t final : public fw::spot_t<actor_t>
         auto worker = _context.run_cpu_worker ([observations = _observations] {
             auto release = observations->release_spot_worker.get_future ();
             observations->spot_worker_entered.set_value ();
-            if (release.wait_for (wait_budget) != std::future_status::ready)
+            if (release.wait_for (failure_flow_wait_budget) != std::future_status::ready)
                 throw std::runtime_error ("test worker release timed out");
         });
         co_await worker.async ();
@@ -223,7 +223,7 @@ class DispatchFailureFlow : public testing::Test
     bool wait_for_event (std::string_view packet, std::string_view key, std::string_view value)
     {
         std::unique_lock lock (records->mutex);
-        return records->changed.wait_for (lock, wait_budget, [&] {
+        return records->changed.wait_for (lock, failure_flow_wait_budget, [&] {
             return std::ranges::any_of (records->events, [&] (const auto &event) {
                 return field (event, "packet") == packet && field (event, key) == value;
             });
@@ -232,7 +232,8 @@ class DispatchFailureFlow : public testing::Test
 
     void drain_records ()
     {
-        fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+        fw::test::acknowledge_delivery (std::chrono::steady_clock::now ()
+                                        + failure_flow_wait_budget);
     }
 
     std::shared_ptr<handler_observations_t> observations =
@@ -286,7 +287,7 @@ TEST_F (DispatchFailureFlow, ActorEncodeFailureIsReportedBeforeSubmission)
     records->clear ();
     auto score = observations->score.get_future ();
     ASSERT_TRUE (client.send (id, snapshot_t{12.5}).async ().result ());
-    ASSERT_EQ (score.wait_for (wait_budget), std::future_status::ready);
+    ASSERT_EQ (score.wait_for (failure_flow_wait_budget), std::future_status::ready);
     EXPECT_EQ (score.get (), 12.5);
     drain_records ();
     EXPECT_TRUE (
@@ -304,7 +305,7 @@ TEST_F (DispatchFailureFlow, AsyncSpotHandlerFailureRetainsReceivedFlow)
     auto worker_entered = observations->spot_worker_entered.get_future ();
     testing::internal::CaptureStderr ();
     auto sending = route.send_to_spot ("room-1", spot_message_t{true}).async ();
-    const auto entered = worker_entered.wait_for (wait_budget);
+    const auto entered = worker_entered.wait_for (failure_flow_wait_budget);
     observations->release_spot_worker.set_value ();
     const auto result = sending.result ();
     const auto failed = wait_for_event (spot_message_t::packet_name, "reason", "handler_exception");

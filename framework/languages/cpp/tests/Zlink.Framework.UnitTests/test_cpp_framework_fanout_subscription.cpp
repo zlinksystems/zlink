@@ -290,7 +290,7 @@ void configure_gate_app (
     });
 }
 
-std::vector<std::uint8_t> bytes (std::string value)
+std::vector<std::uint8_t> payload_bytes (std::string value)
 {
     return {value.begin (), value.end ()};
 }
@@ -348,7 +348,7 @@ void wait_for_beacon (fanout::raw_fanout_publisher_t &publisher,
 
 void publish (fanout::raw_fanout_publisher_t &publisher, const std::string &topic)
 {
-    publisher.publish ("events", topic, {"FanoutEvent", "application/json", bytes (topic)})
+    publisher.publish ("events", topic, {"FanoutEvent", "application/json", payload_bytes (topic)})
       .result ()
       .value ();
 }
@@ -361,7 +361,7 @@ TEST (CppFrameworkFanoutSubscription, NoApplicationSubscriptionReceivesDifferent
       "tcp://127.0.0.1:0", {}, false, std::nullopt,
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
     publisher.start ();
-    const auto publisher_id = bytes ("publisher-default");
+    const auto publisher_id = payload_bytes ("publisher-default");
     fanout::raw_fanout_subscriber_t subscriber (
       nullptr, configured_subscription_topics ({}),
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
@@ -394,7 +394,7 @@ TEST (CppFrameworkFanoutSubscription, PrefixSubscriptionReceivesMatchingTopicAnd
       "tcp://127.0.0.1:0", {}, false, std::nullopt,
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
     publisher.start ();
-    const auto publisher_id = bytes ("publisher-prefix");
+    const auto publisher_id = payload_bytes ("publisher-prefix");
     fanout::raw_fanout_subscriber_t subscriber (
       nullptr, configured_subscription_topics ({"order"}),
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
@@ -425,7 +425,7 @@ TEST (CppFrameworkFanoutSubscription, RestrictedAutomaticSubscriberStaysReadyFro
       "tcp://127.0.0.1:0", {}, false, std::nullopt,
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
     publisher.start ();
-    const auto publisher_id = bytes ("publisher-liveness");
+    const auto publisher_id = payload_bytes ("publisher-liveness");
     fanout::raw_fanout_subscriber_t subscriber (
       nullptr, configured_subscription_topics ({"order"}),
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());

@@ -115,6 +115,19 @@ cmake --build framework/languages/cpp/build/linux-ninja --target zlink_framework
 - 고른 시험이 통과해도 나머지는 확인하지 않은 것입니다. CI는 늘 전부 빌드하고 돌립니다.
 - `build-windows.ps1`은 `-OnlyTests` 없이 다시 돌리면 전부 빌드합니다. CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=`로 비울 때까지 값이 남습니다.
 
+소스를 묶어 한 번에 컴파일하면 더 빠릅니다. 공용 header를 읽고 template을 펼치는 일을 묶음마다 한 번만 합니다.
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -BatchKB 256 -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_BATCH_KB=256`입니다. 값은 한 묶음에 넣을 소스의 크기(KB)이고, 기본값 `0`은 하나씩 컴파일합니다.
+
+- 소스 하나만 고쳐도 그 묶음을 통째로 다시 컴파일합니다. `.cpp` 하나를 되풀이해 고칠 때는 묶지 않은 빌드 폴더가 빠릅니다.
+- 컴파일러 하나가 메모리를 4GB 남짓까지 씁니다. 메모리가 모자라면 값을 줄이거나 `-Parallel`을 줄입니다.
+- 한 묶음에 든 소스끼리 파일 안에서만 쓰는 이름이 겹치면 컴파일 오류가 납니다. 한쪽 이름을 바꿉니다.
+- 설치하는 빌드(`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`)는 묶을 수 없습니다.
+
 ## 5. WSL과 Windows
 
 명령은 WSL과 Windows에서 같습니다. 차이는 script 확장자(`.sh`/`.ps1`)와 preset 이름

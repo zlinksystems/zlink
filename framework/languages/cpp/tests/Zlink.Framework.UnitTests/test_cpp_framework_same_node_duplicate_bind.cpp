@@ -75,7 +75,7 @@ template <class T> T await (fw::task_t<T> task)
     if constexpr (!std::is_void_v<T>)
         return result->value ();
 }
-void require (bool condition, const char *message)
+void require_bind (bool condition, const char *message)
 {
     if (!condition)
         throw std::runtime_error (message);
@@ -91,10 +91,10 @@ class Player final : public fw::actor_t
     fw::task_t<void> on_session_bound (const fw::actor_session_binding_identity_t &incoming,
                                        std::stop_token) override
     {
-        require (!incoming.session_owner_node_rid.empty ()
-                   && incoming.session_owner_node_generation != 0
-                   && incoming.binding_generation != 0,
-                 "committed callback identity is incomplete");
+        require_bind (!incoming.session_owner_node_rid.empty ()
+                        && incoming.session_owner_node_generation != 0
+                        && incoming.binding_generation != 0,
+                      "committed callback identity is incomplete");
         {
             const std::lock_guard lock (bound_gate);
             ++bound_callbacks;
@@ -266,10 +266,10 @@ struct Client
         bound_observation.emplace (
           connector.on_actor_bound ([this] (const auto &actor) { bound.set_value (actor); }));
         observation.emplace (connector.on_disconnected ([this] (auto) { closed.set_value (); }));
-        require (static_cast<bool> (connector.connect ()), "client connect failed");
+        require_bind (static_cast<bool> (connector.connect ()), "client connect failed");
         std::unique_lock lock (sessions_gate);
-        require (sessions_ready.wait_for (lock, 10s, [] { return !sessions.empty (); }),
-                 "session not connected");
+        require_bind (sessions_ready.wait_for (lock, 10s, [] { return !sessions.empty (); }),
+                      "session not connected");
         stream = sessions.front ();
         sessions.pop_front ();
     }
@@ -299,8 +299,8 @@ int main (int argc, char **argv)
               std::string (actor.mesh_name ()));
             Client session (host);
             const auto result = session.stream.actors ().bind (submitted).async ().result_for (10s);
-            require (result.has_value (), "bind deadline");
-            require (!*result, "bind with a mismatched ActorRef succeeded");
+            require_bind (result.has_value (), "bind deadline");
+            require_bind (!*result, "bind with a mismatched ActorRef succeeded");
             const auto expected = missing_authority ? fw::framework_error_kind_t::not_found
                                   : different_generation
                                     ? fw::framework_error_kind_t::invalid_operation
@@ -321,13 +321,13 @@ int main (int argc, char **argv)
           remote || bound_failure != bound_failure_t::none ? "accept" : argument;
         std::ifstream input (
           zlink::framework::test::runtime_fixture ("conformance/bound-session-relocation-v1.json"));
-        require (static_cast<bool> (input), "shared binding fixture was not found");
+        require_bind (static_cast<bool> (input), "shared binding fixture was not found");
         const auto fixture = nlohmann::json::parse (input);
         const auto &cases = fixture.at ("sameNodeDuplicateBind");
         const auto scenario = std::find_if (cases.begin (), cases.end (), [&] (const auto &item) {
             return item.at ("name") == name;
         });
-        require (scenario != cases.end (), "unknown binding scenario");
+        require_bind (scenario != cases.end (), "unknown binding scenario");
         reject_duplicate = !scenario->at ("accepted").get<bool> ();
         Host host;
         await (host.observer->actors->create (fw::actor_id_t ("duplicate-player"), "player")
@@ -339,15 +339,15 @@ int main (int argc, char **argv)
         await (current.stream.actors ().bind (actor).async ());
         {
             std::unique_lock lock (bound_gate);
-            require (bound_ready.wait_for (lock, 10s, [] { return bound_callbacks == 1; }),
-                     "initial bind callback missing");
+            require_bind (bound_ready.wait_for (lock, 10s, [] { return bound_callbacks == 1; }),
+                          "initial bind callback missing");
         }
         auto old_bound = current.bound.get_future ();
-        require (old_bound.wait_for (10s) == std::future_status::ready,
-                 "initial bound notification missing");
+        require_bind (old_bound.wait_for (10s) == std::future_status::ready,
+                      "initial bound notification missing");
         const auto old_actor = old_bound.get ();
         const auto before = old_actor->request (Probe{"before"}).submit<Pong> ();
-        require (before && before.value ().value == "before", "initial Actor ingress failed");
+        require_bind (before && before.value ().value == "before", "initial Actor ingress failed");
         std::unique_ptr<Host> remote_host;
         if (remote)
             remote_host = std::make_unique<Host> (
@@ -355,55 +355,55 @@ int main (int argc, char **argv)
               host.observer->runtime->listener_status (fw::listener_kind_t::route_mesh, "game")
                 .endpoint);
         Client incoming (remote_host ? *remote_host : host);
-        require (callbacks == 0, "initial bind invoked duplicate callback");
+        require_bind (callbacks == 0, "initial bind invoked duplicate callback");
         const auto result = incoming.stream.actors ().bind (actor).async ().result_for (10s);
-        require (result.has_value (), "duplicate bind deadline");
+        require_bind (result.has_value (), "duplicate bind deadline");
         std::cout << "callbacks=" << callbacks << " accepted=" << static_cast<bool> (*result)
                   << " replacements=" << replacements << std::endl;
-        require (callbacks == scenario->at ("callbackCount").get<int> (),
-                 "same-node bind bypassed Actor duplicate callback");
+        require_bind (callbacks == scenario->at ("callbackCount").get<int> (),
+                      "same-node bind bypassed Actor duplicate callback");
         if (!reject_duplicate) {
             std::unique_lock lock (bound_gate);
-            require (bound_ready.wait_for (lock, 10s, [] { return bound_callbacks == 2; }),
-                     "replacement bind callback missing");
+            require_bind (bound_ready.wait_for (lock, 10s, [] { return bound_callbacks == 2; }),
+                          "replacement bind callback missing");
         }
-        require (bound_callbacks == (reject_duplicate ? 1 : 2),
-                 "rejected bind invoked committed callback");
+        require_bind (bound_callbacks == (reject_duplicate ? 1 : 2),
+                      "rejected bind invoked committed callback");
         if (reject_duplicate) {
-            require (!*result, "rejected duplicate bind succeeded");
-            require (result->error_kind () == fw::framework_error_kind_t::rejected,
-                     "wrong rejection kind");
-            require (current.stream.actors ().find ("duplicate-player").has_value (),
-                     "current binding lost after rejection");
-            require (!incoming.stream.actors ().find ("duplicate-player"),
-                     "rejected binding installed");
-            require (replacements == scenario->at ("replacementCount").get<int> (),
-                     "rejection notified replacement");
+            require_bind (!*result, "rejected duplicate bind succeeded");
+            require_bind (result->error_kind () == fw::framework_error_kind_t::rejected,
+                          "wrong rejection kind");
+            require_bind (current.stream.actors ().find ("duplicate-player").has_value (),
+                          "current binding lost after rejection");
+            require_bind (!incoming.stream.actors ().find ("duplicate-player"),
+                          "rejected binding installed");
+            require_bind (replacements == scenario->at ("replacementCount").get<int> (),
+                          "rejection notified replacement");
         } else {
-            require (static_cast<bool> (*result), "accepted duplicate bind failed");
+            require_bind (static_cast<bool> (*result), "accepted duplicate bind failed");
             auto new_bound = incoming.bound.get_future ();
-            require (new_bound.wait_for (10s) == std::future_status::ready,
-                     "replacement bound notification missing");
+            require_bind (new_bound.wait_for (10s) == std::future_status::ready,
+                          "replacement bound notification missing");
             const auto successor = new_bound.get ();
             const auto response = successor->request (Probe{"current"}).submit<Pong> ();
-            require (response && response.value ().value == "current",
-                     "successor Actor ingress failed");
+            require_bind (response && response.value ().value == "current",
+                          "successor Actor ingress failed");
             std::promise<void> pushed;
             auto subscription =
               incoming.connector.on<Push> ([&] (const auto &) { pushed.set_value (); });
             auto binding = incoming.stream.actors ().find ("duplicate-player");
             await (binding->bound_session ().send (Push{"current"}).async ());
-            require (pushed.get_future ().wait_for (10s) == std::future_status::ready,
-                     "successor push failed");
-            require (current.closed.get_future ().wait_for (10s) == std::future_status::ready,
-                     "retired physical Session not closed");
-            require (replacements == scenario->at ("replacementCount").get<int> (),
-                     "retired Session missing replacement notification");
+            require_bind (pushed.get_future ().wait_for (10s) == std::future_status::ready,
+                          "successor push failed");
+            require_bind (current.closed.get_future ().wait_for (10s) == std::future_status::ready,
+                          "retired physical Session not closed");
+            require_bind (replacements == scenario->at ("replacementCount").get<int> (),
+                          "retired Session missing replacement notification");
             const auto retired = old_actor->request (Probe{"retired"}).submit<Pong> ();
-            require (!retired, "retired Actor ingress accepted");
-            require (actor_ingress == 2, "retired Actor ingress reached the handler");
-            require (incoming.stream.actors ().find ("duplicate-player").has_value (),
-                     "incoming binding missing");
+            require_bind (!retired, "retired Actor ingress accepted");
+            require_bind (actor_ingress == 2, "retired Actor ingress reached the handler");
+            require_bind (incoming.stream.actors ().find ("duplicate-player").has_value (),
+                          "incoming binding missing");
         }
         return 0;
     }

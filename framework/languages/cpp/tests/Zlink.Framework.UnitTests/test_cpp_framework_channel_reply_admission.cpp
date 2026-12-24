@@ -37,31 +37,33 @@ namespace
 {
 using namespace std::chrono_literals;
 
-struct request_t
+struct reply_admission_request_t
 {
     static constexpr const char *packet_name = "channel.reply.admission.request";
     int value = 0;
 };
 }
 
-template <> struct zlink::json::dto_traits<request_t>
+template <> struct zlink::json::dto_traits<reply_admission_request_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &request_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &reply_admission_request_t::value)};
 };
 
 namespace
 {
 
 
-struct reply_t
+struct admission_reply_t
 {
     int value = 0;
 };
 }
 
-template <> struct zlink::json::dto_traits<reply_t>
+template <> struct zlink::json::dto_traits<admission_reply_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &reply_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &admission_reply_t::value)};
 };
 
 namespace
@@ -102,7 +104,7 @@ class blocking_request_handler_t
   public:
     explicit blocking_request_handler_t (blocking_request_state_t &state) : state (state) {}
 
-    reply_t handle (const request_t &request)
+    admission_reply_t handle (const reply_admission_request_t &request)
     {
         std::unique_lock lock (state._mutex);
         state._entered = true;
@@ -113,13 +115,13 @@ class blocking_request_handler_t
         return {request.value + 1};
     }
 
-    void handle_send (const request_t &request) { (void) handle (request); }
+    void handle_send (const reply_admission_request_t &request) { (void) handle (request); }
 
   private:
     blocking_request_state_t &state;
 };
 
-std::string unique_inproc_endpoint ()
+std::string unique_admission_endpoint ()
 {
     static std::atomic<unsigned> counter{0};
     std::ostringstream value;
@@ -128,9 +130,9 @@ std::string unique_inproc_endpoint ()
     return value.str ();
 }
 
-bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
-                             zlink::monitor_event expected,
-                             std::chrono::milliseconds timeout)
+bool wait_for_admission_event (zlink::socket_monitor_t &monitor,
+                               zlink::monitor_event expected,
+                               std::chrono::milliseconds timeout)
 {
     zlink::poller_t poller;
     poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
@@ -149,7 +151,7 @@ bool wait_for_monitor_event (zlink::socket_monitor_t &monitor,
 }
 
 template <typename Predicate>
-bool wait_until (Predicate predicate, std::chrono::milliseconds timeout)
+bool wait_for_admission (Predicate predicate, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     while (std::chrono::steady_clock::now () < deadline) {
@@ -193,7 +195,7 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
 
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_admission_endpoint ();
     const auto server_rid = zlink::routing_id_t::from ("framework-channel-reply-server");
     const auto source_rid = zlink::routing_id_t::from ("framework-channel-reply-source");
 
@@ -213,20 +215,20 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
     runtime.bind_core_context (context);
 
     zlink::framework::serializer_registry_t serializers;
-    serializers.add<request_t> (
-      [] (const request_t &request) {
+    serializers.add<reply_admission_request_t> (
+      [] (const reply_admission_request_t &request) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (request.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return request_t{std::stoi (payload.to_string ())};
+          return reply_admission_request_t{std::stoi (payload.to_string ())};
       },
       "application/json");
-    serializers.add<reply_t> (
-      [] (const reply_t &reply) {
+    serializers.add<admission_reply_t> (
+      [] (const admission_reply_t &reply) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (reply.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return reply_t{std::stoi (payload.to_string ())};
+          return admission_reply_t{std::stoi (payload.to_string ())};
       },
       "application/x-zlink-test-channel-reply");
     runtime.bind_serializers (serializers);
@@ -236,9 +238,9 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
     auto provider = services.build_provider ();
     auto &handler = provider.get_required<blocking_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
-    handlers.on_request<blocking_request_handler_t, request_t, reply_t> (
+    handlers.on_request<blocking_request_handler_t, reply_admission_request_t, admission_reply_t> (
       "reply-admission", "request", &blocking_request_handler_t::handle,
-      {.packet_name = request_t::packet_name});
+      {.packet_name = reply_admission_request_t::packet_name});
 
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
@@ -253,16 +255,16 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
                                                | zlink::monitor_event::disconnected);
     source.connect (endpoint);
     ASSERT_TRUE (
-      wait_for_monitor_event (source_monitor, zlink::monitor_event::connection_ready, 2s));
+      wait_for_admission_event (source_monitor, zlink::monitor_event::connection_ready, 2s));
 
     zlink::framework::runtime::messaging::envelope_header_t header;
     header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
     header.channel_name = "reply-admission";
-    header.message_name = request_t::packet_name;
+    header.message_name = reply_admission_request_t::packet_name;
     header.topic = "request";
     header.correlation_id = "reply-admission-correlation";
     auto request_parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
-      header, request_t{41}, serializers);
+      header, reply_admission_request_t{41}, serializers);
     auto record = zlink::framework::runtime::protocol::encode_record_parts (
       zlink::framework::runtime::protocol::record_kind_t::channel, request_parts.items ());
     auto pending_request = source.request (server_rid).message (record).timeout (5s).async ().reply;
@@ -271,7 +273,7 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
     EXPECT_EQ (0u, context->core_hwm_budget_snapshot ().outstanding_application_lease_count ());
 
     source.disconnect (endpoint);
-    ASSERT_TRUE (wait_until (
+    ASSERT_TRUE (wait_for_admission (
       [&] {
           return context->core_hwm_budget_snapshot ().active_completion_directional_queue_count ()
                  == 0u;
@@ -282,8 +284,8 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
 
     // Observe the reply terminal while the Host registration is live.
     const auto terminal_deadline = std::chrono::steady_clock::now () + 2s;
-    ASSERT_TRUE (wait_until ([&] { return !observations->snapshot ().empty (); }, 2s));
-    ASSERT_TRUE (wait_until (
+    ASSERT_TRUE (wait_for_admission ([&] { return !observations->snapshot ().empty (); }, 2s));
+    ASSERT_TRUE (wait_for_admission (
       [&] {
           return context->core_hwm_budget_snapshot ().outstanding_application_lease_count () == 0u;
       },
@@ -321,7 +323,7 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
 
-    const std::string endpoint = unique_inproc_endpoint ();
+    const std::string endpoint = unique_admission_endpoint ();
     const auto server_rid = zlink::routing_id_t::from ("framework-channel-reply-server");
     const auto source_rid = zlink::routing_id_t::from ("framework-channel-reply-source");
 
@@ -341,20 +343,20 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
     runtime.bind_core_context (context);
 
     zlink::framework::serializer_registry_t serializers;
-    serializers.add<request_t> (
-      [] (const request_t &request) {
+    serializers.add<reply_admission_request_t> (
+      [] (const reply_admission_request_t &request) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (request.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return request_t{std::stoi (payload.to_string ())};
+          return reply_admission_request_t{std::stoi (payload.to_string ())};
       },
       "application/json");
-    serializers.add<reply_t> (
-      [] (const reply_t &reply) {
+    serializers.add<admission_reply_t> (
+      [] (const admission_reply_t &reply) {
           return zlink::framework::encoded_payload_t::from_string (std::to_string (reply.value));
       },
       [] (const zlink::framework::encoded_payload_t &payload) {
-          return reply_t{std::stoi (payload.to_string ())};
+          return admission_reply_t{std::stoi (payload.to_string ())};
       },
       "application/x-zlink-test-channel-reply");
     runtime.bind_serializers (serializers);
@@ -365,14 +367,15 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
     auto &handler = provider.get_required<blocking_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
     if (request)
-        handlers.on_request<blocking_request_handler_t, request_t, reply_t> (
-          "reply-admission", "request", &blocking_request_handler_t::handle,
-          {.packet_name = request_t::packet_name});
+        handlers
+          .on_request<blocking_request_handler_t, reply_admission_request_t, admission_reply_t> (
+            "reply-admission", "request", &blocking_request_handler_t::handle,
+            {.packet_name = reply_admission_request_t::packet_name});
 
     if (!request)
-        handlers.on_send<blocking_request_handler_t, request_t> (
+        handlers.on_send<blocking_request_handler_t, reply_admission_request_t> (
           "reply-admission", "request", &blocking_request_handler_t::handle_send,
-          {.packet_name = request_t::packet_name});
+          {.packet_name = reply_admission_request_t::packet_name});
 
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
@@ -387,7 +390,7 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
                                                | zlink::monitor_event::disconnected);
     source.connect (endpoint);
     ASSERT_TRUE (
-      wait_for_monitor_event (source_monitor, zlink::monitor_event::connection_ready, 2s));
+      wait_for_admission_event (source_monitor, zlink::monitor_event::connection_ready, 2s));
 
     zlink::framework::runtime::messaging::envelope_header_t header;
     header.kind = request ? zlink::framework::runtime::messaging::message_kind_t::request
@@ -395,11 +398,11 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
     header.flow_id = "01890a5d-ac96-774b-bcce-b302099a8057";
     header.flow_origin = zlink::framework::flow_origin_t::application;
     header.channel_name = "reply-admission";
-    header.message_name = request_t::packet_name;
+    header.message_name = reply_admission_request_t::packet_name;
     header.topic = "request";
     header.correlation_id = "reply-admission-correlation";
     auto request_parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
-      header, request_t{41}, serializers);
+      header, reply_admission_request_t{41}, serializers);
     auto record = zlink::framework::runtime::protocol::encode_record_parts (
       zlink::framework::runtime::protocol::record_kind_t::channel, request_parts.items ());
     if (request) {
@@ -419,7 +422,7 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
         EXPECT_EQ (phase_t::dispatched, events[2].outcome);
     }
     handler.release ();
-    ASSERT_TRUE (wait_until ([&] { return observations->snapshot ().size () == 4; }, 2s));
+    ASSERT_TRUE (wait_for_admission ([&] { return observations->snapshot ().size () == 4; }, 2s));
     zlink::framework::test::acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
     const auto events = observations->snapshot ();
     EXPECT_EQ (request ? phase_t::replied : phase_t::completed, events.back ().outcome);

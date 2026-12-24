@@ -37,7 +37,7 @@
 #include <utility>
 #include <vector>
 
-namespace
+namespace single_execution
 {
 struct enter_t
 {
@@ -61,24 +61,28 @@ struct asked_t
 };
 }
 
-template <> struct zlink::json::dto_traits<enter_t>
+template <> struct zlink::json::dto_traits<single_execution::enter_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("spot", &enter_t::spot)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("spot", &single_execution::enter_t::spot)};
 };
-template <> struct zlink::json::dto_traits<ready_t>
+template <> struct zlink::json::dto_traits<single_execution::ready_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &ready_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &single_execution::ready_t::value)};
 };
-template <> struct zlink::json::dto_traits<sent_t>
+template <> struct zlink::json::dto_traits<single_execution::sent_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &sent_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &single_execution::sent_t::item)};
 };
-template <> struct zlink::json::dto_traits<asked_t>
+template <> struct zlink::json::dto_traits<single_execution::asked_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &asked_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &single_execution::asked_t::item)};
 };
 
-namespace
+namespace single_execution
 {
 namespace fw = zlink::framework;
 using namespace std::chrono_literals;
@@ -634,4 +638,4 @@ INSTANTIATE_TEST_SUITE_P (Modes,
                                             testing::Values (kind_t::spot_send,
                                                              kind_t::spot_request)),
                           case_name);
-} // namespace
+} // namespace single_execution
