@@ -41,9 +41,10 @@ struct binding_completion_observer_t
     };
 };
 
-// Ends a request that still waits for admission. Callers invoke withdraw() only
-// after observe_request_completion has returned, so the observer is already
-// suspended (or already resumed/finished). The binding wake and the withdrawal
+// Ends a request that still waits for admission. Only arm() makes an observer
+// available, so before it, and after the wake, there is nothing to withdraw.
+// Callers invoke withdraw() only after observe_request_completion has returned,
+// so an armed observer is already suspended. The binding wake and the withdrawal
 // compete for one state, so exactly one of them owns the suspended observer.
 // A withdrawal destroys it, which drops both binding results: the binding then
 // releases the retained parts and never submits the request again.
@@ -54,8 +55,8 @@ class request_withdrawal_t final
     request_withdrawal_t (const request_withdrawal_t &) = delete;
     request_withdrawal_t &operator= (const request_withdrawal_t &) = delete;
 
-    // The observer reports this failure as its physical terminal. Calls after
-    // the wake, or after an earlier withdrawal, do nothing.
+    // The observer reports this failure as its physical terminal. Without a
+    // waiting observer the call does nothing.
     void withdraw (std::exception_ptr failure) noexcept
     {
         auto state = state_t::waiting;
@@ -68,12 +69,17 @@ class request_withdrawal_t final
     bool claim_wake () noexcept
     {
         auto state = state_t::waiting;
-        return _state.compare_exchange_strong (state, state_t::resumed);
+        return _state.compare_exchange_strong (state, state_t::idle);
     }
 
-    void arm (std::coroutine_handle<> observer) noexcept { _observer = observer; }
+    void arm (std::coroutine_handle<> observer) noexcept
+    {
+        _observer = observer;
+        _state.store (state_t::waiting);
+    }
 
-    void settle_immediate () noexcept { _state.store (state_t::resumed); }
+    // The observer did not suspend after arm().
+    void disarm () noexcept { _state.store (state_t::idle); }
 
     bool withdrawn () const noexcept { return _state.load () == state_t::withdrawn; }
     const std::exception_ptr &failure () const noexcept { return _failure; }
@@ -81,11 +87,11 @@ class request_withdrawal_t final
   private:
     enum class state_t
     {
+        idle,
         waiting,
-        resumed,
         withdrawn
     };
-    std::atomic<state_t> _state{state_t::waiting};
+    std::atomic<state_t> _state{state_t::idle};
     std::coroutine_handle<> _observer{};
     std::exception_ptr _failure;
 };
@@ -157,13 +163,7 @@ template <typename TAwaiter, typename TFinish> struct withdrawable_admission_t
     terminal_t terminal;
     TAwaiter admission;
 
-    bool await_ready () noexcept
-    {
-        if (!admission.await_ready ())
-            return false;
-        terminal.withdrawal->settle_immediate ();
-        return true;
-    }
+    bool await_ready () noexcept { return admission.await_ready (); }
 
     template <typename TPromise> bool await_suspend (std::coroutine_handle<TPromise> observer)
     {
@@ -177,10 +177,10 @@ template <typename TAwaiter, typename TFinish> struct withdrawable_admission_t
         }
         catch (...) {
             observer.promise ().withdrawal.reset ();
-            withdrawal->settle_immediate ();
+            withdrawal->disarm ();
             throw;
         }
-        withdrawal->settle_immediate ();
+        withdrawal->disarm ();
         return false;
     }
 

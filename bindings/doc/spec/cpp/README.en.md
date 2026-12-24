@@ -359,7 +359,8 @@ artifact. The finished binding therefore keeps the following build rules.
   detaches only the waiter; runtime drain cleans up the late completion. **In C++, dropping the result object is the
   cancellation.** A request is cancelled when both `admitted` and `reply` are dropped; dropping only one lets the request
   continue. Cancelling an operation that waits for resubmission also withdraws its transmission
-  ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)).
+  ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)). The cancellation does not wait.
+  If a resubmission has already started when the operation is cancelled, that message can still be sent.
 - `publish_operation_t` (PUB/XPUB) has only synchronous `submit() -> bool`.
   PUB/XPUB publish is lossy, so the publish builder has no `async()` terminal;
   `ZLINK_PUB_OPT_NODROP` backpressure is surfaced only by synchronous submit.
