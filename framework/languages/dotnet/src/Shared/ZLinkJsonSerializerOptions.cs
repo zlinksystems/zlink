@@ -4,9 +4,15 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+#if ZLINK_FRAMEWORK
+using Zlink.Framework.Codecs;
+#endif
 
 #if ZLINK_FRAMEWORK
 namespace Zlink.Framework.Runtime.Messaging;
+
+#elif ZLINK_HTTP_CLIENT
+namespace Zlink.HttpClient.Runtime;
 
 #else
 namespace Systems.Zlink.Stream.Connector.Internal;
@@ -45,15 +51,38 @@ internal static class ZLinkJsonSerializerOptions
         options.Converters.Add(new FrameworkSingleJsonConverter());
         options.Converters.Add(new FrameworkByteArrayJsonConverter());
         options.Converters.Add(new FrameworkEnumJsonConverterFactory());
-        options.Converters.Add(new UnsupportedImplicitTypeJsonConverterFactory());
+        options.Converters.Add(new UnsupportedTypeJsonConverterFactory());
+        var resolver = RejectProtobufMessages(options);
 #if ZLINK_FRAMEWORK
         options.Converters.Add(new RoutingIdJsonConverter());
 #endif
-        var resolver = new DefaultJsonTypeInfoResolver();
         resolver.Modifiers.Add(ApplyApplicationDtoMetadata);
-        options.TypeInfoResolver = resolver;
         options.MakeReadOnly();
         return options;
+    }
+
+    // Changes nothing else in the options, so JSON that is not framework-json-v1 can use it too.
+    internal static DefaultJsonTypeInfoResolver RejectProtobufMessages(
+        JsonSerializerOptions options
+    )
+    {
+        options.Converters.Add(new ProtobufMessageJsonConverterFactory());
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(RejectUnsupportedRuntimeType);
+        options.TypeInfoResolver = resolver;
+        return resolver;
+    }
+
+    // STJ writes only the declared members of an interface or abstract class and never
+    // asks for the runtime type's converter, so ask for it here.
+    private static void RejectUnsupportedRuntimeType(JsonTypeInfo typeInfo)
+    {
+        if (typeInfo.Kind != JsonTypeInfoKind.Object || !typeInfo.Type.IsAbstract)
+            return;
+        var options = typeInfo.Options;
+        typeInfo.OnSerializing =
+            (Action<object>)(value => RejectUnsupportedType(value.GetType(), options))
+            + typeInfo.OnSerializing;
     }
 
     private static void ApplyApplicationDtoMetadata(JsonTypeInfo typeInfo)
@@ -62,6 +91,41 @@ internal static class ZLinkJsonSerializerOptions
             return;
         var constructor = ApplyConstructorRequiredness(typeInfo);
         RequireDeclaredNullability(typeInfo, constructor);
+    }
+
+    private static bool IsProtobufMessage(Type type) =>
+#if ZLINK_FRAMEWORK
+        ZLinkProtobufCodec.CanSerialize(type);
+#else
+        // The connector and the HTTP client do not reference Google.Protobuf.
+        type.FullName == ProtobufMessageInterface
+        || type.GetInterface(ProtobufMessageInterface) is not null;
+
+    private const string ProtobufMessageInterface = "Google.Protobuf.IMessage";
+#endif
+
+    private static void RejectUnsupportedType(Type type, JsonSerializerOptions options)
+    {
+        if (options.GetConverter(type) is IUnsupportedTypeJsonConverter)
+            throw UnsupportedType(type);
+    }
+
+    private static JsonException UnsupportedType(Type type, long? readOffset = null)
+    {
+        if (!IsProtobufMessage(type))
+            return new JsonException(
+                $"Type '{type.Name}' requires an explicit framework JSON string or DTO contract."
+            );
+        return ReadFailure(
+            readOffset is null
+                ? $"framework-json-v1 does not accept Protobuf message '{type.FullName}'. "
+                    + "If it is inside another value, send it as the message itself. "
+                    + "If it is the whole value, send it with the Protobuf codec."
+                : $"framework-json-v1 cannot decode Protobuf message '{type.FullName}'. "
+                    + "The payload or reply arrived as JSON; "
+                    + "its sender must send the message itself with the Protobuf codec.",
+            readOffset
+        );
     }
 
     private static ConstructorInfo? ApplyConstructorRequiredness(JsonTypeInfo typeInfo)
@@ -157,6 +221,8 @@ internal static class ZLinkJsonSerializerOptions
             var converter = customConverter ?? typeInfo.Options.GetConverter(property.PropertyType);
             if (converter is JsonConverterFactory factory)
                 converter = factory.CreateConverter(property.PropertyType, typeInfo.Options)!;
+            if (customConverter is null && property.PropertyType == typeof(object))
+                converter = new RuntimeTypeJsonConverter((JsonConverter<object>)converter);
             // STJ also uses the matching property's converter for constructor arguments.
             property.CustomConverter = (JsonConverter)
                 Activator.CreateInstance(
@@ -166,6 +232,24 @@ internal static class ZLinkJsonSerializerOptions
                     customConverter is null
                 )!;
         }
+    }
+
+    // STJ's object converter resolves the runtime type only when STJ calls it directly.
+    // Called through NonNullJsonConverter it writes {} for every value.
+    private sealed class RuntimeTypeJsonConverter(JsonConverter<object> declared)
+        : JsonConverter<object>
+    {
+        public override object? Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        ) => declared.Read(ref reader, typeToConvert, options);
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            object value,
+            JsonSerializerOptions options
+        ) => JsonSerializer.Serialize(writer, value, value.GetType(), options);
     }
 
     internal static bool UsesTypeConverter(JsonPropertyInfo property) =>
@@ -554,7 +638,7 @@ internal static class ZLinkJsonSerializerOptions
         }
     }
 
-    private sealed class UnsupportedImplicitTypeJsonConverterFactory : JsonConverterFactory
+    private sealed class UnsupportedTypeJsonConverterFactory : RejectingJsonConverterFactory
     {
         private const string DateOnlyTypeName = "System.DateOnly";
         private const string TimeOnlyTypeName = "System.TimeOnly";
@@ -572,14 +656,22 @@ internal static class ZLinkJsonSerializerOptions
             return Unsupported.Contains(type)
                 || type.FullName is DateOnlyTypeName or TimeOnlyTypeName;
         }
+    }
 
+    private sealed class ProtobufMessageJsonConverterFactory : RejectingJsonConverterFactory
+    {
+        public override bool CanConvert(Type typeToConvert) => IsProtobufMessage(typeToConvert);
+    }
+
+    private abstract class RejectingJsonConverterFactory : JsonConverterFactory
+    {
         public override JsonConverter CreateConverter(
             Type typeToConvert,
             JsonSerializerOptions options
         ) =>
             (JsonConverter)(
                 Activator.CreateInstance(
-                    typeof(UnsupportedImplicitTypeJsonConverter<>).MakeGenericType(typeToConvert),
+                    typeof(UnsupportedTypeJsonConverter<>).MakeGenericType(typeToConvert),
                     nonPublic: true
                 )
                 ?? throw new InvalidOperationException(
@@ -588,21 +680,20 @@ internal static class ZLinkJsonSerializerOptions
             );
     }
 
-    private sealed class UnsupportedImplicitTypeJsonConverter<T> : JsonConverter<T>
+    private interface IUnsupportedTypeJsonConverter { }
+
+    private sealed class UnsupportedTypeJsonConverter<T>
+        : JsonConverter<T>,
+            IUnsupportedTypeJsonConverter
     {
         public override T? Read(
             ref Utf8JsonReader reader,
             Type typeToConvert,
             JsonSerializerOptions options
-        ) =>
-            throw new JsonException(
-                $"Type '{typeof(T).Name}' requires an explicit framework JSON string or DTO contract."
-            );
+        ) => throw UnsupportedType(typeof(T), reader.TokenStartIndex);
 
         public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
-            throw new JsonException(
-                $"Type '{typeof(T).Name}' requires an explicit framework JSON string or DTO contract."
-            );
+            throw UnsupportedType(value?.GetType() ?? typeof(T));
     }
 
 #if ZLINK_FRAMEWORK

@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "coreVersion": "1.32.0",
+  "coreVersion": "1.34.0",
   "headers": [
     {
       "path": "include/zlink.h",
-      "sha256": "94f79c2fa5e3e50a5006dcae92c7186f6a2a4b704a1373ce051900c4e824df12"
+      "sha256": "2176c12967bd38e16ff1bd2ea805af3dcffa32c0edbdb9c6c43d3fe01f304701"
     },
     {
       "path": "include/zlink/common.h",
-      "sha256": "05a77e6f77eab6eecd69fdad0a7bab3cb6350fb8c96a7d4dee997dcb38edd922"
+      "sha256": "506d2fb5009070faf66fa86b9ddefcb69fc59126e13198d77f2bc35fe60e5722"
     },
     {
       "path": "include/zlink/core/api.h",
@@ -24,7 +24,7 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "96eeff02ed1f5eda9bc2c285e13772137bc7a2784f2dc97838aa05eaf4b1efe7"
+      "sha256": "acd6c2759619bb7936b6ef232c6794019d0ab282f134cf9aafb378515f27cf66"
     },
     {
       "path": "include/zlink_enum.h",

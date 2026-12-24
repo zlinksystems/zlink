@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import systems.zlink.contracts.core.*;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -178,7 +179,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                                         ZLinkLocationRole.ROUTER,
                                         d.endpoint(),
                                         1,
-                                        false,
+                                        ZLinkFrameworkRuntimeState.SERVING,
                                         d.lifecycleGeneration(),
                                         Map.of(),
                                         List.of(),

@@ -97,6 +97,7 @@
         <Compile Include="Runtime/InstanceSpotReadyFollowTests.cs"/>
         <Compile Include="Runtime/InstanceSpotCreatingFollowTests.cs"/>
         <Compile Include="Runtime/InstanceIntentAuthorityFollowTests.cs"/>
+        <Compile Include="Runtime/SessionDisconnectDuringStopTests.cs"/>
         <Compile Include="Runtime/SessionFailureClassificationTests.cs"/>
         <Compile Include="Runtime/SpotShutdownExecutionTests.cs"/>
         <Compile Include="Runtime/SpotAdmissionRejectionTests.cs"/>
@@ -113,10 +114,13 @@
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
+        <Compile Include="Runtime/HostRelocationSealStageTests.HostReady.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
+        <Compile Include="Runtime/ShutdownHeldHandlerTests.cs"/>
+        <Compile Include="Runtime/ApplicationSourceStopTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberReplayFailureTests.cs"/>
@@ -125,6 +129,7 @@
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
@@ -181,6 +186,7 @@
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorReplyCodecTests.cs"/>
+        <Compile Include="Runtime/EmptyProtobufPayloadTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
@@ -279,6 +285,8 @@
         <Compile Include="Runtime/TypedJsonPayloadStorageTests.cs"/>
         <Compile Include="Runtime/TypedJsonPayloadContractTests.cs"/>
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
+        <Compile Include="Runtime/ProtobufInJsonTests.cs"/>
+        <Compile Include="Runtime/ClientServerChannelRuntimeTests.ProtobufInJson.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
@@ -404,6 +412,7 @@
         <Compile Include="Runtime/NativeIssuerTestLibrary.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
+        <Compile Include="Runtime/StreamListenOrderTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>
         <Compile Include="Runtime/StreamFrameWriteTests.cs"/>

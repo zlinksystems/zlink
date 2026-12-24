@@ -119,22 +119,24 @@ single Application connection's Core HWM and `PAUSED` state before Core
 identifies them as completions. In both topologies, once Core identifies the
 record as a completion, it doesn't use an Application Job Queue permit.
 
-The framework host instance limits the number of application jobs waiting for a handler to
-start using a separate permit. The root's inbound-dispatch options provide the following
-values.
+The framework host instance uses the number of application jobs waiting for a handler to start to
+tell peers to stop sending, and the memory of those jobs to stop receiving. The root's
+inbound-dispatch options provide the following values.
 
 ```text
 // contract pseudocode, not an actual API.
 RootInboundDispatchOptions {
-    // Optional. The automatic job-cap profile. Default is `Balanced`. (Jobs per processor follow the Profile table below.)
+    // Optional. The profile that sets the number of jobs automatically. Default is `Balanced`. (Jobs per processor follow the Profile table below.)
     ApplicationJobQueueProfile: Compact | LowLatency | Balanced | Throughput = Balanced,
-    // Optional. The precise cap that fully replaces profile calculation. Range `1..2,147,483,647`.
+    // Optional. The precise number of jobs that fully replaces profile calculation. Range `1..2,147,483,647`.
+    // The PAUSED and RUNNING thresholds are calculated from it. It does not limit what RouteMesh and a ClientServer Server receive.
+    // For STREAM, PUB/SUB, and Classic fanout it also limits the combined number received and waiting.
     MaxQueuedApplicationJobs: int,
     // Optional. Range `1..100`. Default is `80`.
     ApplicationJobQueuePauseThresholdPercent: int = 80,
     // Optional. Range `0..99`. Default is `60`, and it must be smaller than the pause value.
     ApplicationJobQueueResumeThresholdPercent: int = 60,
-    // Read-only. The actual host-instance cap determined at startup (a status value).
+    // Read-only. The actual host-instance value determined at startup (a status value).
     EffectiveMaxQueuedApplicationJobs: int,
 }
 ```
@@ -160,11 +162,11 @@ fixed at startup and aren't automatically changed based on runtime CPU/TPS measu
 type, owner, unit, or calculation. Each profile's default is `Balanced` independently, and
 selecting one doesn't change the other.
 
-Framework computes the pause permit count by rounding effective maximum × pause percent /
-100 up, and the resume permit count by rounding effective maximum × resume percent / 100
+Framework computes the pause job count by rounding effective maximum × pause percent /
+100 up, and the resume job count by rounding effective maximum × resume percent / 100
 down. Startup validates both percent ranges together with `resume < pause`; a violation
-fails as a configuration error before socket bind. The pressure count is permits in use —
-the sum of reserved supply permits and queued application jobs.
+fails as a configuration error before socket bind. The pressure count is the number of
+application jobs waiting for a handler to start. Supply permits secured before receiving are not counted.
 
 Permit acquisition and return timing differ by record kind.
 
@@ -177,17 +179,20 @@ Permit acquisition and return timing differ by record kind.
 | An application record | uses one permit per final handler turn and holds it while waiting in the executor, mailbox, or serial gate. The common invocation wrapper returns the permit exactly once, immediately before executing the user callback's first instruction |
 | Asynchronous waits and continuations after the handler has started | don't reacquire the permit |
 
-At the cap, new ordinary-ingress supply waits for a permit through a cancellable wait. It
+When job memory reaches its limit, new ordinary-ingress supply waits for a permit through a cancellable wait. STREAM,
+PUB/SUB, and Classic fanout also wait when their combined number reaches the effective maximum.
+[Application Job Queue "3"](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory) defines both conditions, the
+waiting order, and the permits that do not wait. The wait
 isn't turned into reject/drop, a separate LWM, polling, busy-spin, or an unbounded temporary
-queue. A returned permit is handed directly to the longest-waiting live source, and a new
-acquire doesn't jump ahead of an existing waiter. Batch and 1:N local dispatch also can't
+queue. Batch and 1:N local dispatch also can't
 create more handler jobs than the permits they secured. When the Core receive queue fills,
 the existing per-origin byte HWM propagates backpressure to the sender.
 
 The only runtime feedback Framework job pressure gives Core is the absolute `RUNNING`/
 `PAUSED` receive-flow state on supported sockets. Framework doesn't change Core HWM settings
 or queued-byte counters through this transition. Core snapshot projection is read-only
-observation and isn't an input to pressure calculation.
+observation and isn't an input to pressure calculation. The only value read from Core for use is the
+memory limit that sets the job memory limit at startup.
 
 [Core Byte HWM And Application Job Flow](../01-execution/04-application-job-queue-and-backpressure.en.md) defines
 why the two capacities are separate, the permit release boundary, and the exception for
@@ -628,9 +633,9 @@ current dispatch.
 The framework scheduler partially drains a ready owner's mailbox and calls Node,
 Spot, and Actor handlers in that application's execution context.
 
-**A mailbox has no bound of its own.** How much has piled up is counted once, as the number
-of jobs the host has waiting for a handler, and memory is measured in bytes by Core's byte
-HWM ([Application Job Queue And Backpressure §1](../01-execution/04-application-job-queue-and-backpressure.en.md#1-two-independent-capacity-authorities)).
+**A mailbox has no bound of its own.** How much has piled up is counted in one place per
+host, as the number and the memory of the jobs waiting for a handler
+([Application Job Queue And Backpressure §3](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory)).
 Counting items or bytes again per mailbox would count the same thing twice.
 
 For an owner with a gate, there is a cap on how long it continuously occupies the scheduler. Once

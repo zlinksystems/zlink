@@ -420,7 +420,7 @@ unit의 시작도 늦어진다 — 부하를 덜어내려는 이동이 부하 �
 이 batch 순서는 Application Job Queue capacity chunk가 아니다. 각 target의 pre-dispatch
 temporary queue와 saved work는 retained-byte owner가 소유하는 ordered durable backlog이며,
 staging ingress와 runnable callback의 permit handoff는 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 따라서 compatible target의
-job limit가 aggregate backlog보다 작아도 aggregate를 capacity blocker로 실패시키거나
+`MaxQueuedApplicationJobs`가 aggregate backlog보다 작아도 aggregate를 capacity blocker로 실패시키거나
 member를 source에 남기지 않고 점진적으로 실행한다.
 
 `SpotWide`는 current turn이 끝나면 Spot과 그 시점의 member Actor 전체를 한 unit으로 옮긴다.
