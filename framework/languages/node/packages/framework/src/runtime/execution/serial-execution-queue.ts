@@ -199,6 +199,18 @@ export class ZLinkSerialExecutionQueue {
     packetAdmission?: () => Promise<T> | T,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
+    const permit = currentApplicationJobPermit();
+    // A started handler has returned its permit. A turn it queues is not a durable
+    // record, so it must not make the records behind it give up their own permits.
+    if (permit?.isReleased === true)
+      return this.admit(
+        bindApplicationJobPermit(operation),
+        options,
+        context,
+        preparation,
+        false,
+        packetAdmission
+      );
     return this.admit(
       operation,
       options,
@@ -206,7 +218,7 @@ export class ZLinkSerialExecutionQueue {
       preparation,
       false,
       packetAdmission,
-      currentApplicationJobPermit()
+      permit
     );
   }
 
@@ -607,13 +619,9 @@ export class ZLinkSerialExecutionQueue {
         prepare: async (signal) => {
           if (initial.reacquire === undefined)
             throw new Error('Accepted ingress requires its host permit source.');
-          prepared = await initial.reacquire(signal);
+          signal.throwIfAborted();
+          prepared = initial.reacquire();
           record.applicationAdmission = prepared;
-          if (signal.aborted) {
-            prepared.releaseAfterInternalProcessing();
-            throw signal.reason;
-          }
-          prepared.markApplicationQueued();
         },
         cancel: () => prepared?.releaseAfterInternalProcessing()
       };

@@ -13,6 +13,7 @@ import type {
   ZLinkChannelBackendAdapter
 } from '../backend/contracts';
 import { decodeRecordKind, RecordKind } from '../foundation/record-envelope';
+import type { ServiceReadClock } from '../foundation/service-liveness-registry';
 import { closeMessages } from './channel-envelope';
 import { tryDecodeChannelHeader } from './channel-envelope-inspection';
 // 같은 계약을 두 곳에 두지 않는다 — channel-multipart가 소유한다.
@@ -441,7 +442,7 @@ export class ZLinkChannelReceiveLoop {
                 received.close();
                 break;
               } else {
-                applicationJobPermit.markApplicationQueued();
+                applicationJobPermit.markApplicationQueued(receivedBytes);
                 queued = true;
                 this.pending.enter();
                 this.applicationDispatchQueue.enqueue(
@@ -563,7 +564,8 @@ export class ZLinkSubscriberReceiveLoop {
     private readonly roundRobin?: ZLinkReceiveRoundRobinCoordinator,
     private readonly reportError?: ChannelDispatchErrorReporter,
     private readonly applicationDispatchQueue = new ChannelDispatchQueue(),
-    private readonly receivedAtClock: () => Date = () => new Date()
+    private readonly receivedAtClock: () => Date = () => new Date(),
+    private readonly publisherReadClock?: ServiceReadClock
   ) {
     this.poller = adapter.createReadablePoller(subscriber);
     this.receiveOwner = roundRobin?.register() ?? Symbol('subscriber-receive-owner');
@@ -607,6 +609,8 @@ export class ZLinkSubscriberReceiveLoop {
         continue;
       }
       const topicMessage = this.adapter.createTopicMessage();
+      if (this.publisherReadClock?.stopped === true)
+        this.publisherReadClock.start(performance.now());
       if (!this.subscriber.subscribe(topicMessage, 1)) {
         this.poller.markDrained();
         applicationJobPermit.releaseAfterInternalProcessing();
@@ -642,7 +646,7 @@ export class ZLinkSubscriberReceiveLoop {
         closeMessages(topicMessage.parts as readonly Message[]);
         break;
       }
-      applicationJobPermit.markApplicationQueued();
+      applicationJobPermit.markApplicationQueued(receivedBytes);
       this.pending.enter();
       this.applicationDispatchQueue.enqueue(
         new SubscriberInboundDispatchItem(
@@ -686,7 +690,16 @@ export class ZLinkSubscriberReceiveLoop {
 
   private async acquirePermit(signal: AbortSignal): Promise<ApplicationJobQueuePermit | undefined> {
     try {
-      return await this.applicationJobQueue.acquire(signal, 'remote');
+      return await new Promise<ApplicationJobQueuePermit>((resolve, reject) => {
+        const permit = this.applicationJobQueue.acquireOrResume(
+          resolve,
+          reject,
+          signal,
+          'unpausable'
+        );
+        if (permit === undefined) this.publisherReadClock?.stop(performance.now());
+        else resolve(permit);
+      });
     } catch (error) {
       if (this.isStopped() || signal.aborted) return undefined;
       throw error;
@@ -773,8 +786,11 @@ export class ZLinkRouteReceiveLoop {
         if (!(await this.poller.waitForReadable(capacitySignal))) break;
         continue;
       }
+      const applicationJobPermit = await this.acquirePermit(capacitySignal);
+      if (applicationJobPermit === undefined) break;
       this.roundRobin?.setReady(this.receiveOwner, true);
       if (this.roundRobin?.tryAcquire(this.receiveOwner) === false) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         await waitReceiveLoopTurn();
         continue;
       }
@@ -783,12 +799,14 @@ export class ZLinkRouteReceiveLoop {
           ? this.rawReceiveReservations.tryAcquire()
           : this.roundRobin.tryAcquireRawReceiveReservation();
       if (releaseRawReceive === undefined) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         this.roundRobin?.release(this.receiveOwner);
         await waitReceiveLoopTurn();
         continue;
       }
       const received = this.router.recv(1);
       if (received == null) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         this.poller.markDrained();
         releaseRawReceive();
         this.roundRobin?.setReady(this.receiveOwner, false);
@@ -804,12 +822,14 @@ export class ZLinkRouteReceiveLoop {
       try {
         infrastructure = this.dispatcher.dispatchInfrastructure?.(received);
       } catch (error) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         releaseRawReceive();
         received.close();
         reportDispatchFailure(this.reportError, error);
         continue;
       }
       if (infrastructure !== undefined && infrastructure !== false) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         if (infrastructure === true) {
           releaseRawReceive();
         } else {
@@ -837,24 +857,12 @@ export class ZLinkRouteReceiveLoop {
         continue;
       }
       if (this.isStopped() || signalAborted(signal)) {
+        applicationJobPermit.releaseAfterInternalProcessing();
         releaseRawReceive();
         received.close();
         break;
       }
-      let applicationJobPermit: ApplicationJobQueuePermit | undefined;
-      try {
-        applicationJobPermit = await this.acquirePermit(capacitySignal);
-      } catch (error) {
-        releaseRawReceive();
-        received.close();
-        throw error;
-      }
-      if (applicationJobPermit === undefined) {
-        releaseRawReceive();
-        received.close();
-        break;
-      }
-      applicationJobPermit.markApplicationQueued();
+      applicationJobPermit.markApplicationQueued(receivedBytes);
       this.pending.enter();
       this.applicationDispatchQueue.enqueue(
         new RouteInboundDispatchItem(

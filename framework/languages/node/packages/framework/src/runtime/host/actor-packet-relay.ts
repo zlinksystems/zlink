@@ -48,10 +48,13 @@ import {
   ZLinkStreamHeaderFlags,
   ZLinkStreamMessageKind
 } from '../streams/protocol';
+import { runWithApplicationJobPermit } from '../application-jobs/application-job-queue-scope';
+import type { ApplicationJobQueuePort } from '../application-jobs/contracts';
 import type { MeshRouterResolver } from './mesh-router-resolver';
 import { ZLinkRemoteActorPacketTargetStore } from './remote-actor-packet-target-store';
 
 export interface ZLinkActorPacketRelayOptions {
+  readonly applicationJobQueue: ApplicationJobQueuePort;
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly requestTimeoutMs: number;
@@ -485,13 +488,12 @@ export class ZLinkActorPacketRelay {
         return this.submitLocalActorSend(runtime, actor, header, body);
       }
       let responseSubmission: Promise<boolean> | undefined;
-      const dispatch = runtime.dispatchEntryActorPacket(
-        'local',
-        actor.actorId,
-        [header, body],
+      const dispatch = this.dispatchRelayedPacket(
+        runtime,
+        actor,
+        header,
+        body,
         returnResponse,
-        undefined,
-        actor.ref,
         returnResponse
           ? (response) => {
               // Register egress before dispatch exposes its terminal. Observe transport outside the turn.
@@ -558,15 +560,12 @@ export class ZLinkActorPacketRelay {
     });
     const dispatch = (async () => {
       try {
-        await runtime.dispatchEntryActorPacket(
-          'local',
-          actor.actorId,
-          [header, body],
+        await this.dispatchRelayedPacket(
+          runtime,
+          actor,
+          header,
+          body,
           false,
-          undefined,
-          actor.ref,
-          undefined,
-          undefined,
           undefined,
           onAdmitted
         );
@@ -583,6 +582,37 @@ export class ZLinkActorPacketRelay {
     await admission;
     this.options.detachedTaskRunner.runDetached('local actor packet relay', () => dispatch);
     return true;
+  }
+
+  /**
+   * The Actor job keeps counting as STREAM work until its handler starts, so a
+   * slow Actor stops the STREAM reader. The packet is already in memory.
+   */
+  private dispatchRelayedPacket(
+    runtime: ZLinkSpotNodeRuntimeManager,
+    actor: ZLinkSessionActor,
+    header: Message,
+    body: Message,
+    returnResponse: boolean,
+    requestTerminal?: (response: unknown) => Promise<void> | void,
+    onAdmitted?: () => void
+  ): Promise<unknown> {
+    const permit = this.options.applicationJobQueue.takeResident('unpausable');
+    permit.markApplicationQueued(header.data().byteLength + body.data().byteLength);
+    return runWithApplicationJobPermit(permit, () =>
+      runtime.dispatchEntryActorPacket(
+        'unpausable',
+        actor.actorId,
+        [header, body],
+        returnResponse,
+        undefined,
+        actor.ref,
+        requestTerminal,
+        undefined,
+        undefined,
+        onAdmitted
+      )
+    );
   }
 
   private async sendCapturedOrCurrentBoundSessionResponse(

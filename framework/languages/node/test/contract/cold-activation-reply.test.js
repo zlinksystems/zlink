@@ -38,7 +38,7 @@ function ingressOwner() {
   };
   return ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, {
     close() {}
-  });
+  }, 0);
 }
 
 // Core Request supplies the inbound request sequence and opaque reply capability.

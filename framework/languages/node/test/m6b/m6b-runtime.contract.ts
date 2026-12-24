@@ -313,7 +313,7 @@ function testIngressJobOwner(): ApplicationIngressRecordOwner {
     acquire: async () => permit,
     acquireOrResume: () => permit
   };
-  return ApplicationIngressRecordOwner.create(queue, permit, { close() {} });
+  return ApplicationIngressRecordOwner.create(queue, permit, { close() {} }, 0);
 }
 
 /**
