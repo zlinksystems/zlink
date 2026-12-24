@@ -99,6 +99,9 @@ if(WIN32)
   configure_app(debug-static ${ninja} -DCMAKE_BUILD_TYPE=Debug
     -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebug)
   expect_refused(debug-static connector_app Debug ${debug_reason})
+  configure_app(debug-iterators ${ninja} -DCMAKE_BUILD_TYPE=Release
+    "-DCMAKE_CXX_FLAGS=/EHsc /D_ITERATOR_DEBUG_LEVEL=1")
+  expect_refused(debug-iterators connector_app Release "_ITERATOR_DEBUG_LEVEL 0" "_SECURE_SCL")
   configure_app(static ${ninja} -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
   expect_told(static connector_app Release "static MSVC runtime" "CMAKE_MSVC_RUNTIME_LIBRARY")

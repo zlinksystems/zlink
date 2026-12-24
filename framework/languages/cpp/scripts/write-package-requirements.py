@@ -97,11 +97,16 @@ def windows(prefix: Path) -> str:
         raise SystemExit(f"the DLLs must use the MSVC runtime of /MD, found: {sorted(runtimes)}")
     advice = ("Build the application as Release or RelWithDebInfo, or set "
               "CMAKE_MSVC_RUNTIME_LIBRARY to MultiThreadedDLL (/MD).")
-    # An application with the static Release runtime builds and can work, so this only tells.
-    return refuse(
+    # The iterator debug level changes the layout of std::string and the containers. The linker compares
+    # it only between objects and static libraries, not with a DLL. <string> sets the default level.
+    # An application with the static Release runtime builds and can work, so that check only tells.
+    return "#include <string>\n\n" + refuse(
         "defined(_MSC_VER) && defined(_DEBUG)",
         "use the MSVC Release runtime (/MD), and this application uses the MSVC Debug runtime "
-        f"(/MDd or /MTd). {advice}") + tell(
+        f"(/MDd or /MTd). {advice}") + refuse(
+        "defined(_MSC_VER) && !defined(_DEBUG) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0",
+        "use _ITERATOR_DEBUG_LEVEL 0, and this application sets another level. "
+        "Remove its _ITERATOR_DEBUG_LEVEL and _SECURE_SCL definitions.") + tell(
         "defined(_MSC_VER) && !defined(_DEBUG) && !defined(_DLL)",
         "use the MSVC runtime DLL (/MD), and this application uses the static MSVC runtime (/MT). "
         "Set CMAKE_MSVC_RUNTIME_LIBRARY to MultiThreadedDLL (/MD).")

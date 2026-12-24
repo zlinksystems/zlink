@@ -85,7 +85,7 @@ need them.
     | --- | --- |
     | Linux | glibc 2.38 or later and the libstdc++ of GCC 13 or later. Ubuntu 24.04 and Debian 13 are the first releases that have both. Clang uses libstdc++ too |
     | macOS | A deployment target (`CMAKE_OSX_DEPLOYMENT_TARGET`) of 15.0 or later. A lower one gets a notice and still builds, but the application can be used only on macOS 15.0 or later |
-    | Windows | The `/MD` runtime of MSVC. Build as Release or RelWithDebInfo. For a Debug configuration, set `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreadedDLL`. The static Release runtime (`/MT`) gets a notice and still builds, but `/MD` is recommended |
+    | Windows | The `/MD` runtime of MSVC. Build as Release or RelWithDebInfo. For a Debug configuration, set `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreadedDLL`. Leave `_ITERATOR_DEBUG_LEVEL` at its default (0). The static Release runtime (`/MT`) gets a notice and still builds, but `/MD` is recommended |
 
     In an IDE, pick a preset from `CMakePresets.json`: `vs2022` for Visual Studio,
     `windows-ninja`, `linux-ninja` or `macos-ninja` for Rider, VS Code and CLion. A C++20

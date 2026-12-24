@@ -82,7 +82,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | --- | --- |
     | Linux | glibc 2.38 이상과 GCC 13 이상의 libstdc++. Ubuntu 24.04와 Debian 13부터 맞는다. Clang도 libstdc++를 쓴다 |
     | macOS | 앱의 대상 판(`CMAKE_OSX_DEPLOYMENT_TARGET`)이 15.0 이상. 더 낮으면 빌드를 막지 않고 알리기만 하지만, 그 앱도 macOS 15.0 이상에서만 쓸 수 있다 |
-    | Windows | MSVC의 `/MD` 런타임. Release나 RelWithDebInfo로 빌드한다. Debug 구성이 필요하면 `CMAKE_MSVC_RUNTIME_LIBRARY`를 `MultiThreadedDLL`로 지정한다. 정적 Release 런타임(`/MT`)은 빌드를 막지 않고 알리기만 하지만, `/MD`로 바꾸는 것이 좋다 |
+    | Windows | MSVC의 `/MD` 런타임. Release나 RelWithDebInfo로 빌드한다. Debug 구성이 필요하면 `CMAKE_MSVC_RUNTIME_LIBRARY`를 `MultiThreadedDLL`로 지정한다. `_ITERATOR_DEBUG_LEVEL`은 기본값(0)을 쓴다. 정적 Release 런타임(`/MT`)은 빌드를 막지 않고 알리기만 하지만, `/MD`로 바꾸는 것이 좋다 |
 
     IDE에서는 `CMakePresets.json`의 preset을 선택한다. Visual Studio는 `vs2022`, Rider·VS
     Code·CLion은 `windows-ninja`·`linux-ninja`·`macos-ninja`다. C++20 컴파일러가 필요하며,
