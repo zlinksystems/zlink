@@ -10,6 +10,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <syncstream>
 #include <vector>
 
 namespace zlink::samples::tictactoe
@@ -64,10 +65,11 @@ class tictactoe_entry_spot_t : public entry_spot_t<player_actor_t>
         if (!actor.destroy_after_entry_spot_join) {
             co_return;
         }
-        std::cout << "entry spot: actor destroy requested. actor=" << actor.actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "entry spot: actor destroy requested. actor=" << actor.actor_id << std::endl;
         co_await _context.destroy_actor (actor);
-        std::cout << "tictactoe-lifecycle actor-destroy-complete actor=" << actor.actor_id
-                  << std::endl;
+        std::osyncstream (std::cout)
+          << "tictactoe-lifecycle actor-destroy-complete actor=" << actor.actor_id << std::endl;
     }
     // --8<-- [end:doc-ttt-entry-destroy]
 

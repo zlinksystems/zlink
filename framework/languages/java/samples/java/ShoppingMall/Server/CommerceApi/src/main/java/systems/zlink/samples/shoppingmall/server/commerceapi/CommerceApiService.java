@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 
 public final class CommerceApiService {
     private final RedisCommerceStore store;
@@ -46,9 +47,8 @@ public final class CommerceApiService {
 
         Messages.StartOrderWorkflowReq workflowRequest =
                 workflowRequest(request, mapping.orderId(), cart);
-        return workflowRequest(mapping.orderId(), workflowRequest)
-                .timeout(SampleTimings.WorkflowTimeout)
-                .submit(Messages.StartOrderWorkflowRes.class)
+        return requestWorkflow(
+                        mapping.orderId(), workflowRequest, Messages.StartOrderWorkflowRes.class)
                 .thenApply(
                         started -> {
                             store.markIdempotencyStarted(request.idempotencyKey());
@@ -57,11 +57,7 @@ public final class CommerceApiService {
                         })
                 .exceptionallyCompose(
                         failure -> {
-                            Throwable cause =
-                                    failure instanceof CompletionException
-                                                    && failure.getCause() != null
-                                            ? failure.getCause()
-                                            : failure;
+                            Throwable cause = causeOf(failure);
                             if (cause instanceof ZLinkFrameworkException framework
                                     && framework.kind() == ZLinkFrameworkErrorKind.REJECTED) {
                                 OrderDomain.IdempotencyMapping stored =
@@ -94,9 +90,10 @@ public final class CommerceApiService {
     }
 
     public CompletionStage<Messages.RebuildOrderProjectionRes> rebuildProjection(String orderId) {
-        return workflowRequest(orderId, new Messages.RebuildOrderProjectionReq(orderId))
-                .timeout(SampleTimings.WorkflowTimeout)
-                .submit(Messages.RebuildOrderProjectionRes.class);
+        return requestWorkflow(
+                orderId,
+                new Messages.RebuildOrderProjectionReq(orderId),
+                Messages.RebuildOrderProjectionRes.class);
     }
 
     public CompletionStage<Messages.StartOrderRes> createPendingThenStart(
@@ -114,17 +111,17 @@ public final class CommerceApiService {
         store.saveOrderPaymentMethod(mapping.orderId(), request.paymentMethodId());
         Messages.StartOrderWorkflowReq workflowRequest =
                 workflowRequest(request, mapping.orderId(), cart);
-        return workflowRequest(
-                        mapping.orderId(),
-                        new Messages.PrepareInventoryReservedCheckpointReq(workflowRequest))
-                .timeout(SampleTimings.WorkflowTimeout)
-                .submit(Messages.ContinueOrderWorkflowRes.class);
+        return submitWorkflow(
+                mapping.orderId(),
+                new Messages.PrepareInventoryReservedCheckpointReq(workflowRequest),
+                Messages.ContinueOrderWorkflowRes.class);
     }
 
     public CompletionStage<Messages.ContinueOrderWorkflowRes> continueOrder(String orderId) {
-        return workflowRequest(orderId, new Messages.ContinueOrderWorkflowReq(orderId))
-                .timeout(SampleTimings.WorkflowTimeout)
-                .submit(Messages.ContinueOrderWorkflowRes.class);
+        return requestWorkflow(
+                orderId,
+                new Messages.ContinueOrderWorkflowReq(orderId),
+                Messages.ContinueOrderWorkflowRes.class);
     }
 
     public Messages.ServerAssertionRes assertEvidence(Messages.ServerAssertionReq request) {
@@ -159,9 +156,16 @@ public final class CommerceApiService {
                 concurrent != null
                         && Messages.OrderStatuses.Confirmed.equals(concurrent.status())
                         && concurrentMapping != null
-                        && request.concurrentOrderId().equals(concurrentMapping.orderId());
+                        && request.concurrentOrderId().equals(concurrentMapping.orderId())
+                        && startedOnce(evidence.eventsByOrder().get(request.concurrentOrderId()));
         passed &= evidence.paymentFailureCount() >= 1;
         passed &= evidence.releasedReservationCount() >= 1;
+        OrderDomain.StoreEvidence drain = store.evidence(request.drainOrderIds());
+        for (String orderId : request.drainOrderIds()) {
+            List<String> events = drain.eventsByOrder().get(orderId);
+            passed &= startedOnce(events);
+            lines.add(orderId + " started during the drain, events=" + events);
+        }
         lines.add("paymentFailures=" + evidence.paymentFailureCount());
         lines.add("releasedReservations=" + evidence.releasedReservationCount());
         lines.add("startedIdempotency=" + evidence.startedIdempotencyCount());
@@ -175,6 +179,10 @@ public final class CommerceApiService {
         return new Messages.ServerAssertionRes(passed, lines);
     }
 
+    private static boolean startedOnce(List<String> events) {
+        return events.stream().filter("OrderStartedEvent"::equals).count() == 1;
+    }
+
     private static Messages.StartOrderWorkflowReq workflowRequest(
             Messages.StartOrderReq request, String orderId, Messages.CartSeed cart) {
         return new Messages.StartOrderWorkflowReq(
@@ -186,6 +194,53 @@ public final class CommerceApiService {
                 cart.lines(),
                 cart.amount(),
                 cart.currency());
+    }
+
+    /**
+     * Requests an order's workflow, and requests once more when the first request ends with
+     * Unavailable or ShuttingDown: the chosen node had just finished draining, or the other
+     * CommerceApi started the same order first. The second request carries the same message, so the
+     * workflow doesn't record the order twice.
+     */
+    private <T> CompletionStage<T> requestWorkflow(
+            String orderId, Object request, Class<T> replyType) {
+        return submitWorkflow(orderId, request, replyType)
+                .exceptionallyCompose(
+                        failure -> {
+                            if (!(causeOf(failure) instanceof ZLinkFrameworkException framework)
+                                    || (framework.kind() != ZLinkFrameworkErrorKind.UNAVAILABLE
+                                            && framework.kind()
+                                                    != ZLinkFrameworkErrorKind.SHUTTING_DOWN)) {
+                                return CompletableFuture.failedFuture(failure);
+                            }
+                            System.out.println(
+                                    "shoppingmall-order requested-again order="
+                                            + orderId
+                                            + " request="
+                                            + request.getClass().getSimpleName()
+                                            + " kind="
+                                            + framework.kind());
+                            return CompletableFuture.runAsync(
+                                            () -> {},
+                                            CompletableFuture.delayedExecutor(
+                                                    SampleTimings.WorkflowRetryDelay.toMillis(),
+                                                    TimeUnit.MILLISECONDS))
+                                    .thenCompose(
+                                            ignored -> submitWorkflow(orderId, request, replyType));
+                        });
+    }
+
+    private <T> CompletionStage<T> submitWorkflow(
+            String orderId, Object request, Class<T> replyType) {
+        return workflowRequest(orderId, request)
+                .timeout(SampleTimings.WorkflowTimeout)
+                .submit(replyType);
+    }
+
+    private static Throwable causeOf(Throwable failure) {
+        return failure instanceof CompletionException && failure.getCause() != null
+                ? failure.getCause()
+                : failure;
     }
 
     // --8<-- [start:doc-sm-api-request]

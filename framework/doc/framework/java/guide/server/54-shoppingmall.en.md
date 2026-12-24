@@ -103,7 +103,10 @@ Start.
 
 Every request to the workflow has the same shape — the `OrderId` as the Spot id, together with the
 Instance Spot type and the mesh. If no Spot has that id, the first request creates one on one of the
-eligible nodes; if one exists, the current owner receives the request.
+eligible nodes; if one exists, the current owner receives the request. When this request ends in
+`Unavailable` or `ShuttingDown`, `CommerceApi` waits 1.5 seconds and requests once more with the same
+content, as [§7.1 of the scenario](../../../common/sample/event/shoppingmall.en.md#71-order-start-and-success-processing)
+defines.
 
 `Server/CommerceApi/src/main/java/systems/zlink/samples/shoppingmall/server/commerceapi/CommerceApiService.java`
 

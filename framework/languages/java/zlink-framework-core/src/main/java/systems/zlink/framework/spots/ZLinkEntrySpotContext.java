@@ -30,6 +30,12 @@ public interface ZLinkEntrySpotContext {
                 "worker offload is only available on runtime-created contexts");
     }
 
+    /**
+     * Destroys an actor of this Entry Spot. The returned stage completes when the actor is recorded
+     * as being destroyed, wherever the call is made; the remaining cleanup is not awaited and its
+     * failure is only recorded in the diagnostics. The rules are those of {@link
+     * systems.zlink.framework.actors.ZLinkActorManager#destroy}.
+     */
     CompletionStage<Void> destroyActor(ZLinkActor actor);
 
     CompletionStage<ZLinkTimer> addTimer(

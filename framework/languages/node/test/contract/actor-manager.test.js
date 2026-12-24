@@ -1,6 +1,7 @@
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
+const { destroyToTerminal } = require('../helpers/actor-destroy-terminal');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -124,7 +125,7 @@ for (const executionMode of [
     const accepted = serial.executeActor('teardown', () => {
       events.push('accepted-terminal');
     });
-    const destroy = manager.destroyActor({}, rid('entry'), actor);
+    const destroy = destroyToTerminal(manager, {}, rid('entry'), actor);
     try {
       await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(events, []);
@@ -188,7 +189,7 @@ for (const executionMode of [
     });
     await Promise.all([active, accepted, disposing]);
     let externalCompleted = false;
-    const externalDestroy = manager.destroyActor({}, rid('entry'), actor).then(() => {
+    const externalDestroy = destroyToTerminal(manager, {}, rid('entry'), actor).then(() => {
       externalCompleted = true;
     });
     try {
@@ -497,7 +498,7 @@ test('actor transfer registry uses custom state adapters and defaults missing ad
   assert.deepEqual(events, ['out:alice:41', 'in:alice:41']);
 });
 
-test('public Actor destroy retains its terminal after route cleanup failure', async () => {
+test('public Actor destroy reports its route cleanup failure once', async (t) => {
   const events = [];
   const changes = [];
   class Actor {
@@ -562,9 +563,22 @@ test('public Actor destroy retains its terminal after route cleanup failure', as
   });
   await dispatcher.dispatchSend(actor, 'ScopeTerminal', {});
   const reference = await manager.find('node-scope-terminal');
-  await assert.rejects(manager.destroy(reference), /node-scope route failure/);
+  const failures = [];
+  const failed = new Promise((resolve) => {
+    t.after(
+      actorTaskRunner.errorSink.onRuntimeTaskException(({ taskName, error }) => {
+        if (error.message !== 'node-scope route failure') return;
+        failures.push(taskName);
+        resolve();
+      })
+    );
+  });
+  assert.equal(await manager.destroy(reference), true);
+  await failed;
   assert.equal(await manager.find('node-scope-terminal'), undefined);
-  await assert.rejects(manager.destroy(reference), /node-scope route failure/);
+  assert.equal(await manager.destroy(reference), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failures, ['Actor terminal cleanup']);
   assert.deepEqual(events, ['native', 'route', 'handler']);
   const {
     METRIC_NAMES
@@ -1081,7 +1095,12 @@ test('ZLinkActorManager claims location before activation and releases on destro
   assert.equal(activatedA, 1);
   assert.equal(activatedB, 0);
 
-  await managerA.destroyActor(nativeNodeA, rid('node-a'), managerA.getState('alice').actor);
+  await destroyToTerminal(
+    managerA,
+    nativeNodeA,
+    rid('node-a'),
+    managerA.getState('alice').actor
+  );
   assert.equal(await store.resolveActor({ meshName: 'play', actorId: 'alice' }), undefined);
 });
 
@@ -3936,14 +3955,14 @@ test('DefaultZLinkActorManager destroys only entry-owned actors and ignores stal
   assert.equal(await manager.findActor('alice'), actor);
 
   manager.getState('alice').clearJoinedSpot();
-  await manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
-  await manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
+  await destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor);
+  await destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor);
   assert.equal(await manager.find('alice'), undefined);
   assert.equal(await manager.find('alice'), undefined);
 
   const recreated = await manager.getOrCreateActor('alice', 'player');
   manager.getState('alice').ensureNativeActorRef(node);
-  await manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
+  await destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor);
   assert.equal(await manager.findActor('alice'), recreated);
 
   assert.deepEqual(events, [
@@ -3982,10 +4001,10 @@ test('DefaultZLinkActorManager shares concurrent destroy completion', async () =
   });
   const actor = await manager.getOrCreateActor('alice', 'player');
 
-  const first = manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
+  const first = destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor);
   await started;
   let secondCompleted = false;
-  const second = manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor)
+  const second = destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor)
     .then(() => { secondCompleted = true; });
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -4062,7 +4081,7 @@ for (const self of [false, true]) {
       assert.equal(await failed, releaseError);
     } else {
       await assert.rejects(
-        () => manager.destroyActor(node, rid('node-a'), actor),
+        () => destroyToTerminal(manager, node, rid('node-a'), actor),
         (error) => error === releaseError
       );
     }
@@ -4074,7 +4093,7 @@ for (const self of [false, true]) {
     assert.equal(actor.context.objectGeneration, 7n);
     assert.equal(await manager.find('alice'), undefined);
     await assert.rejects(
-      () => manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor),
+      () => destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor),
       (error) => error === releaseError
     );
     assert.equal(nativeDestroyCalls, 1);
@@ -4199,7 +4218,7 @@ test('DefaultZLinkActorManager runs destroy cleanup for local actors without nat
     () => manager.getOrCreate('local-alice', 'player').inMesh('play').submit(),
     /lifecycle identity is not initialized/
   );
-  await manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
+  await destroyToTerminal(manager, node, zlink.RoutingId.from('node-a'), actor);
 
   assert.equal(await manager.find('local-alice'), undefined);
   assert.deepEqual(events, ['cleanup:local-alice']);

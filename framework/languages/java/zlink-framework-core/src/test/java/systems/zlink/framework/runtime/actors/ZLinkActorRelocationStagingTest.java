@@ -205,7 +205,7 @@ final class ZLinkActorRelocationStagingTest {
     }
 
     @Test
-    void entrySpotDestroyWaitsForActiveActorTurn() {
+    void destroyReturnsOnAcceptanceAndItsCleanupWaitsForTheActiveActorTurn() {
         AtomicInteger closes = new AtomicInteger();
         AtomicInteger destroys = new AtomicInteger();
         ZLinkActorRuntime runtime = runtime(destroys, closes);
@@ -216,9 +216,20 @@ final class ZLinkActorRelocationStagingTest {
         CompletionStage<Void> active =
                 runtime.submitActorDispatch(prepared.actorId(), () -> release);
 
+        runtime.destroyFromEntrySpot(RoutingId.from("node-a"), prepared.actor())
+                .toCompletableFuture()
+                .join();
+        // The Actor manager destroy joins the same destroy.
+        assertTrue(
+                runtime.destroy(
+                                ZLinkActorRuntime.toPublicActorRef(
+                                        runtime.currentRef(prepared.actor()), runtime.meshName()))
+                        .toCompletableFuture()
+                        .join());
         CompletionStage<Void> cleanup =
-                runtime.destroyFromEntrySpot(RoutingId.from("node-a"), prepared.actor());
+                ZLinkActorRuntimeTestAccess.awaitTeardown(runtime, prepared.actorId());
 
+        assertFalse(active.toCompletableFuture().isDone());
         assertFalse(cleanup.toCompletableFuture().isDone());
         assertEquals(0, closes.get());
         assertEquals(0, destroys.get());
