@@ -23,6 +23,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - `zlink_close()` succeeds while a `zlink_reply()` or `zlink_request()` on another thread waits for its peer to make room. Before, it failed with `ZLINK_CLOSE_BUSY` until the call ended or `ZLINK_OPT_SNDTIMEO` passed. The waiting call now ends with `ZLINK_SUBMIT_TERMINATED`, like a waiting send (#56).
 - A blocked `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, or `zlink_reply()` no longer misses a close, a context shutdown, or new room that arrives just before it goes to sleep. It could then sleep until `ZLINK_OPT_SNDTIMEO`, or forever with -1. This affected contexts with `ZLINK_IO_THREADS` 0, and requests on a DEALER whose completions a poller receives (#56).
 - `zlink_reply()` no longer returns `ZLINK_SUBMIT_BACKPRESSURED` before `ZLINK_OPT_SNDTIMEO` has passed; on Windows it could return several milliseconds early. When the time is up it tries once more, so a peer that made room at the last moment gets the reply (#803).
+- On Windows, child processes no longer inherit the TCP, TLS, WebSocket and UDP sockets that Core opens or accepts. A child started with inherited handles kept a port listening after its socket was closed, and `zlink_ctx_term()` could wait until that child ended (#790).
 
 ### Changed
 

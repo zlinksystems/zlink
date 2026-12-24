@@ -172,7 +172,7 @@ void zlink::asio_ipc_connecter_t::start_connecting ()
     _endpoint = make_ipc_endpoint (*_addr->resolved.ipc_addr);
 
     boost::system::error_code ec;
-    _socket.open (_endpoint.protocol (), ec);
+    open_asio_socket (_socket, _endpoint.protocol (), ec);
     if (ec) {
         IPC_CONNECTER_DBG ("start_connecting: socket open failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
