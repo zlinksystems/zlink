@@ -436,7 +436,7 @@ final class NodesAndServicesTest {
     }
 
     @Test
-    void disabledInstanceFactoryRequiresRelocationStore() {
+    void disabledInstanceFactoryAcceptsOptionalRelocationStore() {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh("game")
@@ -446,8 +446,7 @@ final class NodesAndServicesTest {
                 .addInstanceSpotFactory(
                         "room", RoomInstanceSpot.class, factory -> factory.disableRelocation());
 
-        var missingStore = assertThrows(ZLinkConfigurationException.class, options::validate);
-        assertTrue(missingStore.getMessage().contains("Relocation Store"));
+        assertDoesNotThrow(options::validate);
         options.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(options::validate);
     }
@@ -474,7 +473,7 @@ final class NodesAndServicesTest {
     }
 
     @Test
-    void recreateAndPreservePoliciesRequireRelocationStoreButDisabledDoesNot() {
+    void allRelocationPoliciesAcceptOptionalRelocationStore() {
         var disabled = new DefaultZLinkFrameworkOptions();
         disabled.addLocationStore(new ZLinkInMemoryLocationStore());
         disabled.addRouteMesh("game")
@@ -491,8 +490,7 @@ final class NodesAndServicesTest {
                 .objects()
                 .server()
                 .addSpotFactory("room", RoomSpot.class, factory -> factory.recreateOnRelocation());
-        var recreateError = assertThrows(ZLinkConfigurationException.class, recreate::validate);
-        assertTrue(recreateError.getMessage().contains("Relocation Store"));
+        assertDoesNotThrow(recreate::validate);
         recreate.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(recreate::validate);
 
@@ -506,8 +504,7 @@ final class NodesAndServicesTest {
                         "room",
                         RoomSpot.class,
                         factory -> factory.preserveStateWith(RoomRelocationAdapter.class));
-        var preserveError = assertThrows(ZLinkConfigurationException.class, preserve::validate);
-        assertTrue(preserveError.getMessage().contains("Relocation Store"));
+        assertDoesNotThrow(preserve::validate);
         preserve.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(preserve::validate);
     }
