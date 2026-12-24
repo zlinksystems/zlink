@@ -133,7 +133,19 @@ export class ZLinkSpotSubscriptionDispatch {
     readonly routingId: RoutingId | unknown | null;
   }): Promise<void> {
     const receivedAt = new Date();
-    if (message.parts.length === 0) {
+    let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
+    if (message.parts.length === 2) {
+      try {
+        envelope = decodeChannelEnvelope(
+          message.parts,
+          undefined,
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
+        );
+      } catch {
+        // Report malformed headers through the same path as invalid part counts.
+      }
+    }
+    if (envelope === undefined) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
         messageKind: ZLinkDispatchMessageKind.Send,
@@ -144,11 +156,6 @@ export class ZLinkSpotSubscriptionDispatch {
       });
       return;
     }
-    const envelope = decodeChannelEnvelope(
-      message.parts,
-      undefined,
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
     if (envelope.header.kind !== ZLinkChannelMessageKind.Publish) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
