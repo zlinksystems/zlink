@@ -40,7 +40,8 @@ const allowEmptyZoneSetReadyAttempt = 8;
 
 async function bootstrap(): Promise<void> {
   const ZoneNodeModule = createZoneNodeModule(hasConfiguredZones());
-  const app = await NestFactory.createApplicationContext(ZoneNodeModule, {
+  console.log('TRACE const app = await NestFactory', Date.now());
+    const app = await NestFactory.createApplicationContext(ZoneNodeModule, {
     logger: false,
     abortOnError: false
   });
@@ -52,16 +53,19 @@ async function bootstrap(): Promise<void> {
   if (node.zoneCapacity > 0) {
     const state = app.get(NodeRuntimeState);
     const maintenance = app.get(MaintenanceStore);
+    console.log('TRACE state.restore(', Date.now());
     state.restore(await maintenance.readAll());
     console.log(`maintenance restored node=${node.nodeId} enabled=${state.ownMaintenance()}`);
     if (node.waitForPlacementPeer === true) {
       const routeMeshRuntime = app.get<ZLinkRouteMeshRuntime>(ZLINK_ROUTE_MESH_RUNTIME, {
         strict: false
       });
-      await waitForPlacementPeer(routeMeshRuntime, ZoneWorldNames.zoneMesh);
+      console.log('TRACE await waitForPlacementPeer(', Date.now());
+    await waitForPlacementPeer(routeMeshRuntime, ZoneWorldNames.zoneMesh);
     }
     if (node.allowEmptyZoneSet === true) {
-      await waitForEmptyZoneSet(state, node.nodeId);
+      console.log('TRACE await waitForEmptyZoneSet(', Date.now());
+    await waitForEmptyZoneSet(state, node.nodeId);
     } else {
       await ensureZones(app, state, node.zoneCapacity);
     }
@@ -89,7 +93,8 @@ async function bootstrap(): Promise<void> {
     const reports = app.get(OpsReportAdapter);
     const report = async () => {
       try {
-        await reports.reportNodeStatus();
+        console.log('TRACE await reports.reportNodeStatus();', Date.now());
+    await reports.reportNodeStatus();
       } catch {
         // Ops may start after this node; the periodic report retries through the public channel.
       }
@@ -97,6 +102,7 @@ async function bootstrap(): Promise<void> {
     statusTimer = setInterval(() => {
       void report();
     }, ZoneWorldSpec.nodeStatusReportPeriodMs);
+    console.log('TRACE await report();', Date.now());
     await report();
     console.log(`topology=ready node=${node.nodeId} zones=${zones.join(',')}`);
   } else {

@@ -389,6 +389,7 @@ async function runMaintenanceRestore(opsEndpoint: string, targetNodeId: string):
         .timeout(remaining)
         .submit();
     }
+    console.log('TRACE disconnected', Date.now());
     deadline = performance.now() + observationTimeoutMs;
     let replacementReady = ops
       .waitFor<NodeStatusNotify>(PacketNames.nodeStatusNotify)
@@ -397,6 +398,7 @@ async function runMaintenanceRestore(opsEndpoint: string, targetNodeId: string):
     console.log('scenario ZW-E5 replacement waiting');
     for (;;) {
       const node = (await replacementReady).payload;
+      console.log('TRACE status', Date.now(), node.nodeId, node.connected);
       if (node.nodeId === targetNodeId && node.registered && node.connected) break;
       const remaining = deadline - performance.now();
       zlinkStreamAssert.ensure(remaining > 0, 'ZW-E5 replacement status observation timed out.');
