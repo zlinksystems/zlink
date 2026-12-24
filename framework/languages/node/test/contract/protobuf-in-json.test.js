@@ -773,3 +773,74 @@ for (const errorFirst of [true, false]) {
     );
   });
 }
+
+for (const path of ['ClientServer', 'Mesh Channel', 'Node direct', 'routed']) {
+  test(path + ' reply encoding failure reaches the requester before timeout', { timeout: 5000 }, async () => {
+    const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+    const {
+      ZLinkChannelRequestDispatcher,
+      ZLinkRoutePacketDispatcher
+    } = require('../../packages/framework/dist/runtime/channels/channel-dispatchers');
+    const clientServer = path === 'ClientServer';
+    const routed = path === 'routed';
+    const reports = [];
+    const dispatchErrors = {
+      flow: { begin() {}, flowCreationEnabled: () => false },
+      report: (event) => reports.push(event)
+    };
+    let calls = 0;
+    const handler = {
+      handle() {
+        calls++;
+        return routed ? { count: 1n << 100n } : { body: new ReflectionKept(fields) };
+      }
+    };
+    const dispatcher = clientServer || path === 'Mesh Channel'
+      ? new ZLinkChannelRequestDispatcher({
+          channelName: 'work',
+          handlers: new Map([['Ask', { handler }]]),
+          dispatchErrors
+        })
+      : new ZLinkRoutePacketDispatcher({
+          routerChannelId: 'work',
+          handlers: [{ kind: 'request', packetName: 'Ask', handler }],
+          dispatchErrors
+        });
+    const correlation = wire.newChannelCorrelationId();
+    const parts = wire.encodeChannelEnvelopeParts(
+      1, 'work', 'Ask', { ok: true }, 1000, undefined, undefined, correlation,
+      false, new Map(), clientServer ? 'record' : false
+    ).map(asMessage);
+    const replies = [];
+    const operation = {
+      message(part) {
+        replies.push(asMessage(part));
+        return operation;
+      },
+      submit: () => true
+    };
+    const received = {
+      parts,
+      sourceNodeRid: 'peer',
+      routingId: 'peer',
+      replyToken: 7n,
+      receivedAt: new Date(),
+      reply(response) {
+        replies.push(...response.map(asMessage));
+        return 0;
+      }
+    };
+    if (clientServer || routed) await dispatcher.dispatch(received, { reply: () => operation });
+    else await dispatcher.dispatchMesh(received);
+    assert.equal(calls, 1);
+    assert.ok(replies.length > 0, 'no error reply submitted');
+    assert.throws(
+      () => decodeChannelReply(replies, undefined, undefined, 'Ask', clientServer),
+      (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        (routed ? /64-bit integer is outside/ : refusal).test(error.message)
+    );
+    assert.equal(reports.length, 1);
+    assert.match(reports[0].error.message, routed ? /64-bit integer is outside/ : refusal);
+  });
+}
