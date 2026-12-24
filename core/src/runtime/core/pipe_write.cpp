@@ -1451,7 +1451,6 @@ void zlink::pipe_t::rollback_unlocked (bool publish_peer_control_)
     _out_incomplete_bytes = 0;
     _out_incomplete_payload_bytes = 0;
     _out_multipart_started_empty = false;
-    _decoder_multipart_started_empty = false;
     //  The owner's accepted-but-unwritten part is gone with the rest of the
     //  message, so the in-progress exception ends here.
     _out_owner_message_started = false;

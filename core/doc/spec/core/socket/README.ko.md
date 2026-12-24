@@ -448,7 +448,9 @@ message를 HWM이 작다는 이유만으로 모두 거절하지 않는다. 이 m
 complete message 한 건, 즉 single-part 또는 total-known message에만 이 예외를 적용한다.
 Multipart record는 한 번의 호출로 제출되므로 caller가 나눠 보내며 쌓이는 public 조립 buffer는
 없다. Core는 그 record 전체가 byte HWM 안에 들면 한 번에 pipe에 admission할 수 있고, 아니면 frame 단위로
-판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
+판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). frame 단위로 판정하는 record에는 앞의
+message가 모두 빠져 그 record만 남았을 때 마지막 frame에 이 예외를 적용한다. 가운데 frame까지의 합이 HWM을
+넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 HWM을 키운다. 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
 추가하지 않는다.
 
 admission은 frame 단위로 charge한다. 일반 frame의 charge는 payload byte 수에
