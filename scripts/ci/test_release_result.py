@@ -171,8 +171,21 @@ class WorkflowTest(unittest.TestCase):
                 needs = re.search(r"^    needs: \[(.+)\]$", body, re.M).group(1).split(", ")
                 self.assertLessEqual({"check-mirror-access", *gates}, set(needs))
                 # A status function would replace the implicit success() that reads those needs.
-                condition = re.search(r"^    if: (.+)$", body, re.M).group(1)
+                condition = re.search(r"^    if:(.*(?:\n      .*)*)", body, re.M).group(1)
                 self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")
+
+    def test_the_sample_readmes_run_every_sample_on_both_platforms(self):
+        # The examples jobs run what these blocks list, so a missing line is a sample that never ran.
+        languages = WORKFLOWS.parents[1] / "framework" / "languages"
+        for language in ("cpp", "java", "dotnet", "node"):
+            samples = {path.parent.relative_to(languages / language / "samples").as_posix()
+                       for path in (languages / language / "samples").glob("**/run_sample.sh")}
+            for readme in ("README.ko.md", "README.md"):
+                text = (languages / language / "samples" / readme).read_text(encoding="utf-8")
+                for script in ("sh", "ps1"):
+                    with self.subTest(language=language, readme=readme, script=script):
+                        listed = re.findall(rf"^(?:pwsh .+ )?\.[/\\](.+)[/\\]run_sample\.{script}$", text, re.M)
+                        self.assertEqual(samples, {name.replace("\\", "/") for name in listed})
 
     def test_the_table_and_the_result_job_name_every_job_of_each_workflow(self):
         for workflow, table in release.JOBS.items():

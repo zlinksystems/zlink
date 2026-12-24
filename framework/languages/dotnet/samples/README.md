@@ -133,6 +133,7 @@ The block below checks this with TicTacToe alone.
 **Linux · WSL — bash**
 
 ```bash title="linux"
+set -o pipefail
 ./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'
 echo "tictactoe=ok"
 ```

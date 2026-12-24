@@ -126,6 +126,7 @@ sample의 완료 마커를 기록하고 종료 코드 `0`으로 끝난다.
 **Linux · WSL — bash**
 
 ```bash title="linux"
+set -o pipefail
 ./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'
 echo "tictactoe=ok"
 ```

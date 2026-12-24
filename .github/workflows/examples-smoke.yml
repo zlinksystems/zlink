@@ -607,9 +607,12 @@ jobs:
           const fs = require('node:fs');
           const path = require('node:path');
           const built = {};
+          const versions = {};
           for (const file of fs.readdirSync('packages')) {
-            const name = /^zlink-systems-(.+)-\d+\.\d+\.\d+\.tgz$/.exec(file)?.[1];
-            if (name) built[`@zlink-systems/${name}`] = `file:${path.resolve('packages', file).replaceAll('\\', '/')}`;
+            const [, name, version] = /^zlink-systems-(.+)-(\d+\.\d+\.\d+)\.tgz$/.exec(file) ?? [];
+            if (!name) continue;
+            built[`@zlink-systems/${name}`] = `file:${path.resolve('packages', file).replaceAll('\\', '/')}`;
+            versions[`@zlink-systems/${name}`] = version;
           }
           const root = 'examples/zlink-node-examples';
           const samples = fs.readdirSync(`${root}/samples`).map((name) => `samples/${name}`);
@@ -617,7 +620,12 @@ jobs:
             const manifest = `${root}/${example}/package.json`;
             if (!fs.existsSync(manifest)) continue;
             const json = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-            for (const name of Object.keys(json.dependencies)) json.dependencies[name] = built[name] ?? json.dependencies[name];
+            for (const [name, version] of Object.entries(json.dependencies)) {
+              if (!built[name]) continue;
+              // The path below would hide an example that still names an older version.
+              if (version !== versions[name]) throw new Error(`${example} names ${name} ${version}, but this run built ${versions[name]}`);
+              json.dependencies[name] = built[name];
+            }
             json.overrides = { ...json.overrides, ...built };
             fs.writeFileSync(manifest, JSON.stringify(json, null, 2));
             fs.rmSync(`${root}/${example}/package-lock.json`, { force: true });
