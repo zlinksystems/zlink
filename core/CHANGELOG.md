@@ -19,6 +19,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - A waiting `zlink_request()` ends with `ZLINK_SUBMIT_NOT_FOUND` as soon as another thread removes its target with `zlink_disconnect_rid()` or `zlink_disconnect()`, like a waiting send. Before, it could wait until `ZLINK_OPT_SNDTIMEO` passed or end with `ZLINK_SUBMIT_NOT_CONNECTED` (#56).
 - A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
 - A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
+- On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
 
 ## [1.34.1]
 
