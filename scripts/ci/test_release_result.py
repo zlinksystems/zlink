@@ -16,7 +16,9 @@ spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
-NODE = ["build-node-udp-issuer-windows", "build-node", "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examples-node"]
+NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet", "examples-dotnet"]
 CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -54,10 +56,11 @@ class RulesTest(unittest.TestCase):
                          problems("framework-release", run, "all"))
 
     def test_a_run_that_does_not_publish_may_skip_only_what_follows_a_publication(self):
-        run = ["resolve", *NODE[:2]]
+        run = ["resolve", *NODE_BUILD]
         self.assertEqual([], problems("framework-release", run, "node", publishing=False, tag_push=False))
+        run.remove("build-node")
         self.assertEqual(["build-node: skipped, but this release needs it (node, every run)"],
-                         problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
+                         problems("framework-release", run, "node", publishing=False, tag_push=False))
 
     def test_each_language_is_published_only_by_a_publishing_run(self):
         for language in release.targets("framework-release"):
@@ -78,14 +81,18 @@ class RulesTest(unittest.TestCase):
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
 
-    def test_the_cpp_tests_and_examples_are_needed_even_without_a_publication(self):
-        for job in ("test-cpp", "examples-cpp"):
-            with self.subTest(job):
-                run = ["resolve", *CPP_BUILD]
-                run.remove(job)
-                found = problems("framework-release", run, "cpp", publishing=False, tag_push=False)
-                self.assertEqual(1, len(found))
-                self.assertTrue(found[0].startswith(f"{job}: skipped, but this release needs it"))
+    def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
+        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
+                                        ("framework-release", "node", ["resolve", *NODE_BUILD]),
+                                        ("release-dotnet", "framework", DOTNET_BUILD)):
+            for job in (job for job in build if job.startswith(("test-", "examples-"))):
+                with self.subTest(job):
+                    run = [other for other in build if other != job]
+                    found = problems(workflow, run, target, publishing=False, tag_push=False)
+                    self.assertEqual(1, len(found))
+                    self.assertTrue(found[0].startswith(f"{job}: skipped, but this release needs it"))
+                    self.assertEqual([f"{job}: failure"], problems(
+                        workflow, run, target, publishing=False, tag_push=False, **{job: "failure"}))
 
     def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
         run = ["resolve", *CPP_BUILD[:-1]]
@@ -105,7 +112,7 @@ class RulesTest(unittest.TestCase):
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
 
     def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
-        self.assertEqual([], problems("release-dotnet", ["build-framework-dotnet"], "framework",
+        self.assertEqual([], problems("release-dotnet", DOTNET_BUILD, "framework",
                                       publishing=False, tag_push=False))
         run = release.JOBS["release-dotnet"].keys() - {"publish-framework-dotnet"}
         self.assertEqual(
@@ -149,12 +156,28 @@ class CommandTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    def job_bodies(self, workflow):
+        text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
+        jobs = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+        return dict(zip(jobs[1::2], jobs[2::2]))
+
+    def test_a_publication_waits_for_the_build_the_tests_the_examples_and_the_mirror_check(self):
+        for workflow, publish, gates in (
+                ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
+                ("framework-release", "publish-node", ["test-node", "build-node", "examples-node"]),
+                ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
+            with self.subTest(publish):
+                body = self.job_bodies(workflow)[publish]
+                needs = re.search(r"^    needs: \[(.+)\]$", body, re.M).group(1).split(", ")
+                self.assertLessEqual({"check-mirror-access", *gates}, set(needs))
+                # A status function would replace the implicit success() that reads those needs.
+                condition = re.search(r"^    if: (.+)$", body, re.M).group(1)
+                self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")
+
     def test_the_table_and_the_result_job_name_every_job_of_each_workflow(self):
         for workflow, table in release.JOBS.items():
             with self.subTest(workflow):
-                text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
-                jobs = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
-                bodies = dict(zip(jobs[1::2], jobs[2::2]))
+                bodies = self.job_bodies(workflow)
                 result_job = bodies.pop("release-result")
                 self.assertEqual(sorted(table), sorted(bodies))
                 needs = re.search(r"^    needs:\n((?:      - [\w-]+\n)+)", result_job, re.M).group(1)
