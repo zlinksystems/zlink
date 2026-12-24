@@ -565,7 +565,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
                 ++new_msgs_written;
             _out_incomplete_bytes = 0;
             _out_incomplete_payload_bytes = 0;
-            _out_multipart_started_empty = false;
             if (incomplete_before != 0)
                 publish_outbound_provisional_unlocked ();
             publish_outbound_ledger_unlocked (new_msgs_written,
@@ -581,8 +580,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
 
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
-    const bool multipart_started_empty_before =
-      _out_multipart_started_empty;
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         get_ctx ()->_physical_queue_registry.release_decoder_frame (
           reservation_);
@@ -592,7 +589,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     if (UINT64_MAX - _out_incomplete_payload_bytes < payload_bytes) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
-        _out_multipart_started_empty = multipart_started_empty_before;
         get_ctx ()->_physical_queue_registry.release_decoder_frame (
           reservation_);
         errno = EMSGSIZE;
@@ -621,7 +617,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     if (commit_rc != 0) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
-        _out_multipart_started_empty = multipart_started_empty_before;
         return -1;
     }
     oversize = oversize || registry_oversize;
@@ -641,7 +636,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
             ++new_msgs_written;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
         if (incomplete_before != 0)
             publish_outbound_provisional_unlocked ();
         publish_outbound_ledger_unlocked (new_msgs_written,
