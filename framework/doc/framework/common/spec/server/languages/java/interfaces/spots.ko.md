@@ -292,7 +292,7 @@ Entry·User·Instance Spot만 callback을 받고 Actor별 closing callback은 �
 membership과 local instance가 유효한 상태에서 callback을 실행하고 completion 뒤 scope와 authority를 정리한다.
 Standalone Actor relocation은 Entry Spot을 닫지 않으므로 이 callback을 호출하지 않는다.
 
-Stored creation intent의 재개 범위와 steady `Ready` owner 실패의 구분은
+Cold activation을 이어 가는 범위와 steady `Ready` owner 실패의 구분은
 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)가 소유한다.
 
 Cold Instance factory·initialize가 실패하면 durable public `FAILED` state를 게시하지 않는다. Runtime은 local

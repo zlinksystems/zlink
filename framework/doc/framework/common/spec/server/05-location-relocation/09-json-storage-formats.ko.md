@@ -6,7 +6,7 @@ title: "JSON 저장 형식"
 
 [Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)
 
-> **이 장이 답하는 것** — Location Store와 Relocation Store에 오래 남는 값 가운데 protobuf로 옮기지 않은
+> **이 장이 답하는 것** — Location Store에 오래 남는 값 가운데 protobuf로 옮기지 않은
 > 형식이 무엇이고, 각 형식을 어느 절이 소유하는가. Location Store authority key 형식, 저장 JSON 형식의
 > 소유 절 색인, 형식을 바꾸지 않은 bytes 값.
 >
@@ -17,7 +17,6 @@ title: "JSON 저장 형식"
 >
 > **함께 보는 계약** — [01. Location runtime](01-location-runtime.ko.md) ·
 > [02. Location Store (Redis)](02-location-store-redis.ko.md) ·
-> [03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) ·
 > [06. Service wire protocol](../02-channel-transport/06-wire-protocol.ko.md)
 
 | 절 | 다루는 내용 |
@@ -57,8 +56,6 @@ title: "JSON 저장 형식"
 | `authorityStoreGenerationProfile` | [Location runtime §3.1~§3.3](01-location-runtime.ko.md#3-같은-id의-재생성과-owner-변경을-구분하는-값) |
 | `authorityStoreDurabilityProfile` | [Location runtime §3.3](01-location-runtime.ko.md#33-현재-위치-record에-저장하는-값) · [§11](01-location-runtime.ko.md#11-host가-종료될-때-store-record를-정리한다) |
 | `ownerLeaseAuthorityProfile` | [Location runtime §4.1](01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증) · [§5](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용) |
-| `relocationRetentionPolicy` | [Redis Relocation Store §4](03-relocation-store-redis.ko.md#4-operation별-결과) · [§5](03-relocation-store-redis.ko.md#5-취소-오류와-결과-재구성) · [§6](03-relocation-store-redis.ko.md#6-payload-게시와-정리) |
-| `relocationStorageProfile` | [Redis Relocation Store §2](03-relocation-store-redis.ko.md#2-공개-spi와-책임-경계)~[§6](03-relocation-store-redis.ko.md#6-payload-게시와-정리) · [06 §9](../02-channel-transport/06-wire-protocol.ko.md#9-maintenance-capture와-relocation-envelope) |
 | `maintenanceAdmissionProfile` | [Host relocation flow §4](05-host-relocation-flow.ko.md#4-target을-선택하기-전에-확인하는-조건) · [§5](05-host-relocation-flow.ko.md#5-mode에-맞는-target을-선택한다) |
 
 service wire 쪽 규범(multipart payload, relocation 전송 checksum, termination result, liveness)은 이름 붙은 profile이 아니라
@@ -74,7 +71,6 @@ service wire를 protobuf로 바꾼 뒤에도 다음 값은 형식이 그대로�
   record의 필드이므로 같은 JSON 형식을 따른다.
 - **저장된 relocation phase.** JSON이다.
 - **`framework-json-v1`.** 저장 직렬화가 아니라 application payload의 공개 codec이다([Message model §5](../00-foundation/05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)).
-- **`relocation-root-pointer`.** 형식이 바뀌지 않는다.
 - **`aggregate-participant-mutation-bytes`.** Participant의 membership 변경 record가 저장하는 본문 bytes다. 길이는 1 byte 이상 1 MiB 이하다. 길이 prefix는 record에 저장하지 않으며
   service wire에서는 protobuf `bytes` 필드의 길이가 대신한다. 크기 제한과 SHA-256은 본문 bytes에 적용한다([Location runtime §8.3](01-location-runtime.ko.md#83-aggregate-기록과-이동-대상-목록의-저장-형식)).
 - **participant ID 규칙.** 이동 대상 목록은 participant를 canonical authority key의 UTF-8 bytes 오름차순으로 정렬해 0부터 번호(`index`)를 붙인 것이며,
