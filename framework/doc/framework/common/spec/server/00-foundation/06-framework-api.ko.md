@@ -651,8 +651,7 @@ declared payload descriptor로 사용한다. 실제 instance의 runtime type으�
 
 **MessagePack codec은 값의 어디에 있든, Stream Connector의 Protobuf codec은 최상위가 아닌 자리(필드, 목록, map 또는 더 깊은
 곳)에 있는 Protobuf message를 encode하거나 decode하지 않고 실패하며, 그 값을 보내거나 넘기지 않는다.** C++는 그 코드가
-compile에 실패한다. Node.js의 두 codec은 아직 거부하지 않는다. MessagePack codec은 message를 일반 map으로 쓰고, Protobuf
-codec은 encode에 쓰는 message type에 없는 필드를 오류 없이 버린다. JSON codec의 규칙은
+compile에 실패한다. Node.js의 두 codec은 아직 거부하지 않는다. JSON codec의 규칙은
 [메시지 계약 §5](05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)가 정한다.
 
 Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet name, routing, correlation과 handler
