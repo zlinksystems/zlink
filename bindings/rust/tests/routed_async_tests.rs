@@ -290,6 +290,196 @@ fn request_completion_reservation_exhaustion_preserves_tokenless_backpressure() 
 }
 
 #[test]
+fn exercise_handoff(mode: u8) {
+    let ctx = Context::new().unwrap();
+    ctx.options().set_auto_hwm_enabled(false).unwrap();
+    let router = ctx.create_router_socket().unwrap();
+    let dealer = ctx.create_dealer_socket().unwrap();
+    dealer
+        .common_options()
+        .set_send_high_water_mark(RECORD_HWM)
+        .unwrap();
+    router
+        .common_options()
+        .set_receive_high_water_mark(RECORD_HWM)
+        .unwrap();
+    router
+        .common_options()
+        .set_receive_timeout(Some(SOCKET_TIMEOUT))
+        .unwrap();
+    router.bind("inproc://rust-request-handoff").unwrap();
+    dealer
+        .connect("inproc://rust-request-handoff")
+        .unwrap();
+
+    dealer
+        .send()
+        .message(Message::try_from(b"ready").unwrap())
+        .submit_sync()
+        .unwrap();
+    let mut received = Received::empty();
+    assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+
+    let poller = Poller::new().unwrap();
+    poller
+        .add_socket(&dealer, POLLOUT | POLLCOMPLETION, 51)
+        .unwrap();
+    let mut events = [PollEvent::default()];
+
+    let mut first = request_stage(
+        dealer
+            .request()
+            .message(large_filler(b'a'))
+            .timeout(Duration::from_secs(5))
+            .submit(),
+    );
+    let submission = dealer
+        .request()
+        .message(large_filler(b'b'))
+        .timeout(Duration::from_secs(5))
+        .submit()
+        .unwrap();
+    let mut admitted = Some(submission.admitted);
+    let mut reply = Some(submission.reply);
+    if mode != 0 {
+        assert!(test_support::poll_once(admitted.as_mut().unwrap()).is_pending());
+    }
+    if mode == 7 {
+        drop(admitted.take());
+        assert!(test_support::poll_once(reply.as_mut().unwrap()).is_pending());
+        drop(poller);
+        drop(dealer);
+        assert!(test_support::block_on(reply.unwrap()).is_err());
+        return;
+    }
+    if mode == 6 {
+        for _ in 0..1000 {
+            let pending = dealer
+                .request()
+                .message(Message::try_from(b"race").unwrap())
+                .timeout(Duration::from_secs(5))
+                .submit()
+                .unwrap();
+            assert_eq!(pending.result, SubmitResult::Backpressured);
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let gate = &barrier;
+                scope.spawn(move || {
+                    gate.wait();
+                    drop(pending.admitted);
+                });
+                barrier.wait();
+                drop(pending.reply);
+            });
+        }
+    }
+    match mode {
+        0 | 1 => drop(admitted.take()),
+        2 => drop(reply.take()),
+        3 | 6 => {
+            drop(admitted.take());
+            drop(reply.take());
+        }
+        4 => {
+            drop(reply.take());
+            drop(admitted.take());
+        }
+        _ => {}
+    }
+
+    assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+    assert_eq!(received.parts()[0].as_bytes()[0], b'a');
+    received
+        .reply()
+        .message(Message::try_from(b"first-reply").unwrap())
+        .submit()
+        .unwrap();
+    assert!(!router.recv(&mut received, RecvFlags::DONT_WAIT).unwrap());
+
+    assert_eq!(poller.wait(&mut events, 5_000).unwrap(), 1);
+    assert!(matches!(
+        test_support::poll_once(&mut first),
+        Poll::Ready(Ok(ref parts)) if parts[0].as_bytes() == b"first-reply"
+    ));
+    if mode == 5 {
+        drop(admitted.take());
+    }
+    match mode {
+        2 => assert!(matches!(
+            test_support::poll_once(admitted.as_mut().unwrap()),
+            Poll::Ready(Ok(()))
+        )),
+        3 | 4 | 6 => {
+            dealer
+                .send()
+                .message(Message::try_from(b"next").unwrap())
+                .submit_sync()
+                .unwrap();
+            assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+            assert_eq!(received.parts()[0].as_bytes(), b"next");
+            return;
+        }
+        _ => assert!(test_support::poll_once(reply.as_mut().unwrap()).is_pending()),
+    }
+    assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+    assert_eq!(received.parts()[0].as_bytes()[0], b'b');
+    received
+        .reply()
+        .message(Message::try_from(b"retry-reply").unwrap())
+        .submit()
+        .unwrap();
+    if mode == 2 {
+        return;
+    }
+    assert_eq!(poller.wait(&mut events, 5_000).unwrap(), 1);
+    assert!(matches!(
+        test_support::poll_once(reply.as_mut().unwrap()),
+        Poll::Ready(Ok(ref parts)) if parts[0].as_bytes() == b"retry-reply"
+    ));
+    assert!(!router.recv(&mut received, RecvFlags::DONT_WAIT).unwrap());
+}
+
+#[test]
+fn request_handoff_closed() {
+    exercise_handoff(7);
+}
+
+#[test]
+fn request_handoff_concurrent() {
+    exercise_handoff(6);
+}
+
+#[test]
+fn request_handoff_unpolled() {
+    exercise_handoff(0);
+}
+
+#[test]
+fn request_handoff_polled() {
+    exercise_handoff(1);
+}
+
+#[test]
+fn request_handoff_reply_dropped() {
+    exercise_handoff(2);
+}
+
+#[test]
+fn request_handoff_both() {
+    exercise_handoff(3);
+}
+
+#[test]
+fn request_handoff_reverse() {
+    exercise_handoff(4);
+}
+
+#[test]
+fn request_handoff_already_writable() {
+    exercise_handoff(5);
+}
+
+#[test]
 fn request_backpressure_retries_after_its_writable_then_receives_reply() {
     let ctx = Context::new().unwrap();
     ctx.options().set_auto_hwm_enabled(false).unwrap();

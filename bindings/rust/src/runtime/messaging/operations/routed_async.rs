@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::internal::Slot;
 use std::ffi::c_void;
 use std::future::Future;
 use std::pin::Pin;
@@ -74,18 +75,26 @@ impl RequestOpStorage {
                 admitted: Box::pin(std::future::ready(Ok(()))),
                 reply: Box::pin(RequestReplyFuture::new(entry, Arc::clone(&owner), context)),
             }),
-            Ok(RequestAttempt::Waiting) => Ok(RequestSubmission {
-                result: SubmitResult::Backpressured,
-                admitted: Box::pin(RequestAdmissionFuture {
-                    operation: Some(operation),
-                    entry: Arc::clone(&entry),
-                    owner: Arc::clone(&owner),
-                    context,
-                    waiting_for_writable: true,
-                    finished: false,
-                }),
-                reply: Box::pin(RequestReplyFuture::new(entry, Arc::clone(&owner), context)),
-            }),
+            Ok(RequestAttempt::Waiting) => {
+                let handoff = Arc::new(Slot::default());
+                let mut reply = RequestReplyFuture::new(entry.clone(), owner.clone(), context);
+                reply.handoff = Some(handoff.clone());
+                Ok(RequestSubmission {
+                    result: SubmitResult::Backpressured,
+                    admitted: Box::pin(RequestAdmissionFuture {
+                        driver: Some(RequestDriver {
+                            operation: Some(operation),
+                            entry,
+                            owner,
+                            context,
+                            waiting_for_writable: true,
+                            finished: false,
+                        }),
+                        handoff,
+                    }),
+                    reply: Box::pin(reply),
+                })
+            }
             Err(failure) => {
                 // core/doc/spec/core/socket/README.ko.md:1217-1227
                 // Failed attempts without a token never echo the context.
@@ -131,6 +140,34 @@ impl RequestOpStorage {
 /// arms a WRITABLE wait; only that token permits the next attempt. Once admitted,
 /// the same entry changes phase and waits for the REQUEST reply or terminal.
 struct RequestAdmissionFuture {
+    driver: Option<RequestDriver>,
+    handoff: Arc<Slot<RequestDriver>>,
+}
+
+impl Future for RequestAdmissionFuture {
+    type Output = Result<(), SubmitError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let result = Pin::new(self.driver.as_mut().expect("active admission")).poll(cx);
+        if result.is_ready() {
+            self.driver.take();
+        }
+        result
+    }
+}
+
+impl Drop for RequestAdmissionFuture {
+    fn drop(&mut self) {
+        if let Some(driver) = self.driver.take() {
+            let entry = driver.entry.clone();
+            // Publish before checking detach, paired with detach before take.
+            assert!(self.handoff.put(driver));
+            entry.notify_handoff(&self.handoff);
+        }
+    }
+}
+
+struct RequestDriver {
     operation: Option<RequestOpStorage>,
     entry: Arc<CompletionEntry>,
     owner: Arc<CompletionOwner>,
@@ -139,9 +176,9 @@ struct RequestAdmissionFuture {
     finished: bool,
 }
 
-unsafe impl Send for RequestAdmissionFuture {}
+unsafe impl Send for RequestDriver {}
 
-impl Future for RequestAdmissionFuture {
+impl Future for RequestDriver {
     type Output = Result<(), SubmitError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -180,7 +217,7 @@ impl Future for RequestAdmissionFuture {
     }
 }
 
-impl RequestAdmissionFuture {
+impl RequestDriver {
     fn finish(&mut self, result: Result<(), SubmitError>) -> Poll<Result<(), SubmitError>> {
         if let Err(error) = result {
             if self.entry.fail_admission(error) {
@@ -194,7 +231,7 @@ impl RequestAdmissionFuture {
     }
 }
 
-impl Drop for RequestAdmissionFuture {
+impl Drop for RequestDriver {
     fn drop(&mut self) {
         if !self.finished {
             let error = SubmitError::new(SubmitResult::Terminated, libc::ECANCELED);
@@ -206,6 +243,8 @@ impl Drop for RequestAdmissionFuture {
 }
 
 struct RequestReplyFuture {
+    handoff: Option<Arc<Slot<RequestDriver>>>,
+    driver: Option<RequestDriver>,
     entry: Arc<CompletionEntry>,
     owner: Arc<CompletionOwner>,
     context: *mut c_void,
@@ -217,6 +256,8 @@ unsafe impl Send for RequestReplyFuture {}
 impl RequestReplyFuture {
     fn new(entry: Arc<CompletionEntry>, owner: Arc<CompletionOwner>, context: *mut c_void) -> Self {
         Self {
+            handoff: None,
+            driver: None,
             entry,
             owner,
             context,
@@ -232,12 +273,24 @@ impl Future for RequestReplyFuture {
         if self.finished {
             panic!("request reply Future polled after completion");
         }
-        match self.entry.poll_request(cx.waker()) {
-            Poll::Ready(result) => {
-                self.finished = true;
-                Poll::Ready(result)
+        loop {
+            if let Some(driver) = self.driver.as_mut() {
+                if Pin::new(driver).poll(cx).is_pending() {
+                    return Poll::Pending;
+                }
+                self.driver.take();
             }
-            Poll::Pending => Poll::Pending,
+            let result = self.entry.poll_request(cx.waker());
+            if result.is_ready() {
+                self.finished = true;
+                return result;
+            }
+            // Check after registering so a concurrent transfer cannot miss us.
+            self.driver = self.handoff.as_ref().and_then(|slot| slot.take());
+            if self.driver.is_none() {
+                return Poll::Pending;
+            }
+            self.handoff = None;
         }
     }
 }
@@ -246,6 +299,9 @@ impl Drop for RequestReplyFuture {
     fn drop(&mut self) {
         if !self.finished && self.entry.detach_reply() {
             self.owner.unregister(self.context);
+        }
+        if let Some(slot) = &self.handoff {
+            slot.take();
         }
     }
 }

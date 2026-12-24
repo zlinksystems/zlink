@@ -293,6 +293,14 @@ impl CompletionEntry {
         }
     }
 
+    pub(crate) fn notify_handoff<T>(&self, slot: &Slot<T>) {
+        if self.reply_detached.load(SeqCst) {
+            slot.take();
+        } else if let Some(waker) = self.request_waker.take() {
+            waker.wake();
+        }
+    }
+
     pub(crate) fn detach_reply(&self) -> bool {
         self.reply_detached.store(true, SeqCst);
         self.request_waker.take();
