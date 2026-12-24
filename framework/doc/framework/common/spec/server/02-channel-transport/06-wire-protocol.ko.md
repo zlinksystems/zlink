@@ -151,7 +151,7 @@ application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#5
 | `0x01` | `ServiceRecord` | RouteMesh의 service wire record. ClientServer connection에서는 쓰지 않는다 |
 | `0x02` | `ChannelHeader`([§1](#1-schema와-생성-경계)의 `channel-header-v1.proto`) | ClientServer application record |
 
-- **Record는 한 part다.** 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
+- **Record는 한 part다.** 아래에서 설명하는 연결 probe를 제외하고, 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
   끝을 넘는 head length는 parse 실패이며 protocol error다. 이 변경 전 형식(head와 payload를 별도 frame으로 보내는
   record)을 보내는 node는 첫 record인 `hello`부터 이 규칙으로 거절된다.
 - **Head 뒤의 bytes가 application payload다.** Payload는 head 안에 넣지 않는다. 큰 typed payload를 head로
@@ -190,8 +190,8 @@ terminal을 보낸다. parse에 실패한 record는 부분 decode로 correlation
 correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관측하며, 호출자는 reply 없이 자신의 deadline으로
 완료한다. One-way record에는 reply를 보내지 않으며, correlation 0이나 추측한 값을 사용하지 않는다.
 
-Admission 전에 받은 0 byte part 하나는 record가 아니다. Core가 connection을 설정할 때 보내는 [probe](../../../../../../../core/doc/spec/core/socket/07-router.ko.md)이므로 버리고
-protocol error로 관측하지 않는다. Request로 온 빈 part, 둘 이상의 빈 part와 admission 뒤에 온 빈 part는 parse에 실패한 record다.
+Admission 전에 받은 message가 request가 아니고 0 byte part 하나로만 이루어졌으면, Core가 connection을 설정할 때 보내는
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.ko.md)로 보고 버린다. 이때 protocol error를 관측하지 않는다. Request로 온 빈 part, 둘 이상의 빈 part와 admission 뒤에 온 빈 part는 parse에 실패한 record다.
 
 ### Decode 검증과 크기 상한
 
