@@ -488,8 +488,8 @@ server→client outbound에는 적용하지 않는다.
 | Application job queue의 수 | STREAM·PUB/SUB·Classic fanout의 합한 수([§3](#job-memory)) | 이 세 종류의 source만 cancellable wait |
 
 어느 경로도 별도 unbounded backlog, polling, busy-spin이나 silent replay를 만들지 않는다. [보낼 자리를 기다리는 ClientServer
-reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)만 예외로, 기다리는 reply가 있는 동안에 한해 정해진 간격으로 다시 낸다. 그
-대기열은 job memory로 상한을 지킨다.
+reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)만 예외로, 기다리는 reply가 있는 동안에 한해 정해진 간격으로 다시 낸다. 기다리는
+reply로 job memory가 상한에 닿으면 새 일을 받지 않으므로 대기열이 끝없이 커지지 않는다.
 
 ## 9. 큰 payload
 

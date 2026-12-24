@@ -564,7 +564,8 @@ defaults to `64 KiB`, and does not apply to server-to-client outbound.
 
 No path creates a separate unbounded backlog, polling, busy-spin, or silent replay. The one exception is a
 [ClientServer reply waiting for room to send](../02-channel-transport/03-client-server-channel.en.md#reply-wait): it is
-submitted again at a fixed interval, only while such a reply waits, and job memory bounds its queue.
+submitted again at a fixed interval, only while such a reply waits. Its queue does not grow without end, because no new work
+is received once waiting replies bring job memory to the limit.
 
 ## 9. Large Payloads
 
