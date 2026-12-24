@@ -6,8 +6,9 @@ Usage: write-package-requirements.py <platform> <prefix>
 The shared libraries of an archive need a C++ runtime and a C library that match the ones of the
 application. This reads what they need from the libraries themselves. The header is the only place
 that compares it with the application's toolchain. The compiler does it, because a multi-config
-generator chooses the configuration after CMake has run. zlink/json.hpp includes the header, and
-every main header includes zlink/json.hpp. An installation built from source has no such header.
+generator chooses the configuration after CMake has run. Every C++ header of the archive includes it
+before anything else, so the reason comes before the errors that the toolchain causes in the other
+headers. An installation built from source has no such header.
 """
 
 import os
@@ -17,10 +18,13 @@ import sys
 from pathlib import Path
 
 # The connector is in every package, alone or with the server Framework, and so is its folder.
-HEADER = "include/zlink/stream_connector/detail/package_requirements.hpp"
+HEADER = "zlink/stream_connector/detail/package_requirements.hpp"
 
 # https://gcc.gnu.org/onlinedocs/libstdc++/manual/abi.html: the GCC release that added GLIBCXX_3.4.x
 GLIBCXX_GCC = {29: 11, 30: 12, 31: 13, 32: 13, 33: 14, 34: 15}
+
+# zlink/json_profile.hpp uses std::to_chars(double). libc++ refuses it for an older macOS.
+HEADERS_MACOS = (13, 3)
 
 
 def inspect(tool: list[str], libraries: list[Path], pattern: str) -> set[str]:
@@ -49,7 +53,15 @@ def refuse(condition: str, message: str) -> str:
 
 def tell(condition: str, message: str) -> str:
     """For an application that can work: the compiler shows the message and goes on."""
-    return f'#if {condition}\n#pragma message("The prebuilt ZLink libraries {message}")\n#endif\n'
+    # The headers of a CMake package are system headers, and Clang drops their messages. A line marker
+    # without the system flag makes the rest of this file an ordinary one.
+    return (f"#if {condition}\n#ifdef __clang__\n# 1 \"{HEADER}\"\n#endif\n"
+            f'#pragma message("The prebuilt ZLink libraries {message}")\n#endif\n')
+
+
+def macos_number(version: tuple[int, ...]) -> int:
+    major, minor, patch = (*version, 0, 0)[:3]
+    return major * 10000 + minor * 100 + patch
 
 
 def linux(prefix: Path) -> str:
@@ -78,12 +90,17 @@ def linux(prefix: Path) -> str:
 def macos(prefix: Path) -> str:
     libraries = [path for path in (prefix / "lib").glob("*.dylib") if not path.is_symlink()]
     target = newest(inspect(["otool", "-l"], libraries, r"^\s*minos ([\d.]+)"), "macOS")
-    version = ".".join(map(str, target))
-    major, minor, patch = (*target, 0, 0)[:3]
-    # An application for an older version can still link, and work on a new enough macOS, so this
-    # only tells.
-    return tell(
-        f"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < {major * 10000 + minor * 100 + patch}",
+    target = max(target, HEADERS_MACOS)
+    version, headers_version = (".".join(map(str, item)) for item in (target, HEADERS_MACOS))
+    application = "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__"
+    # When the headers compile, an application for an older version can still link, and work on a new
+    # enough macOS, so the second check only tells.
+    return refuse(
+        f"{application} < {macos_number(HEADERS_MACOS)}",
+        f"need macOS {version} or later, and this application is built for an older version. "
+        f"Set CMAKE_OSX_DEPLOYMENT_TARGET to {version}. The ZLink headers need {headers_version} or "
+        "later, also when ZLink is built from source.") + tell(
+        f"{application} >= {macos_number(HEADERS_MACOS)} && {application} < {macos_number(target)}",
         f"need macOS {version} or later, and this application is built for an older version. "
         f"It can run only on macOS {version} or later. Set CMAKE_OSX_DEPLOYMENT_TARGET to {version}, "
         "or build ZLink from source.")
@@ -123,7 +140,15 @@ def main() -> int:
     license_line = (prefix / "include/zlink/json.hpp").read_text(encoding="utf-8").partition("\n")[0]
     if "SPDX-License-Identifier" not in license_line:
         raise SystemExit("json.hpp does not start with its license")
-    header = prefix / HEADER
+    header = prefix / "include" / HEADER
+    for public in sorted((prefix / "include/zlink").rglob("*.hpp")):
+        if public == header:
+            continue
+        before, once, after = public.read_text(encoding="utf-8").partition("#pragma once\n")
+        if not once or "#include" in before:
+            raise SystemExit(f"{public} does not start with #pragma once")
+        if f"#include <{HEADER}>" not in after:
+            public.write_text(f"{before}{once}#include <{HEADER}>\n{after}", encoding="utf-8", newline="\n")
     header.parent.mkdir(parents=True, exist_ok=True)
     header.write_text(
         f"{license_line}\n"

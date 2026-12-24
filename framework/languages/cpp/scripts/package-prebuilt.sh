@@ -686,13 +686,6 @@ for engine in framework connector; do
     -P "$source_dir/tests/Zlink.Framework.PackageTests/typed_json_consumer.cmake"
 done
 
-# Applications of every configuration work, and an unsuitable toolchain gets the reason.
-CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs" cmake \
-  "-DZLINK_TOOLCHAIN_PREFIX_PATH=$prefix" \
-  "-DZLINK_TOOLCHAIN_BUILD_DIR=$work_dir/toolchain" \
-  "-DZLINK_TOOLCHAIN_CXX_COMPILER=$cxx_compiler" \
-  -P "$source_dir/tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake"
-
 archive="$output_dir/zlink-framework-cpp-$version-$platform.tar.gz"
 source_date_epoch="${SOURCE_DATE_EPOCH:-0}"
 [[ "$source_date_epoch" =~ ^[0-9]+$ ]] || { echo "SOURCE_DATE_EPOCH must be a non-negative integer" >&2; exit 1; }
@@ -711,9 +704,10 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
-# Build and run the quickstart against the unpacked archive, as a consumer does: in a folder of its
-# own, so that a library the program only finds beside itself is missed here. The archive's own
-# paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
+# Build and run applications and the quickstart against the unpacked archive, as a consumer does: in a
+# folder of its own, so that a library the program only finds beside itself is missed here. The archive's
+# own paths reach 171 characters, and more where an OpenTelemetry header includes another through "..".
+# MSVC opens at most 259, so it is unpacked near the top.
 archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
 quickstart_pids=()
 end_quickstart() {
@@ -731,6 +725,13 @@ if [[ "$platform" == macos-arm64 ]]; then
     codesign --verify --deep --strict "$binary"
   done < <(find "$archive_prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
 fi
+# Applications of every configuration work, and an unsuitable toolchain gets the reason.
+CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs" cmake \
+  "-DZLINK_TOOLCHAIN_PREFIX_PATH=$archive_prefix" \
+  "-DZLINK_TOOLCHAIN_BUILD_DIR=$work_dir/toolchain" \
+  "-DZLINK_TOOLCHAIN_CXX_COMPILER=$cxx_compiler" \
+  -P "$source_dir/tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake"
+
 cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="$cxx_compiler" \

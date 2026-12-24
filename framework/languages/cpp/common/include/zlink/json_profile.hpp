@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #pragma once
 
-#include <zlink/json.hpp>
 #include <nlohmann/json.hpp>
+#include <zlink/json.hpp>
 #include <zlink/detail/json_profile/string_primitives.hpp>
 #include <zlink/detail/json_profile/engine.hpp>
 #include <cstdlib>

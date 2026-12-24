@@ -1,7 +1,7 @@
 # Builds small applications against a prebuilt package with toolchains that fit it and with ones that
 # do not. The first must build and run. The others must stop at the compiler with the reason, or, when
 # they can work, show it and still build and run.
-# package-prebuilt.sh calls this for the installed shared prefix.
+# package-prebuilt.sh calls this for the unpacked archive.
 foreach(required IN ITEMS ZLINK_TOOLCHAIN_PREFIX_PATH ZLINK_TOOLCHAIN_BUILD_DIR)
   if(NOT DEFINED ${required})
     message(FATAL_ERROR "${required} is required")
@@ -79,6 +79,11 @@ function(expect_refused name target configuration)
     message(FATAL_ERROR "${name} ${target} ${configuration}: built, and must be refused")
   endif()
   check_reasons("${name} ${target} ${configuration}" "${output}" ${ARGN})
+  # The reason must come before the errors that the toolchain causes in the other headers.
+  string(REGEX MATCH "error( [A-Z]+[0-9]+)?:[^\n]*" first_error "${output}")
+  if(NOT first_error MATCHES "The prebuilt ZLink libraries")
+    message(FATAL_ERROR "${name} ${target} ${configuration}: another error comes first\n${output}")
+  endif()
   message(STATUS "${name} ${target} ${configuration}: refused")
 endfunction()
 
@@ -118,8 +123,15 @@ expect_works(debug connector_app Debug)
 expect_works(debug framework_app Debug)
 
 if(APPLE)
-  configure_app(old-target ${ninja} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+  # The ZLink headers compile for the first version and not for the second.
+  configure_app(old-target ${ninja} -DCMAKE_BUILD_TYPE=Release -DZLINK_TOOLCHAIN_FRAMEWORK=ON
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
   expect_told(old-target connector_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
+  expect_told(old-target framework_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
+  configure_app(too-old-target ${ninja} -DCMAKE_BUILD_TYPE=Release -DZLINK_TOOLCHAIN_FRAMEWORK=ON
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+  expect_refused(too-old-target connector_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
+  expect_refused(too-old-target framework_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
   return()
 endif()
 
@@ -139,7 +151,7 @@ function(configure_older_machine name macro)
   string(REGEX REPLACE "(${macro}) < [0-9]+" "\\1 < 99999" text "${text}")
   file(WRITE "${header}" "${text}")
   configure_app(${name} ${ninja} -DCMAKE_BUILD_TYPE=Release -DZLINK_TOOLCHAIN_FRAMEWORK=ON
-    "-DCMAKE_CXX_FLAGS=-I${headers}")
+    "-DZLINK_TOOLCHAIN_HEADERS=${headers}" ${ARGN})
 endfunction()
 
 configure_older_machine(old-glibc __GLIBC_MINOR__)
@@ -148,3 +160,7 @@ expect_refused(old-glibc framework_app Release "need glibc 2.")
 # The headers of an older GCC do not tell which libstdc++.so the link uses, so this is a notice.
 configure_older_machine(old-gcc _GLIBCXX_RELEASE)
 expect_told(old-gcc connector_app Release "need the libstdc++.so of GCC")
+if(clang)
+  configure_older_machine(old-gcc-clang _GLIBCXX_RELEASE "-DCMAKE_CXX_COMPILER=${clang}")
+  expect_told(old-gcc-clang connector_app Release "need the libstdc++.so of GCC")
+endif()

@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(zlink_toolchain_consumer LANGUAGES CXX)
 
+# Changed headers to use before those of the package, as system headers like them.
+if(ZLINK_TOOLCHAIN_HEADERS)
+  include_directories(BEFORE SYSTEM "${ZLINK_TOOLCHAIN_HEADERS}")
+endif()
+
 # Two parts of an application can each look the package up.
 find_package(zlink_stream_connector_cpp CONFIG REQUIRED)
 find_package(zlink_stream_connector_cpp CONFIG REQUIRED)

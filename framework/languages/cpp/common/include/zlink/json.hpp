@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #pragma once
 
-// Only a prebuilt package has this file. It refuses a toolchain its libraries do not work with.
-#if __has_include("stream_connector/detail/package_requirements.hpp")
-#include "stream_connector/detail/package_requirements.hpp"
-#endif
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
