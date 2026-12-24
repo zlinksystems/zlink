@@ -581,6 +581,102 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
     }
 
+    public bool IsClosing(string spotId) => catalog.IsClosing(spotId);
+
+    public async Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
+        InstanceSpotActivationOperation operation,
+        bool instanceIntent,
+        Pb.MetadataFrame? metadata,
+        IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        CancellationToken cancellationToken
+    )
+    {
+        // Read at arrival: a message that came before the release belongs to the next
+        // incarnation, however long it then waits for its turn.
+        var arrival = Task.Run(ReadOwnedAsync, cancellationToken);
+        if (!instanceIntent)
+            return
+                await arrival.ConfigureAwait(false)
+                    is { State: ZLinkInstanceSpotAuthorityState.Closing }
+                ? new InstanceSpotActivationTerminal(
+                    RequestResult.NotFound,
+                    Pb.FrameworkErrorCode.SpotRouteNotFound,
+                    []
+                )
+                : null;
+
+        // The gate of this Spot ID is entered before the first await, so messages keep their
+        // arrival order with each other and with cold activations.
+        var terminal = await operationGate
+            .RunAsync(operation.Target.TargetSpotId, FollowAsync, _ => FollowAsync())
+            .ConfigureAwait(false);
+        return ReferenceEquals(terminal, NotClosing) ? null : await terminal.ConfigureAwait(false);
+
+        async Task<Task<InstanceSpotActivationTerminal>> FollowAsync()
+        {
+            try
+            {
+                if (await arrival.ConfigureAwait(false) is not { } authority)
+                    return NotClosing;
+                var followed = operation with
+                {
+                    Target = operation.Target with
+                    {
+                        MeshName = registration.SpotNodeName,
+                        StableType = authority.StableType,
+                    },
+                };
+                return followed.IsRequest
+                    ? await RunBeforeDeadlineAsync(
+                            token => ActivateCoreAsync(followed, metadata, payload, token),
+                            followed.DeadlineUnixMs,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                    : await ActivateCoreAsync(followed, metadata, payload, cancellationToken)
+                        .ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                // The failure belongs to this message, not to the ones behind it.
+                return Task.FromException<InstanceSpotActivationTerminal>(error);
+            }
+        }
+
+        async Task<ZLinkInstanceSpotAuthorityPayload?> ReadOwnedAsync() =>
+            await authorityStore
+                .ReadAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+                is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
+                ? OwnedActive(snapshot)
+                : null;
+    }
+
+    private static readonly Task<InstanceSpotActivationTerminal> NotClosing =
+        new TaskCompletionSource<InstanceSpotActivationTerminal>().Task;
+
+    // The Instance Spot authority that this node's lifecycle owns as an active object.
+    private ZLinkInstanceSpotAuthorityPayload? OwnedActive(ZLinkAuthoritySnapshot snapshot)
+    {
+        var generation = node.MeshStatus().LifecycleGeneration;
+        return
+            snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+            && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+            && snapshot.Allocation.Descriptor.Rid == node.RoutingId
+            && snapshot.Allocation.DescriptorLifecycleGeneration == generation
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                snapshot.Payload.Span,
+                out var payload
+            )
+            && payload.NodeRid == node.RoutingId
+            && payload.NodeGeneration == generation
+            ? payload
+            : null;
+    }
+
     internal ZLinkInstanceSpotOperationSnapshot MonitoringSnapshot(string stableType) =>
         monitoring.Snapshot(stableType);
 
@@ -603,107 +699,138 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     )
     {
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId);
-        var read = await authorityStore
-            .ReadAuthorityAsync(key, cancellationToken)
-            .ConfigureAwait(false);
-        ValidateTarget(operation);
-        if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.TypeMismatch,
-                $"Instance Spot type '{operation.Target.StableType}' is not registered."
-            );
-
-        var requestSource = await ZLinkRequestSourceFenceResolver
-            .AcceptOrUnavailableAsync(
-                node,
-                operation.SourceNodeRid,
-                operation.SourceNodeGeneration,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        string? savedReference = null;
-        if (
-            read is ZLinkAuthorityReadResult.Found saved
-            && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-            && saved.Snapshot.Allocation.Descriptor.Rid == node.RoutingId
-            && saved.Snapshot.Allocation.DescriptorLifecycleGeneration
-                == node.MeshStatus().LifecycleGeneration
-        )
+        for (var waitedForClose = false; ; waitedForClose = true)
         {
-            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                saved.Snapshot.Payload.Span,
-                out var savedAuthority
-            );
-            if (
-                saved.Snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
-                && savedAuthority is { } existing
-                && existing.NodeRid == node.RoutingId
-                && existing.NodeGeneration == node.MeshStatus().LifecycleGeneration
-            )
-            {
-                if (existing.StableType != operation.Target.StableType)
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.TypeMismatch,
-                        "Instance Spot type does not match."
-                    );
-                var activation = await catalog
-                    .TryGetInstanceActivationAsync(
-                        existing.SpotId,
-                        existing.StableType,
-                        // Ready Instance intent belongs to the owner queue; Close
-                        // transfers accepted messages to its current incarnation.
-                        existing.State == ZLinkInstanceSpotAuthorityState.Ready
-                            ? null
-                            : saved.Snapshot.ObjectGeneration
-                    )
-                    .ConfigureAwait(false);
-                if (activation is not null)
-                    return await AdmitMessageAsync(
-                            activation,
-                            operation,
-                            requestSource,
-                            saved.Snapshot,
-                            metadata,
-                            payload,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-            }
+            var read = await authorityStore
+                .ReadAuthorityAsync(key, cancellationToken)
+                .ConfigureAwait(false);
+            ValidateTarget(operation);
+            if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.TypeMismatch,
+                    $"Instance Spot type '{operation.Target.StableType}' is not registered."
+                );
 
-            savedReference =
-                saved.Snapshot.ReservedCreation?.RequestContentReference
-                ?? savedAuthority?.ActivationRecovery?.Reference;
-        }
-
-        // One-way activation deadline applies only to recovery and reservation
-        // work, not to admission against an already-Ready owner (spec §5).
-        return operation.IsRequest
-            ? await ActivateColdAsync(
-                    operation,
-                    key,
-                    requestSource,
-                    savedReference,
-                    metadata,
-                    payload,
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-            : await RunBeforeDeadlineAsync(
-                    deadlineToken =>
-                        ActivateColdAsync(
-                            operation,
-                            key,
-                            requestSource,
-                            savedReference,
-                            metadata,
-                            payload,
-                            deadlineToken
-                        ),
-                    operation.DeadlineUnixMs,
+            var requestSource = await ZLinkRequestSourceFenceResolver
+                .AcceptOrUnavailableAsync(
+                    node,
+                    operation.SourceNodeRid,
+                    operation.SourceNodeGeneration,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+
+            string? savedReference = null;
+            if (
+                read is ZLinkAuthorityReadResult.Found saved
+                && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                && saved.Snapshot.Allocation.Descriptor.Rid == node.RoutingId
+                && saved.Snapshot.Allocation.DescriptorLifecycleGeneration
+                    == node.MeshStatus().LifecycleGeneration
+            )
+            {
+                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                    saved.Snapshot.Payload.Span,
+                    out var savedAuthority
+                );
+                if (OwnedActive(saved.Snapshot) is { } existing)
+                {
+                    if (existing.StableType != operation.Target.StableType)
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.TypeMismatch,
+                            "Instance Spot type does not match."
+                        );
+                    var activation = await catalog
+                        .TryGetInstanceActivationAsync(
+                            existing.SpotId,
+                            existing.StableType,
+                            // Ready Instance intent belongs to the owner queue; Close
+                            // transfers accepted messages to its current incarnation.
+                            existing.State == ZLinkInstanceSpotAuthorityState.Ready
+                                ? null
+                                : saved.Snapshot.ObjectGeneration
+                        )
+                        .ConfigureAwait(false);
+                    if (
+                        activation is not null
+                        && await AdmitMessageAsync(
+                                activation,
+                                operation,
+                                requestSource,
+                                saved.Snapshot,
+                                metadata,
+                                payload,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                            is { } admitted
+                    )
+                        return admitted;
+                    // Spot messaging §7: step 3 of this Close is already decided. The message runs
+                    // in the incarnation that follows, so the result of the Close comes first.
+                    if (
+                        activation is not null
+                        || existing.State == ZLinkInstanceSpotAuthorityState.Closing
+                    )
+                    {
+                        var close = catalog.FindClose(
+                            existing.SpotId,
+                            activation?.ObjectGeneration ?? saved.Snapshot.ObjectGeneration
+                        );
+                        if (close is not null || activation is not null)
+                        {
+                            if (close is not null)
+                                await close
+                                    .WaitAsync(cancellationToken)
+                                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            continue;
+                        }
+                    }
+                }
+
+                savedReference =
+                    saved.Snapshot.ReservedCreation?.RequestContentReference
+                    ?? savedAuthority?.ActivationRecovery?.Reference;
+            }
+
+            if (
+                waitedForClose
+                && catalog.Runtime.DrainAdmission.DrainOwner
+                    is not ZLinkDrainOwner.None
+                        and var drain
+            )
+                throw ZLinkSpotNodeCatalog.ReleasedWithoutReincarnate(drain);
+
+            // One-way activation deadline applies only to recovery and reservation
+            // work, not to admission against an already-Ready owner (spec §5).
+            return operation.IsRequest
+                ? await ActivateColdAsync(
+                        operation,
+                        key,
+                        requestSource,
+                        savedReference,
+                        metadata,
+                        payload,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                : await RunBeforeDeadlineAsync(
+                        deadlineToken =>
+                            ActivateColdAsync(
+                                operation,
+                                key,
+                                requestSource,
+                                savedReference,
+                                metadata,
+                                payload,
+                                deadlineToken
+                            ),
+                        operation.DeadlineUnixMs,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+        }
     }
 
     private async Task<Task<InstanceSpotActivationTerminal>> ActivateColdAsync(
@@ -953,16 +1080,23 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             await PublishAsync(prepared, operation.Target.StableType, ready).ConfigureAwait(false);
             return await AdmitMessageAsync(
-                    prepared.Activation,
-                    operation,
-                    requestSource,
-                    ready,
-                    metadata,
-                    payload,
-                    cancellationToken,
-                    _ => CompleteAndClearRecoveryAsync(key, ready, readyPayload, stored.Reference)
-                )
-                .ConfigureAwait(false);
+                        prepared.Activation,
+                        operation,
+                        requestSource,
+                        ready,
+                        metadata,
+                        payload,
+                        cancellationToken,
+                        _ =>
+                            CompleteAndClearRecoveryAsync(
+                                key,
+                                ready,
+                                readyPayload,
+                                stored.Reference
+                            )
+                    )
+                    .ConfigureAwait(false)
+                ?? throw ZLinkSpotActivation.InstanceSpotReleased();
         }
 
         async ValueTask DeleteStoredMessageAsync() =>
@@ -1314,10 +1448,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 recordTerminal
             )
             .ConfigureAwait(false);
-        return await terminal.ConfigureAwait(false);
+        return await (terminal ?? throw ZLinkSpotActivation.InstanceSpotReleased()).ConfigureAwait(
+            false
+        );
     }
 
-    private ValueTask<Task<InstanceSpotActivationTerminal>> AdmitMessageAsync(
+    private ValueTask<Task<InstanceSpotActivationTerminal>?> AdmitMessageAsync(
         ZLinkSpotActivation activation,
         InstanceSpotActivationOperation operation,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,

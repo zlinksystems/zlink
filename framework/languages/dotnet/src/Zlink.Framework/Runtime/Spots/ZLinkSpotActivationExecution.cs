@@ -766,10 +766,21 @@ internal abstract partial class ZLinkSpotActivation
                 recordTerminal
             )
             .ConfigureAwait(false);
-        return await terminal.ConfigureAwait(false);
+        return await (terminal ?? throw InstanceSpotReleased()).ConfigureAwait(false);
     }
 
-    internal async ValueTask<Task<InstanceSpotActivationTerminal>> AdmitDurableActivationAsync(
+    // The owner fence refusal is made before admission.
+    internal static ZLinkFrameworkException InstanceSpotReleased() =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            "The Instance Spot incarnation released its authority."
+        )
+        {
+            FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
+        };
+
+    // Null means that Close step 3 already decided to release this incarnation.
+    internal async ValueTask<Task<InstanceSpotActivationTerminal>?> AdmitDurableActivationAsync(
         MeshOperationId operationId,
         RoutingId sourceNodeRid,
         string sourceSpotId,
@@ -871,6 +882,7 @@ internal abstract partial class ZLinkSpotActivation
             await _runtime.TryAdmitInboundOperationAsync(request).ConfigureAwait(false)
         ).EnterInbound();
         var admissionHandedOff = false;
+        var released = false;
         try
         {
             await _serial
@@ -887,19 +899,11 @@ internal abstract partial class ZLinkSpotActivation
                         operationAdmission,
                         admission =>
                         {
+                            released = admission == ZLinkAcceptedWorkAdmission.Closing;
                             received.Dispose();
                             completion.TrySetException(
                                 admission == ZLinkAcceptedWorkAdmission.Closing
-                                    // Close released this incarnation's authority: the
-                                    // owner fence refusal is made before admission.
-                                    ? new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.Unavailable,
-                                        "The Instance Spot incarnation released its authority."
-                                    )
-                                    {
-                                        FrameworkFailureCode = (int)
-                                            Pb.FrameworkErrorCode.SpotMoving,
-                                    }
+                                    ? InstanceSpotReleased()
                                     : new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.ShuttingDown,
                                         "The Instance Spot activation queue stopped before admission."
@@ -917,6 +921,11 @@ internal abstract partial class ZLinkSpotActivation
             if (!admissionHandedOff)
                 operationAdmission.Lease.Dispose();
             throw;
+        }
+        if (released)
+        {
+            _ = completion.Task.Exception;
+            return null;
         }
         // Once admitted, caller cancellation no longer removes the accepted
         // queue record or prevents terminal publication. A refused admission
@@ -1120,14 +1129,14 @@ internal abstract partial class ZLinkSpotActivation
     internal bool HasCommittedClose => _successor is not null;
     internal bool HasCompletedClose => _successor?.Task.IsCompleted == true;
 
-    private (string SpotId, string Source, Task Completion)? CommittedClose =>
+    private (string SpotId, string Cause, Task Completion)? CommittedClose =>
         _successor is { Task: { } completion }
             ? (SpotId, (string)completion.AsyncState!, completion)
             : null;
 
-    internal void BeginCommittedClose(string source)
+    internal void BeginCommittedClose(string cause)
     {
-        _successor = new(source, TaskCreationOptions.RunContinuationsAsynchronously);
+        _successor = new(cause, TaskCreationOptions.RunContinuationsAsynchronously);
         _serial.SchedulePendingApplications();
     }
 
@@ -1362,12 +1371,6 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (
-            reason == ZLinkSpotCloseReason.IdleEvicted
-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
-        )
-            return false;
-
         return await _serial
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
@@ -1378,12 +1381,6 @@ internal abstract partial class ZLinkSpotActivation
                     //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
                     if (requireNoActors && activation._actors.Count > 0)
                         return false;
-                    if (
-                        reason == ZLinkSpotCloseReason.IdleEvicted
-                        && activation._serial.HasPendingApplicationWork
-                    )
-                        return false;
-
                     if (activation.TryBeginClosing())
                         await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
@@ -1397,14 +1394,24 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
+    // A Spot that takes part in Message Follow is not idle.
+    internal async ValueTask<bool> TryBeginIdleCloseBoundaryAsync(TimeSpan idleTimeout) =>
+        Volatile.Read(ref _messageFollow) is null
+        && !await _lane
+            .RunAsync(() => _holdIngressForMessageFollow || _messageFollowPending.Count != 0)
+            .ConfigureAwait(false)
+        && await _serial.TryBeginCloseBoundaryAsync(idleTimeout).ConfigureAwait(false);
+
+    internal async ValueTask InvokeCommittedClosingAsync(
+        ZLinkSpotCloseReason reason,
+        ZLinkSpotClosingDeadline deadline
+    )
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
-                .ConfigureAwait(false);
+            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -1412,31 +1419,9 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    internal bool HasIdleRelocationParticipation
-    {
-        get
-        {
-            if (
-                _serial.HasRelocationBarrier
-                || PerActorShellRelocationPlan is not null
-                || Volatile.Read(ref _messageFollow) is not null
-            )
-                return true;
-            return AwaitStateLane(
-                _lane.RunAsync(() =>
-                    _holdIngressForMessageFollow || _messageFollowPending.Count != 0
-                )
-            );
-        }
-    }
-
-    internal bool HasPendingApplicationWork => _serial.HasPendingApplicationWork;
-
     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
 
     internal bool HasClosingSeal => _serial.HasClosingSeal;
-
-    internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
     private ValueTask RunClosingAsync(
         ZLinkSpotCloseReason reason,
