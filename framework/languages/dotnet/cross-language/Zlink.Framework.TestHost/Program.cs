@@ -491,7 +491,6 @@ internal sealed class RelocationUserSpot(
         if (options is { PublishTopic: { } topic, MeshName: { } meshName })
         {
             Context.Handlers.AddSubscribe<SpotPublishHandler>(meshName, topic);
-            Context.Handlers.AddPacket<SpotPublishMarkerHandler>();
         }
     }
 
