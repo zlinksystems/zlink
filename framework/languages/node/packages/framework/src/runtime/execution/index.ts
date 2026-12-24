@@ -351,6 +351,7 @@ function requireClaimExecution(this: ZLinkExecutionBarrierClaim): void {
 }
 
 interface ZLinkExecutionBarrierWaiter {
+  readonly member: boolean;
   readonly resolve: (claim: ZLinkExecutionBarrierClaim) => void;
   readonly reject: (reason: unknown) => void;
 }
@@ -363,6 +364,8 @@ interface ZLinkExecutionBarrierWaiter {
 export class ZLinkExecutionBarrier {
   private generation = 0n;
   private activeClaims = 0;
+  /** Active claims that belong to member Actors of a Spot that relocates without them. */
+  private activeMemberClaims = 0;
   private suspendedClaims = 0;
   /** Claims whose turn has started and yielded at least once, until released. */
   private yieldedTurnClaims = 0;
@@ -372,6 +375,12 @@ export class ZLinkExecutionBarrier {
   private committedSeal?: ZLinkExecutionBarrierSeal;
   private captureExecutionPolicy?: () => ZLinkExecutionPolicy | undefined;
   private captureExecutionOwner?: () => object | undefined;
+
+  /**
+   * @param relocatesMembers False for a PerActor Spot: a relocation seal moves the Spot queue only
+   * and its member Actors keep running until each one relocates (host relocation §10.2).
+   */
+  constructor(private readonly relocatesMembers = true) {}
 
   setExecutionPolicy(
     capture: () => ZLinkExecutionPolicy | undefined,
@@ -418,19 +427,27 @@ export class ZLinkExecutionBarrier {
     return (this.currentSeal ?? this.committedSeal)?.kind === 'close';
   }
 
-  enter(): ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> {
+  /** True after the Spot's authority left this node. */
+  get isRelocated(): boolean {
+    return this.committedSeal?.kind === 'relocation';
+  }
+
+  enter(member = false): ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> {
+    const seal = this.committedSeal ?? this.currentSeal;
+    if (seal === undefined || !this.holds(seal, member)) return this.createClaim(member);
     if (this.committedSeal !== undefined) {
       throw createExecutionBarrierAdmissionException(
         this.committedSeal,
         'ZLink execution barrier is committed.'
       );
     }
-    if (this.currentSeal !== undefined) {
-      return new Promise<ZLinkExecutionBarrierClaim>((resolve, reject) => {
-        this.admissionWaiters.push({ resolve, reject });
-      });
-    }
-    return this.createClaim();
+    return new Promise<ZLinkExecutionBarrierClaim>((resolve, reject) => {
+      this.admissionWaiters.push({ member, resolve, reject });
+    });
+  }
+
+  private holds(seal: ZLinkExecutionBarrierSeal, member: boolean): boolean {
+    return !member || seal.kind !== 'relocation' || this.relocatesMembers;
   }
 
   seal(kind: ZLinkExecutionBarrierSeal['kind'] = 'relocation'): ZLinkExecutionBarrierSeal {
@@ -495,7 +512,7 @@ export class ZLinkExecutionBarrier {
   abort(seal: ZLinkExecutionBarrierSeal): boolean {
     if (!this.isCurrent(seal)) return false;
     this.currentSeal = undefined;
-    for (const waiter of this.admissionWaiters) waiter.resolve(this.createClaim());
+    for (const waiter of this.admissionWaiters) waiter.resolve(this.createClaim(waiter.member));
     this.admissionWaiters.length = 0;
     return true;
   }
@@ -518,22 +535,28 @@ export class ZLinkExecutionBarrier {
   }
 
   private isQuiescent(seal: ZLinkExecutionBarrierSeal): boolean {
-    return this.activeClaims === 0 && (seal.kind !== 'close' || this.suspendedClaims === 0);
+    const held = this.activeClaims - (this.holds(seal, true) ? 0 : this.activeMemberClaims);
+    return held === 0 && (seal.kind !== 'close' || this.suspendedClaims === 0);
   }
 
   private notifyQuiescence(): void {
     for (const waiter of [...this.quiescenceWaiters]) waiter();
   }
 
-  private createClaim(): ZLinkExecutionBarrierClaim {
+  private countActive(member: boolean, delta: 1 | -1): void {
+    this.activeClaims += delta;
+    if (member) this.activeMemberClaims += delta;
+  }
+
+  private createClaim(member: boolean): ZLinkExecutionBarrierClaim {
     const allowed = this.captureExecutionPolicy?.();
     const executionOwner = this.captureExecutionOwner?.();
-    this.activeClaims++;
+    this.countActive(member, 1);
     let state: 'active' | 'suspended' | 'released' = 'active';
     let yielded = false;
     const release = () => {
       if (state === 'released') return;
-      if (state === 'active') this.activeClaims--;
+      if (state === 'active') this.countActive(member, -1);
       else this.suspendedClaims--;
       if (yielded) this.yieldedTurnClaims--;
       state = 'released';
@@ -554,16 +577,18 @@ export class ZLinkExecutionBarrier {
           yielded = true;
           this.yieldedTurnClaims++;
         }
-        this.activeClaims--;
+        this.countActive(member, -1);
         this.suspendedClaims++;
         this.notifyQuiescence();
       },
       resume: () => {
         if (state !== 'suspended') return state === 'active';
         try {
+          const seal = this.committedSeal ?? this.currentSeal;
           if (
-            this.committedSeal !== undefined ||
-            (this.currentSeal !== undefined && this.currentSeal.kind !== 'close')
+            seal !== undefined &&
+            this.holds(seal, member) &&
+            (this.committedSeal !== undefined || seal.kind !== 'close')
           ) {
             release();
             return false;
@@ -574,7 +599,7 @@ export class ZLinkExecutionBarrier {
         }
         state = 'active';
         this.suspendedClaims--;
-        this.activeClaims++;
+        this.countActive(member, 1);
         return true;
       }
     };

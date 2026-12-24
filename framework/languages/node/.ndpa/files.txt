@@ -1,0 +1,14 @@
+packages/framework/src/runtime/actors/actor-handoff.ts
+packages/framework/src/runtime/execution/index.ts
+packages/framework/src/runtime/host/index.ts
+packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+packages/framework/src/runtime/spots/index.ts
+packages/framework/src/runtime/spots/spot-activation-state.ts
+packages/framework/src/runtime/spots/spot-activation.ts
+packages/framework/src/runtime/spots/spot-actor-membership.ts
+packages/framework/src/runtime/spots/spot-runtime-ports.ts
+packages/framework/src/runtime/spots/spot-serial-executor.ts
+packages/framework/src/runtime/spots/spot-serial-turn-executor.ts
+test/contract/relocation-standalone-actor.test.js
+test/m6c/m6c-execution-barrier.contract.ts
+test/contract/per-actor-spot-relocation.test.js
