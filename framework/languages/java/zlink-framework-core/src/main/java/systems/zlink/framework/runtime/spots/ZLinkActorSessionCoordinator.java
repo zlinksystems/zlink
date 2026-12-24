@@ -46,14 +46,12 @@ final class ZLinkActorSessionCoordinator {
             ZLinkActorRuntime.CreatedNotifier createdNotifier,
             Supplier<Object> actorCreateContextSupplier,
             Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier,
-            ZLinkActorRuntime.SourceActorLeaver sourceActorLeaver,
             Function<String, ZLinkSpot<?>> spotResolver,
             Function<String, String> spotMeshResolver) {
         this.actors = actors;
         actors.setCreatedNotifier(createdNotifier);
         actors.setActorCreateContextSupplier(actorCreateContextSupplier);
         actors.setDisconnectedNotifier(disconnectedNotifier);
-        actors.setSourceActorLeaver(sourceActorLeaver);
         actors.setSpotResolver(spotResolver);
         actors.setSpotMeshResolver(spotMeshResolver);
     }

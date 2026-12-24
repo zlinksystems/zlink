@@ -5,6 +5,7 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
@@ -174,6 +175,10 @@ public final class ZLinkSerialExecutionQueue {
                     public void acceptActorDestroyAdmission(
                             ZLinkSerialExecutionQueue queue, Object attempt) {
                         queue.acceptActorDestroyAdmission(attempt);
+                    }
+
+                    public ZLinkHandlerTurn currentHandlerTurn() {
+                        return ZLinkSerialExecutionQueue.currentHandlerTurn();
                     }
 
                     public CompletionStage<Void> enqueueApplication(
@@ -3119,11 +3124,20 @@ public final class ZLinkSerialExecutionQueue {
      * path. A turn that yielded ends with its last continuation.
      */
     public static CompletionStage<Void> currentTurnCompletion() {
-        SerialTurn turn = currentTurn();
-        if (turn == null || turn.entry == null) {
+        ZLinkHandlerTurn turn = currentHandlerTurn();
+        if (turn == null) {
             throw new IllegalStateException("operation requires a serial handler turn");
         }
-        return turn.entry.turnOrigin().result.handle((ignored, failure) -> null);
+        return turn.ended();
+    }
+
+    /**
+     * Returns the handler turn that the calling code runs in, or null when it runs in no turn. Code
+     * that outlives its turn runs in no turn.
+     */
+    static ZLinkHandlerTurn currentHandlerTurn() {
+        SerialTurn turn = currentTurn();
+        return turn == null || turn.entry == null ? null : turn.entry.turnOrigin();
     }
 
     public static <T> CompletionStage<T> yieldCurrent(CompletionStage<T> stage) {
@@ -3749,7 +3763,7 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
-    static final class Entry {
+    static final class Entry implements ZLinkHandlerTurn {
         private final long sequence;
         private volatile boolean yieldAdmitted;
         private WireRecord record;
@@ -3770,6 +3784,16 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry turnOrigin() {
             return origin == null ? this : origin;
+        }
+
+        @Override
+        public boolean belongsTo(ZLinkSerialExecutionQueue queue) {
+            return turnOrigin().ownerMailbox == queue;
+        }
+
+        @Override
+        public CompletionStage<Void> ended() {
+            return turnOrigin().result.handle((ignored, failure) -> null);
         }
 
         private Entry(

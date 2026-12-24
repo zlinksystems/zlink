@@ -103,6 +103,14 @@ public final class ZLinkSpotRuntimeTestAccess {
         return runtime.dispatchErrors;
     }
 
+    /** Runs the operation in a turn of the Entry Spot, like an Entry Spot handler. */
+    public static CompletionStage<Void> dispatchEntrySpot(
+            ZLinkSpotRuntime runtime, Supplier<CompletionStage<Void>> operation) {
+        return runtime.entrySpotActivationFor(runtime.primaryNode().entrySpot().spotId())
+                .context
+                .enqueueDispatch(operation);
+    }
+
     public static boolean hasActorTimerOwner(ZLinkSpot<?> spot, String actorId) {
         return ((DefaultSpotContext) spot.context()).actorTimers.containsKey(actorId);
     }

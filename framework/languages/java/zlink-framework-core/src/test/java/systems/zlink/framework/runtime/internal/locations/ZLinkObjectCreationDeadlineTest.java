@@ -185,7 +185,17 @@ final class ZLinkObjectCreationDeadlineTest {
 
     @RepeatTest(20)
     void expiredCallerDeadlineBeforeReservationReplyDoesNotHandoff() throws Exception {
+        // The deadline runs on the real clock. On a slow machine it can pass before the write
+        // starts, which is not the case under test; a new attempt then gets more time.
         var timeout = Duration.ofMillis(200);
+        while (!deadlineExpiredAfterReservationWrite(timeout)) {
+            timeout = timeout.multipliedBy(2);
+            assertTrue(timeout.compareTo(Duration.ofSeconds(4)) < 0, "the write never started");
+        }
+    }
+
+    /** Returns false when the deadline passed before the reservation write started. */
+    private static boolean deadlineExpiredAfterReservationWrite(Duration timeout) throws Exception {
         var store = new DelayedCommitStore(true);
         var repository = new ZLinkProviderLocationRepository(store);
         await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
@@ -226,18 +236,23 @@ final class ZLinkObjectCreationDeadlineTest {
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
 
             var actorId = "deadline-race-" + System.nanoTime();
-            var caller =
-                    coordinator.submit(
-                            actorId, "player", ZLinkMessage.of("create"), false, timeout);
-            await(store.reservationWriteStarted);
+            var submitted =
+                    coordinator
+                            .submit(actorId, "player", ZLinkMessage.of("create"), false, timeout)
+                            .toCompletableFuture();
+            await(
+                    CompletableFuture.anyOf(
+                            store.reservationWriteStarted,
+                            submitted.handle((result, failure) -> null)));
+            boolean writeStarted = store.reservationWriteStarted.isDone();
             var callerFailure =
                     assertThrows(
-                            ExecutionException.class,
-                            () -> caller.toCompletableFuture().get(3, TimeUnit.SECONDS));
+                            ExecutionException.class, () -> submitted.get(5, TimeUnit.SECONDS));
             assertEquals(
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, callerFailure.getCause())
                             .kind());
+            if (!writeStarted) return false;
 
             store.releaseReservationWrite.complete(null);
             assertThrows(
@@ -245,6 +260,7 @@ final class ZLinkObjectCreationDeadlineTest {
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
                     await(repository.read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)));
+            return true;
         } finally {
             store.releaseReservationWrite.complete(null);
             await(actors.closeAsync());

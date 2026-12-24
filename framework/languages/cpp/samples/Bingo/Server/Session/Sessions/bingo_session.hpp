@@ -8,6 +8,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <syncstream>
 
 namespace zlink::samples::bingo
 {
@@ -34,8 +35,9 @@ class bingo_session_t final : public packet_stream_session_t
     task_t<void> on_disconnected (stream_t &) override
     {
         if (_bound_actor_id) {
-            std::cout << "bingo-lifecycle session-disconnect actor=" << *_bound_actor_id
-                      << " destroy=false" << std::endl;
+            std::osyncstream (std::cout)
+              << "bingo-lifecycle session-disconnect actor=" << *_bound_actor_id << " destroy=false"
+              << std::endl;
             _bound_actor_id.reset ();
         }
         co_return;
