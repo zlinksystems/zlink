@@ -1,0 +1,17 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -149,11 +149,12 @@
+     /// Spot turn of the Actor's Entry Spot or the Actor's own turn.
+     /// </summary>
+     private static object? CurrentDestroyTurn(ZLinkActorRuntimeState state) =>
+-        (
++        state.CurrentDispatch
++        ?? (object?)(
+             state.NativeActorRef is { } nativeActor
+                 ? ZLinkEntrySpotActivation.CurrentTurnOf(nativeActor.NodeRid)
+                 : null
+-        ) ?? (object?)state.CurrentDispatch;
++        );
+ 
+     /// <summary>
+     /// The end of a caller's turn that the teardown waits for. The Actor's mailbox already

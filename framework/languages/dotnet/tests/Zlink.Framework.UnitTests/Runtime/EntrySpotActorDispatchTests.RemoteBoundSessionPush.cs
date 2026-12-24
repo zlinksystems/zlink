@@ -33,6 +33,7 @@ public sealed partial class EntrySpotActorDispatchTests
             BindExactLocalSession(runtime, originalRef);
             var retained = original.Context.BoundSession;
             await runtime._actorSessionManager.DestroyActorAsync(originalRef.NodeRid, original);
+            await ActorDestroyTerminal.WaitAsync(runtime, actorId);
             Assert.False(runtime.TryGetActorState(actorId, out _));
 
             var replacementRef = new ZLinkBackendActorRef(

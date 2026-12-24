@@ -1911,6 +1911,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         state.BindNativeActorRef(new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1));
 
         await sessions.DestroyActorAsync(node.RoutingId, actor);
+        await ActorDestroyTerminal.WaitAsync(state);
 
         Assert.False(sessions.TryGetCreatedActorState(state.ActorId, out _));
         Assert.Single(node.DestroyedActors);
@@ -1919,8 +1920,12 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         );
     }
 
+    /// <summary>
+    /// Actor model §6.8: a failure after Closing does not change the result of any destroy. The
+    /// authority stays Closing and a later destroy does not run the steps again.
+    /// </summary>
     [Fact]
-    public async Task ActorDestroy_NativeFailure_RetainsRefAndOwnershipUntilRetry()
+    public async Task ActorDestroy_NativeFailure_KeepsClosingAndTheNativeRef()
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
@@ -1985,15 +1990,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         state.BindActorInstance(actor);
         state.BindNativeActorRef(nativeActor);
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await sessions.DestroyActorAsync(node.RoutingId, actor)
+        await sessions.DestroyActorAsync(node.RoutingId, actor);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ActorDestroyTerminal.WaitAsync(state)
         );
 
         Assert.Equal("native destroy failed", failure.Message);
         Assert.Equal(nativeActor, state.NativeActorRef);
-        Assert.IsType<ZLinkAuthorityReadResult.Found>(
-            await AuthorityLocationTestFixture.ReadActorAsync(store, state.ActorId)
-        );
+        Assert.True(await IsActorClosingAsync(store, state.ActorId));
         Assert.Null(await sessions.FindActorAsync(state.ActorId));
         await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await state.GetOrStartActorCreationAsync(
@@ -2014,11 +2018,17 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         node.DestroyFailure = null;
         await sessions.DestroyActorAsync(node.RoutingId, actor);
 
-        Assert.Equal(2, node.DestroyedActors.Count);
-        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
-            await AuthorityLocationTestFixture.ReadActorAsync(store, state.ActorId)
-        );
+        Assert.Single(node.DestroyedActors);
+        Assert.True(await IsActorClosingAsync(store, state.ActorId));
     }
+
+    private static async Task<bool> IsActorClosingAsync(
+        IZLinkLocationRepository store,
+        string actorId
+    ) =>
+        await AuthorityLocationTestFixture.ReadActorAsync(store, actorId)
+            is ZLinkAuthorityReadResult.Found found
+        && ZLinkActorAuthorityPayloadCodec.IsClosing(found.Snapshot);
 
     [Fact]
     public async Task OwnershipLoss_NativeFailure_KeepsQuarantinedStateUntilReconciliationCompletes()
@@ -2123,7 +2133,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ActorDestroy_ReleaseFailure_RetainsStateForTheNextOwnedRetry()
+    public async Task ActorDestroy_ReleaseFailure_KeepsClosingAndTheActorState()
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
@@ -2185,8 +2195,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         state.BindActorInstance(actor);
         state.BindNativeActorRef(new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await sessions.DestroyActorAsync(node.RoutingId, actor)
+        await sessions.DestroyActorAsync(node.RoutingId, actor);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ActorDestroyTerminal.WaitAsync(state)
         );
 
         Assert.False(sessions.TryGetCreatedActorState(state.ActorId, out _));
@@ -2198,13 +2209,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         Assert.False(sessions.TryGetCreatedActorState(state.ActorId, out _));
         Assert.Single(node.DestroyedActors);
-        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
-            await AuthorityLocationTestFixture.ReadActorAsync(store, state.ActorId)
-        );
+        Assert.True(await IsActorClosingAsync(store, state.ActorId));
     }
 
     [Fact]
-    public async Task ConcurrentActorDestroy_FromCurrentTurn_CallersAwaitOneTeardownTransaction()
+    public async Task ConcurrentActorDestroy_FromCurrentTurn_JoinsOneTeardown()
     {
         var services = new ServiceCollection().BuildServiceProvider();
         var node = new CapturingSpotNode();
@@ -2271,10 +2280,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await first.WaitAsync(TimeSpan.FromSeconds(5));
             await destroyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(state.IsTeardownPending);
-            var second = sessions.DestroyActorAsync(node.RoutingId, actor).AsTask();
+            await sessions
+                .DestroyActorAsync(node.RoutingId, actor)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(state.IsTeardownPending);
             releaseDestroy.TrySetResult();
 
-            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+            await ActorDestroyTerminal.WaitAsync(state);
             Assert.Single(node.DestroyedActors);
             Assert.False(state.IsTeardownPending);
         }
@@ -2309,6 +2322,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
 
             await DispatchEntryActorPartsAsync(runtime, parts, CancellationToken.None);
+            await ActorDestroyTerminal.WaitAsync(runtime, actor.ActorId);
 
             Assert.Single(node.DestroyedActors);
             Assert.Null(await runtime.FindActorAsync(actor.ActorId));
@@ -10893,6 +10907,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     break;
                 case "destroy":
                     await runtime._actorSessionManager.DestroyActorAsync(actorRef.NodeRid, actor);
+                    await ActorDestroyTerminal.WaitAsync(state);
                     break;
             }
 
@@ -11446,6 +11461,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     actor,
                     CancellationToken.None
                 );
+            foreach (var state in states)
+                await ActorDestroyTerminal.WaitAsync(state);
             Assert.Equal(3, leftCount);
             Assert.Equal(3, node.DestroyedActors.Count);
             Assert.All(states, state => Assert.Null(state.Actor));
