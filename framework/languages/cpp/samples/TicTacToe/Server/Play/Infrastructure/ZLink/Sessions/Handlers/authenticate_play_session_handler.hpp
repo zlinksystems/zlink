@@ -11,6 +11,7 @@
 #include <iostream>
 #include <mutex>
 #include <string_view>
+#include <syncstream>
 #include <unordered_set>
 
 namespace zlink::samples::tictactoe
@@ -64,7 +65,8 @@ class authenticate_play_session_handler_t
                                           .second;
         }
         if (first_player_x_binding) {
-            std::cout << "tictactoe-lifecycle actor-bound actor=" << actor.actor_id () << std::endl;
+            std::osyncstream (std::cout)
+              << "tictactoe-lifecycle actor-bound actor=" << actor.actor_id () << std::endl;
         }
 
         const auto reply_payload = authenticate_res_t{player};

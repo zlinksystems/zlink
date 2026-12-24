@@ -324,7 +324,12 @@ bool spot_node_builder_state_t::actor_destroy_t::join (const std::shared_ptr<ser
 {
     if (!turn_holds_any (turn, {spot_queue, actor_queue}))
         return false;
-    accepted_turns.push_back (turn);
+    std::erase_if (accepted_turns, [] (const auto &accepted) {
+        const auto joined = accepted.lock ();
+        return !joined || joined->released ();
+    });
+    if (!joined_by (turn))
+        accepted_turns.push_back (turn);
     return true;
 }
 
@@ -358,28 +363,30 @@ task_t<bool> spot_node_runtime_t::destroy_accepted_in_current_turn (std::string 
     co_return static_cast<bool> (accepted);
 }
 
-task_t<void> spot_node_runtime_t::accept_actor_destroy (
-  actor_ref_t actor,
-  std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation,
-  std::string expected_store_version,
-  std::function<void ()> proceed)
+task_t<void> spot_node_runtime_t::publish_actor_closing (actor_ref_t actor,
+                                                         std::string expected_store_version)
 {
     const auto state = _state;
     const auto close_authority =
       co_await state->lane.run_task ([state] { return state->close_actor_authority; });
-    if (close_authority) {
-        const auto closed = co_await runtime::await_result (
-          close_authority (actor, std::move (expected_store_version)));
-        if (!closed) {
-            co_await state->lane.run_task ([state, &actor, &operation] {
-                erase_actor_destroy_unlocked (*state, actor_key (actor), operation);
-            });
-            closed.value ();
-        }
-    }
-    co_await state->lane.run_task ([&operation] { operation->closing_accepted = true; });
-    proceed ();
-    operation->accepted.complete (result_t<bool>::success (true));
+    if (close_authority)
+        co_await close_authority (std::move (actor), std::move (expected_store_version));
+}
+
+task_t<void> spot_node_runtime_t::accept_actor_destroy (
+  actor_ref_t actor,
+  std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation,
+  std::string expected_store_version)
+{
+    const auto state = _state;
+    const auto closed = co_await runtime::await_result (
+      publish_actor_closing (actor, std::move (expected_store_version)));
+    if (closed)
+        co_return;
+    co_await state->lane.run_task ([state, &actor, &operation] {
+        erase_actor_destroy_unlocked (*state, actor_key (actor), operation);
+    });
+    closed.value ();
 }
 
 task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
@@ -442,45 +449,55 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
           selected, "Actor destroy was rejected");
     const auto &selection = selected.value ();
     if (selection.executor) {
+        const auto end = [state, actor,
+                          operation = selection.operation] (const result_t<void> &result) {
+            if (operation->terminal.complete (result))
+                report_actor_control_terminal (state, result, {},
+                                               std::string (actor.actor_id ().value ()));
+        };
+        // The destroy is accepted before a step starts, so a failed start only ends the steps.
+        const auto start = [end] (const auto &step) {
+            try {
+                step ();
+            }
+            catch (...) {
+                end (detail::current_exception_result<void> ());
+            }
+        };
         std::function<void ()> proceed = [state, actor, operation = selection.operation,
                                           executor = selection.executor,
-                                          mailbox = selection.mailbox] {
-            const auto end = [state, actor, operation] (const result_t<void> &result) {
-                if (operation->terminal.complete (result))
-                    report_actor_control_terminal (state, result, {},
-                                                   std::string (actor.actor_id ().value ()));
-            };
-            const auto rejected = [end] {
-                end (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                              "Actor destroy queue is closed"));
-            };
-            const auto posted = executor->execute_actor_lifecycle (
-              mailbox, "actor-destroy",
-              [state, actor, operation, end] (auto complete) {
-                  auto pending =
-                    spot_node_runtime_t (state).finish_actor_destroy (actor, operation);
-                  detail::observe_task_completion (pending,
-                                                   [end, complete] (const result_t<void> &result) {
-                                                       complete ([end, result] { end (result); });
-                                                   });
-              },
-              rejected);
-            if (!posted)
-                rejected ();
+                                          mailbox = selection.mailbox, start, end] {
+            start ([&] {
+                executor->execute_actor_lifecycle (
+                  mailbox, "actor-destroy",
+                  [state, actor, operation, end] (auto complete) {
+                      auto pending =
+                        spot_node_runtime_t (state).finish_actor_destroy (actor, operation);
+                      detail::observe_task_completion (
+                        pending, [end, complete] (const result_t<void> &result) {
+                            complete ([end, result] { end (result); });
+                        });
+                  },
+                  end);
+            });
         };
         if (selection.in_turn)
-            proceed = [turn, remaining = std::move (proceed)] {
-                runtime::serial_execution_queue_t::run_after_turn (turn, remaining);
+            proceed = [turn, start, remaining = std::move (proceed)] {
+                start (
+                  [&] { runtime::serial_execution_queue_t::run_after_turn (turn, remaining); });
             };
         // An abandoned caller leaves no runtime object behind this coroutine.
         auto accepting = spot_node_runtime_t (state).accept_actor_destroy (
-          std::move (actor), selection.operation, std::move (expected_store_version),
-          std::move (proceed));
+          std::move (actor), selection.operation, std::move (expected_store_version));
         detail::observe_task_terminal (
-          accepting, [operation = selection.operation] (const result_t<void> &result) {
-              if (!result)
-                  operation->accepted.complete (
-                    detail::propagate_failure<bool> (result, "Actor Closing CAS failed"));
+          accepting, [operation = selection.operation,
+                      proceed = std::move (proceed)] (const result_t<void> &result) {
+              // The steps join the calling turn before the result lets that turn end.
+              if (result)
+                  proceed ();
+              operation->accepted.complete (
+                result ? result_t<bool>::success (true)
+                       : detail::propagate_failure<bool> (result, "Actor Closing CAS failed"));
           });
     }
     co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);

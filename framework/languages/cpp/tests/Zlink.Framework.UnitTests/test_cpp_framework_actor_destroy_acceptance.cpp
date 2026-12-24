@@ -55,6 +55,8 @@ constexpr auto room_id = "room";
 constexpr auto channel = "destroy-work";
 constexpr auto topic = "run";
 constexpr auto removal_failure = "Removal was refused";
+constexpr auto start_failure = "The steps were not started";
+constexpr auto ownership_loss = "object no longer owns execution";
 
 struct signal_t
 {
@@ -227,6 +229,9 @@ struct authority_t
 {
     std::atomic<bool> hold_closing{false};
     std::atomic<bool> fail_closing{false};
+    std::atomic<bool> throw_closing{false};
+    // Runs after the Closing CAS succeeded and before its result reaches the destroy.
+    std::function<void ()> after_closing;
     std::atomic<bool> hold_removal{false};
     std::atomic<bool> fail_removal{false};
     signal_t closing_reached;
@@ -234,7 +239,24 @@ struct authority_t
     signal_t removal_reached;
     signal_t removal_release;
     signal_t removed;
-    signal_t removal_failure_reported;
+    std::atomic<const char *> expected_failure{removal_failure};
+    signal_t failure_reported;
+};
+
+// Throws where a queue asks it to run accepted work.
+class refusing_executor_t final : public rt::offload_executor_t
+{
+  public:
+    refusing_executor_t () : rt::offload_executor_t (1, "refusing-steps") {}
+
+    bool try_submit_internal (std::function<void ()> work) override
+    {
+        if (refuse)
+            throw std::runtime_error (start_failure);
+        return rt::offload_executor_t::try_submit_internal (std::move (work));
+    }
+
+    std::atomic<bool> refuse{false};
 };
 
 enum class place_t
@@ -316,6 +338,10 @@ class ActorDestroyAcceptance : public testing::Test
         for (auto *signal :
              {&go, &finish, &authority->closing_release, &authority->removal_release})
             signal->set ();
+        if (refusing)
+            refusing->refuse = false;
+        if (complete_holder)
+            complete_holder ([] {});
         host.app.request_stop ();
         if (host.thread.joinable ())
             host.thread.join ();
@@ -328,8 +354,9 @@ class ActorDestroyAcceptance : public testing::Test
           options.configure_dispatch (),
           [authority = authority] (const fw::message_dispatch_error_event_t &event) {
               if (event.actor_id == member_id && event.error_message
-                  && event.error_message->find (removal_failure) != std::string::npos)
-                  authority->removal_failure_reported.set ();
+                  && event.error_message->find (authority->expected_failure.load ())
+                       != std::string::npos)
+                  authority->failure_reported.set ();
           });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
@@ -389,9 +416,8 @@ class ActorDestroyAcceptance : public testing::Test
 
     void wrap_authority ()
     {
-        node->close_actor_authority = [authority = authority, close = node->close_actor_authority] (
-                                        fw::actor_ref_t actor,
-                                        std::string version) -> fw::task_t<void> {
+        const auto publish = [authority = authority, close = node->close_actor_authority] (
+                               fw::actor_ref_t actor, std::string version) -> fw::task_t<void> {
             authority->closing_reached.set ();
             if (authority->hold_closing)
                 co_await authority->closing_release.wait ();
@@ -399,6 +425,15 @@ class ActorDestroyAcceptance : public testing::Test
                 throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
                                                  "Closing was refused");
             co_await close (std::move (actor), std::move (version));
+            if (authority->after_closing)
+                authority->after_closing ();
+        };
+        node->close_actor_authority = [authority = authority, publish] (fw::actor_ref_t actor,
+                                                                        std::string version) {
+            if (authority->throw_closing)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                 "Closing was not submitted");
+            return publish (std::move (actor), std::move (version));
         };
         node->delete_actor_authority =
           [authority = authority,
@@ -566,6 +601,8 @@ class ActorDestroyAcceptance : public testing::Test
     std::shared_ptr<fw::detail::spot_context_state_t> entry_spot;
     std::shared_ptr<fw::detail::spot_context_state_t> room_spot;
     std::shared_ptr<rt::serial_execution_queue_t> member_queue;
+    std::shared_ptr<refusing_executor_t> refusing;
+    rt::serial_execution_queue_t::async_completion_t complete_holder;
     std::optional<fw::task_t<std::optional<zlink::message_t>>> disconnecting_other;
     std::optional<fw::task_t<fw::result_t<bool>>> actor_turn;
     work_t outside_work;
@@ -579,6 +616,16 @@ class ActorDestroyInEntrySpotTurn : public ActorDestroyAcceptance,
 
 class ActorDestroyInAcceptingTurn : public ActorDestroyAcceptance,
                                     public testing::WithParamInterface<place_t>
+{
+};
+
+class ActorDestroyWithoutSteps : public ActorDestroyAcceptance,
+                                 public testing::WithParamInterface<place_t>
+{
+};
+
+class ActorDestroyOnAClosedQueue : public ActorDestroyAcceptance,
+                                   public testing::WithParamInterface<bool>
 {
 };
 
@@ -741,6 +788,24 @@ TEST_F (ActorDestroyAcceptance, FailedClosingEndsTheCallAndKeepsTheActor)
     expect_destroyed ();
 }
 
+TEST_F (ActorDestroyAcceptance, UnsubmittedClosingEndsTheCallAndKeepsTheActor)
+{
+    authority->throw_closing = true;
+    const auto failed = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (failed.has_value ());
+    ASSERT_FALSE (*failed);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed->error_kind ());
+    EXPECT_FALSE (
+      node->lane.run_sync ([&] { return node->destroying_actors.contains (member_key); }))
+      << "A destroy that failed is still registered";
+    ASSERT_NO_FATAL_FAILURE (expect_served (member_id, 31));
+
+    authority->throw_closing = false;
+    const auto accepted = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
+    expect_destroyed ();
+}
+
 TEST_F (ActorDestroyAcceptance, JoiningTurnReceivesTheClosingFailure)
 {
     authority->hold_closing = true;
@@ -866,10 +931,94 @@ TEST_F (ActorDestroyAcceptance, FailedRemovalIsDiagnosedAndKeepsTheCallResult)
     const auto accepted = manager.destroy (*member).result_for (signal_limit);
     ASSERT_TRUE (accepted && *accepted && accepted->value ());
     EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
-    EXPECT_TRUE (authority->removal_failure_reported.reached ())
+    EXPECT_TRUE (authority->failure_reported.reached ())
       << "The owner did not report the original failure";
     const auto later = manager.destroy (*member).result_for (signal_limit);
     ASSERT_TRUE (later && *later && later->value ());
+}
+
+TEST_P (ActorDestroyWithoutSteps, FailedStartIsDiagnosedAndKeepsTheCallResult)
+{
+    refusing = std::make_shared<refusing_executor_t> ();
+    entry_spot->spot_serial_executor->replace_actor_queue (
+      member_key, std::make_shared<rt::serial_execution_queue_t> (refusing));
+    authority->expected_failure = start_failure;
+    authority->after_closing = [this] { refusing->refuse = true; };
+    run_in (GetParam (), [this] () -> fw::task_t<void> {
+        destroyed = co_await rt::await_result (destroy (api_t::manager));
+        returned.set ();
+    });
+    ASSERT_TRUE (returned.reached ()) << "The destroy call did not return at its acceptance";
+    ASSERT_TRUE (destroyed.has_value ());
+    EXPECT_TRUE (*destroyed) << "The start of the steps changed the accepted result";
+    EXPECT_TRUE (authority->failure_reported.reached ())
+      << "The owner did not report the original failure";
+    EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
+    EXPECT_FALSE (authority->removal_reached.is_set ());
+}
+
+INSTANTIATE_TEST_SUITE_P (SpecActorModel68,
+                          ActorDestroyWithoutSteps,
+                          testing::Values (place_t::handler, place_t::outside),
+                          [] (const auto &info) { return std::string (name_of (info.param)); });
+
+TEST_P (ActorDestroyOnAClosedQueue, TheReasonOfTheQueueIsDiagnosed)
+{
+    using status_t = rt::serial_execution_queue_t::execution_status_t;
+    const bool queued = GetParam ();
+    authority->expected_failure = ownership_loss;
+    if (queued) {
+        // Work that holds the Actor's queue keeps the steps behind it.
+        const bool holding = member_queue->try_post_async (
+          "holder",
+          [this] (auto complete) {
+              complete_holder = std::move (complete);
+              passed.set ();
+          },
+          rt::serial_work_options_t{rt::serial_work_lane_t::lifecycle});
+        ASSERT_TRUE (holding);
+        ASSERT_TRUE (passed.reached ());
+    } else {
+        authority->after_closing = [this] {
+            member_queue->cancel_pending (status_t::ownership_lost);
+        };
+    }
+    const auto accepted = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (accepted.has_value ());
+    ASSERT_TRUE (*accepted) << "The closed queue changed the accepted result";
+    if (queued)
+        member_queue->cancel_pending (status_t::ownership_lost);
+    EXPECT_TRUE (authority->failure_reported.reached ())
+      << "The owner did not report why the queue refused the steps";
+    EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
+    EXPECT_FALSE (authority->removal_reached.is_set ());
+}
+
+INSTANTIATE_TEST_SUITE_P (
+  SpecActorModel68, ActorDestroyOnAClosedQueue, testing::Bool (), [] (const auto &info) {
+      return info.param ? "AfterTheStepsWereQueued" : "BeforeTheStepsWereQueued";
+  });
+
+TEST_F (ActorDestroyAcceptance, FailedDestroyKeepsOnlyTheTurnThatJoinsIt)
+{
+    authority->fail_removal = true;
+    const auto accepted = manager.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
+    ASSERT_FALSE (destroy_completed (node, *member, signal_limit));
+    for (int turn = 0; turn < 3; ++turn) {
+        const auto joined = std::make_shared<signal_t> ();
+        run_in (place_t::handler, [this, joined] () -> fw::task_t<void> {
+            for (int call = 0; call < 2; ++call) {
+                const bool owned = co_await manager.destroy (*member);
+                EXPECT_TRUE (owned);
+            }
+            joined->set ();
+        });
+        ASSERT_TRUE (joined->reached ()) << "The turn did not join the destroy";
+    }
+    const auto recorded = node->lane.run_sync (
+      [&] { return node->destroying_actors.at (member_key)->accepted_turns.size (); });
+    EXPECT_EQ (1u, recorded);
 }
 
 // A turn that runs deferred work still owns its queue, so the steps of its destroy follow it.

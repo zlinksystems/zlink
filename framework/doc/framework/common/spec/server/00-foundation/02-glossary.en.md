@@ -1199,7 +1199,9 @@ each node decides which local Spots actually receive it.
 
 Registration information indicating a Spot will receive messages matching a specific
 ChannelName, topic, and packet name. The receiving node puts a message into the
-queue of a Spot whose registration matches.
+queue of a Spot whose registration matches. While a User Spot moves to another node,
+[common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover) decides
+which node matches.
 
 | Item | Content |
 |---|---|

@@ -66,8 +66,19 @@ class actor_destroy_store_t final : public fw::location_store_t
                   if (result)
                       observed->complete (fw::result_t<bool>::success (true));
               });
+            if (hold_authority_reread)
+                return deliver_after (std::move (read), authority_reread_gate);
         }
         return read;
+    }
+
+    // The reader keeps the record that the Store returned before the gate opened.
+    static fw::task_t<fw::store_read_result_t>
+    deliver_after (fw::task_t<fw::store_read_result_t> read, write_gate_t &gate)
+    {
+        auto result = co_await read;
+        co_await gate.hold ();
+        co_return result;
     }
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
@@ -133,6 +144,7 @@ class actor_destroy_store_t final : public fw::location_store_t
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
     std::atomic<std::shared_ptr<const fw::store_key_t>> authority_key;
     std::atomic<int> authority_reads{-1};
+    std::atomic<bool> hold_authority_reread{false};
     const std::shared_ptr<fw::task_completion_source_t<bool>> reread_before_create_terminal =
       fw::detail::make_task_completion_source<bool> ();
     std::atomic<bool> hide_mesh_descriptors{false};
@@ -143,6 +155,7 @@ class actor_destroy_store_t final : public fw::location_store_t
     std::atomic<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
     write_gate_t authority_put_gate;
     write_gate_t authority_delete_gate;
+    write_gate_t authority_reread_gate;
     write_gate_t descriptor_gate;
     fw::task_completion_source_t<void> owner_renewing;
 };
@@ -292,10 +305,10 @@ class ActorDestroyContract : public testing::Test
           .state;
     }
 
-    fw::task_t<fw::actor_create_result_t> contend_for_creation ()
+    fw::task_t<fw::actor_create_result_t> contend_for_creation (fw::actor_create_call_t call)
     {
         store->authority_reads = 0;
-        auto creating = manager.create (actor ().actor_id (), actor_type).async ();
+        auto creating = call.async ();
         fw::detail::observe_task_terminal (
           creating, [observed = store->reread_before_create_terminal] (const auto &) {
               observed->complete (fw::result_t<bool>::success (false));
@@ -307,9 +320,9 @@ class ActorDestroyContract : public testing::Test
       const fw::task_t<fw::actor_create_result_t> &creating)
     {
         const auto first = store->reread_before_create_terminal->task ().result_for (wait_budget);
-        ASSERT_TRUE (first && *first) << "Exclusive Create neither reread authority nor completed";
+        ASSERT_TRUE (first && *first) << "The creation neither reread authority nor completed";
         ASSERT_TRUE (first->value ())
-          << "Exclusive Create completed before rereading authority, error kind "
+          << "The creation completed before rereading authority, error kind "
           << static_cast<int> (creating.result ().error_kind ());
         EXPECT_FALSE (creating.await_ready ());
     }
@@ -385,8 +398,9 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
     release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
-    const auto creating = manager.get_or_create (fw::actor_id_t (actor_id), actor_type).async ();
-    EXPECT_FALSE (creating.result_for (100ms).has_value ());
+    const auto creating =
+      contend_for_creation (manager.get_or_create (actor ().actor_id (), actor_type));
+    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
     store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
@@ -402,7 +416,7 @@ TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForNewIncarnation)
     release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
-    const auto creating = contend_for_creation ();
+    const auto creating = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
     ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
 
     store->authority_delete_gate.release ();
@@ -432,7 +446,7 @@ TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
     store->hold_next_authority_put = true;
     const auto winner = manager.create (actor ().actor_id (), actor_type).async ();
     ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
-    const auto contender = contend_for_creation ();
+    const auto contender = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
     ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (contender));
 
     store->authority_put_gate.release ();
@@ -547,6 +561,27 @@ TEST_F (ActorDestroyContract, OwnerDestroyJoinsAcceptance)
     store->authority_delete_gate.release ();
     EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
     expect_authority_missing_in_store ();
+}
+
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingIsAcceptedWhenTheDestroyEnds)
+{
+    release_gate_t release{store->authority_delete_gate.released};
+    release_gate_t release_read{store->authority_reread_gate.released};
+    const auto first = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (first && *first && first->value ());
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
+
+    // The first read of the second call finds Closing. Hold its next one until the destroy ends.
+    store->hold_authority_reread = true;
+    store->authority_reads = 0;
+    const auto second = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_reread_gate.reached.task ().result_for (wait_budget));
+    store->authority_delete_gate.release ();
+    ASSERT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+    store->authority_reread_gate.release ();
+    const auto accepted = second.result_for (wait_budget);
+    ASSERT_TRUE (accepted && *accepted);
+    EXPECT_TRUE (accepted->value ()) << "A call that read Closing did not report the acceptance";
 }
 
 TEST_F (ActorDestroyContract, FailedRemovalKeepsClosingAndTheCallResult)

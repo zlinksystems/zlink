@@ -226,7 +226,7 @@ zlink_reply_part(router, &peer_rid, reply_token, &reply_part, ZLINK_PART_FINAL);
 
 **Return and errno.** Returns `zlink_submit_result_t` — a successful final part completes the
 reply. On a reply-sequence failure, the token/peer-RID pair stays valid until a successful final
-part or request-lifecycle termination, so a retained complete reply can be resubmitted from its
+part or the end of the connection pair that carried the REQUEST, so a retained complete reply can be resubmitted from its
 first part.
 
 **When to use.** Use this to answer a REQUEST that `zlink_router_recv_part()` surfaced with a
