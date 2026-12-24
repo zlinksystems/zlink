@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -154,6 +156,108 @@ public sealed class PreReadyLogicalMulticastTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Publish_metadata_reaches_the_subscriber(bool fromAnotherNode)
+    {
+        var probe = new Probe(holdInitialize: false, Outcome.Accept);
+        probe.Release.TrySetResult();
+        await using var subscriber = await SubscriberHost.StartAsync(probe);
+        await subscriber.Runtime.GetOrCreateAsync<CreatingSpot>(SpotId).AsTask().WaitAsync(Hang);
+        await using var otherNode = fromAnotherNode
+            ? await SubscriberHost.StartAsync(probe, connectTo: subscriber)
+            : null;
+        if (otherNode is not null)
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () =>
+                        otherNode.Node.MeshStatus().AdmittedPeerCount == 1
+                        && subscriber.Node.MeshStatus().AdmittedPeerCount == 1,
+                    Hang
+                )
+            );
+        var publisher = (
+            otherNode ?? subscriber
+        ).Services.GetRequiredService<IZLinkSpotPublisherClient>();
+
+        await PublishAsync(call => call.Metadata("tenant", "blue").Metadata("note", "파랑"));
+        await PublishAsync(call =>
+            call.Metadata(
+                new ZLinkMessageMetadata(
+                    new Dictionary<string, string> { ["tenant"] = "green", ["trace"] = "42" }
+                )
+            )
+        );
+        await PublishAsync(static call => call);
+
+        Assert.Equal(
+            new[] { "[note=파랑][tenant=blue]", "[tenant=green][trace=42]", "" },
+            probe.Metadata.ToArray()
+        );
+
+        // The next publish starts after the handler ran, so the order of the results is fixed.
+        async Task PublishAsync(Func<IZLinkPublishCall, IZLinkPublishCall> configure)
+        {
+            var handled = Volatile.Read(ref probe.Handled);
+            await configure(publisher.Publish(MeshName, Topic, PublishedMessage)).Async();
+            Assert.True(
+                SpinWait.SpinUntil(() => Volatile.Read(ref probe.Handled) == handled + 1, Hang)
+            );
+        }
+    }
+
+    private sealed class SubscriberHost(ServiceProvider services) : IAsyncDisposable
+    {
+        internal IServiceProvider Services => services;
+
+        internal ZLinkFrameworkRuntime Runtime =>
+            services.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        internal IZLinkBackendSpotNode Node => Runtime.GetMeshNodeRuntime(MeshName).Node;
+
+        private IHostedService Hosted =>
+            services
+                .GetServices<IHostedService>()
+                .Single(service => service is ZLinkFrameworkHostedService);
+
+        internal static async Task<SubscriberHost> StartAsync(
+            Probe probe,
+            SubscriberHost? connectTo = null
+        )
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton(probe);
+            services.AddZLinkFramework(options =>
+            {
+                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddRelocationStore(new InMemoryRelocationStore());
+                var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
+                mesh.Channel(MeshName).Server();
+                mesh.Objects()
+                    .Server()
+                    .AddSpotFactory<CreatingSpot>(
+                        "pre-ready-spot-type",
+                        static factory => factory.RecreateOnRelocation()
+                    );
+                if (connectTo is not null)
+                    mesh.PeerConnections.Connect(
+                        connectTo.Node.RoutingId,
+                        Assert.IsType<string>(connectTo.Node.MeshStatus().LocalEndpoint)
+                    );
+            });
+            var host = new SubscriberHost(services.BuildServiceProvider());
+            await host.Hosted.StartAsync(CancellationToken.None);
+            return host;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Hosted.StopAsync(CancellationToken.None).WaitAsync(Hang);
+            await services.DisposeAsync();
+        }
+    }
+
     public enum Outcome
     {
         Accept,
@@ -176,6 +280,7 @@ public sealed class PreReadyLogicalMulticastTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<string> Delivered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal ConcurrentQueue<string> Metadata { get; } = new();
         internal int Handled;
 
         internal async ValueTask HoldAsync()
@@ -223,6 +328,13 @@ public sealed class PreReadyLogicalMulticastTests
             CancellationToken cancellationToken
         )
         {
+            probe.Metadata.Enqueue(
+                string.Concat(
+                    context
+                        .Metadata.Values.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                        .Select(static pair => $"[{pair.Key}={pair.Value}]")
+                )
+            );
             Interlocked.Increment(ref probe.Handled);
             probe.Delivered.TrySetResult(message);
             return ValueTask.CompletedTask;

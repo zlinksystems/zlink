@@ -2,6 +2,7 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
 #include "runtime/streams/admission_queue_setup.hpp"
 #include "../support/cpp_source_root.hpp"

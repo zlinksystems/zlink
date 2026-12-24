@@ -443,6 +443,8 @@ final class ZLinkAutoConnectReconcilerTest {
         reconciler.tick().toCompletableFuture().join();
         assertEquals(1, executor.notRequiredClears);
         assertEquals(1, executor.forgottenAdmissionExpectations);
+        // While the expectation is known, the peer is always marked as not required.
+        assertEquals(List.of("mark", "observe", "forget", "clear"), executor.peerCalls);
     }
 
     private static ZLinkAutoConnectReconciler reconciler(
@@ -505,6 +507,7 @@ final class ZLinkAutoConnectReconcilerTest {
         private CompletableFuture<Void> removal = CompletableFuture.completedFuture(null);
         private int connects;
         private int disconnects;
+        private final List<String> peerCalls = new java.util.ArrayList<>();
         private int notRequiredMarks;
         private int notRequiredClears;
         private int admissionExpectations;
@@ -534,17 +537,20 @@ final class ZLinkAutoConnectReconcilerTest {
         @Override
         public void markNotRequired(ZLinkAutoConnectPlanner.Target target) {
             notRequiredMarks++;
+            peerCalls.add("mark");
         }
 
         @Override
         public void clearNotRequired(ZLinkAutoConnectPlanner.Target target) {
             notRequiredClears++;
+            peerCalls.add("clear");
         }
 
         @Override
         public CompletionStage<Void> observeAdmissionExpectation(
                 ZLinkAutoConnectPlanner.Target target) {
             admissionExpectations++;
+            peerCalls.add("observe");
             return registration;
         }
 
@@ -552,6 +558,7 @@ final class ZLinkAutoConnectReconcilerTest {
         public CompletionStage<Void> forgetAdmissionExpectation(
                 ZLinkAutoConnectPlanner.Target target) {
             forgottenAdmissionExpectations++;
+            peerCalls.add("forget");
             return removal;
         }
     }
