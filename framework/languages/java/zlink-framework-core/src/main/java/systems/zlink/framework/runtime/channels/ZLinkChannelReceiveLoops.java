@@ -5,8 +5,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
@@ -123,6 +121,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                                 current.isSinglePart()
                                         ? current.singlePartOrThrow().size()
                                         : ZLinkReceiveBatchBudget.bytesOf(current.parts());
+                        permit.setPayloadBytes(bytes);
                         boolean transferred = false;
                         try {
                             transferred = dispatch.handle(current, permit);
@@ -146,36 +145,6 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     @Override
                     void onTurnClosed() {
                         spare.close();
-                    }
-                });
-    }
-
-    void startSubscribe(
-            ZLinkBackendSubscriberSocket subscriber,
-            Consumer<ZLinkBackendTopicMessage> dispatch,
-            Consumer<Throwable> reportFailure) {
-        start(
-                new ReceiveLoop(reportFailure) {
-                    @Override
-                    boolean waitForReadable() {
-                        return subscriber.waitForReadable(RECEIVE_POLL_TIMEOUT);
-                    }
-
-                    @Override
-                    long receiveOne() {
-                        assertReceiveOwner();
-                        ZLinkBackendTopicMessage received =
-                                subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
-                        if (received == null) {
-                            return NO_RECORD;
-                        }
-                        long bytes =
-                                ZLinkReceiveBatchBudget.bytesOf(
-                                        received.parts(),
-                                        received.applicationMetadataSize(),
-                                        utf8Length(received.topic()));
-                        dispatch.accept(received);
-                        return bytes;
                     }
                 });
     }
@@ -217,6 +186,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                                         received.parts(),
                                         received.applicationMetadataSize(),
                                         received.acceptedJournalRecordSize());
+                        ZLinkApplicationJobContext.current()
+                                .ifPresent(permit -> permit.setPayloadBytes(bytes));
                         dispatch.accept(received);
                         return bytes;
                     }
@@ -359,32 +330,28 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
         /** Returns false when this turn ended: the permit wait or a closed queue owns the loop. */
         private boolean receiveBatch(ZLinkApplicationJobQueue.Permit first) {
-            int remaining = 0;
-            boolean handedOff = false;
             try {
                 batchBoundary();
-                remaining =
-                        applicationJobQueue.reserveRotationBudget(
-                                ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES
-                                        - (first == null ? 0 : 1));
-                if (first == null && remaining == 0) {
-                    first = reserveBeforeReceive(this);
-                    if (first == null) {
-                        handedOff = true;
-                        return false;
-                    }
-                }
                 ZLinkReceiveBatchBudget batch =
                         new ZLinkReceiveBatchBudget(
-                                remaining + (first == null ? 0 : 1),
+                                ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES,
                                 ZLinkReceiveBatchBudget.DEFAULT_MAX_BYTES,
                                 ZLinkReceiveBatchBudget.DEFAULT_MAX_ELAPSED_NANOS);
                 while (!closed && batch.canReceiveNext()) {
                     ZLinkApplicationJobQueue.Permit permit = first;
                     first = null;
                     if (permit == null) {
-                        remaining--;
-                        permit = applicationJobQueue.takeRotationPermit();
+                        permit =
+                                applicationJobQueue.reserveAvailable(
+                                        ZLinkApplicationJobQueue.Origin.REMOTE);
+                        if (permit == null) {
+                            first = reserveBeforeReceive(this);
+                            if (first == null) {
+                                return false;
+                            }
+                            permit = first;
+                            first = null;
+                        }
                     }
                     long bytes;
                     if (usesDirectPermit()) {
@@ -405,14 +372,11 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 return true;
             } finally {
                 try {
-                    if (!handedOff) {
-                        flushPending();
-                    }
+                    flushPending();
                 } finally {
                     if (first != null) {
                         first.abandonReservation();
                     }
-                    applicationJobQueue.abandonRotationBudget(remaining);
                 }
             }
         }

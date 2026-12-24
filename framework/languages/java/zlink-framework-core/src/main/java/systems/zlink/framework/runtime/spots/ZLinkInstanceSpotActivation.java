@@ -321,51 +321,78 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                     if (failure != null) received.close();
                     else received.requestProgress().peerAdmitted();
                 });
-        CompletionStage<Void> admitted;
-        try {
-            ParsedPacket observed = null;
-            ZLinkFlowContext.State flow = null;
-            if (host.flowCaptureEnabled()) {
-                try {
-                    observed = ZLinkSpotRuntime.parsePacket(received.parts(), true);
-                    flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
-                } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
-                    failRouteInvalidFlow(received, invalidEnvelope);
-                    accepted.complete(null);
-                    received.close();
-                    return CompletableFuture.completedFuture(null);
-                }
-            }
-            var inboundFlow =
-                    observed != null && flow == null
-                            ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
-                            : flow;
-            admitted =
-                    enqueueRoute(
-                            received,
-                            () -> host.dispatchQueuedInstanceMessage(this, received, inboundFlow),
-                            accepted);
-            if (observed != null) {
-                try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
-                    host.traceSpotRouteFlow(
-                            systems.zlink.framework.runtime.internal.diagnostics
-                                    .ZLinkMessageFlowOutcome.RECEIVED,
-                            received.isRequest()
-                                    ? systems.zlink.framework.runtime.internal.diagnostics
-                                            .ZLinkDispatchMessageKind.REQUEST
-                                    : systems.zlink.framework.runtime.internal.diagnostics
-                                            .ZLinkDispatchMessageKind.SEND,
-                            observed.packetName(),
-                            received.requestSeq(),
-                            context.spotId());
-                }
-            }
-        } catch (RuntimeException | Error failure) {
-            accepted.completeExceptionally(failure);
-            closeRouteReceived(received);
-            throw failure;
-        }
-        return admitted.whenComplete(
+        long routeBytes =
+                ZLinkReceiveBatchBudget.bytesOf(
+                        received.parts(),
+                        received.applicationMetadataSize(),
+                        received.acceptedJournalRecordSize());
+        CompletionStage<Void> dispatched =
+                host.admitExistingOrNewApplicationJob(
+                        context,
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+                                .Origin.LOCAL,
+                        routeBytes,
+                        () -> {
+                            var rejection = host.spotHostAdmissionFailure(context.spotId());
+                            if (rejection != null) {
+                                return CompletableFuture.failedFuture(rejection);
+                            }
+                            try {
+                                ParsedPacket observed = null;
+                                ZLinkFlowContext.State flow = null;
+                                if (host.flowCaptureEnabled()) {
+                                    try {
+                                        observed =
+                                                ZLinkSpotRuntime.parsePacket(
+                                                        received.parts(), true);
+                                        flow =
+                                                ZLinkSpotFlowFrame.fromEnvelopeHeader(
+                                                        observed.header());
+                                    } catch (
+                                            systems.zlink.framework.errors.ZLinkFrameworkException
+                                                    invalidEnvelope) {
+                                        failRouteInvalidFlow(received, invalidEnvelope);
+                                        accepted.complete(null);
+                                        received.close();
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                }
+                                var inboundFlow =
+                                        observed != null && flow == null
+                                                ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
+                                                : flow;
+                                CompletionStage<Void> queued =
+                                        enqueueRoute(
+                                                received,
+                                                () ->
+                                                        host.dispatchQueuedInstanceMessage(
+                                                                this, received, inboundFlow),
+                                                accepted);
+                                if (observed != null) {
+                                    try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
+                                        host.traceSpotRouteFlow(
+                                                systems.zlink.framework.runtime.internal.diagnostics
+                                                        .ZLinkMessageFlowOutcome.RECEIVED,
+                                                received.isRequest()
+                                                        ? systems.zlink.framework.runtime.internal
+                                                                .diagnostics
+                                                                .ZLinkDispatchMessageKind.REQUEST
+                                                        : systems.zlink.framework.runtime.internal
+                                                                .diagnostics
+                                                                .ZLinkDispatchMessageKind.SEND,
+                                                observed.packetName(),
+                                                received.requestSeq(),
+                                                context.spotId());
+                                    }
+                                }
+                                return queued;
+                            } catch (RuntimeException | Error failure) {
+                                accepted.completeExceptionally(failure);
+                                closeRouteReceived(received);
+                                throw failure;
+                            }
+                        });
+        return dispatched.whenComplete(
                 (done, failure) -> {
                     if (failure != null) {
                         accepted.completeExceptionally(failure);

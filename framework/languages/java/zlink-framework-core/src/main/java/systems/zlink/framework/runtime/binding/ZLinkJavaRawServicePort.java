@@ -643,6 +643,14 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 : consumeOwnerWake(receivePoller, receivePoller.waitForOwnerReady(timeout));
     }
 
+    void setReceiveReadableEnabled(RouterSocket router, boolean enabled) {
+        if (router == null) return;
+        ZLinkJavaSocketReceivePoller receivePoller = inStateLane(() -> receivePollerOnLane(router));
+        if (receivePoller != null) {
+            receivePoller.setReadableEnabled(enabled);
+        }
+    }
+
     int waitForManagementReady(RouterSocket router, long deadline, long now) {
         var receivePoller =
                 inStateLane(

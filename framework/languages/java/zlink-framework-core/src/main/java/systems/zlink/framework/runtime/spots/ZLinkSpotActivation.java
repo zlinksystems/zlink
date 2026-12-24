@@ -129,7 +129,10 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
         List<CompletableFuture<Void>> completions = new ArrayList<>();
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         while (batch.canReceiveNext()) {
-            var permit = host.reserveApplicationJob();
+            var permit =
+                    host.reserveApplicationJob(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.REMOTE);
             if (permit == null) {
                 break;
             }
@@ -141,11 +144,13 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 if (received == null) {
                     break;
                 }
-                batch.record(
+                long routeBytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.acceptedJournalRecordSize()));
+                                received.acceptedJournalRecordSize());
+                permit.setPayloadBytes(routeBytes);
+                batch.record(routeBytes);
                 if (host.dispatchSpotRouteBridgePacket(received)) {
                     received.close();
                     continue;
@@ -186,9 +191,17 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 (ignored, failure) -> {
                     if (failure != null) received.close();
                 });
+        long routeBytes =
+                ZLinkReceiveBatchBudget.bytesOf(
+                        received.parts(),
+                        received.applicationMetadataSize(),
+                        received.acceptedJournalRecordSize());
         var dispatched =
-                host.admitNewApplicationJob(
+                host.admitExistingOrNewApplicationJob(
                         context,
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+                                .Origin.LOCAL,
+                        routeBytes,
                         () -> {
                             ZLinkFrameworkException hostRejection =
                                     host.spotHostAdmissionFailure(context.spotId());
@@ -299,10 +312,11 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     CompletionStage<ZLinkSpotActorJoinResult> admitActorJoin(
             Supplier<CompletionStage<ZLinkSpotActorJoinResult>> operation) {
         host.ensureOwnerAdmissionOpen();
-        return host.admitNewApplicationJob(
+        return host.admitExistingOrNewApplicationJob(
                 context,
                 systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
                         .REMOTE,
+                0L,
                 () -> {
                     var rejection = host.spotHostAdmissionFailure(context.spotId());
                     if (rejection != null) {
@@ -335,7 +349,10 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
         CompletionStage<Void> tail = CompletableFuture.completedFuture(null);
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         while (batch.canReceiveNext()) {
-            var permit = host.reserveApplicationJob();
+            var permit =
+                    host.reserveApplicationJob(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.REMOTE);
             if (permit == null) {
                 return tail;
             }
@@ -350,11 +367,13 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 if (received == null) {
                     return tail;
                 }
-                batch.record(
+                long routeBytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.acceptedJournalRecordSize()));
+                                received.acceptedJournalRecordSize());
+                permit.setPayloadBytes(routeBytes);
+                batch.record(routeBytes);
                 if (host.dispatchSpotRouteBridgePacket(received)) {
                     received.close();
                     continue;
@@ -442,7 +461,10 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
         CompletionStage<Void> tail = CompletableFuture.completedFuture(null);
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         while (batch.canReceiveNext()) {
-            var permit = host.reserveApplicationJob();
+            var permit =
+                    host.reserveApplicationJob(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
             if (permit == null) {
                 return tail;
             }
@@ -457,11 +479,13 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 if (received == null) {
                     return tail;
                 }
-                batch.record(
+                long subBytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.topic().getBytes(StandardCharsets.UTF_8).length));
+                                received.topic().getBytes(StandardCharsets.UTF_8).length);
+                permit.setPayloadBytes(subBytes);
+                batch.record(subBytes);
                 ownership =
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .transferToQueuedJob();

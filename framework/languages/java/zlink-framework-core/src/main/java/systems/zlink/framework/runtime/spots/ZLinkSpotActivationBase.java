@@ -392,9 +392,15 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     // for any handler stage. The Spot-wide execution gate is acquired
                     // by the queued turn, so a yielded Actor does not block admission
                     // of another Actor's turn.
+                    long actorBytes =
+                            headerPart.message().size()
+                                    + (bodyPart == null ? 0L : bodyPart.message().size());
                     var dispatched =
-                            host.admitNewApplicationJob(
+                            host.admitExistingOrNewApplicationJob(
                                     context,
+                                    systems.zlink.framework.runtime.internal.dispatch
+                                            .ZLinkApplicationJobQueue.Origin.LOCAL,
+                                    actorBytes,
                                     () ->
                                             admission.apply(
                                                     () ->
@@ -764,8 +770,15 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 .hasTransferableQueuedOwnership()) {
             return postTopic(received);
         }
+        long topicBytes =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
+                        received.parts(), received.applicationMetadataSize(), 0);
         host.admitNewApplicationJob(
-                        context, () -> CompletableFuture.completedFuture(postTopic(received)))
+                        context,
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+                                .Origin.LOCAL,
+                        topicBytes,
+                        () -> CompletableFuture.completedFuture(postTopic(received)))
                 .whenComplete(
                         (posted, failure) -> {
                             if (failure != null) received.parts().forEach(Message::close);
@@ -840,6 +853,13 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .current()
                                 .isPresent();
+                long subscriptionBytes =
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget
+                                .bytesOf(received.parts(), received.applicationMetadataSize(), 0);
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
+                        childOrigin =
+                                systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobContext.currentOrigin();
                 for (int index = 0; index < matchingHandlers.size(); index++) {
                     SpotSubscriptionHandlerRegistration handler = matchingHandlers.get(index);
                     CompletionStage<Void> prior = tail;
@@ -890,10 +910,17 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                                                     return (Void) null;
                                                                 });
                                             });
-                    tail =
-                            reuseIngressPermit && index == 0
-                                    ? job.get()
-                                    : host.admitNewApplicationJob(context, job);
+                    if (reuseIngressPermit && index == 0) {
+                        tail = job.get();
+                    } else if (index == 0) {
+                        tail =
+                                host.admitNewApplicationJob(
+                                        context, childOrigin, subscriptionBytes, job);
+                    } else {
+                        tail =
+                                host.admitImmediateApplicationJob(
+                                        context, childOrigin, subscriptionBytes, job);
+                    }
                 }
             } else {
                 host.reportSpotSubscriptionDropped(

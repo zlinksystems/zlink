@@ -5895,6 +5895,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         pumpTurn(pumpSocket);
     }
 
+    void signalReceiveOwnerForTest() {
+        port.signalReceiveOwner(router);
+    }
+
     private void startPump() {
         RouterSocket pumpSocket = requireStarted();
         // 수신 pump는 platform thread다. 가상 thread로 두면 blocking 수신에서 지연이 쌓인다.
@@ -5922,9 +5926,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // on receive turns even when ordinary capacity is exhausted.
         do {
             if (logicalClose.get() != null) return;
+            boolean waitingForPermit = pendingReceiveAcquire.get() != null;
+            // Suppress POLLIN while waiting for a host permit so queued readable frames do not
+            // spin the pump thread. Completions, outbound retries, route/connection events, and
+            // management wake timers remain active.
+            port.setReceiveReadableEnabled(pumpSocket, !waitingForPermit);
             long waitStartedAt = nanoTime.getAsLong();
             int ready =
-                    pendingRawMulticast != null && pendingReceiveAcquire.get() == null
+                    pendingRawMulticast != null && !waitingForPermit
                             ? port.waitForReady(pumpSocket, Duration.ZERO)
                             : port.waitForManagementReady(
                                     pumpSocket,
@@ -5938,8 +5947,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 observeTransportState(ready);
             }
             drainPeerCloseRequests();
-            if ((ready & ZLinkJavaSocketReceivePoller.READABLE) != 0
-                    || pendingRawMulticast != null) {
+            if (!waitingForPermit
+                    && ((ready & ZLinkJavaSocketReceivePoller.READABLE) != 0
+                            || pendingRawMulticast != null)) {
                 drainIngressBatch(pumpSocket, null);
             } else {
                 runPumpManagement(port.inStateLane(() -> managePump(pumpManagement)));
@@ -5991,8 +6001,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkApplicationJobQueue.Permit nextPermit;
             long receivedBytes;
             int count;
-            int budget;
-            boolean budgetReserved;
 
             boolean exhausted() {
                 return count >= MAX_INGRESS_BATCH
@@ -6005,20 +6013,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
             boolean acquirePermit() {
                 var queue = applicationJobQueue;
-                if (queue != null && queue == budgetQueue) {
-                    if (!budgetReserved) {
-                        budgetReserved = true;
-                        budget =
-                                queue.reserveRotationBudget(
-                                        MAX_INGRESS_BATCH - count - (nextPermit == null ? 0 : 1));
-                    }
-                    if (nextPermit != null) return true;
-                    if (budget > 0) {
-                        nextPermit = queue.takeRotationPermit();
-                        budget--;
-                        return true;
-                    }
-                }
                 if (nextPermit != null) return true;
                 if (queue == null) return true;
                 nextPermit =
@@ -6035,13 +6029,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             }
 
             void dispatchFanout() {
-                while (pendingRawMulticast != null
+                if (pendingRawMulticast != null
                         && pendingReceiveAcquire.get() == null
                         && !exhausted()
                         && acquirePermit()) {
                     var permit = nextPermit;
                     nextPermit = null;
-                    try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+                    try (var ignored =
+                            permit == null
+                                    ? (ZLinkApplicationJobContext.Scope) () -> {}
+                                    : ZLinkApplicationJobContext.enter(permit)) {
                         continueRawMulticast(pendingRawMulticast);
                     } finally {
                         if (permit != null) permit.abandonReservation();
@@ -6054,22 +6051,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             public Runnable get() {
                 Runnable afterManagement = grant == null ? managePump(pumpManagement) : null;
                 try {
-                    while (pendingRawMulticast == null
-                            && !exhausted()
-                            && (nextPermit != null || budget > 0 || applicationJobQueue == null)) {
-                        if (nextPermit == null && budget > 0) {
-                            nextPermit = budgetQueue.takeRotationPermit();
-                            budget--;
+                    while (pendingRawMulticast == null && !exhausted()) {
+                        if (budgetQueue != null && nextPermit == null) {
+                            nextPermit =
+                                    budgetQueue.reserveAvailable(
+                                            ZLinkApplicationJobQueue.Origin.REMOTE);
+                            if (nextPermit == null) {
+                                break;
+                            }
                         }
                         var record = pumpClaim.get();
                         if (record == null) break;
+                        long recordBytes = retainedBytes(record.inbound.received().parts());
+                        if (nextPermit != null) {
+                            nextPermit.setPayloadBytes(recordBytes);
+                        }
                         records.add(record);
                         record.permit = nextPermit;
                         nextPermit = null;
-                        receivedBytes =
-                                Math.addExact(
-                                        receivedBytes,
-                                        retainedBytes(record.inbound.received().parts()));
+                        receivedBytes = Math.addExact(receivedBytes, recordBytes);
                         count++;
                         // Dispatch creates fanout outside the lane, before the next native record.
                         if (record.command != CommandCase.COMMAND_NOT_SET
@@ -6127,7 +6127,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     }
                 }
                 if (nextPermit != null) nextPermit.abandonReservation();
-                if (budget > 0) budgetQueue.abandonRotationBudget(budget);
                 records.clear();
             }
         }
@@ -7487,26 +7486,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         continueRawMulticast(fanout);
     }
 
-    // Spec 04 application job queue: a 1:N fanout posts no more children than the permits it
-    // holds. With an application job queue, each permit of this source posts one child. The rest
-    // stay here while the source's single waiter obtains its next permit, and the source receives
-    // nothing else until the last child is posted.
+    // Spec 04 §3: the first child of a 1:N Logical Multicast reuses the record's receive permit;
+    // the 2nd..Nth children are already in memory, so they acquire immediately without waiting
+    // while still accounting in queued jobs and job memory.
     private void continueRawMulticast(RawMulticastFanout fanout) {
         pendingRawMulticast = null;
         try {
-            while (fanout.hasNext()) {
+            if (fanout.hasNext()) {
                 fanout.postNext();
-                if (applicationJobQueue != null) break;
+            }
+            var queue = applicationJobQueue;
+            while (fanout.hasNext()) {
+                if (queue == null) {
+                    fanout.postNext();
+                    continue;
+                }
+                var childPermit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.REMOTE);
+                childPermit.setPayloadBytes(retainedBytes(fanout.parts));
+                try (var ignored = ZLinkApplicationJobContext.enter(childPermit)) {
+                    fanout.postNext();
+                } finally {
+                    childPermit.abandonReservation();
+                }
             }
         } catch (RuntimeException | Error failed) {
             fanout.close();
             throw failed;
         }
-        if (fanout.hasNext()) {
-            pendingRawMulticast = fanout;
-        } else {
-            fanout.close();
-        }
+        fanout.close();
     }
 
     // A received Logical Multicast whose children are not all posted yet. It owns the decoded

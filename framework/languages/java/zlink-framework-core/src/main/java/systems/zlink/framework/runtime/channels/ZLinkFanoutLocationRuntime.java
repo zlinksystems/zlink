@@ -13,6 +13,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -46,6 +48,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -76,6 +79,11 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final Executor infrastructureExecutor;
     private final Map<String, List<String>> applicationTopics;
+    private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
+            pendingPermitAcquire = new AtomicReference<>();
+    private final AtomicReference<ZLinkApplicationJobQueue.Permit> grantedPermit =
+            new AtomicReference<>();
     private ScheduledFuture<?> tickTask;
     private volatile boolean running;
     private volatile long nextReconcileNanos;
@@ -97,6 +105,36 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
             int pageSize,
             BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
             Map<String, List<String>> applicationTopics) {
+        this(
+                store,
+                owner,
+                backend,
+                monitoring,
+                context,
+                sockets,
+                scheduler,
+                infrastructureExecutor,
+                pollingInterval,
+                pageSize,
+                dispatch,
+                applicationTopics,
+                null);
+    }
+
+    ZLinkFanoutLocationRuntime(
+            ZLinkLocationRepository store,
+            Supplier<ZLinkLocationOwnerToken> owner,
+            ZLinkChannelBackendAdapter backend,
+            ZLinkMonitoringBackendAdapter monitoring,
+            ZLinkBackendContext context,
+            ZLinkChannelSocketRegistry sockets,
+            ScheduledExecutorService scheduler,
+            Executor infrastructureExecutor,
+            Duration pollingInterval,
+            int pageSize,
+            BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
+            Map<String, List<String>> applicationTopics,
+            ZLinkApplicationJobQueue applicationJobQueue) {
         this.store = Objects.requireNonNull(store, "store");
         this.owner = Objects.requireNonNull(owner, "owner");
         this.backend = Objects.requireNonNull(backend, "backend");
@@ -110,6 +148,7 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         this.pageSize = Math.max(1, Math.min(pageSize, 1000));
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
         this.applicationTopics = Map.copyOf(applicationTopics);
+        this.applicationJobQueue = applicationJobQueue;
     }
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -201,6 +240,11 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         }
         if (stop.task() != null) {
             stop.task().cancel(false);
+        }
+        ZLinkApplicationJobQueue.cancelPendingAcquire(pendingPermitAcquire);
+        ZLinkApplicationJobQueue.Permit unused = grantedPermit.getAndSet(null);
+        if (unused != null) {
+            unused.abandonReservation();
         }
         List<Published> servers = stop.servers();
         CompletableFuture<Void> pendingTick = stop.pendingTick();
@@ -665,8 +709,25 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         int cursor = snapshot.cursor();
         int idleConnections = 0;
+        ZLinkApplicationJobQueue.Permit permit = grantedPermit.getAndSet(null);
         try {
             while (batch.canReceiveNext() && idleConnections < ordered.size()) {
+                if (applicationJobQueue != null
+                        && permit == null
+                        && pendingPermitAcquire.get() == null) {
+                    permit =
+                            applicationJobQueue.acquireOrResume(
+                                    infrastructureExecutor,
+                                    granted -> onPermitGranted(epoch, granted),
+                                    pendingPermitAcquire,
+                                    ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+                    if (permit == null) {
+                        break;
+                    }
+                }
+                if (applicationJobQueue != null && permit == null) {
+                    break;
+                }
                 Connection connection = ordered.get(cursor);
                 cursor = (cursor + 1) % ordered.size();
                 ZLinkBackendTopicMessage received;
@@ -680,13 +741,15 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                     continue;
                 }
                 idleConnections = 0;
-                batch.record(
+                byte[] topicBytes = received.topic().getBytes(StandardCharsets.UTF_8);
+                long bytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.topic().getBytes(StandardCharsets.UTF_8).length));
+                                topicBytes.length);
+                batch.record(bytes);
                 List<byte[]> frames = new ArrayList<>();
-                frames.add(received.topic().getBytes(StandardCharsets.UTF_8));
+                frames.add(topicBytes);
                 frames.addAll(received.parts().stream().map(Message::toByteArray).toList());
                 ZLinkClassicFanoutLiveness.ReceiveKind kind;
                 try {
@@ -725,12 +788,27 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                 if (kind == ZLinkClassicFanoutLiveness.ReceiveKind.APPLICATION) {
                     // Dispatch owns the received message. Keep user-facing queue
                     // admission outside the connection registry monitor.
-                    dispatch.accept(connection.publisher.descriptor.channelName(), received);
+                    if (permit != null) {
+                        ZLinkApplicationJobQueue.Permit currentPermit = permit;
+                        permit = null;
+                        currentPermit.setPayloadBytes(bytes);
+                        try (var ignored = ZLinkApplicationJobContext.enter(currentPermit)) {
+                            dispatch.accept(
+                                    connection.publisher.descriptor.channelName(), received);
+                        } finally {
+                            currentPermit.abandonReservation();
+                        }
+                    } else {
+                        dispatch.accept(connection.publisher.descriptor.channelName(), received);
+                    }
                 } else {
                     received.parts().forEach(Message::close);
                 }
             }
         } finally {
+            if (permit != null) {
+                permit.abandonReservation();
+            }
             int nextCursor = cursor;
             inStateLane(
                     () -> {
@@ -740,6 +818,21 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
                         return null;
                     });
         }
+    }
+
+    private void onPermitGranted(long epoch, ZLinkApplicationJobQueue.Permit granted) {
+        if (granted == null) {
+            return;
+        }
+        if (!running || lifecycleEpoch != epoch) {
+            granted.abandonReservation();
+            return;
+        }
+        ZLinkApplicationJobQueue.Permit previous = grantedPermit.getAndSet(granted);
+        if (previous != null) {
+            previous.abandonReservation();
+        }
+        signalTick(epoch);
     }
 
     private void expireConnections(long nowNanos, long epoch, CompletableFuture<Void> settlement) {

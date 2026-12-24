@@ -4447,25 +4447,40 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         Instant receivedAt = Instant.now();
         CompletableFuture<Void> admission =
                 header.requestSequence().isEmpty() ? new CompletableFuture<>() : null;
-        CompletionStage<Optional<LocalActorReply>> dispatched =
-                actorSessions.dispatchLocalSession(
-                        actorRef,
-                        acceptedRecord,
-                        header,
-                        payload,
-                        admission,
-                        spotId -> spotSurfaceFor(spotId) != null,
-                        local -> {
-                            var execution =
-                                    dispatchLocalSessionActor(
-                                            actorRef, header, payload, local, receivedAt);
-                            // Register the reply before the Actor turn releases its gate.
-                            return execution.thenApply(
-                                    reply -> {
-                                        reply.ifPresent(submitReply);
-                                        return Optional.empty();
-                                    });
-                        });
+        // Session -> local Actor relay inherits STREAM's UNPAUSABLE source category and acquires
+        // immediately without waiting (spec 04 §3).
+        long relayBytes =
+                payload.size()
+                        + (long) (acceptedRecord == null ? 0 : acceptedRecord.payload().length);
+        ZLinkApplicationJobQueue.Permit relayPermit =
+                applicationJobQueue.acquireImmediate(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+        relayPermit.setPayloadBytes(relayBytes);
+        CompletionStage<Optional<LocalActorReply>> dispatched;
+        try (var ignoredScope =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext.enter(
+                        relayPermit)) {
+            dispatched =
+                    actorSessions.dispatchLocalSession(
+                            actorRef,
+                            acceptedRecord,
+                            header,
+                            payload,
+                            admission,
+                            spotId -> spotSurfaceFor(spotId) != null,
+                            local -> {
+                                var execution =
+                                        dispatchLocalSessionActor(
+                                                actorRef, header, payload, local, receivedAt);
+                                // Register the reply before the Actor turn releases its gate.
+                                return execution.thenApply(
+                                        reply -> {
+                                            reply.ifPresent(submitReply);
+                                            return Optional.empty();
+                                        });
+                            });
+        } finally {
+            relayPermit.abandonReservation();
+        }
         CompletionStage<Void> terminal =
                 dispatched
                         .thenAccept(reply -> reply.ifPresent(submitReply))
@@ -5827,12 +5842,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     <T> CompletionStage<T> admitNewApplicationJob(
             SpotDispatchLine destination, Supplier<CompletionStage<T>> operation) {
         return admitNewApplicationJob(
-                destination, ZLinkApplicationJobQueue.Origin.LOCAL, operation);
+                destination, ZLinkApplicationJobQueue.Origin.LOCAL, 0L, operation);
     }
 
     <T> CompletionStage<T> admitNewApplicationJob(
             SpotDispatchLine destination,
             ZLinkApplicationJobQueue.Origin origin,
+            Supplier<CompletionStage<T>> operation) {
+        return admitNewApplicationJob(destination, origin, 0L, operation);
+    }
+
+    <T> CompletionStage<T> admitNewApplicationJob(
+            SpotDispatchLine destination,
+            ZLinkApplicationJobQueue.Origin origin,
+            long payloadBytes,
             Supplier<CompletionStage<T>> operation) {
         Objects.requireNonNull(operation, "operation");
         try {
@@ -5842,6 +5865,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
         return applicationJobQueue.acquireAndPublish(
                 origin,
+                payloadBytes,
                 task ->
                         destination.enqueueInfrastructureDispatch(
                                 () -> {
@@ -5855,6 +5879,56 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     ensureOwnerAdmissionOpen();
                                     return operation.get();
                                 }));
+    }
+
+    /**
+     * Reuses a transferable ingress permit already carried in {@link
+     * systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext} to avoid double
+     * accounting; otherwise acquires a new permit for {@code origin}.
+     */
+    <T> CompletionStage<T> admitExistingOrNewApplicationJob(
+            SpotDispatchLine destination,
+            ZLinkApplicationJobQueue.Origin origin,
+            long payloadBytes,
+            Supplier<CompletionStage<T>> operation) {
+        if (systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                .hasTransferableQueuedOwnership()) {
+            var existing =
+                    systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                            .transferToQueuedJob();
+            return runQueuedApplicationJob(existing, operation);
+        }
+        return admitNewApplicationJob(destination, origin, payloadBytes, operation);
+    }
+
+    /**
+     * Admits already-in-memory child work (e.g. 2nd..Nth of 1:N fanout) without waiting while still
+     * accounting in queued jobs, job memory, and (when unpausable) {@code unpausableInUse}.
+     */
+    <T> CompletionStage<T> admitImmediateApplicationJob(
+            SpotDispatchLine destination,
+            ZLinkApplicationJobQueue.Origin origin,
+            long payloadBytes,
+            Supplier<CompletionStage<T>> operation) {
+        Objects.requireNonNull(operation, "operation");
+        try {
+            ensureOwnerAdmissionOpen();
+        } catch (ZLinkFrameworkException rejection) {
+            return CompletableFuture.failedFuture(rejection);
+        }
+        ZLinkApplicationJobQueue.Permit permit;
+        try {
+            permit = applicationJobQueue.acquireImmediate(origin);
+        } catch (RuntimeException closed) {
+            return CompletableFuture.failedFuture(closed);
+        }
+        permit.setPayloadBytes(payloadBytes);
+        return publishApplicationJob(
+                permit,
+                () -> {
+                    ensureOwnerAdmissionOpen();
+                    return operation.get();
+                });
     }
 
     private <T> CompletionStage<T> publishApplicationJob(
@@ -5873,10 +5947,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Permit
             reserveApplicationJob() {
+        return reserveApplicationJob(ZLinkApplicationJobQueue.Origin.REMOTE);
+    }
+
+    systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Permit
+            reserveApplicationJob(ZLinkApplicationJobQueue.Origin origin) {
         try {
-            return applicationJobQueue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            return applicationJobQueue.acquireBlocking(origin);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.CancellationException closed) {
             return null;
         }
     }

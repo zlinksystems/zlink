@@ -117,6 +117,9 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
 
                         @Override
                         public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+                            if (pendingRecords.get() > 0) {
+                                return false;
+                            }
                             pendingRecords.incrementAndGet();
                             return ZLinkTestReceived.populate(target, received("ordinary"));
                         }
@@ -198,7 +201,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             });
                     var snapshot = atClaim.get(5, TimeUnit.SECONDS);
                     loops.awaitTermination();
-                    assertEquals(3, snapshot.reservedSupplyPermits(), exit);
+                    assertEquals(0, queue.snapshot().reservedSupplyPermits(), exit);
                     assertEquals(exit.equals("error") ? 1 : 2, boundaries.get(), exit);
                     assertEquals(exit.equals("error") ? 1 : 0, failures.get(), exit);
                     assertEquals(0, queue.snapshot().permitsInUse(), exit);
@@ -214,15 +217,20 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void completionAndManagementRunWithoutCapacityWhileOrdinaryInputWaits() throws Exception {
         try (var queue =
-                        new ZLinkApplicationJobQueue(
+                        systems.zlink.framework.runtime.internal.dispatch
+                                .ZLinkApplicationJobQueueTesting.withMemoryLimit(
                                 ZLinkApplicationJobQueueProfile.BALANCED,
                                 OptionalLong.of(1),
                                 new ZLinkApplicationJobQueue.ProcessorCandidates(
-                                        1, null, null, null));
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
                 var held =
                         queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
                                 .join()) {
+            held.queued();
             var loops = new ZLinkChannelReceiveLoops(queue);
             var managed = new CompletableFuture<Boolean>();
             var router = new FakeRouter();
@@ -317,10 +325,15 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void ordinaryReceiveReservesBeforeRecvAndDoesNotBuildAHiddenSerialBacklog() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("one"));
         router.inbound.add(received("two"));
@@ -377,16 +390,22 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void permitWaitReleasesTheReceiveThreadAndTheGrantResumesReceive() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("after-grant"));
         CountDownLatch dispatched = new CountDownLatch(1);
         ZLinkChannelReceiveLoops loops = new ZLinkChannelReceiveLoops(queue);
         ZLinkApplicationJobQueue.Permit held =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.queued();
         try {
             loops.startRequest(
                     router,
@@ -418,15 +437,21 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void closingReceiveOwnerCancelsItsFifoWaitWithoutResumingOrLeakingCapacity() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("after-close"));
         ZLinkChannelReceiveLoops loops = new ZLinkChannelReceiveLoops(queue);
         ZLinkApplicationJobQueue.Permit held =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.queued();
         try {
             loops.startRequest(
                     router,
@@ -446,7 +471,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS)) {
                 assertEquals(0, router.receiveCount.get());
-                assertEquals(1, queue.snapshot().permitsInUse());
+                assertEquals(0, queue.snapshot().permitsInUse());
             }
             assertEquals(0, queue.snapshot().permitsInUse());
         } finally {
@@ -550,8 +575,8 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         assertTrue(condition.getAsBoolean(), message);
     }
 
-    private static class FakeRouter implements ZLinkBackendRouterSocket {
-        private final java.util.Queue<ZLinkBackendReceived> inbound =
+    static class FakeRouter implements ZLinkBackendRouterSocket {
+        final java.util.Queue<ZLinkBackendReceived> inbound =
                 new java.util.concurrent.ConcurrentLinkedQueue<>();
         private final AtomicInteger receiveCount = new AtomicInteger();
         private final AtomicInteger activeReceives = new AtomicInteger();
