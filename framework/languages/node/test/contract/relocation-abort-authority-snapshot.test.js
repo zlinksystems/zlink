@@ -79,6 +79,7 @@ for (const [backend, createStore] of [
           participants: [{ key: key.value, objectKind: 'user_spot' }],
           memberships: []
         },
+        ready,
         () => {
           restoreEntered.resolve();
           return restoreGate.promise;

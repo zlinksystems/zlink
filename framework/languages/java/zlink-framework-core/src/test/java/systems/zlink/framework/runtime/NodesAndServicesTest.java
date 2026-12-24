@@ -24,6 +24,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -345,6 +346,10 @@ final class NodesAndServicesTest {
                             .actor();
 
             assertTrue(runtime.actorManager().destroy(first).toCompletableFuture().join());
+            ZLinkActorRuntimeTestAccess.awaitTeardown(
+                            ZLinkFrameworkRuntimeTestAccess.actors(runtime), "player-destroy")
+                    .toCompletableFuture()
+                    .join();
             assertFalse(runtime.actorManager().destroy(first).toCompletableFuture().join());
 
             ActorRef second =

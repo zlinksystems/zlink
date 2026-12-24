@@ -79,6 +79,7 @@ data class ServerAssertionReq(
     val inventoryFailureOrderId: String,
     val paymentFailureOrderId: String,
     val scaleOutOrderId: String,
+    val drainOrderIds: List<String>,
 )
 
 data class ServerAssertionRes(val passed: Boolean, val evidence: List<String>)
