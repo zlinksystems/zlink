@@ -5,6 +5,8 @@ import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
@@ -47,8 +49,22 @@ final class ZLinkStreamSessionClient implements ZLinkSessionClient {
     public ZLinkSessionSendCall send(Object message) {
         ZLinkStreamCodec codec =
                 ZLinkPayloadEncoding.streamCodec(serializer, message, defaultCodec);
-        ZLinkPayloadEncoding.EncodedPayload encoded =
-                ZLinkPayloadEncoding.encode(serializer, message);
+        ZLinkPayloadEncoding.EncodedPayload encoded;
+        try {
+            encoded = ZLinkPayloadEncoding.encode(serializer, message);
+        } catch (RuntimeException failure) {
+            if (flow != null) {
+                flow.reportEncodeFailure(
+                        ZLinkDispatchErrorSurface.STREAM_SESSION,
+                        ZLinkDispatchMessageKind.SEND,
+                        ZLinkPayloadEncoding.resolvePacketName(message),
+                        null,
+                        null,
+                        null,
+                        failure);
+            }
+            throw failure;
+        }
         return new ZLinkStreamSessionSendCall(
                 context,
                 encoded.payload(),

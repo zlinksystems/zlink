@@ -1146,12 +1146,13 @@ final class ZLinkMeshApplicationDispatcherTest {
             assertEquals(0, submitLocal(dispatcher, "String", "queued"));
             CompletionStage<Integer> waiting = submitLocalAsync(dispatcher, "String", "waiting");
             assertFalse(GatedNodeHandler.started.isDone());
-            assertFalse(waiting.toCompletableFuture().isDone());
-            var snapshot = framework.applicationJobQueue().snapshot();
-            assertEquals(1, snapshot.queuedApplicationJobs());
-            assertEquals(1, snapshot.capacityWaiters());
-            workers.drain();
+            // Spec 04 §3 — same-host created jobs wait ONLY on job memory, NOT on job count M.
+            assertTrue(waiting.toCompletableFuture().isDone());
             assertEquals(0, waiting.toCompletableFuture().get(2, TimeUnit.SECONDS));
+            var snapshot = framework.applicationJobQueue().snapshot();
+            assertEquals(2, snapshot.queuedApplicationJobs());
+            assertEquals(0, snapshot.capacityWaiters());
+            workers.drain();
             var third = submitLocalAsync(dispatcher, "String", "third");
             workers.drain();
             assertEquals(0, third.toCompletableFuture().get(2, TimeUnit.SECONDS));
