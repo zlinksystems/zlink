@@ -87,7 +87,7 @@ read한다. 유효하면 기존 `Conflict` 규칙을 따른다. 무효(`Missing`
 claim을 제출하지 않는다. Descriptor가 이 process의 현재 node 실행 세대를 가리키면 자기 것이므로 기다리지 않는다([Location
 runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)). 기다리는 동안 host 시작 호출은 Location runtime §5의 lease 없는 startup과 같이 끝나고 host는 `Preparing`에 머문다.
 
-**같은 RID의 descriptor가 없으면 기다리지 않는다.** 처음 시작한 host이거나 이전 lifecycle이 정상 종료하며 descriptor를 지운 경우다.
+**같은 MeshName·RID의 descriptor가 `Missing`이면 기다리지 않는다.** 처음 시작한 host이거나 이전 lifecycle이 정상 종료하며 descriptor를 지운 경우다.
 Authority가 `Missing`인 객체의 생성에 대기를 두지 않는 것과 같다. Store를 비운 뒤에도 descriptor가 없으므로 기다리지 않는다. 운영자는
 Store를 비우기 전에 그 Store를 쓰던 host를 모두 끝낸다.
 

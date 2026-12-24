@@ -131,6 +131,8 @@ Store가 멈추면 누구도 owner를 바꿀 수 없으므로, 실행 중인 Act
 
 - 시작 조건: Consumer와 provider connection은 ready이고 provider에 active Instance Spot과 periodic timer가
   있다. `RouteCacheMaxAge`는 기본값이고, consumer는 중지 전에 이 Instance Spot에 request를 보내 성공한 적이 있다.
+  Consumer도 같은 Location Store를 쓰는 RouteMesh peer이고, 중지 전에 provider와 Store 시각이 실린 ACK를 주고받을 만큼(기본값에서 10초
+  이상) 이어져 있었다. 이 connection은 시험이 끝날 때까지 끊지 않는다. Store를 중지하면 Store 시각도 멈춘다.
 - 절차: Store를 중지하고 owner isolation timeout보다 길게 기다린다. 같은 Instance Spot에 request를 보내고 timer application evidence를
   읽는다. 처음 쓰는 ID로 새 Actor 생성을 요청한다. Store를 다시 시작한 뒤 같은 생성을 다시 요청한다.
 - 검증: 중지 중에도 request는 같은 instance에서 성공하고 timer callback evidence가 계속 증가한다. 새 Actor 생성은 `Unavailable`로 끝나고
@@ -267,7 +269,9 @@ Store가 멈춘 동안에는 Store 시각도 멈추므로 lease가 만료되지 
 
 **검증 질문:** Long outage 복구 뒤 실행 중인 A는 유지되고 crash한 B만 제외되는가.
 
-- 시작 조건: A와 B가 ready다.
+- 시작 조건: A와 B가 ready다. Consumer도 같은 Location Store를 쓰는 RouteMesh peer이고, 중지 전에 A와 Store 시각이 실린 ACK를
+  주고받을 만큼(기본값에서 10초 이상) 이어져 있었다. B가 종료된 뒤에도 A와 consumer의 connection은 끊지 않는다. Store를 중지하면
+  Store 시각도 멈춘다.
 - 절차: Store를 TTL보다 길게 중지하고 그 사이 B를 강제 종료한다. Store를 재시작하고 consumer status가
   수렴할 때까지 A requests를 보낸다.
 - 검증: A로 가는 requests는 중지 중에도 계속 성공하고 복구 뒤 ready target은 A 하나다. B를 replacement로

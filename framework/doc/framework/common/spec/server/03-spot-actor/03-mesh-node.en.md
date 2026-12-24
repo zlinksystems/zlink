@@ -101,7 +101,7 @@ process's own descriptor and the host does not wait ([Location runtime
 wait, the host start call finishes as in Location runtime §5's startup without
 a lease, and the host remains `Preparing`.
 
-**If there is no descriptor with the same RID, the host doesn't wait.** Either the host is starting for
+**If the descriptor for the same MeshName and RID is `Missing`, the host doesn't wait.** Either the host is starting for
 the first time, or the previous lifecycle shut down normally and deleted its descriptor. This is the
 same as having no wait to create an object whose authority is `Missing`. After the Store is cleared,
 there is no descriptor either, so the host doesn't wait. The operator stops every host that used the

@@ -871,8 +871,14 @@ claim과 폐기한 뒤의 재참여). 하나가 없어질 때마다 규칙 1~4�
 - 새 claim이 성공하면 새 `LeaseGeneration`을 기록한 descriptor를 §4의 Revision 증가와 `Renew` intent로 다시 게시한다. **일반 새
   작업은 이 게시가 Store에 반영된 것을 확인한 뒤에 받는다.** 먼저 열면 다른 host가 옛 descriptor를 보는 동안 새 token으로 작업을
   시작하게 된다. 게시 결과가 불확정이면 §10으로 확인한다. 새 `OwnerId`로 참여할 때
-  Store에 같은 RID와 같은 node 실행 세대의 descriptor가 남아 있으면, 거기 적힌 `OwnerId`가 옛것이어도 이 process 자신의 것이다. 해제
-  대기 없이 읽은 `StoreVersion`을 조건으로 바꾼다. 없으면 새로 만든다.
+  Store에 있는 같은 MeshName·RID의 descriptor에 따라 다음과 같이 한다.
+  - **Node 실행 세대도 같으면** 거기 적힌 `OwnerId`가 옛것이어도 이 process 자신의 것이다. 해제 대기 없이, 읽은 `StoreVersion`을 조건으로
+    바꾼다.
+  - **Node 실행 세대가 다르면** 다른 process가 그 RID를 쓰는 것이다. Fixed RID는
+    [MeshNode §3.3](../03-spot-actor/03-mesh-node.ko.md#33-fixed-rid)대로 그 owner lease가 유효하면 바꾸지 않고, 무효이면 해제 대기 뒤에
+    바꾼다. Automatic RID는 바꾸지 않는다. 바꾸지 못하는 동안 이 host는 게시를 확인하지 못했으므로 닫혀 있고, renew interval마다 다시
+    확인한다.
+  - **그 key의 descriptor가 `Missing`이면** `Missing`을 조건으로 새로 만든다.
 - Store 후퇴를 감지하면([Location Store §1](02-location-store.ko.md#1-범위와-독자)) 규칙 1~4와 관계없이 모든 객체를 폐기하고, Store가 바뀐 때와
   같이 **새 `OwnerId`로** 다시 참여한다. 되돌아간 counter가 같은 `LeaseGeneration`을 다시 발급할 수 있기 때문이다. 다른
   owner의 Store record를 지우거나 namespace를 비우는 것을 허용하는 뜻은 아니다.
@@ -2080,15 +2086,15 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Store가 멈춘 뒤 owner isolation timeout이 지나 상대가 모두 끊겼다가 15초 안에 새 소식이 오면 객체를 폐기하지 않고, 그동안 새 작업만
   `ShuttingDown`이다. 15초를 넘기면 폐기한다. 소식 없이 연결만 돌아온 peer는 상대로 세지 않는다.
 - 마지막 성공 갱신의 요청 시작부터 10초에 시작해 응답을 잃은 갱신은 만료를 늦춰 본다. 10초를 넘겨 시작한 갱신은 늦춰 보지 않는다.
-- Process를 8초 넘게 멈췄다 깨우면 갱신 timer가 새 turn보다 먼저 돌든 나중에 돌든, 갱신의 결과와 새 ID의 ACK를 확인하기 전에 새
-  turn을 시작하지 않는다. 멈추기 전에 보낸 probe의 늦은 ACK는 이 확인으로 세지 않는다. ACK가 오지 않아도 처음 닫은 때부터 15초 뒤에는
-  확인을 끝내며, 그 사이 다시 멈춰도 15초를 새로 재지 않는다.
+- Process를 8초 넘게 멈췄다 깨우면 갱신 timer가 새 turn보다 먼저 돌든 나중에 돌든, 처음 닫은 뒤 15초가 되기 전에는
+  갱신의 결과와 새 ID의 ACK를 모두 확인할 때까지 새 turn을 시작하지 않는다. 멈추기 전에 보낸 probe의 늦은 ACK는 이 확인으로 세지 않는다. 15초가 되면 둘이 왔는지와
+  관계없이 확인을 끝내고 규칙 1~4와 게시 상태를 다시 판정하며, 그 사이 다시 멈춰도 15초를 새로 재지 않는다.
 - 다른 Store ID의 소식은 확인한 Store 시각에 반영하지 않고, 그 peer를 상대로 세지 않는다. 늦게 온 소식, 중복된 소식, 끊긴 연결에서 온
   소식은 확인한 Store 시각을 낮추지 않고, 지금 값보다 크면 높인다.
 - 같은 token의 갱신이 성공하면 객체 authority를 하나씩 읽지 않고 이어 간다. 닫은 까닭이 모두 없어지면 보류한 작업을 한 번 실행한다.
 - 멈췄다 깨어난 host에 상대 하나가 연결을 유지하고 다른 닫은 까닭이 없으면, 보류한 작업은 다음 두 때 가운데 먼저 온 때에 한 번 실행되고
-  그 전에는 실행 횟수가 0이다: 갱신이 끝나고 새 ID의 ACK도 받은 때, 처음 닫은 뒤 15초가 지난 때. ACK가 갱신보다 먼저 와도 갱신이 끝날
-  때까지 실행하지 않는다.
+  그 전에는 실행 횟수가 0이다: 갱신이 끝나고 새 ID의 ACK도 받은 때, 처음 닫은 뒤 15초가 지난 때. ACK가 갱신보다 먼저 와도 15초가
+  되기 전에는 갱신이 끝날 때까지 실행하지 않는다.
 - Lease의 `ExpiresAt`을 읽은 위치 entry는, `RouteCacheMaxAge`가 지나고 재조회가 통신 실패여도 그 route로 보낸다. 같은 Store ID의 소식으로
   `ExpiresAt`에 닿은 Store 시각을 확인하면 entry를 제거하고 그 route로 보내지 않는다. 그 소식이 이미 끊긴 연결에서 왔어도 같다.
 - Store가 멈춘 동안에도 ready인 ClientServer·RouteMesh target은 select-one의 후보로 남는다.

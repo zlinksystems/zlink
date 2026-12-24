@@ -1021,10 +1021,17 @@ returns or a new claim succeeds.
   with the Revision increment of §4 and the `Renew` intent. **The host accepts ordinary new work after it
   confirms that this publication is reflected in the Store.** Opening earlier would start work under the new
   token while other hosts still see the old descriptor. An uncertain publication result is confirmed under
-  §10. When the host rejoins with a new `OwnerId`, the Store may still have a descriptor with the same RID and
-  the same node run generation. That descriptor belongs to this process itself, even if the `OwnerId` written in
-  it is the old one. The host replaces it without a release wait, conditioned on the `StoreVersion` it read. If
-  there is no such descriptor, the host creates a new one.
+  §10. When the host rejoins with a new `OwnerId`, what it does depends on the descriptor the Store has for the
+  same MeshName and RID.
+  - **If the node run generation is also the same,** the descriptor belongs to this process itself, even if the
+    `OwnerId` written in it is the old one. The host replaces it without a release wait, conditioned on the
+    `StoreVersion` it read.
+  - **If the node run generation is different,** another process is using that RID. For a fixed RID, follow
+    [MeshNode §3.3](../03-spot-actor/03-mesh-node.en.md#33-fixed-rid): the host does not replace the descriptor
+    while its owner lease is valid, and replaces it after the release wait when the lease is invalid. An automatic
+    RID is not replaced. While the host can't replace the descriptor, its publication is not confirmed, so it
+    stays closed and checks again every renew interval.
+  - **If the descriptor for that key is `Missing`,** the host creates a new one, conditioned on `Missing`.
 - If the host detects a Store rollback ([Location Store §1](02-location-store.en.md#1-scope-and-audience)),
   it discards every object regardless of rules 1 to 4 and rejoins **with a new `OwnerId`**, as when the Store
   has changed, because a counter that rolled back can issue the same `LeaseGeneration` again. This does not
@@ -2423,11 +2430,12 @@ store record golden fixture. Each item maps to one test.
   contact.
 - A renewal that started 10 seconds after the request start of the last successful renewal and lost its response
   postpones the expiry. A renewal that started more than 10 seconds after it does not.
-- When a process is paused for more than 8 seconds and resumed, it starts no new turn before it confirms the
-  renewal result and the ACKs for the new IDs, whether the renewal timer runs before or after a new turn. A late
-  ACK for a probe sent before the pause does not count as this confirmation. Even if the ACKs do not arrive, the
-  confirmation ends 15 seconds after the host first closed, and another pause in the meantime does not restart the
-  15 seconds.
+- When a process is paused for more than 8 seconds and resumed, it starts no new turn until it has confirmed
+  both the renewal result and the ACKs for the new IDs, or until 15 seconds have passed since it first closed. This
+  holds whether the renewal timer runs before or after a new turn. A late
+  ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
+  ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
+  pause in the meantime does not restart the 15 seconds.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
   as a contact. Store news that is late, duplicated, or from a dropped connection does not lower the confirmed Store
   time, and raises it if it is larger than the current value.
@@ -2436,7 +2444,8 @@ store record golden fixture. Each item maps to one test.
 - When a host resumes from a pause, one contact keeps its connection, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has
   finished and the ACK for the new ID has been received. The second is when 15 seconds have passed since the host first
-  closed. If the ACK arrives before the renewal finishes, held work still waits for the renewal.
+  closed. If the ACK arrives before the renewal finishes, held work still waits for the renewal until the 15 seconds
+  have passed.
 - A location entry whose lease `ExpiresAt` was read is still used as the route when `RouteCacheMaxAge` has passed and
   the re-read ends in a communication failure. When Store news with the same Store ID confirms a Store time that has
   reached `ExpiresAt`, the entry is removed and nothing is sent along that route. The same applies when that Store news

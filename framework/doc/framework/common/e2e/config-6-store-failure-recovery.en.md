@@ -142,7 +142,10 @@ creation of a new object ends in `Unavailable`?
 
 - Starting condition: The consumer-provider connection is ready, and the provider has an active
   Instance Spot and a periodic timer. `RouteCacheMaxAge` is the default, and before the Store is
-  stopped the consumer has already sent a request to this Instance Spot and succeeded.
+  stopped the consumer has already sent a request to this Instance Spot and succeeded. The consumer is
+  also a RouteMesh peer that uses the same Location Store. Before the outage it has been connected to the
+  provider long enough (10 seconds or more by default) for the two to exchange ACKs that carry Store time,
+  and this connection stays up until the test ends. When the Store is stopped, Store time stops too.
 - Procedure: The Store is stopped, and the runner waits longer than the owner isolation timeout. A
   request is sent to the same Instance Spot, and the timer's application evidence is read. Creation of
   a new Actor is requested with an ID used for the first time. After the Store is restarted, the same
@@ -292,7 +295,10 @@ outage must expire, and that provider must leave the target set.
 **Verification question:** After a long-outage recovery, does the still-running A stay while only the
 crashed B is excluded?
 
-- Starting condition: A and B are ready.
+- Starting condition: A and B are ready. The consumer is also a RouteMesh peer that uses the same Location
+  Store, and before the outage it has been connected to A long enough (10 seconds or more by default) for the
+  two to exchange ACKs that carry Store time. The connection between A and the consumer stays up after B is
+  terminated too. When the Store is stopped, Store time stops too.
 - Procedure: The Store is stopped for longer than the TTL, and B is force-terminated during that
   time. The Store is restarted, and A's requests are sent until consumer status converges.
 - Verification: Requests to A keep succeeding while the Store is stopped too, and after recovery there
