@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/cpp_source_root.hpp"
+#include "../support/locked_value.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -155,7 +156,7 @@ class actor_destroy_store_t final : public fw::location_store_t
 
     std::shared_ptr<fw::location_store_t> inner =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    std::atomic<std::shared_ptr<const fw::store_key_t>> authority_key;
+    locked_value_t<std::shared_ptr<const fw::store_key_t>> authority_key;
     std::atomic<int> authority_reads{-1};
     std::atomic<bool> hold_authority_reread{false};
     const std::shared_ptr<fw::task_completion_source_t<bool>> reread_before_create_terminal =
@@ -165,7 +166,7 @@ class actor_destroy_store_t final : public fw::location_store_t
     std::atomic<bool> reject_next_authority_put{false};
     std::atomic<bool> pass_authority_deletes{false};
     std::atomic<bool> reject_delete{false};
-    std::atomic<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
+    locked_value_t<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
     write_gate_t authority_put_gate;
     write_gate_t authority_delete_gate;
     write_gate_t authority_reread_gate;
