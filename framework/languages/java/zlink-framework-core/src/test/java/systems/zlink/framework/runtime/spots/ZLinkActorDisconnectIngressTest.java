@@ -572,9 +572,7 @@ final class ZLinkActorDisconnectIngressTest {
                 ACTOR_TYPE, Player.class, Factory.class, factory -> factory.disableRelocation());
         var replyFrame = new CompletableFuture<Message>();
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startHost(
-                        options,
-                        captureActorReply(replyFrame))) {
+                ZLinkFrameworkRuntimeTestAccess.startHost(options, captureActorReply(replyFrame))) {
             runtime.actorManager()
                     .create(ACTOR_ID, ACTOR_TYPE)
                     .submit()
@@ -677,7 +675,8 @@ final class ZLinkActorDisconnectIngressTest {
                                     "replyActorNoBind",
                                     args -> {
                                         reply.complete(
-                                                Message.from((Message) ((List<?>) args[5]).getFirst()));
+                                                Message.from(
+                                                        (Message) ((List<?>) args[5]).getFirst()));
                                         return null;
                                     });
                     return decorate(
