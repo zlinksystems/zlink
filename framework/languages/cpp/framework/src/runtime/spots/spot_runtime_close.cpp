@@ -598,9 +598,7 @@ void spot_context_state_t::run_serial_task_async (
               std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
               [completion, node = node] (const result_t<void> &value) {
                   try {
-                      completion (value ? result_t<void>::success ()
-                                        : detail::propagate_failure<void> (
-                                            value, "spot lifecycle callback failed"));
+                      completion (value);
                   }
                   catch (...) {
                       // This callback is noexcept, and the lane that the completion uses can be
@@ -765,6 +763,16 @@ void spot_context_state_t::run_serial_task_async (
                                            ? submitted.error ()->what ()
                                            : "spot serial queue is closed"));
     }
+}
+
+void spot_context_state_t::continue_serial_task_async (
+  std::string name,
+  std::function<task_t<void> ()> work,
+  std::function<void (result_t<void>)> completion,
+  std::shared_ptr<serial_turn_t> accepted_turn)
+{
+    run_serial_task_async (std::move (name), std::move (work), std::move (completion), {}, {}, {},
+                           {}, 0, std::move (accepted_turn));
 }
 
 task_t<void> spot_context_state_t::run_serial_task (std::string name,

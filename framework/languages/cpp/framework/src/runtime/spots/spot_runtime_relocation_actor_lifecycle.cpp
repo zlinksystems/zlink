@@ -643,7 +643,7 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
     try {
         leave = co_await owner.commit_accepted_actor_join (
           key, entry_context, committed, actor_type, actor_instance.get (), plan.admission, false,
-          no_request, {}, authority_committed, deadline);
+          no_request, {}, authority_committed, deadline, source_spot_id);
     }
     catch (...) {
         if (claimed_location && !authority_committed)
@@ -652,14 +652,6 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
     }
     if (update_actor_ref)
         update_actor_ref (actor_instance.get (), committed);
-    if (plan.native) {
-        // An Actor that the joined callback destroyed has no record left to change.
-        const auto object =
-          co_await runtime::await_result (plan.native->resolve_actor_async (committed));
-        if (object && object.value ())
-            (void) co_await runtime::await_result (plan.native->objects ().record_membership_async (
-              *object.value (), std::string (plan.entry->spot_id)));
-    }
     if (leave)
         leave ({});
     co_return result_t<actor_ref_t>::success (committed);

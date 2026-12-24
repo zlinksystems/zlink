@@ -128,7 +128,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
   const zlink::message_t &create_request,
   std::string operation_id,
   bool &authority_committed,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::optional<spot_id_t> source)
 {
     authority_committed = false;
     struct commit_plan_t
@@ -256,6 +257,13 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 && snapshot->allocation.target.node_rid.value () != plan.node_rid)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor is owned by another MeshNode");
+            if (source && member->current_spot_id != std::string (*source)) {
+                if (member->current_spot_id == std::string (target_state.spot_id)) {
+                    co_return std::function<void (std::function<void (result_t<void>)>)>{};
+                }
+                throw framework_exception_t (framework_error_kind_t::not_found,
+                                             "Actor already left the source Spot");
+            }
             if (commit_failure)
                 throw framework_exception_t (*commit_failure, "Actor membership commit conflicted");
             const auto kind = target_state.is_entry_spot ()
@@ -320,6 +328,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
         std::function<task_t<void> (void *, void *)> callback;
         std::shared_ptr<void> actor_instance;
     } leave;
+    // Host stop waits for this claim, so a committed leave still reaches its Spot.
+    std::shared_ptr<void> claim;
+    bool superseded = false;
     const auto route_committed =
       _state->lane
         .run ([&] {
@@ -328,6 +339,13 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 || !target_state.accepts_membership_core (*_state)
                 || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
                 return false;
+            }
+            if (source) {
+                auto current = _state->actor_spot_ids.find (key);
+                if (current == _state->actor_spot_ids.end () || current->second != *source) {
+                    superseded = true;
+                    return false;
+                }
             }
             std::optional<spot_context_t> previous_context;
             if (const auto previous = _state->actor_spot_ids.find (key);
@@ -356,6 +374,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
                     && previous_admission->second.on_leave_actor
                     && previous_context->_state->spot_instance) {
                     leave.context = previous_context->_state;
+                    if (leave.context->admit (true))
+                        claim = std::shared_ptr<void> (
+                          leave.context.get (),
+                          [owner = leave.context] (void *) { owner->leave_callback (); });
                     leave.spot_instance = previous_context->_state->spot_instance;
                     leave.callback = previous_admission->second.on_leave_actor;
                     if (const auto instance = _state->actor_instances.find (key);
@@ -366,6 +388,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
             return true;
         })
         .get ();
+    if (superseded)
+        co_return std::function<void (std::function<void (result_t<void>)>)>{};
     if (!route_committed) {
         throw framework_exception_t (framework_error_kind_t::not_found,
                                      "target spot is not registered");
@@ -384,9 +408,21 @@ spot_node_runtime_t::commit_accepted_actor_join (
                                     _state->node_rid);
     }
 
+    if (source && plan.native_node) {
+        const auto object =
+          co_await runtime::await_result (plan.native_node->resolve_actor_async (committed));
+        if (object && object.value ())
+            (void) co_await runtime::await_result (
+              plan.native_node->objects ().record_membership_async (
+                *object.value (), std::string (target_state.spot_id), std::string (*source)));
+    }
+    // The leave callback continues this turn: the source Spot has no member left and can close
+    // before the joined callback ends.
+    std::shared_ptr<serial_turn_t> joined_turn;
     if (!created_entry_actor && admission.on_actor_joined) {
         const auto joined =
           co_await runtime::await_result (target_state.run_serial_task ("spot-actor-joined", [&] {
+              joined_turn = detail::capture_current_serial_turn ();
               return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
           }));
         // The membership is committed: a callback failure is reported and the source still leaves.
@@ -396,20 +432,22 @@ spot_node_runtime_t::commit_accepted_actor_join (
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};
-    co_return [leave = std::move (leave), actor,
-               state = _state] (std::function<void (result_t<void>)> completed) mutable {
-        leave.context->run_serial_task_async (
+    co_return [leave = std::move (leave), actor, state = _state, claim = std::move (claim),
+               joined_turn =
+                 std::move (joined_turn)] (std::function<void (result_t<void>)> completed) mutable {
+        leave.context->continue_serial_task_async (
           "spot-actor-leave",
           [leave, actor] {
               return leave.callback (leave.spot_instance.get (),
                                      leave.actor_instance ? leave.actor_instance.get () : actor);
           },
-          [state, spot_id = leave.context->spot_id,
-           completed = std::move (completed)] (result_t<void> left) mutable {
+          [state, spot_id = leave.context->spot_id, completed = std::move (completed),
+           claim = std::move (claim)] (result_t<void> left) mutable {
               report_actor_leave_failure (state, left, spot_id);
               if (completed)
                   completed (std::move (left));
-          });
+          },
+          std::move (joined_turn));
     };
 }
 
