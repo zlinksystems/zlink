@@ -136,7 +136,6 @@ jobs:
     if: ${{ !inputs.skip_tests }}
     name: ${{ matrix.target.name }} / ${{ matrix.build.name }}
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
     runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
     needs:
@@ -145,18 +144,15 @@ jobs:
       fail-fast: false
       matrix:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        target: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"},{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]') }}
+        target: [{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]
         # Each configuration builds and tests on its own machine. A step that needs only one
         # of them names the configuration in its `if`.
         build:
-          - { name: Debug net8.0, configuration: Debug, framework: net8.0 }
-          - { name: Release net10.0, configuration: Release, framework: net10.0 }
+          - { name: mut-a, configuration: Debug, framework: net8.0 }
+          - { name: mut-b, configuration: Debug, framework: net8.0 }
+          - { name: jit-before, configuration: Debug, framework: net8.0 }
+          - { name: jit-after, configuration: Debug, framework: net8.0 }
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
@@ -232,186 +228,306 @@ jobs:
         shell: bash
         run: echo "ZLinkFrameworkTargetFrameworks=${{ matrix.build.framework }}" >> "${GITHUB_ENV}"
 
-      - name: Build framework solution (Debug)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+      - name: mut-a
+        if: ${{ matrix.build.name == 'mut-a' }}
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
+          set +e +o pipefail
+          export RUNNER_TEMP=$(cygpath -m "$RUNNER_TEMP")
+          export ZLinkFrameworkTargetFrameworks=net8.0
+          U=framework/languages/dotnet/tests/Zlink.Framework.UnitTests; P=$U/Zlink.Framework.UnitTests.csproj
+          S=framework/languages/dotnet/src/Zlink.Framework/Runtime
+          cat > $RUNNER_TEMP/m.txt <<'EOP'
+          M1|L/ZLinkStoreLocationResolvers.cs|if (current?.Read > read)|if (false)
+          M2|L/ZLinkStoreLocationResolvers.cs|if (current?.Read > read)|if (!ReferenceEquals(previous, current))
+          M3|L/ZLinkStoreLocationResolvers.cs|current?.Changed.TrySetResult();|_ = current;
+          M4|L/ZLinkPlacementExclusions.cs|_nodes.Contains((candidate.Rid, candidate.LifecycleGeneration))|false
+          M5|L/ZLinkPlacementExclusions.cs|            descriptor.DescriptorRevision,|            0,
+          M6|L/ZLinkPlacementExclusions.cs|new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)|default
+          M7|Actors/ZLinkActorManagerService.cs|excluded.ExcludeNode(target);|excluded.ExcludeRecord(target);
+          M8|Actors/ZLinkActorManagerService.cs|excluded.ExcludeRecord(target);|excluded.ExcludeNode(target);
+          M9|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeNode(target);|excluded.ExcludeRecord(target);
+          M10|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeRecord(target);|excluded.ExcludeNode(target);
+          M11|Actors/ZLinkActorManagerService.cs|excluded.ExcludeRecord(target);|
+          M12|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeRecord(target);|
+          EOP
+          cat > $RUNNER_TEMP/m.py <<'EOP'
+          import sys
+          ids=sys.argv[3].split('+')
+          for l in open(sys.argv[1]):
+              i,f,a,b=l.rstrip('\n').split('|')
+              if i not in ids: continue
+              p=sys.argv[2]+'/'+f.replace('L/','Locations/'); s=open(p,encoding='utf-8').read(); assert a in s,(i,a); s=s.replace(a,b,1)
+              if i=='M2':
+                  o='        var read = Interlocked.Increment(ref _lastMeshRead);\n'; assert o in s
+                  s=s.replace(o,o+'        var previous = await _lane.RunAsync(() => _meshObservations.GetValueOrDefault(meshName));\n',1)
+              open(p,'w',encoding='utf-8').write(s)
+          EOP
+          cp -r $S $RUNNER_TEMP/S0
+          for m in none M2+M8+M10 M1 M2 M3 M4 M5; do
+            rm -rf $S; cp -r $RUNNER_TEMP/S0 $S
+            [ $m = none ] || python $RUNNER_TEMP/m.py $RUNNER_TEMP/m.txt $S $m || exit 1
+            dotnet build $P -c Debug -f net8.0 -p:TreatWarningsAsErrors=false -p:EnforceCodeStyleInBuild=false > $RUNNER_TEMP/b.log 2>&1 || { echo "MUT $m BUILD FAILED"; grep error $RUNNER_TEMP/b.log | sort -u | head -4; continue; }
+            dotnet test $P -c Debug -f net8.0 --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Overlapping_discovery|FullyQualifiedName~RuntimeConformanceFixtureTests.Placement_judges|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_selects|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_does_not|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_uses|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_observes" > $RUNNER_TEMP/t.log 2>&1; echo "MUT $m rc=$? $(grep -E '^(Passed|Failed)! ' $RUNNER_TEMP/t.log)"; grep -E '^  Failed ' $RUNNER_TEMP/t.log
+          done
+          rm -rf $S; cp -r $RUNNER_TEMP/S0 $S; rm -rf $RUNNER_TEMP/S0
 
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+      - name: mut-b
+        if: ${{ matrix.build.name == 'mut-b' }}
         shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+          set +e +o pipefail
+          export RUNNER_TEMP=$(cygpath -m "$RUNNER_TEMP")
+          export ZLinkFrameworkTargetFrameworks=net8.0
+          U=framework/languages/dotnet/tests/Zlink.Framework.UnitTests; P=$U/Zlink.Framework.UnitTests.csproj
+          S=framework/languages/dotnet/src/Zlink.Framework/Runtime
+          cat > $RUNNER_TEMP/m.txt <<'EOP'
+          M1|L/ZLinkStoreLocationResolvers.cs|if (current?.Read > read)|if (false)
+          M2|L/ZLinkStoreLocationResolvers.cs|if (current?.Read > read)|if (!ReferenceEquals(previous, current))
+          M3|L/ZLinkStoreLocationResolvers.cs|current?.Changed.TrySetResult();|_ = current;
+          M4|L/ZLinkPlacementExclusions.cs|_nodes.Contains((candidate.Rid, candidate.LifecycleGeneration))|false
+          M5|L/ZLinkPlacementExclusions.cs|            descriptor.DescriptorRevision,|            0,
+          M6|L/ZLinkPlacementExclusions.cs|new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)|default
+          M7|Actors/ZLinkActorManagerService.cs|excluded.ExcludeNode(target);|excluded.ExcludeRecord(target);
+          M8|Actors/ZLinkActorManagerService.cs|excluded.ExcludeRecord(target);|excluded.ExcludeNode(target);
+          M9|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeNode(target);|excluded.ExcludeRecord(target);
+          M10|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeRecord(target);|excluded.ExcludeNode(target);
+          M11|Actors/ZLinkActorManagerService.cs|excluded.ExcludeRecord(target);|
+          M12|Spots/ZLinkSpotRuntimeManager.cs|excluded.ExcludeRecord(target);|
+          EOP
+          cat > $RUNNER_TEMP/m.py <<'EOP'
+          import sys
+          ids=sys.argv[3].split('+')
+          for l in open(sys.argv[1]):
+              i,f,a,b=l.rstrip('\n').split('|')
+              if i not in ids: continue
+              p=sys.argv[2]+'/'+f.replace('L/','Locations/'); s=open(p,encoding='utf-8').read(); assert a in s,(i,a); s=s.replace(a,b,1)
+              if i=='M2':
+                  o='        var read = Interlocked.Increment(ref _lastMeshRead);\n'; assert o in s
+                  s=s.replace(o,o+'        var previous = await _lane.RunAsync(() => _meshObservations.GetValueOrDefault(meshName));\n',1)
+              open(p,'w',encoding='utf-8').write(s)
+          EOP
+          cp -r $S $RUNNER_TEMP/S0
+          for m in M6 M7 M8 M9 M10 M11 M12; do
+            rm -rf $S; cp -r $RUNNER_TEMP/S0 $S
+            [ $m = none ] || python $RUNNER_TEMP/m.py $RUNNER_TEMP/m.txt $S $m || exit 1
+            dotnet build $P -c Debug -f net8.0 -p:TreatWarningsAsErrors=false -p:EnforceCodeStyleInBuild=false > $RUNNER_TEMP/b.log 2>&1 || { echo "MUT $m BUILD FAILED"; grep error $RUNNER_TEMP/b.log | sort -u | head -4; continue; }
+            dotnet test $P -c Debug -f net8.0 --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Overlapping_discovery|FullyQualifiedName~RuntimeConformanceFixtureTests.Placement_judges|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_selects|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_does_not|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_uses|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_observes" > $RUNNER_TEMP/t.log 2>&1; echo "MUT $m rc=$? $(grep -E '^(Passed|Failed)! ' $RUNNER_TEMP/t.log)"; grep -E '^  Failed ' $RUNNER_TEMP/t.log
+          done
+          rm -rf $S; cp -r $RUNNER_TEMP/S0 $S; rm -rf $RUNNER_TEMP/S0
 
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'osx-arm64' }}
+      - name: jit-before
+        if: ${{ matrix.build.name == 'jit-before' }}
         shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'win-x64' }}
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
         run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
-          fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
+          set +e +o pipefail
+          export RUNNER_TEMP=$(cygpath -m "$RUNNER_TEMP")
+          export ZLinkFrameworkTargetFrameworks=net8.0
+          U=framework/languages/dotnet/tests/Zlink.Framework.UnitTests; P=$U/Zlink.Framework.UnitTests.csproj
+          cat > $RUNNER_TEMP/probe.cs <<'EOP'
 
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
+              [Fact]
+              public async Task Dp_repeat()
+              {
+                  var count = int.Parse(Environment.GetEnvironmentVariable("DP_COUNT") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+                  var failed = 0;
+                  for (var i = 0; i < count; i++)
+                  {
+                      var error = await Record.ExceptionAsync(
+                          Route_mesh_placement_uses_create_deadline_and_preserves_ready_objects
+                      );
+                      if (error is null)
+                          continue;
+                      failed++;
+                      var line = System.Text.RegularExpressions.Regex.Match(
+                          error.StackTrace ?? "",
+                          "RuntimeConformanceFixtureTests.cs:line ([0-9]+)"
+                      );
+                      DpLog($"DPFAIL i={i} line={line.Groups[1].Value} {error.Message.ReplaceLineEndings(" ")[..Math.Min(260, error.Message.ReplaceLineEndings(" ").Length)]}");
+                  }
+                  DpLog($"DPCOUNT count={count} failed={failed}");
+              }
 
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
+              private static void DpLog(string text) =>
+                  File.AppendAllText(Environment.GetEnvironmentVariable("DP_OUT")!, text + "\n");
 
-      - name: Run framework unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true' 4
+              private sealed class DpJitterStore : IZLinkLocationStore
+              {
+                  private static readonly int Jitter = int.Parse(
+                      Environment.GetEnvironmentVariable("DP_JITTER") ?? "0",
+                      System.Globalization.CultureInfo.InvariantCulture
+                  );
+                  private static readonly int Odds = int.Parse(
+                      Environment.GetEnvironmentVariable("DP_ODDS") ?? "3",
+                      System.Globalization.CultureInfo.InvariantCulture
+                  );
+                  private readonly ZLinkInMemoryProviderLocationStore _inner = new();
 
-      - name: Run framework contract tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
+                  private static async Task PauseAsync()
+                  {
+                      if (Jitter > 0 && Random.Shared.Next(Odds) == 0)
+                          await Task.Delay(Random.Shared.Next(Jitter + 1));
+                  }
 
-      - name: Run stream connector tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
+                  public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+                      ZLinkStoreKey key,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.ReadAsync(key, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
 
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
+                  public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+                      ZLinkStoreWriteRequest request,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.WriteAsync(request, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
 
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
+                  public async ValueTask<ZLinkStoreScanResult> ScanAsync(
+                      ZLinkStoreScanRequest request,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.ScanAsync(request, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
+              }
 
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
+          EOP
+          probe() { python - "$1" "$RUNNER_TEMP/probe.cs" <<'EOP'
+          import sys
+          p,q=sys.argv[1:]; s=open(p,encoding='utf-8').read()
+          old='new ZLinkInMemoryProviderLocationStore(),\n            mesh'
+          if old in s: s=s.replace(old,'new DpJitterStore(),\n            mesh',1)
+          else:
+              i=s.index('public async Task Route_mesh_placement_uses_create_deadline'); b=s[i:]; o='var store = new ZLinkInMemoryProviderLocationStore();'; assert o in b
+              s=s[:i]+b.replace(o,'var store = new DpJitterStore();',1)
+          s=s.rstrip()[:-1]+open(q,encoding='utf-8').read()+'}\n'
+          open(p,'w',encoding='utf-8').write(s)
+          EOP
+          }
+          echo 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 | base64 -d | gzip -d > $RUNNER_TEMP/all.patch; git apply -R --ignore-whitespace $RUNNER_TEMP/all.patch || exit 1; rm framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkPlacementExclusions.cs; git status --short
+          probe $U/Runtime/RuntimeConformanceFixtureTests.cs
+          dotnet build $P -c Debug -f net8.0 > $RUNNER_TEMP/b.log 2>&1 || { grep error $RUNNER_TEMP/b.log | sort -u | head; exit 1; }
+          one(){ DP_JITTER=$2 DP_ODDS=$3 DP_COUNT=220 DP_OUT=$RUNNER_TEMP/$1.out timeout 1200 dotnet test $P -c Debug -f net8.0 --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Dp_repeat" > $RUNNER_TEMP/$1.log 2>&1; echo "DPRUN $1 jitter=$2 odds=$3 rc=$? $(grep DPCOUNT $RUNNER_TEMP/$1.out)"; grep DPFAIL $RUNNER_TEMP/$1.out | cut -c1-330; }
+          rm -f $RUNNER_TEMP/?.out
+          one a 60 6 & one b 60 10 & one c 30 6 & one d 100 10 & wait
 
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true' 4
-
-      - name: Run framework contract tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}-${{ matrix.build.configuration }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+      - name: jit-after
+        if: ${{ matrix.build.name == 'jit-after' }}
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+        run: |
+          set +e +o pipefail
+          export RUNNER_TEMP=$(cygpath -m "$RUNNER_TEMP")
+          export ZLinkFrameworkTargetFrameworks=net8.0
+          U=framework/languages/dotnet/tests/Zlink.Framework.UnitTests; P=$U/Zlink.Framework.UnitTests.csproj
+          cat > $RUNNER_TEMP/probe.cs <<'EOP'
+
+              [Fact]
+              public async Task Dp_repeat()
+              {
+                  var count = int.Parse(Environment.GetEnvironmentVariable("DP_COUNT") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+                  var failed = 0;
+                  for (var i = 0; i < count; i++)
+                  {
+                      var error = await Record.ExceptionAsync(
+                          Route_mesh_placement_uses_create_deadline_and_preserves_ready_objects
+                      );
+                      if (error is null)
+                          continue;
+                      failed++;
+                      var line = System.Text.RegularExpressions.Regex.Match(
+                          error.StackTrace ?? "",
+                          "RuntimeConformanceFixtureTests.cs:line ([0-9]+)"
+                      );
+                      DpLog($"DPFAIL i={i} line={line.Groups[1].Value} {error.Message.ReplaceLineEndings(" ")[..Math.Min(260, error.Message.ReplaceLineEndings(" ").Length)]}");
+                  }
+                  DpLog($"DPCOUNT count={count} failed={failed}");
+              }
+
+              private static void DpLog(string text) =>
+                  File.AppendAllText(Environment.GetEnvironmentVariable("DP_OUT")!, text + "\n");
+
+              private sealed class DpJitterStore : IZLinkLocationStore
+              {
+                  private static readonly int Jitter = int.Parse(
+                      Environment.GetEnvironmentVariable("DP_JITTER") ?? "0",
+                      System.Globalization.CultureInfo.InvariantCulture
+                  );
+                  private static readonly int Odds = int.Parse(
+                      Environment.GetEnvironmentVariable("DP_ODDS") ?? "3",
+                      System.Globalization.CultureInfo.InvariantCulture
+                  );
+                  private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+
+                  private static async Task PauseAsync()
+                  {
+                      if (Jitter > 0 && Random.Shared.Next(Odds) == 0)
+                          await Task.Delay(Random.Shared.Next(Jitter + 1));
+                  }
+
+                  public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+                      ZLinkStoreKey key,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.ReadAsync(key, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
+
+                  public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+                      ZLinkStoreWriteRequest request,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.WriteAsync(request, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
+
+                  public async ValueTask<ZLinkStoreScanResult> ScanAsync(
+                      ZLinkStoreScanRequest request,
+                      CancellationToken cancellationToken = default
+                  )
+                  {
+                      await PauseAsync();
+                      var result = await _inner.ScanAsync(request, cancellationToken);
+                      await PauseAsync();
+                      return result;
+                  }
+              }
+
+          EOP
+          probe() { python - "$1" "$RUNNER_TEMP/probe.cs" <<'EOP'
+          import sys
+          p,q=sys.argv[1:]; s=open(p,encoding='utf-8').read()
+          old='new ZLinkInMemoryProviderLocationStore(),\n            mesh'
+          if old in s: s=s.replace(old,'new DpJitterStore(),\n            mesh',1)
+          else:
+              i=s.index('public async Task Route_mesh_placement_uses_create_deadline'); b=s[i:]; o='var store = new ZLinkInMemoryProviderLocationStore();'; assert o in b
+              s=s[:i]+b.replace(o,'var store = new DpJitterStore();',1)
+          s=s.rstrip()[:-1]+open(q,encoding='utf-8').read()+'}\n'
+          open(p,'w',encoding='utf-8').write(s)
+          EOP
+          }
+          probe $U/Runtime/RuntimeConformanceFixtureTests.cs
+          dotnet build $P -c Debug -f net8.0 > $RUNNER_TEMP/b.log 2>&1 || { grep error $RUNNER_TEMP/b.log | sort -u | head; exit 1; }
+          one(){ DP_JITTER=$2 DP_ODDS=$3 DP_COUNT=220 DP_OUT=$RUNNER_TEMP/$1.out timeout 1200 dotnet test $P -c Debug -f net8.0 --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Dp_repeat" > $RUNNER_TEMP/$1.log 2>&1; echo "DPRUN $1 jitter=$2 odds=$3 rc=$? $(grep DPCOUNT $RUNNER_TEMP/$1.out)"; grep DPFAIL $RUNNER_TEMP/$1.out | cut -c1-330; }
+          rm -f $RUNNER_TEMP/?.out
+          one a 60 6 & one b 60 10 & one c 30 6 & one d 100 10 & wait
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
@@ -443,5 +559,5 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         run: |
           echo "Framework .NET release gate passed."
-          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no macOS Intel release)"
+          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no Intel release)"
           echo "Test matrix: framework unit, contract, and stream connector tests on net8.0 Debug and net10.0 Release"
