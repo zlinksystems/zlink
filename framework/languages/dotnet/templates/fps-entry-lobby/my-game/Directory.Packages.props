@@ -3,8 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
     <!-- The opt-in Network Sync packages ship with the Framework release. -->
-    <NetworkSyncPackageVersion>0.36.0</NetworkSyncPackageVersion>
-    <NetworkSyncBindingVersion>1.30.1</NetworkSyncBindingVersion>
+    <NetworkSyncPackageVersion>0.36.2</NetworkSyncPackageVersion>
+    <NetworkSyncBindingVersion>1.32.0</NetworkSyncBindingVersion>
     <NetworkSyncFrameworkVersion Condition="'$(NetworkSyncFrameworkVersion)' == ''">$(NetworkSyncPackageVersion)</NetworkSyncFrameworkVersion>
   </PropertyGroup>
   <ItemGroup>
