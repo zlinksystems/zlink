@@ -1,0 +1,124 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/streams/index.ts b/framework/languages/node/packages/framework/src/runtime/streams/index.ts
+index 7ee68bd23b..753843ef9c 100644
+--- a/framework/languages/node/packages/framework/src/runtime/streams/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/streams/index.ts
+@@ -1016,7 +1016,8 @@ export class ZLinkStreamBindingRuntime {
+     kind: ZLinkStreamReplyMessageKind,
+     metadata: ReadonlyMap<string, string>,
+     compressed: boolean,
+-    payload: unknown
++    payload: unknown,
++    onEncoded?: () => void
+   ): Promise<ZLinkSubmitResult> {
+     const frame = this.frameMessages.createJsonReplyFrameMessage(
+       requestHeader,
+@@ -1026,6 +1027,7 @@ export class ZLinkStreamBindingRuntime {
+       payload
+     );
+     try {
++      onEncoded?.();
+       return await this.routes.submitReply(context, requestHeader, async (header) => {
+         if (header === requestHeader) return await context.stream.submitRaw(frame);
+         const encoded = decodeStreamFrame(messageToBytes(frame));
+diff --git a/framework/languages/node/packages/framework/src/runtime/streams/session-calls.ts b/framework/languages/node/packages/framework/src/runtime/streams/session-calls.ts
+index 8835f82e34..93193ac63c 100644
+--- a/framework/languages/node/packages/framework/src/runtime/streams/session-calls.ts
++++ b/framework/languages/node/packages/framework/src/runtime/streams/session-calls.ts
+@@ -50,7 +50,8 @@ export interface ZLinkSessionCallContext {
+     kind: ZLinkStreamReplyMessageKind,
+     metadata: ReadonlyMap<string, string>,
+     compressed: boolean,
+-    payload: unknown
++    payload: unknown,
++    onEncoded?: () => void
+   ): Promise<ZLinkSubmitResult>;
+   claimReply(requestHeader: ZLinkStreamFrameHeader): void;
+   /**
+@@ -207,13 +208,15 @@ export class DefaultZLinkSessionReplyCall implements ZLinkSessionReplyCall {
+     if (requestHeader?.requestSeq === undefined) {
+       throw new Error('Reply is only available while handling a request packet.');
+     }
+-    this.context.claimReply(requestHeader);
++    // Claim after the encode: a reply that cannot be encoded must leave the request
++    // open for the error reply.
+     const result = await this.context.submitReply(
+       requestHeader,
+       ZLinkStreamMessageKind.Response,
+       new Map<string, string>(),
+       this.compressionEnabled,
+-      this.message
++      this.message,
++      () => this.context.claimReply(requestHeader)
+     );
+     requireOneWayCompletion(result, 'STREAM session reply');
+     this.context.traceFrameWritten?.(
+diff --git a/framework/languages/node/packages/framework/src/runtime/streams/session-context.ts b/framework/languages/node/packages/framework/src/runtime/streams/session-context.ts
+index 359881403f..1cfa1641a7 100644
+--- a/framework/languages/node/packages/framework/src/runtime/streams/session-context.ts
++++ b/framework/languages/node/packages/framework/src/runtime/streams/session-context.ts
+@@ -87,7 +87,8 @@ interface ZLinkSessionContextRuntime {
+     kind: ZLinkStreamReplyMessageKind,
+     metadata: ReadonlyMap<string, string>,
+     compressed: boolean,
+-    payload: unknown
++    payload: unknown,
++    onEncoded?: () => void
+   ): Promise<ZLinkSubmitResult>;
+   decompressPayload(payload: Message, maxMessageSize: number): Message;
+   bind(
+@@ -325,7 +326,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
+     kind: ZLinkStreamReplyMessageKind,
+     metadata: ReadonlyMap<string, string>,
+     compressed: boolean,
+-    payload: unknown
++    payload: unknown,
++    onEncoded?: () => void
+   ): Promise<ZLinkSubmitResult> {
+     const reply = this.runtime.submitReply(
+       this,
+@@ -333,7 +335,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
+       kind,
+       metadata,
+       compressed,
+-      payload
++      payload,
++      onEncoded
+     );
+     const complete =
+       this.currentDispatchHeader === requestHeader ? this.completeDispatchAdmission : undefined;
+diff --git a/framework/languages/node/test/contract/protobuf-in-json.test.js b/framework/languages/node/test/contract/protobuf-in-json.test.js
+index e7648d8..688aa43 100644
+--- a/framework/languages/node/test/contract/protobuf-in-json.test.js
++++ b/framework/languages/node/test/contract/protobuf-in-json.test.js
+@@ -479,7 +479,7 @@ test('source Spot send and request keep their JSON bytes and carry Protobuf by i
+ });
+ 
+ test(
+-  'session push sends nothing for a value with a Protobuf message inside',
++  'session push sends nothing and a refused session reply ends as an error reply',
+   { timeout: 30000 },
+   async () => {
+     const pushFailures = [];
+@@ -497,7 +497,7 @@ test(
+               pushFailures.push(error);
+             }
+             await context.client.send(new Carrier('valid')).submit();
+-            await context.client.reply(new Carrier('replied')).submit();
++            await context.client.reply(new Carrier('refused', new ReflectionKept(fields))).submit();
+           }
+         };
+       }
+@@ -529,9 +529,10 @@ test(
+         Carrier
+       );
+       await client.connect();
+-      assert.deepEqual(await client.request(new Carrier('request')).timeout(10000).submit(), {
+-        text: 'replied'
+-      });
++      await assert.rejects(
++        client.request(new Carrier('request')).timeout(10000).submit(),
++        (error) => error.error?.code === connector.ZlinkStreamErrorCode.RemoteError
++      );
+       assert.equal(pushFailures.length, 1);
+       assert.match(pushFailures[0]?.message ?? 'push succeeded', refusal);
+       assert.deepEqual(pushes, [{ text: 'valid' }]);
