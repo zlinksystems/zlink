@@ -2360,20 +2360,35 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       'user_spot',
       spotAuthority.allocation.stableType
     );
-    target ??= await this.selectTarget(
-      meshName,
-      this.requireMeshNode(meshName).status().routingId,
-      targetApplicationVersion,
-      [
-        {
-          objectKind: 'user_spot',
-          stableType: spotAuthority.allocation.stableType,
-          policy: spotRegistration.relocation.kind,
+    if (target === undefined) {
+      const actors = this.requireActorManager();
+      const memberRequirements: RelocationTargetRequirement[] = [];
+      for (const actorId of activation.memberActorIds()) {
+        const stableType = actors.getState(actorId)?.actorType;
+        if (stableType === undefined) continue;
+        memberRequirements.push({
+          objectKind: 'actor',
+          stableType,
+          policy: this.actorRegistration(meshName, stableType).relocation.kind,
           count: 1
-        }
-      ],
-      signal
-    );
+        });
+      }
+      target = await this.selectTarget(
+        meshName,
+        this.requireMeshNode(meshName).status().routingId,
+        targetApplicationVersion,
+        relocationTargetRequirements([
+          {
+            objectKind: 'user_spot',
+            stableType: spotAuthority.allocation.stableType,
+            policy: spotRegistration.relocation.kind,
+            count: 1
+          },
+          ...memberRequirements
+        ]),
+        signal
+      );
+    }
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
     let interruptionStartedAt: number | undefined;
