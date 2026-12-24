@@ -120,4 +120,126 @@ final class ZLinkClassicFanoutLivenessTest {
                         publisher, "current", ZLinkClassicFanoutLiveness.beaconRecord(), 3));
         assertTrue(liveness.isReady(publisher));
     }
+
+    @Test
+    void pauseTwentySecondsThenEmptyResumePreservesRemainingTime() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertTrue(liveness.pause(publisher, "pipe-a", 10 * s));
+        assertTrue(liveness.isPaused(publisher));
+        assertTrue(liveness.expire(30 * s).isEmpty());
+
+        assertTrue(liveness.resumeEmpty(publisher, "pipe-a", 30 * s));
+        assertFalse(liveness.isPaused(publisher));
+        assertTrue(liveness.expire(35 * s - 1).isEmpty());
+        assertEquals(List.of(publisher), liveness.expire(35 * s));
+    }
+
+    @Test
+    void aDeadlineThatHasAlreadyPassedIsNotPaused() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertFalse(liveness.pause(publisher, "pipe-a", 15 * s));
+        assertEquals(List.of(publisher), liveness.expire(15 * s));
+    }
+
+    @Test
+    void pauseTwentySecondsThenReceiveResetsFullTimeout() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertTrue(liveness.pause(publisher, "pipe-a", 10 * s));
+        assertTrue(liveness.expire(30 * s).isEmpty());
+
+        assertEquals(
+                ZLinkClassicFanoutLiveness.ReceiveKind.BEACON,
+                liveness.receive(
+                        publisher, "pipe-a", ZLinkClassicFanoutLiveness.beaconRecord(), 30 * s));
+        assertFalse(liveness.isPaused(publisher));
+        assertTrue(liveness.expire(45 * s - 1).isEmpty());
+        assertEquals(List.of(publisher), liveness.expire(45 * s));
+    }
+
+    @Test
+    void repeatedPauseAndResumeExpiresOnceTotalReadableTimeReachesTimeout() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        // Readable 5s (rem 10s), paused 10s, resume at 15s (dl 25s).
+        assertTrue(liveness.pause(publisher, "pipe-a", 5 * s));
+        assertTrue(liveness.expire(15 * s).isEmpty());
+        assertTrue(liveness.resumeEmpty(publisher, "pipe-a", 15 * s));
+        // Readable 5s (rem 5s), paused 10s, resume at 30s (dl 35s).
+        assertTrue(liveness.pause(publisher, "pipe-a", 20 * s));
+        assertTrue(liveness.expire(30 * s).isEmpty());
+        assertTrue(liveness.resumeEmpty(publisher, "pipe-a", 30 * s));
+        // Readable 4s (rem 1s), paused 10s, resume at 44s (dl 45s).
+        assertTrue(liveness.pause(publisher, "pipe-a", 34 * s));
+        assertTrue(liveness.expire(44 * s).isEmpty());
+        assertTrue(liveness.resumeEmpty(publisher, "pipe-a", 44 * s));
+
+        assertTrue(liveness.expire(45 * s - 1).isEmpty());
+        assertEquals(List.of(publisher), liveness.expire(45 * s));
+    }
+
+    @Test
+    void doublePauseKeepsOriginalRemainingTime() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertTrue(liveness.pause(publisher, "pipe-a", 10 * s));
+        assertFalse(liveness.pause(publisher, "pipe-a", 12 * s));
+        assertTrue(liveness.resumeEmpty(publisher, "pipe-a", 30 * s));
+        assertTrue(liveness.expire(35 * s - 1).isEmpty());
+        assertEquals(List.of(publisher), liveness.expire(35 * s));
+    }
+
+    @Test
+    void beaconStillDueEveryFiveSecondsWhilePaused() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertTrue(liveness.pause(publisher, "pipe-a", 0));
+        for (int sec : new int[] {5, 10, 15, 20}) {
+            assertTrue(liveness.beaconDue(sec * s));
+            assertTrue(liveness.expire(sec * s).isEmpty());
+        }
+    }
+
+    @Test
+    void pauseOnlyAffectsTargetPublisher() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId pubA = RoutingId.from("fanout-a");
+        RoutingId pubB = RoutingId.from("fanout-b");
+        liveness.connect(pubA, "pipe-a", 0);
+        liveness.connect(pubB, "pipe-b", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertTrue(liveness.pause(pubA, "pipe-a", 5 * s));
+        assertFalse(liveness.isPaused(pubB));
+        assertEquals(List.of(pubB), liveness.expire(16 * s));
+        assertTrue(liveness.isPaused(pubA));
+        assertEquals(1, liveness.size());
+    }
 }

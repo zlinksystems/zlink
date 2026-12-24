@@ -69,8 +69,13 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                         message,
                         ZLinkPayloadEncoding.resolvePacketName(message),
                         defaultCodec);
-        ZLinkPayloadEncoding.EncodedPayload encoded =
-                ZLinkPayloadEncoding.encode(serializer, message);
+        ZLinkPayloadEncoding.EncodedPayload encoded;
+        try {
+            encoded = ZLinkPayloadEncoding.encode(serializer, message);
+        } catch (RuntimeException failure) {
+            actorRuntime.reportSessionPushEncodeFailure(actor, message, failure);
+            throw failure;
+        }
         return new SendCall(
                 spotNode,
                 actorRuntime,

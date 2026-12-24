@@ -33,6 +33,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -191,6 +192,13 @@ final class ZLinkChannelSocketRegistry {
     /** Lock-free single-DEALER lookup for ClientServer hot paths (0 state-lane turns). */
     ZLinkClientServerClientRuntime clientServerClient(String channelName) {
         return clientServerClients.get(channelName);
+    }
+
+    CompletionStage<Void> awaitSentRequests() {
+        return CompletableFuture.allOf(
+                clientServerClients.values().stream()
+                        .map(client -> client.awaitSentRequests().toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
     }
 
     void replaceClientServerAutomaticDescriptors(

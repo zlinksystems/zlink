@@ -4,8 +4,6 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
-import com.google.protobuf.ByteString;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -45,8 +43,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -60,7 +57,6 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
@@ -117,8 +113,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private volatile Duration duplicateBindCallbackTimeout = Duration.ofMillis(30_000);
     final ZLinkJavaInstanceSpotRegistry instanceSpots;
     private volatile Function<
-                    ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope,
-                    CompletionStage<ZLinkAuthorityReadResult>>
+                    ZLinkInstanceActivationRequest, CompletionStage<ZLinkAuthorityReadResult>>
             instanceActivationValidator = envelope -> CompletableFuture.completedFuture(null);
 
     final Map<String, InstanceAuthority> instanceAuthorities = new ConcurrentHashMap<>();
@@ -3412,9 +3407,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     }
 
     void setInstanceSpotActivationValidator(
-            Function<
-                            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope,
-                            CompletionStage<ZLinkAuthorityReadResult>>
+            Function<ZLinkInstanceActivationRequest, CompletionStage<ZLinkAuthorityReadResult>>
                     validator) {
         instanceActivationValidator = Objects.requireNonNull(validator, "validator");
     }
@@ -3470,95 +3463,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         if (current != null && current.route().equals(route)) {
             instanceAuthorities.remove(route.targetSpotId(), current);
         }
-    }
-
-    CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
-        InstanceAuthority authority = instanceAuthorities.get(route.targetSpotId());
-        if (authority == null || authority.route().objectGeneration() != route.objectGeneration())
-            return CompletableFuture.completedFuture(null);
-        return instanceSpots.recovered(authority.stableType(), route, committed, failure);
-    }
-
-    CompletionStage<Void> recoverInstanceSpot(
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
-        reconcileInstanceSpotAuthority(envelope.stableType(), route);
-        ZLinkServiceM6AWireCodec.ApplicationPayload payload =
-                ZLinkRouteMeshApplicationWire.application(
-                        envelope.payloadDescriptor(), envelope.payload().asReadOnlyByteBuffer());
-        List<Message> parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-        MetadataFrame metadataFrame = envelope.metadata();
-        ZLinkServiceM6BWireCodec.InstanceSpotMessage header =
-                new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        new ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                                envelope.targetNodeRid(),
-                                envelope.targetNodeGeneration(),
-                                envelope.targetSpotId(),
-                                envelope.targetMeshName(),
-                                envelope.stableType(),
-                                envelope.descriptorVersion(),
-                                envelope.deadlineUnixMs()),
-                        true,
-                        envelope.sourceNodeGeneration(),
-                        envelope.sourceNodeRid(),
-                        envelope.sourceSpotId().orElse(null),
-                        envelope.request(),
-                        envelope.operationHigh(),
-                        envelope.operationLow(),
-                        envelope.replyRouteId());
-        CompletableFuture<Void> terminal = new CompletableFuture<>();
-        var received =
-                new ZLinkBackendReceived(
-                        ZLinkBackendRequestResult.OK,
-                        Optional.of(envelope.sourceNodeRid()),
-                        envelope.sourceSpotId(),
-                        Optional.ofNullable(envelope.replyRouteId()),
-                        metadataFrame,
-                        null,
-                        parts,
-                        envelope.request() ? reply -> reply.forEach(Message::close) : null,
-                        () -> {},
-                        payload.contentType());
-        received.retainActivationMessage(header);
-        try {
-            instanceSpots
-                    .activate(
-                            route.targetSpotId(),
-                            envelope.stableType(),
-                            route,
-                            envelope.deadlineUnixMs(),
-                            (spot, admission) ->
-                                    completeRemoteInstanceHandler(
-                                                    (ZLinkJavaRawSpot) spot,
-                                                    received,
-                                                    admission,
-                                                    () ->
-                                                            instanceSpots.completed(
-                                                                    envelope.stableType(), header))
-                                            .whenComplete(
-                                                    (ignored, failure) -> {
-                                                        if (failure == null)
-                                                            terminal.complete(null);
-                                                        else
-                                                            terminal.completeExceptionally(failure);
-                                                    }),
-                            pendingActivationBytes(received),
-                            envelope.request())
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) {
-                                    received.close();
-                                    terminal.completeExceptionally(failure);
-                                }
-                            });
-        } catch (RuntimeException failure) {
-            received.close();
-            terminal.completeExceptionally(failure);
-        }
-        return terminal;
     }
 
     ZLinkServiceM6BWireCodec.SpotRouteFence committedSpotForward(
@@ -3627,45 +3531,25 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String contentType,
             InstanceReply reply,
             Consumer<Throwable> failure) {
-        ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope = null;
+        ZLinkInstanceActivationRequest envelope = null;
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
-            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
-            envelope =
-                    recoveryEnvelope(
-                            header,
-                            cold,
-                            metadata,
-                            payload.descriptor(),
-                            ByteString.copyFrom(payload.payloadForCodec()));
+            envelope = activationRequest(header, cold);
         }
         return enqueueRemoteInstanceSpot(
                 sourceNodeRid, header, metadata, parts, contentType, envelope, reply, failure);
     }
 
-    static ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope recoveryEnvelope(
+    static ZLinkInstanceActivationRequest activationRequest(
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
-            ServiceWireV1.MetadataFrame metadata,
-            ServiceWireV1.PayloadDescriptor descriptor,
-            ByteString payload) {
-        return new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+            ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
+        return new ZLinkInstanceActivationRequest(
                 cold.targetSpotId(),
                 cold.stableType(),
                 cold.targetMeshName(),
                 cold.targetNodeRid(),
                 cold.targetNodeGeneration(),
-                cold.targetDescriptorVersion(),
-                header.sourceNodeRid(),
-                header.sourceNodeGeneration(),
-                Optional.ofNullable(header.sourceSpotId()),
                 header.request(),
-                header.operationHigh(),
-                header.operationLow(),
-                header.replyRouteId(),
-                cold.deadlineUnixMs(),
-                metadata,
-                descriptor,
-                payload);
+                cold.deadlineUnixMs());
     }
 
     boolean enqueueRemoteInstanceSpot(
@@ -3674,7 +3558,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             MetadataFrame metadata,
             List<Message> parts,
             String contentType,
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+            ZLinkInstanceActivationRequest envelope,
             InstanceReply reply,
             Consumer<Throwable> failure) {
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
@@ -3702,16 +3586,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                         return route;
                                                                     }),
                                             (spot, admission) ->
-                                                    completeRemoteInstanceHandler(
-                                                            (ZLinkJavaRawSpot) spot,
-                                                            received,
-                                                            admission,
-                                                            () ->
-                                                                    instanceSpots.completed(
-                                                                            cold.stableType(),
-                                                                            header)),
+                                                    ((ZLinkJavaRawSpot) spot)
+                                                            .enqueueRoute(received, admission),
                                             pendingActivationBytes(received),
-                                            envelope.request()))
+                                            envelope.request(),
+                                            received))
                     .whenComplete(
                             (activation, activationFailure) -> {
                                 if (activationFailure != null) {
@@ -3917,32 +3796,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             failure.accept(dispatchFailure);
             return true;
         }
-    }
-
-    private static CompletionStage<Void> completeRemoteInstanceHandler(
-            ZLinkJavaRawSpot target,
-            ZLinkBackendReceived received,
-            CompletableFuture<Void> admitted,
-            java.util.function.Supplier<CompletionStage<Void>> completion) {
-        CompletionStage<Void> handler = target.enqueueRoute(received, admitted);
-        return admitted.thenCompose(
-                        admission ->
-                                handler.handle(
-                                        (ignored, handlerFailure) ->
-                                                completion
-                                                        .get()
-                                                        .thenCompose(
-                                                                done ->
-                                                                        handlerFailure == null
-                                                                                ? CompletableFuture
-                                                                                        .<Void>
-                                                                                                completedFuture(
-                                                                                                        null)
-                                                                                : CompletableFuture
-                                                                                        .<Void>
-                                                                                                failedFuture(
-                                                                                                        handlerFailure))))
-                .thenCompose(Function.identity());
     }
 
     private CompletionStage<Void> dispatchLocalOrdinaryActor(

@@ -74,8 +74,7 @@ public record ZLinkAuthorityPut(
                                     replacementOwner.leaseGeneration(),
                                     a.meshName(),
                                     a.nodeRid(),
-                                    a.nodeGeneration(),
-                                    a.activationRecoveryState());
+                                    a.nodeGeneration());
         }
         return new ZLinkAuthorityPut(payload, preserved, replacementOwner);
     }

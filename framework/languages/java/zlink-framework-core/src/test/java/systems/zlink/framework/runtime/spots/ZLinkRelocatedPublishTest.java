@@ -17,7 +17,6 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotSubscription;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -184,7 +183,6 @@ final class ZLinkRelocatedPublishTest {
         String spotId = "relocated-instance-" + UUID.randomUUID();
         Probe.current = probe;
         var options = options();
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("inproc://" + spotId)
                 .objects()
@@ -321,7 +319,6 @@ final class ZLinkRelocatedPublishTest {
         private UserSpotTarget(ZLinkUserSpotExecutionMode mode, Probe probe) throws Exception {
             Probe.current = probe;
             var options = options();
-            options.addRelocationStore(new InMemoryRelocationStore());
             var mesh = options.addRouteMesh(MESH).listen("inproc://" + spotId);
             // A subscribing Spot needs a mesh that takes part in the channel.
             mesh.channelName(CHANNEL).server();
