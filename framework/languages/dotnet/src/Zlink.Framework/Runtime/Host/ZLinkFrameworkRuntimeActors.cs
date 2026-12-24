@@ -517,13 +517,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        return _actorSessionManager.DestroyActorAsync(
-            entrySpotNodeRid,
-            actor,
-            cancellationToken,
-            publishClosing: true
-        );
+        return _actorSessionManager.DestroyActorAsync(entrySpotNodeRid, actor, cancellationToken);
     }
+
+    internal ValueTask EnsureActorNotDestroyedInCurrentTurnAsync(string actorId, bool createOnly) =>
+        _actorSessionManager.EnsureNotDestroyedInCurrentTurnAsync(actorId, createOnly);
 
     internal async ValueTask<ZLinkRemoteActorJoinReply> JoinRoutedActorAsync(
         string spotId,
@@ -3554,79 +3552,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             cancellationToken,
             sourceSessionRid
         );
-    }
-
-    internal ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return CreateLocalActorAsync(actorId, actorType, ZLinkMessage.Empty, cancellationToken);
-    }
-
-    internal ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        ZLinkMessage createRequest,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return CreateLocalActorAsync(
-            actorId,
-            actorType,
-            createRequest,
-            ZLinkActorClaimMode.NewOwner,
-            cancellationToken
-        );
-    }
-
-    private async ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        ZLinkMessage createRequest,
-        ZLinkActorClaimMode claimMode,
-        CancellationToken cancellationToken
-    )
-    {
-        var result = await _actorSessionManager
-            .CreateAndBindActorAsync(
-                actorId,
-                actorType,
-                createRequest,
-                claimMode,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (result.Created)
-        {
-            var state = GetOrCreateActorState(result.Actor.Context.ActorId);
-            var nativeRef =
-                state.NativeActorRef
-                ?? throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    $"Actor '{result.Actor.Context.ActorId}' does not have a native Actor ref after creation."
-                );
-            var response = await NotifyEntrySpotActorCreatedAsync(
-                    result.Actor,
-                    result.CreateRequest,
-                    nativeRef.NodeRid,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (!response.Accepted)
-            {
-                await DestroyActorAsync(nativeRef.NodeRid, result.Actor, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-
-            return result with
-            {
-                Response = response,
-            };
-        }
-
-        return result;
     }
 
     internal ValueTask<CreateActorResult> CreateActorAsync(
