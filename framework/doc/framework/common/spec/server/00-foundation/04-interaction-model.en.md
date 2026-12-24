@@ -397,10 +397,8 @@ is as follows.
 1. The one node that won creation rights from the
    [Location Store](02-glossary.en.md#location-store) runs the
    [factory](02-glossary.en.md#factory).
-2. That node confirms the first record in the [durable activation inbox](02-glossary.en.md#durable-activation-inbox).
-3. It commits a location `Ready` carrying the recovery root and cursor needed for recovery.
-4. The framework restores the first record to the head of the local queue, then opens the
-   activation barrier.
+2. That node keeps the first message at the head of the local queue and commits a location `Ready`.
+3. The framework opens the activation barrier.
 
 A receiver that loses the first-message `Reserve` does not use the winner's result or
 forward its admitted operation. It completes that operation under

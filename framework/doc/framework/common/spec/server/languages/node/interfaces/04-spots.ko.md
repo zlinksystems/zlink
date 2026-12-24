@@ -304,7 +304,7 @@ subscription을 등록할 수 없으며 direct packet과 timer만 처리한다. 
 context `close(...)`를 호출해 종료한다. 일반 message는 missing RID에 새 intent를 만들거나 factory를 직접
 시작하지 않는다.
 
-Stored creation intent의 재개 범위와 steady `Ready` owner 실패의 구분은
+Cold activation을 이어 가는 범위와 steady `Ready` owner 실패의 구분은
 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)가 소유한다.
 
 다음 예제에서 `spotClient`는 `ZLinkSpotOutbound`이고 `cartId`는 호출할 global SpotId다. Instance
