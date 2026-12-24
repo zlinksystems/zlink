@@ -244,7 +244,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return awaitQuiescence()
                 .thenCompose(
                         ignored ->
-                                dispatchQueue.enqueuePreviouslyAccepted(
+                                ZLinkSpotCloseCallAccess.enqueueClosing(
+                                        dispatchQueue,
                                         () -> host.runWithOutbound(outbound, operation)));
     }
 
