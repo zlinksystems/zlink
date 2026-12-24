@@ -122,7 +122,7 @@ void verify_server_descriptor_publishes_framework_entry_spot_without_application
       std::unique_ptr<zlink::framework::location_repository_t> (owned_store.release ()));
     services.add_singleton<zlink::framework::runtime::location_runtime_t> (
       std::make_unique<zlink::framework::runtime::location_runtime_t> (store));
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<zlink::framework::runtime::location_runtime_t> ().start (
@@ -157,7 +157,7 @@ void verify_descriptor_retire_order_and_pre_seal_rollback ()
       std::unique_ptr<zlink::framework::location_repository_t> (owned_store.release ()));
     services.add_singleton<zlink::framework::runtime::location_runtime_t> (
       std::make_unique<zlink::framework::runtime::location_runtime_t> (store));
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<zlink::framework::runtime::location_runtime_t> ().start (

@@ -170,7 +170,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
                    std::make_shared<rt::provider_location_repository_t> (*opaque))
                : std::static_pointer_cast<fw::location_repository_t> (
                    std::make_shared<rt::in_memory_location_repository_t> ());
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     fw::location_reclaim_test_access_t clock;
     clock.bind (*store);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
@@ -264,7 +264,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
           host.join ();
       });
     ASSERT_TRUE (startup_observed->task ().result_for (5s));
-    clock.advance (15s);
+    clock.advance (35s);
     const auto until = std::chrono::steady_clock::now () + 5s;
     while (!app.is_ready () && std::chrono::steady_clock::now () < until)
         std::this_thread::yield ();
@@ -303,7 +303,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
     EXPECT_EQ (before.store_version, during_wait.store_version);
     EXPECT_EQ (0, factories);
-    clock.advance (15s);
+    clock.advance (35s);
     const auto result = client.request_to_spot ("ended-room", traced_request_t{3})
                           .instance_spot ()
                           .in_mesh ("ignored-on-existing-id")
@@ -369,7 +369,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                                std::make_shared<rt::provider_location_repository_t> (*opaque))
                            : std::static_pointer_cast<fw::location_repository_t> (
                                std::make_shared<rt::in_memory_location_repository_t> ());
-                store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+                store->configure_release_wait (std::chrono::milliseconds::zero ());
                 const auto owner =
                   std::get<fw::owner_lease_claimed_t> (
                     store->claim_owner_lease ("stored-owner", 60s).result ().value ())

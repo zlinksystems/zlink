@@ -159,7 +159,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     const bool retained = scenario == user_spot_authority_case_t::expired_retained;
     auto inner = std::make_shared<in_memory_location_store_t> ();
     provider_location_repository_t original (*inner);
-    original.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    original.configure_release_wait (std::chrono::milliseconds::zero ());
     constexpr auto owner_lease_ttl = 60s;
     const auto claimed =
       original.claim_owner_lease ("expired-ready-owner", owner_lease_ttl).result ();
@@ -266,7 +266,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
         ASSERT_TRUE (std::holds_alternative<fw::authority_snapshot_t> (unchanged.value ()));
         EXPECT_EQ (std::get<fw::authority_snapshot_t> (unchanged.value ()).store_version,
                    std::get<fw::authority_snapshot_t> (observed.value ()).store_version);
-        reclaim_clock.advance (15s);
+        reclaim_clock.advance (35s);
     }
     const auto result = services.get_required<fw::spot_manager_t> ()
                           .get_or_create (request.key.global_id, room_type)

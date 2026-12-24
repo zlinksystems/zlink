@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -43,6 +45,19 @@ struct location_write_result_t
     }
 };
 
+// Location Store §8.1. Names one namespace of one Location Store.
+struct store_id_t
+{
+    std::array<std::byte, 16> bytes{};
+    friend bool operator== (const store_id_t &, const store_id_t &) = default;
+};
+
+enum class store_format_result_t
+{
+    ready = 1,
+    store_changed = 2
+};
+
 struct location_owner_token_t
 {
     std::string owner_id;
@@ -61,8 +76,14 @@ struct owner_lease_conflict_t
 struct owner_lease_generation_exhausted_t
 {
 };
-using owner_lease_claim_result_t =
-  std::variant<owner_lease_claimed_t, owner_lease_conflict_t, owner_lease_generation_exhausted_t>;
+// The Store no longer holds the Store ID this process remembers (Location runtime §5.1).
+struct owner_lease_store_changed_t
+{
+};
+using owner_lease_claim_result_t = std::variant<owner_lease_claimed_t,
+                                                owner_lease_conflict_t,
+                                                owner_lease_generation_exhausted_t,
+                                                owner_lease_store_changed_t>;
 
 struct owner_lease_renewed_t
 {

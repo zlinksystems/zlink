@@ -24,7 +24,7 @@ class accepted_source_repository_t final : public fw::runtime::in_memory_locatio
   public:
     accepted_source_repository_t ()
     {
-        configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        configure_release_wait (std::chrono::milliseconds::zero ());
     }
 
     std::optional<fw::owner_lease_read_result_t> lease_override;

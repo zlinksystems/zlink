@@ -359,7 +359,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         auto services = app->advanced ().services ().build_provider ();
         fw::location_reclaim_test_access_t clock;
         clock.bind (services.get_required<fw::location_repository_t> (),
-                    [clock] { clock.advance (15s); });
+                    [clock] { clock.advance (35s); });
     }
     char command[] = "creating-follow";
     char *argv[] = {command};

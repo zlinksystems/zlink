@@ -501,7 +501,7 @@ void start_host (host_t &host)
     auto services = host.app.advanced ().services ().build_provider ();
     fw::location_reclaim_test_access_t clock;
     clock.bind (services.get_required<fw::location_repository_t> (),
-                [clock] { clock.advance (std::chrono::seconds (15)); });
+                [clock] { clock.advance (std::chrono::seconds (35)); });
     host.thread = std::thread ([&host] {
         char program[] = "route-mesh-placement-conformance";
         char *arguments[] = {program, nullptr};

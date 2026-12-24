@@ -363,7 +363,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
 
     fw::runtime::in_memory_location_store_t provider;
     fw::runtime::provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-1", 30s).result ().value ();
     const auto *claimed = std::get_if<fw::owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);

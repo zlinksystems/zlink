@@ -19,7 +19,7 @@ class counting_location_repository_t final
   public:
     counting_location_repository_t ()
     {
-        configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        configure_release_wait (std::chrono::milliseconds::zero ());
     }
 
     zlink::framework::task_t<zlink::framework::object_reserve_result_t>

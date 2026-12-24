@@ -215,7 +215,7 @@ void verify_route_internal_packets_precede_application_dispatch ()
       std::unique_ptr<location_repository_t> (owned_store.release ()));
     services.add_singleton<runtime::location_runtime_t> (
       std::make_unique<runtime::location_runtime_t> (location_store));
-    location_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    location_store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     auto &actor_gateway = provider.get_required<actor_gateway_runtime_t> ();

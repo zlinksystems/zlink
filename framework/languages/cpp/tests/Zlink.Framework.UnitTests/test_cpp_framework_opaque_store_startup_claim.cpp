@@ -582,7 +582,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
                 std::make_shared<provider_location_repository_t> (*store))
             : std::static_pointer_cast<location_repository_t> (
                 std::make_shared<reclaim_count_memory_repository_t> (store->mesh_claims));
-        repository->configure_reclaim_margin (0ms);
+        repository->configure_release_wait (0ms);
         const auto owner =
           std::get<owner_lease_claimed_t> (
             repository->claim_owner_lease ("old-fixed-owner", 60s).result ().value ())

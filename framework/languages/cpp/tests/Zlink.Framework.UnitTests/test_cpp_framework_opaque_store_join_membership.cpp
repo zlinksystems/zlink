@@ -138,9 +138,9 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
     const auto [provider_backend, scenario] = GetParam ();
     counter_conflict_store_t provider;
     provider_location_repository_t persistent (provider);
-    persistent.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    persistent.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory;
-    memory.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory.configure_release_wait (std::chrono::milliseconds::zero ());
     location_repository_t &repository = provider_backend
                                           ? static_cast<location_repository_t &> (persistent)
                                           : static_cast<location_repository_t &> (memory);

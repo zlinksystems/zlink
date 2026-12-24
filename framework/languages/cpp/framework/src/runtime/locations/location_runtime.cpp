@@ -34,6 +34,10 @@ std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
 
 namespace zlink::framework::runtime
 {
+namespace
+{
+constexpr char store_changed_message[] = "The Location Store changed since this process joined it";
+}
 
 task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_attempt_t> attempt,
                                                    location_owner_token_t token,
@@ -419,6 +423,12 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                                                         : "Location Store conversion timed out"));
             co_return outcome;
         }
+        if (format->value () == store_format_result_t::store_changed) {
+            co_await heartbeat_failure (attempt, store_changed_message);
+            outcome.rejection = owner_lease_claim_rejection_t::store_changed;
+            outcome.message = store_changed_message;
+            co_return outcome;
+        }
 
         std::string failure = "owner lease claim timed out";
         std::optional<owner_lease_claim_result_t> claim;
@@ -473,6 +483,12 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             co_await heartbeat_failure (attempt, "owner lease generation is exhausted");
             outcome.rejection = owner_lease_claim_rejection_t::generation_exhausted;
             outcome.message = "owner lease generation is exhausted";
+            co_return outcome;
+        }
+        if (std::holds_alternative<owner_lease_store_changed_t> (*claim)) {
+            co_await heartbeat_failure (attempt, store_changed_message);
+            outcome.rejection = owner_lease_claim_rejection_t::store_changed;
+            outcome.message = store_changed_message;
             co_return outcome;
         }
         bool scheduled_heartbeat = false;
@@ -785,6 +801,9 @@ void location_runtime_t::start (zlink::routing_id_t node_rid, std::stop_token ca
           infrastructure_result ([&] { return _store->ensure_store_format (cancellation); });
         operation_started_at = std::chrono::steady_clock::now ();
         const auto deadline_at = operation_started_at + _options.owner_lease_renew_timeout;
+        if (format && format.value () == store_format_result_t::store_changed)
+            throw owner_lease_claim_rejected_error_t (owner_lease_claim_rejection_t::store_changed,
+                                                      deadline_at, store_changed_message);
         if (format) {
             renew_owner_lease_once_at (operation_started_at, deadline_at, cancellation);
         } else {
@@ -1506,9 +1525,13 @@ location_runtime_t::location_runtime_t (
   std::function<void (authority_key_t, std::optional<std::string>)> observe_route) :
     _store (&store), _options (options), _owner_id (std::move (owner_id))
 {
-    _store->configure_reclaim_margin (_options.owner_lease_fencing_margin);
+    _store->configure_release_wait (
+      owner_release_wait (default_owner_isolation_timeout (_options.owner_lease_ttl),
+                          _options.owner_lease_fencing_margin, _options.owner_lease_ttl));
     auto access = std::make_shared<location_repository_t::access_t> ();
-    access->renew_interval = _options.owner_lease_renew_interval;
+    access->owner = [lease = _owner_lease] {
+        return std::atomic_load_explicit (lease.get (), std::memory_order_acquire)->token;
+    };
     access->isolate = [lane = _lane, observers = _execution_discard_requests] (
                         isolated_authorities_t ids) -> task_t<void> {
         const auto registered = co_await lane->run_task ([observers] { return *observers; });

@@ -580,7 +580,7 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
           repository.read_authority (rt::spot_authority_key ("ended-user")).result ().value ());
         EXPECT_EQ (before.store_version, during_wait.store_version);
         EXPECT_EQ (factories->load (), 0);
-        clock.advance (std::chrono::seconds (15));
+        clock.advance (std::chrono::seconds (35));
         const auto created = manager.get_or_create (fw::spot_id_t ("ended-user"), "room")
                                .in_mesh ("factory-mesh")
                                .timeout (std::chrono::seconds (3))

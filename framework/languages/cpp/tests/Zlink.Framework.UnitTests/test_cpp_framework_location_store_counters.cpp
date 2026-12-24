@@ -323,7 +323,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
         creation_request[index] = static_cast<std::byte> ((index * 131u + 7u) & 0xffu);
 
     fwruntime::provider_location_repository_t repository (*store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto lease =
       repository.claim_owner_lease ("vlm2-owner-" + unique, 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);

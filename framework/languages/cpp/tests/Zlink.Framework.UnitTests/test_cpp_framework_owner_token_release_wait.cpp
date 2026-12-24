@@ -7,13 +7,32 @@ namespace
 class OwnerTokenReleaseWait : public DiscardedAuthority
 {
   protected:
-    bool release (const char *id,
-                  const authority_snapshot_t &before,
-                  const location_owner_token_t &target)
+    void SetUp () override
     {
-        return repository->cleanup_discarded (actor_authority_key (id), before, target)
-          .result ()
-          .value ();
+        DiscardedAuthority::SetUp ();
+        disable_policy ();
+    }
+
+    void disable_policy ()
+    {
+        ASSERT_EQ (repository->remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, owner)
+                     .result ()
+                     .value (),
+                   location_write_status_t::stored);
+        descriptor.object_capabilities.front ().policy = maintenance_policy_kind_t::disabled;
+        publish ();
+    }
+
+    bool release (const char *id, const authority_snapshot_t &before)
+    {
+        const auto released =
+          repository
+            ->release_ended_reservation (actor_authority_key (id), before.store_version, {},
+                                         request (id))
+            .result ();
+        if (!released)
+            EXPECT_EQ (released.error_kind (), framework_error_kind_t::unavailable);
+        return released && released.value ();
     }
 };
 
@@ -24,29 +43,29 @@ TEST_P (OwnerTokenReleaseWait, SharesElapsedWaitAcrossRowsAndSeparatesGeneration
     const auto next = replace_owner ();
     owner = next;
     const auto new_generation = create ("new-generation");
-    const auto target = replace_owner ();
+    (void) replace_owner ();
     ASSERT_EQ (next.lease_generation, first.owner.lease_generation + 1);
 
-    repository->configure_reclaim_margin (5s);
-    EXPECT_FALSE (release ("first", first, target));
-    clock.advance (14999ms);
-    EXPECT_FALSE (release ("first", first, target));
+    repository->configure_release_wait (35s);
+    EXPECT_FALSE (release ("first", first));
+    clock.advance (34999ms);
+    EXPECT_FALSE (release ("first", first));
     clock.advance (1ms);
-    EXPECT_TRUE (release ("first", first, target));
-    EXPECT_TRUE (release ("second", second, target));
-    EXPECT_FALSE (release ("new-generation", new_generation, target));
-    clock.advance (15s);
-    EXPECT_TRUE (release ("new-generation", new_generation, target));
+    EXPECT_TRUE (release ("first", first));
+    EXPECT_TRUE (release ("second", second));
+    EXPECT_FALSE (release ("new-generation", new_generation));
+    clock.advance (35s);
+    EXPECT_TRUE (release ("new-generation", new_generation));
 }
 
 TEST_P (OwnerTokenReleaseWait, StartsFreshForANewRepository)
 {
     const auto first = create ("first");
     auto untouched = create ("untouched");
-    auto target = replace_owner ();
-    repository->configure_reclaim_margin (5s);
-    ASSERT_FALSE (release ("first", first, target));
-    clock.advance (15s);
+    (void) replace_owner ();
+    repository->configure_release_wait (35s);
+    ASSERT_FALSE (release ("first", first));
+    clock.advance (35s);
 
     provider_location_repository_t restarted_provider{opaque};
     in_memory_location_repository_t restarted_memory;
@@ -55,16 +74,17 @@ TEST_P (OwnerTokenReleaseWait, StartsFreshForANewRepository)
     } else {
         // A new in-memory repository owns its own rows. Seed the same owner and lease history.
         repository = &restarted_memory;
-        repository->configure_reclaim_margin (0ms);
+        repository->configure_release_wait (0ms);
         seed_owner ();
+        disable_policy ();
         untouched = create ("untouched");
-        target = replace_owner ();
+        (void) replace_owner ();
     }
     clock.bind (*repository);
-    repository->configure_reclaim_margin (5s);
-    EXPECT_FALSE (release ("untouched", untouched, target));
-    clock.advance (15s);
-    EXPECT_TRUE (release ("untouched", untouched, target));
+    repository->configure_release_wait (35s);
+    EXPECT_FALSE (release ("untouched", untouched));
+    clock.advance (35s);
+    EXPECT_TRUE (release ("untouched", untouched));
 }
 
 INSTANTIATE_TEST_SUITE_P (Backends, OwnerTokenReleaseWait, ::testing::Bool ());

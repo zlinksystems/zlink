@@ -44,6 +44,8 @@ class observed_store_t final : public location_store_t
             throw framework_exception_t (framework_error_kind_t::unavailable, "membership scan");
         if (expire_scan && request.cursor)
             co_return store_scan_expired_t{};
+        if (before_next_page && request.cursor)
+            before_next_page (request);
         scan_prefixes.push_back (request.prefix);
         request.limit = 1;
         auto result = co_await inner.scan (std::move (request));
@@ -58,6 +60,7 @@ class observed_store_t final : public location_store_t
     std::function<task_t<void> ()> before_write;
     std::function<task_t<void> (const store_write_request_t &, const store_write_result_t &)>
       after_write;
+    std::function<void (const store_scan_request_t &)> before_next_page;
     bool fail_scan = false;
     bool expire_scan = false;
 };
@@ -77,7 +80,8 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
     {
         repository = GetParam () ? static_cast<location_repository_t *> (&provider) : &memory;
         clock.bind (*repository);
-        repository->configure_reclaim_margin (0ms);
+        clock.bind (opaque.inner);
+        repository->configure_release_wait (0ms);
         seed_owner ();
     }
 

@@ -613,7 +613,7 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     namespace host = runtime::host;
     namespace protocol = runtime::protocol;
     runtime::in_memory_location_repository_t authority_repository;
-    authority_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    authority_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto target_owner =
       std::get<owner_lease_claimed_t> (
         authority_repository.claim_owner_lease ("seal-dedup-target-owner", 30s).result ().value ())

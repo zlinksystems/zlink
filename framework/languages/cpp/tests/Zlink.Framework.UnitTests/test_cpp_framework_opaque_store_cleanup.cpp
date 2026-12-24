@@ -51,7 +51,7 @@ void expect_cleanup3462_capacity_returned (bool active)
 {
     in_memory_location_store_t opaque;
     provider_location_repository_t repository (opaque);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("cleanup-owner", 60s).result ().value ())
                          .token;
@@ -141,7 +141,7 @@ void expect_cleanup3462_descriptor_deadline (bool expire)
 {
     unanswered_descriptor_store_t opaque (unanswered_descriptor_store_t::phase_t::initial_read);
     provider_location_repository_t repository (opaque);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("deadline-owner", 60s).result ().value ())
                          .token;
