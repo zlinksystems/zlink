@@ -718,6 +718,9 @@ queue를 복원한다 — 위 표의 `Blocked/RelocationFailed` 경로와 같다
 목록의 내용 확인값이 처음 저장한 목록과 다르면 다시 시도해도 복구할 수 없는 `DataLost`다.
 이전 목록을 추측하거나 source로 되돌리지 않는다.
 
+Host는 descriptor를 바꾸기 전에 Location Store에 닿지 못하는 것을 확인하면 아무것도 바꾸지 않고
+`Blocked/StoreUnavailable`로 끝나며 `Serving`을 유지한다. 다음 문단은 descriptor 기록을 시도한 뒤에만 적용한다.
+
 일부 MeshNode의 `Relocating` descriptor 기록 결과를 확인하지 못하면 시도한 모든 descriptor를
 `Serving`으로 되돌린다. 모든 변경 취소를 확인해야 `Blocked/StoreUnavailable`이다. 하나라도
 확인할 수 없으면 새 작업을 받지 않고 정해진 최대 시간 동안 정리한 뒤

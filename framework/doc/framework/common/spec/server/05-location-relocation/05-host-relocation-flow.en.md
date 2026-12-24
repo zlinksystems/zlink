@@ -793,6 +793,10 @@ memory — the same path as `Blocked/RelocationFailed` in the table above. If th
 list, it's an unrecoverable `DataLost` even on retry. It doesn't guess a previous list or
 roll back to the source.
 
+If the host finds that it can't reach the Location Store before it changes any descriptor, it
+changes nothing, ends as `Blocked/StoreUnavailable`, and stays `Serving`. The next paragraph
+applies only after a descriptor write was attempted.
+
 If some MeshNodes' `Relocating` descriptor write result can't be confirmed, every
 attempted descriptor is rolled back to `Serving`. Only once every rollback is confirmed
 is it `Blocked/StoreUnavailable`. If even one can't be confirmed, no new work is
