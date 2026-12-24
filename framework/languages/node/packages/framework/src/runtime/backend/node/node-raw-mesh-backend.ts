@@ -657,11 +657,18 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   forgetPeer(nodeRoutingId: string, lifecycleGeneration: bigint): void {
     const runtime = this.requireRuntime();
     const endpoint = runtime.observePeerRoute(nodeRoutingId, lifecycleGeneration).endpoint;
-    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) return;
+    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) {
+      const expected = runtime.expectedPeers.get(nodeRoutingId);
+      if (expected?.lifecycleGeneration === lifecycleGeneration) {
+        delete expected.monitoringState;
+      }
+      return;
+    }
     runtime.forgetPeerExpectation(nodeRoutingId, lifecycleGeneration);
   }
 
   expectPeer(peer: {
+    readonly monitoringState?: string;
     readonly nodeRoutingId: string;
     readonly endpoint: string;
     readonly securityIdentity?: string;
@@ -671,7 +678,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       peer.endpoint,
       peer.nodeRoutingId,
       peer.securityIdentity,
-      peer.lifecycleGeneration
+      peer.lifecycleGeneration,
+      peer.monitoringState
     );
     this.scheduleMaintenance();
   }
@@ -1013,7 +1021,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           !visit(
             index,
             rid,
-            peer.state,
+            monitoredPeerState(
+              peer.state,
+              topology?.knownPeerState(rid),
+              this.runtime?.expectedPeers.get(rid),
+              topology?.knownPeerGeneration(rid)
+            ),
             topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration)
           )
         ) {
@@ -1089,7 +1102,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           rank += disconnectedRanks.get(intentId) ?? 0;
         }
         const position = first + rank < end ? first + rank : -1;
-        const state = this.routeMeshPeerState(rid, source, descriptor);
+        const state = monitoredPeerState(
+          this.routeMeshPeerState(rid, source, descriptor),
+          descriptor?.state ?? topology?.knownPeerState(rid),
+          this.runtime?.expectedPeers.get(rid),
+          descriptor?.lifecycleGeneration ?? topology?.knownPeerGeneration(rid)
+        );
         const channels =
           state === MeshPeerRuntimeState.Serving && descriptor !== undefined
             ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
@@ -3322,6 +3340,21 @@ function stateCode(state: ServiceNodeDescriptor['state']): MeshNodeRuntimeState 
     case 'error':
       return MeshNodeRuntimeState.Error;
   }
+}
+
+function monitoredPeerState(
+  connection: MeshPeerEntry['state'],
+  advertised: ServiceNodeDescriptor['state'] | undefined,
+  expected: { monitoringState?: string; lifecycleGeneration?: bigint } | undefined,
+  generation: bigint | undefined
+): MeshPeerEntry['state'] {
+  if (connection === MeshPeerRuntimeState.NotRequired) return connection;
+  const locationDraining =
+    expected?.monitoringState === 'draining' &&
+    (generation === undefined || expected.lifecycleGeneration === generation);
+  return advertised === 'retiring' || advertised === 'draining' || locationDraining
+    ? MeshPeerRuntimeState.Draining
+    : connection;
 }
 
 function peerStateCode(state: ServiceNodeDescriptor['state']): number {

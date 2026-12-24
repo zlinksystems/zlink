@@ -349,6 +349,14 @@ export class ServiceTopologyRegistry {
     return descriptor?.lifecycleGeneration === generation ? descriptor.channels : undefined;
   }
 
+  knownPeerGeneration(rid: string): bigint | undefined {
+    return this.knownPeerDescriptor(rid)?.lifecycleGeneration;
+  }
+
+  knownPeerState(rid: string): ServiceNodeState | undefined {
+    return this.knownPeerDescriptor(rid)?.state;
+  }
+
   hasKnownPeerDescriptor(rid: string): boolean {
     return this.knownPeerDescriptor(rid) !== undefined;
   }
