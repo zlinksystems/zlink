@@ -89,12 +89,8 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
                 new ZLinkSerialExecutionQueue(
                         host.infrastructureExecutor(), ZLinkExecutionLanePolicy.spot());
         this.serials =
-                new ZLinkSpotSerialExecutor(
-                        dispatchQueue,
-                        infrastructureQueue,
-                        host.serialExecutor(),
-                        ZLinkUserSpotExecutionMode.PER_ACTOR,
-                        false);
+                ZLinkSpotSerialExecutor.forEntrySpot(
+                        dispatchQueue, infrastructureQueue, host.serialExecutor());
         this.outbound = host.createContextOutbound(backendSpot, nodeRid);
         this.handlerInstances = host.createHandlerInstances();
         this.timerSurface = new ZLinkEntrySpotTimerSurface(this);
@@ -962,6 +958,11 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.executeLifecycle(() -> runLifecycleExecution(operation));
     }
 
+    @Override
+    public CompletionStage<Void> postLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return serials.requestLifecycle(() -> runLifecycleExecution(operation));
+    }
+
     CompletionStage<Void> enqueueJoinLifecycle(Supplier<CompletionStage<Void>> operation) {
         return serials.enqueueSpotLifecycleAdmission(
                 () -> {
@@ -1039,10 +1040,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
 
     boolean tryEnqueueSpot(Supplier<CompletionStage<Void>> operation, Runnable release) {
         return serials.tryEnqueueSpot(operation, release);
-    }
-
-    boolean isCurrentSpotTurn() {
-        return serials.isCurrentSpotTurn();
     }
 
     CompletionStage<Map<String, ZLinkSerialExecutionQueue>> relocationLanesAsync(

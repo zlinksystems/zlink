@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -21,16 +22,42 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class ZLinkChannelDispatchReporter {
+    private static final String REPLIES = "replies";
+
     private final ZLinkDispatchErrorReporter reporter;
     private final ZLinkCodecRegistration codecs;
+    // Counts the reply submits that are inside a binding call.
+    private final ZLinkMeshDrainCoordinator replySubmits =
+            new ZLinkMeshDrainCoordinator(List.of(REPLIES));
 
     ZLinkChannelDispatchReporter(
             ZLinkDispatchErrorReporter reporter, ZLinkCodecRegistration codecs) {
         this.reporter = reporter;
         this.codecs = codecs;
+    }
+
+    /**
+     * Refuses later replies and completes once no reply submit is inside a binding call. Core
+     * refuses to close a ROUTER while a reply waits for its peer, so the socket owner closes it
+     * after this. Each submit ends within the send timeout it started with.
+     */
+    CompletionStage<Void> closeReplies() {
+        return replySubmits.sealAndAwaitZero(REPLIES);
+    }
+
+    private void beginReply() {
+        if (!replySubmits.tryAcquire(REPLIES)) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN, "channel runtime is closed");
+        }
+    }
+
+    private void endReply() {
+        replySubmits.release(REPLIES);
     }
 
     void replyRegisteredPayloadAndClose(
@@ -371,39 +398,9 @@ final class ZLinkChannelDispatchReporter {
         return ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
     }
 
-    static void replyAndClose(
+    void replyAndClose(
             ZLinkBackendRouterSocket router, ZLinkBackendReceived received, Message reply) {
-        replyPayloadAndClose(router, received, null, reply);
-    }
-
-    static void replyAndClose(ZLinkBackendReceived received, Message reply) {
-        try {
-            received.reply(List.of(reply));
-        } finally {
-            reply.close();
-        }
-    }
-
-    static void replyAndClose(
-            ZLinkBackendRouterSocket router, RoutingId routingId, long requestSeq, Message reply) {
-        try {
-            router.reply(routingId, requestSeq, List.of(reply));
-        } finally {
-            reply.close();
-        }
-    }
-
-    /**
-     * Writes a successful request reply. An envelope request gets a kind-2 envelope reply echoing
-     * the request identifiers (shared cross-language wire); a legacy raw request keeps the raw
-     * single-part reply.
-     */
-    static void replyPayloadAndClose(
-            ZLinkBackendRouterSocket router,
-            ZLinkBackendReceived received,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            ZLinkFrameworkMultipartView reply) {
-        replyPartsAndClose(router, received, replyParts(requestHeader, reply, null, null, null));
+        replyPartsAndClose(router, received, List.of(reply));
     }
 
     private static List<Message> encodeReply(
@@ -422,49 +419,33 @@ final class ZLinkChannelDispatchReporter {
         return logicalParts.getFirst();
     }
 
-    static void replyRawMessageAndClose(Received received, Message reply) {
+    private void replyRawMessageAndClose(Received received, Message reply) {
         try {
-            received.reply().message(reply).submit();
+            beginReply();
+            try {
+                received.reply().message(reply).submit();
+            } finally {
+                endReply();
+            }
         } finally {
             reply.close();
         }
     }
 
-    private static void replyPartsAndClose(
+    private void replyPartsAndClose(
             ZLinkBackendRouterSocket router, ZLinkBackendReceived received, List<Message> parts) {
         try {
-            if (received.hasDirectReplyPath()) received.reply(parts);
-            else
-                router.reply(
-                        received.routingId().orElseThrow(),
-                        received.requestSeq().orElseThrow(),
-                        parts);
-        } finally {
-            ZLinkFrameworkMultipartView.closeAll(parts);
-        }
-    }
-
-    static void replyPayloadAndClose(
-            ZLinkBackendReceived received,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            ZLinkFrameworkMultipartView reply) {
-        List<Message> parts = replyParts(requestHeader, reply, null, null, null);
-        try {
-            received.reply(parts);
-        } finally {
-            ZLinkFrameworkMultipartView.closeAll(parts);
-        }
-    }
-
-    static void replyPayloadAndClose(
-            ZLinkBackendRouterSocket router,
-            RoutingId routingId,
-            long requestSeq,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            ZLinkFrameworkMultipartView reply) {
-        List<Message> parts = replyParts(requestHeader, reply, null, null, null);
-        try {
-            router.reply(routingId, requestSeq, parts);
+            beginReply();
+            try {
+                if (received.hasDirectReplyPath()) received.reply(parts);
+                else
+                    router.reply(
+                            received.routingId().orElseThrow(),
+                            received.requestSeq().orElseThrow(),
+                            parts);
+            } finally {
+                endReply();
+            }
         } finally {
             ZLinkFrameworkMultipartView.closeAll(parts);
         }
@@ -492,72 +473,31 @@ final class ZLinkChannelDispatchReporter {
         }
     }
 
-    static List<Message> replyParts(
-            ZLinkChannelEnvelope.Header requestHeader,
-            Message reply,
-            ZLinkChannelEnvelope.PreparedNames channelNames,
-            ZLinkChannelEnvelope.PreparedNames names,
-            ZLinkCodecRegistration codecs) {
-        if (requestHeader == null) return List.of(reply);
+    private void replyRawAndClose(ZLinkBackendReceived received, List<Message> reply) {
         try {
-            return ZLinkChannelEnvelope.encode(
-                    ZLinkChannelEnvelope.reply(requestHeader),
-                    reply,
-                    channelNames,
-                    names,
-                    codecs == null
-                            ? null
-                            : codecs.envelopeContentNamesFor(requestHeader.contentType()));
-        } catch (RuntimeException | Error failure) {
-            reply.close();
-            throw failure;
-        }
-    }
-
-    static void replyPayloadAndClose(
-            ZLinkBackendRouterSocket router,
-            ZLinkBackendReceived received,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            Message reply) {
-        replyPartsAndClose(router, received, replyParts(requestHeader, reply, null, null, null));
-    }
-
-    static void replyPayloadAndClose(
-            ZLinkBackendReceived received,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            Message reply) {
-        replyPayloadAndClose(received, requestHeader, ZLinkFrameworkMultipartView.owned(reply));
-    }
-
-    static void replyPayloadAndClose(
-            ZLinkBackendRouterSocket router,
-            RoutingId routingId,
-            long requestSeq,
-            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            Message reply) {
-        replyPayloadAndClose(
-                router,
-                routingId,
-                requestSeq,
-                requestHeader,
-                ZLinkFrameworkMultipartView.owned(reply));
-    }
-
-    static void replyRawAndClose(ZLinkBackendReceived received, List<Message> reply) {
-        try {
-            received.reply(reply);
+            beginReply();
+            try {
+                received.reply(reply);
+            } finally {
+                endReply();
+            }
         } finally {
             reply.forEach(Message::close);
         }
     }
 
-    static void replyRawAndClose(
+    private void replyRawAndClose(
             ZLinkBackendRouterSocket router,
             RoutingId routingId,
             long requestSeq,
             List<Message> reply) {
         try {
-            router.reply(routingId, requestSeq, reply);
+            beginReply();
+            try {
+                router.reply(routingId, requestSeq, reply);
+            } finally {
+                endReply();
+            }
         } finally {
             reply.forEach(Message::close);
         }

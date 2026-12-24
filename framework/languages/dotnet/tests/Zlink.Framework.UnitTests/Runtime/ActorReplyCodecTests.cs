@@ -478,7 +478,12 @@ public sealed class ActorReplyCodecTests
                 }
                 Assert.NotNull(row);
                 if (remote)
+                {
                     Assert.NotEqual(caller.LocalNodeRid, row!.ActorRef.NodeRid);
+                    // A send does not wait for the connection as a request does
+                    // (submit and completion 5).
+                    await caller.WaitForRouteAsync(owner);
+                }
                 else
                     Assert.Equal(caller.LocalNodeRid, row!.ActorRef.NodeRid);
                 return new ActorHosts(actorHost, callerHost, caller, actorId, probe);
@@ -530,6 +535,18 @@ public sealed class ActorReplyCodecTests
     {
         internal IServiceProvider Services => provider;
         internal RoutingId LocalNodeRid => runtime.GetMeshNodeRuntime(MeshName).Node.RoutingId;
+
+        internal async Task WaitForRouteAsync(RoutingId target)
+        {
+            var node = runtime.GetMeshNodeRuntime(MeshName).Node;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var route = node.ObservePeerRoute(target);
+            while (route.ReadyGeneration == 0)
+            {
+                await route.Changed.WaitAsync(deadline.Token);
+                route = node.ObservePeerRoute(target);
+            }
+        }
 
         internal void EnableDiagnostics() =>
             runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
