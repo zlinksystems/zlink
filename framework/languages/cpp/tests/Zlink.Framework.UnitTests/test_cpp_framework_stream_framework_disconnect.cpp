@@ -18,6 +18,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include <boost/beast/websocket.hpp>
 #include "../support/loopback_tcp_endpoint.hpp"
 

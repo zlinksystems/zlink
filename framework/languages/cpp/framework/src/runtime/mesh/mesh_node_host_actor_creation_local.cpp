@@ -12,6 +12,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
+#include "runtime/spots/activation_admission.hpp"
 
 
 #include <algorithm>

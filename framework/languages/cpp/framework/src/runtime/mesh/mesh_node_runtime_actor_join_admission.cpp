@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <algorithm>
 #include <limits>
