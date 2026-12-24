@@ -640,7 +640,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         == participant.sourceAuthorityOwnerGeneration(),
                 "target authority owner generation");
         ZLinkMessage reply =
-                recovery.reply().length == 0
+                recovery.replyContentType() == null
                         ? ZLinkMessage.empty()
                         : ZLinkMessage.fromEncoded(
                                 ZLinkEncodedPayload.from(recovery.reply()),
