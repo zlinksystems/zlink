@@ -1883,7 +1883,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const sessions: SourceActorSession[] = [];
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
-    let spotSealCommitted = false;
     let readinessBoundaryConsumed = false;
     let interruptionStartedAt: number | undefined;
     const spotRegistration = this.spotRegistration(
@@ -1979,20 +1978,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       commitSeal: async (followAuthorities) => {
         const failures: unknown[] = [];
         try {
-          if (!spotSealCommitted) {
-            if (spotCapture === undefined || !(await activation.commitRelocation(spotCapture))) {
-              throw new Error(`Spot '${String(activation.spotId)}' relocation seal became stale.`);
-            }
-            spotSealCommitted = true;
-          }
-          if (spotMessageFollowSeal !== undefined) {
-            await this.commitSpotMessageFollow(
-              meshName,
-              spotMessageFollowSeal,
-              followAuthorities.get(spotKey.value),
-              activation
-            );
-          }
+          await this.retireSpotSeal(
+            meshName,
+            activation,
+            spotCapture,
+            spotMessageFollowSeal,
+            followAuthorities.get(spotKey.value)
+          );
         } catch (error) {
           failures.push(error);
         }
@@ -2103,7 +2095,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (onCleanupError === undefined) throw cleanup;
           onCleanupError(cleanup);
         }
-      }
+      },
+      discardSeal: () =>
+        this.retireSpotSeal(meshName, activation, spotCapture, spotMessageFollowSeal, undefined)
     };
     const actorUnits = actorStates.map((state) =>
       this.actorCaptureUnit(
@@ -2373,7 +2367,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
-    let sealCommitted = false;
     let interruptionStartedAt: number | undefined;
     const spotUnit: ServiceRelocationCaptureUnit = {
       authorityKey: spotKey.value,
@@ -2402,22 +2395,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       // Spot relocation adapter are intentionally not part of this unit.
       captureApplicationState: async () => Buffer.alloc(0),
       commitSeal: async (followAuthorities) => {
-        if (!sealCommitted) {
-          if (spotCapture === undefined || !(await activation.commitRelocation(spotCapture))) {
-            throw new Error(
-              `PerActor Spot '${String(activation.spotId)}' relocation seal became stale.`
-            );
-          }
-          sealCommitted = true;
-        }
-        if (spotMessageFollowSeal !== undefined) {
-          await this.commitSpotMessageFollow(
-            meshName,
-            spotMessageFollowSeal,
-            followAuthorities.get(spotKey.value),
-            activation
-          );
-        }
+        await this.retireSpotSeal(
+          meshName,
+          activation,
+          spotCapture,
+          spotMessageFollowSeal,
+          followAuthorities.get(spotKey.value)
+        );
         await this.requireSpotManager().completeRelocationSource(activation);
       },
       abortSeal: async (onCleanupError) => {
@@ -2438,7 +2422,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             onCleanupError(error);
           }
         }
-      }
+      },
+      discardSeal: () =>
+        this.retireSpotSeal(meshName, activation, spotCapture, spotMessageFollowSeal, undefined)
     };
     const aggregateId = this.reserveRelocationId();
     const relocationMetric =
@@ -3100,23 +3086,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         failure = { error };
       }
       try {
-        try {
-          if (settlement === undefined) {
-            settlement = await this.settleSourceAuthority(
-              captured.envelope,
-              primary,
-              targetFence,
-              restoreDeadlineReached,
-              window,
-              relocationMetric
-            );
-          } else if (failure !== undefined) {
-            // Restoration without authority settlement did not confirm Preserve.
-            throw failure.error;
-          }
-        } finally {
-          if (settlement === 'source') {
-            await this.releaseSourceAuthority(captured.envelope, async () => {
+        for (;;) {
+          const settled = settlement === undefined;
+          settlement ??= await this.settleSourceAuthority(
+            captured.envelope,
+            primary,
+            targetFence,
+            restoreDeadlineReached,
+            window,
+            relocationMetric
+          );
+          if (settlement !== 'source') break;
+          const released = await this.releaseSourceAuthority(
+            captured.envelope,
+            primary,
+            async () => {
               // Source restoration is authorized: captured queue, timers and held records
               // return in their accepted order, and source dispatch reopens.
               try {
@@ -3126,8 +3110,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               } catch (error) {
                 throw failure === undefined ? error : failure.error;
               }
-            });
+            }
+          );
+          if (released) {
+            // Restoration without authority settlement did not confirm Preserve.
+            if (!settled && failure !== undefined) throw failure.error;
+            break;
           }
+          settlement = undefined;
         }
         this.completeSourceRelocationMetric(relocationMetric, settlement);
       } catch (error) {
@@ -3536,13 +3526,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           return false;
         });
         if (leaseExpired) return 'lost';
-        const { payload, relocation } = observed.current;
-        const abortStandalone =
-          relocation?.relocationId === envelope.aggregateId &&
-          isStandaloneActorRelocation(
-            observed.current.allocation.objectKind,
-            envelope.participants.length
-          );
+        const { payload, relocation, aggregateMarker } = observed.current;
+        // The Preserve ends the relocation in the same write. A row that a prepared aggregate
+        // holds leaves its relocation record to the Store, which aborts both together.
+        const abortsRelocation =
+          relocation?.relocationId === envelope.aggregateId && aggregateMarker === undefined;
         const publication = this.codec.read(payload);
         const preserved = await this.writeOwnedAuthority(
           { value: primaryKey(envelope) } as ZLinkAuthorityKey,
@@ -3550,7 +3538,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           {
             kind: 'put',
             generationTransition: 'preserve',
-            ...(abortStandalone && { relocation: { ...relocation, phase: 'aborted' as const } }),
+            ...(abortsRelocation && { relocation: { ...relocation, phase: 'aborted' as const } }),
             payload:
               publication === undefined ? payload : this.codec.clear(payload, publication.reference)
           },
@@ -3636,21 +3624,34 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return this.sourceCutoverWindows.size === 0;
   }
 
+  /**
+   * Restores the source while it still owns the row with this relocation aborted. False when the
+   * row has another owner or its state is not confirmed: the caller settles the authority again.
+   */
   async releaseSourceAuthority(
     envelope: ServiceRelocationEnvelope,
+    primary: ZLinkAuthoritySnapshot,
     restoreSource: () => Promise<void>
-  ): Promise<void> {
+  ): Promise<boolean> {
     const key = primaryKey(envelope);
     const participant = envelope.participants.find((entry) => entry.key === key)!;
-    const current = await requireAuthority(this.requireLocationStore(), {
-      value: key
-    } as ZLinkAuthorityKey);
-    const clearAbortedProgress = await this.markSourceAuthorityAborted(participant, current, {
-      aggregateId: { value: envelope.aggregateId } as ZLinkAggregateId,
-      aggregateGeneration: envelope.aggregateGeneration
-    });
+    let clearAbortedProgress: () => Promise<void>;
+    try {
+      const current = await requireAuthority(this.requireLocationStore(), {
+        value: key
+      } as ZLinkAuthorityKey);
+      if (!isSourceOwner(current, primary)) return false;
+      clearAbortedProgress = await this.markSourceAuthorityAborted(participant, current, {
+        aggregateId: { value: envelope.aggregateId } as ZLinkAggregateId,
+        aggregateGeneration: envelope.aggregateGeneration
+      });
+    } catch (error) {
+      if (!isIndeterminateLocationStoreFailure(error)) throw error;
+      return false;
+    }
     await restoreSource();
     await clearAbortedProgress();
+    return true;
   }
 
   private async markSourceAuthorityAborted(
@@ -6005,6 +6006,25 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       throw new Error('Spot relocation ingress capture is unavailable.');
     }
     return await node.freezeSpotRelocationIngress(seal);
+  }
+
+  /**
+   * Ends a sealed source Spot for good. Its held work follows the committed authority, or ends as
+   * Unavailable when there is none to follow.
+   */
+  private async retireSpotSeal(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    capture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined,
+    messageFollow: ServiceSpotMessageFollowSeal | undefined,
+    followAuthority: ZLinkAuthoritySnapshot | undefined
+  ): Promise<void> {
+    if (capture === undefined || !(await activation.commitRelocation(capture))) {
+      throw new Error(`Spot '${String(activation.spotId)}' relocation seal became stale.`);
+    }
+    if (messageFollow !== undefined) {
+      await this.commitSpotMessageFollow(meshName, messageFollow, followAuthority, activation);
+    }
   }
 
   private async commitSpotMessageFollow(
