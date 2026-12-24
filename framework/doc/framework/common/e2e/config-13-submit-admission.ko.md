@@ -44,9 +44,12 @@ Framework 내부 waiter나 queue length를 노출하지 않는다.
 
 ## 3. 공통 backpressure와 판정 방법
 
-Backpressure scenario는 public `MaxQueuedApplicationJobs`와 handler-start gate로 shared permit
-capacity wait를 만든다. Public status의 effective max, reserved/queued와 waiter만 읽는다. Source endpoint가 시작한
-public awaitable이 terminal이 아닌 상태인지를 bounded polling하여 pending을 확인한다. 필요한 pending 상태가
+Backpressure scenario는 받는 host를 `paused`로 만들어 보내는 쪽을 기다리게 한다. 받는 host는 public
+`MaxQueuedApplicationJobs = 1`과 handler-start gate를 쓴다. Blocker job 하나를 보내 public status에서 `queued` 1과 pressure state
+`paused`를 확인한다. 상태가 보내는 쪽에 닿는 데 시간이 걸리므로, 시험할 operation을 시작하기 전에 source endpoint가 그 operation과
+같은 경로로 probe send를 하나씩 보내 terminal이 아닌 상태로 남는 것을 bounded polling으로 확인한다. 먼저 정상 완료한 probe는 source의
+queue가 받은 것이고, 받는 host에 이미 도착했다는 뜻은 아니다. 연결을 유지한 채 gate를 여는 시나리오에서는 그 probe도 한 번씩
+처리되어야 한다. Public status의 effective max, `queued`, pressure state와 waiter만 읽는다. 필요한 pending 상태가
 common setup timeout 안에 만들어지지 않으면 scenario setup 실패로 끝내며 payload 크기, socket buffer와 반복
 횟수나 queue cap을 실행 중에 늘리지 않는다.
 
@@ -77,19 +80,18 @@ Queue에 capacity가 있으면 one-way call은 payload 없는 정상 terminal을
 - 세부 동작: [오류 모델 §4](../spec/server/00-foundation/07-framework-error-model.ko.md)의 정상 send 완료를
   검증한다.
 
-#### SA-E2E-02 Shared job capacity가 회복되면 pending send를 수락한다
+#### SA-E2E-02 받는 host가 다시 `running`이 되면 pending send를 수락한다
 
 우선순위: `P0`
 
-Target의 shared permit이 모두 예약돼도 handler가 시작해 permit을 반환하면 Application이
+Target이 `paused`여서 기다리던 send도 handler가 시작해 `running`으로 돌아오면 Application이
 같은 operation을 다시 호출하지 않고 원래 awaitable이 완료되어야 한다.
 
-**검증 질문:** Shared job capacity 회복 뒤 pending send가 정상 완료되고 handler에서 최대 한 번 처리되는가.
+**검증 질문:** 받는 host가 `running`으로 돌아온 뒤 pending send가 정상 완료되고 handler에서 최대 한 번 처리되는가.
 
-- 시작 조건: Target의 `MaxQueuedApplicationJobs = 1`이고 handler-start gate가 닫혀 있다. Blocker job으로
-  permit을 예약하고 public status에서 reserved/queued 1을 확인한다.
+- 시작 조건: Target을 §3의 방법으로 `paused`로 만든다.
 - 절차: Source endpoint가 다음 marker를 send하고 awaitable이 pending임을 확인한다. Gate를 열어 blocker
-  handler가 시작하고 permit을 반환하게 한다.
+  handler가 시작하고 target이 `running`으로 돌아오게 한다.
 - 검증: 원래 send가 결과 payload 없이 정상 완료하고 marker는 handler evidence에 한 번만 나타난다.
   Application은 send를 다시 호출하지 않는다.
 - 세부 동작: [오류 모델 §4](../spec/server/00-foundation/07-framework-error-model.ko.md)의 send-ready 대기를
@@ -99,14 +101,13 @@ Target의 shared permit이 모두 예약돼도 handler가 시작해 permit을 �
 
 우선순위: `P0`
 
-Shared job capacity wait 중인 send는 경과 시간과 관계없이 pending으로 남고, capacity 회복 또는 Shutdown으로만
-terminal을 가져야 한다. 이 scenario는 내부 pending waiter의 크기를 검증하지 않는다.
+받는 host가 `paused`여서 기다리는 send는 경과 시간만으로 끝나지 않는다. Capacity 회복, route 제거, Shutdown 가운데 하나로만
+terminal을 갖는다. 이 scenario는 회복과 Shutdown을 보며, 내부 pending waiter의 크기를 검증하지 않는다.
 
 **검증 질문:** Pending send가 오래 기다려도 `DeadlineExceeded`로 끝나지 않고, capacity 회복 뒤 정상 완료하거나
 Shutdown 뒤 `ShuttingDown`으로 한 번 끝나는가.
 
-- 시작 조건: 서로 다른 target process 두 개에 `MaxQueuedApplicationJobs = 1`과 handler-start gate를
-  설정한다. 각 target에 blocker job을 먼저 보내 reserved/queued 1을 확인한다.
+- 시작 조건: 서로 다른 target process 두 개를 §3의 방법으로 각각 `paused`로 만든다.
 - 절차: 각 target으로 서로 다른 operation ID의 send를 시작한다. 두 gate를 3초 동안 유지하고 두 awaitable이
   pending인지 확인한다. 첫 target의 gate를 연다. 두 번째 source host를 Shutdown한다.
 - 검증: 3초 시점에 두 awaitable은 terminal이 없다. 첫 send는 결과 payload 없이 정상 완료하고 marker는 한
@@ -192,8 +193,8 @@ public terminal 하나로 끝나야 한다. ClientServer는 ready server가 없�
 **검증 질문:** RouteMesh와 ClientServer Channel send가 capacity 회복 전에는 시간과 관계없이 pending이고,
 회복 뒤 정상 완료하는가.
 
-- 시작 조건: RouteMesh와 ClientServer를 실제 별도 topology로 구성한다. 각 target에
-  `MaxQueuedApplicationJobs = 1`과 handler-start gate를 설정하고 blocker job의 reserved/queued 상태를 확인한다.
+- 시작 조건: RouteMesh와 ClientServer를 실제 별도 topology로 구성한다. 각 target을
+  §3의 방법으로 `paused`로 만든다.
   ClientServer ready-wait variant는 server process를 시작하지 않은 별도 ChannelName을 사용한다.
 - 절차: 각 topology에서 send를 시작하고 3초 동안 gate를 유지한 뒤 연다. Ready-wait variant는 send를 시작하고
   3초 뒤 server를 시작한다.
@@ -277,11 +278,15 @@ Session owner와 Actor owner가 local인지 remote인지에 따라 one-way termi
 **검증 질문:** Local·remote bound Session send와 Actor relay가 같은 대기·Shutdown과 non-replay 규칙을
 사용하는가.
 
-- 시작 조건: Local binding과 remote binding을 fresh Session으로 각각 구성한다. Pending 변형은 각 Session을
-  별도 gateway process에 배치하여 host shared job capacity를 공유하지 않게 하고, 해당 gateway의
-  `MaxQueuedApplicationJobs = 1`과 handler-start gate로 capacity 대기를 만든다.
-- 절차: 네 조합에서 정상 send를 한 번 실행한다. 별도 pending send는 3초 동안 capacity를 열지 않은 뒤 source
-  gateway를 Shutdown한다.
+- 시작 조건: Local binding과 remote binding을 fresh Session으로 각각 구성한다. Pending 변형은 셋이고, 각각 별도 host에
+  배치하여 job 수와 memory를 공유하지 않게 한다.
+  - Remote 둘은 받는 host를 §3의 방법으로 `paused`로 만든다. Bound Session send에서는 Session owner가, Actor relay에서는 Actor owner가
+    받는 host다.
+  - Local bound Session send는 STREAM connection에 제출하므로 job의 수나 memory로 멈추지 않는다. SA-E2E-16처럼 server send HWM을 작게
+    정하고 server send gate를 닫은 뒤 하나씩 제출한다. 처음으로 pending으로 남은 send가 시험할 send다.
+  - Local Session Actor relay는 이미 받은 packet의 자리를 기다리지 않으므로 pending 변형이 없다.
+- 절차: 네 조합에서 gate를 연 채 정상 send를 한 번 실행하고 받은 것을 확인한다. Pending 변형은 별도 연결에서 한다. 시험할 send 하나를
+  3초 동안 gate를 열지 않고 관찰한 뒤, 연결을 유지한 채 source host를 Shutdown한다.
 - 검증: 정상 sends는 결과 payload 없이 완료하고 target evidence가 한 번씩 나타난다. Pending sends는 3초
   시점에 terminal이 없고 Shutdown 뒤 `ShuttingDown`으로 끝나며 이후 capacity 복구 뒤 replay되지 않는다.
 - 세부 동작: [One-way submit](../spec/server/01-execution/README.ko.md),
@@ -380,8 +385,8 @@ Application이 send terminal을 remote 업무 완료로 해석하면 실제 hand
 - 모든 절차는 public one-way call, public Host·route status와 역할 server의 application evidence만 사용한다.
 - Transport attempt, send-ready signal, private waiter, snapshot pass, socket buffer와 raw frame은 E2E 통과
   조건이 아니다.
-- Pending 상태는 public awaitable의 미완료 상태와 `MaxQueuedApplicationJobs`·handler-start gate 조합으로 만들며 setup
-  timeout 안에 재현되지 않으면 실패한다. Runtime 값을 바꾸어 재시도하지 않는다.
+- Pending 상태는 public awaitable의 미완료 상태로 확인한다. 다른 host가 `paused`여서 기다리는 상태는 §3의 방법으로 만들고, 나머지는
+  각 시나리오의 시작 조건을 따른다. Setup timeout 안에 재현되지 않으면 실패한다. Runtime 값을 바꾸어 재시도하지 않는다.
 - 정상 terminal, route 제거와 Shutdown 결과는 operation마다 하나만 발생한다.
 - Terminal 뒤 capacity·route 복구가 기존 operation을 자동 재제출하지 않는다.
 - Public API 형태와 internal resource cleanup은 언어별 interface·contract test가 별도로 검증한다.
