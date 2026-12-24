@@ -890,8 +890,14 @@ claim과 폐기한 뒤의 재참여). 하나가 없어질 때마다 규칙 1~4�
   다른 member는 그대로다. 폐기한 member의 record는 공유 gate에서도 폐기 기록으로 막는다. 다른 host의 member Actor는 포함하지 않는다.
   그 Actor의 실행권은 그 host가 판정한다.
 - Relocation 진행 중인 객체(source와 target 모두)는 Relocation flow §9의 실패 표와 이 문서 §10으로 먼저 결과를 정한다. 그 뒤 source가
-  owner로 남았고 이 host가 그 사이 owner lease를 잃었으면 그때 폐기하고 아래 정리를 한다. `Creating`·`Closing` 객체는 §7과 각자의
-  lifecycle 절차를 따른다.
+  owner로 남았고 이 host가 그 사이 owner lease를 잃었으면 그때 폐기하고 아래 정리를 한다. `Closing` 객체는 자기 lifecycle 절차를
+  따른다.
+- **만드는 중인(`Creating`) 객체도 함께 폐기하며, 만들기가 끝나기를 기다리지 않는다.** 이미 시작한 factory·초기화·생성 callback은
+  끝까지 실행될 수 있지만, 그 결과로 `Ready`를 기록하거나 queue를 열지 않는다. 새로 얻은 token으로 이어서 만들지도 않는다. 생성을
+  요청한 operation과 그 생성에 합류한 operation은 이미 확정된 결과가 없으면 `Unavailable`로 한 번 끝나며, 기다리던 message의 handler는
+  실행하지 않는다. 남은 예약은 자기 token이 유효하면 `Abort`로, 무효이면 [§6.1](#61-read와-cas)의 reservation 해제로 지우고, 어느 쪽에도
+  해제 대기를 두지 않는다. 폐기 전에 제출한 `Ready` 기록의 결과를 모르면 §10으로 확인하고, 반영됐으면 폐기한 `Ready` 객체로서 아래
+  정리를 한다.
 
 **폐기한 객체의 authority를 정리한다.** 정리는 Store가 돌아온 뒤 Location repository 한 곳이 객체 하나씩 수행한다. Actor 하나의 정리
 batch는 그 Actor 하나만 다루며, 다른 Actor의 authority·수용 공간·membership row를 같은 batch에 묶지 않는다. 그 batch에는 §6.1이 요구하는
@@ -2111,6 +2117,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 폐기한 객체는 §5.1의 정리로 authority·수용 공간·membership row가 없어지고 새 incarnation을 만들 수 있다. 유효한 token을 가리키면
   `Delete`, 무효가 된 자기 옛 token을 가리키면 대기 없이 해제한다. 정리 응답이 불확정이면 §10으로 재확인한다. 각 batch에 §6.1의 필수
   condition과 index 변경이 포함되며, condition이 달라진 batch는 변경 없이 `Conflict`다.
+- Factory나 생성 callback이 실행되는 도중에 host가 폐기를 기록하면, 그 callback이 정상으로 끝나도 `Ready`가 기록되지 않고 기다리던
+  message의 handler 실행 횟수는 0이다. 생성 요청과 합류한 request는 `Unavailable`로 한 번 끝난다. 새 lease를 얻은 뒤 같은 ID를 다시 만들면
+  새 incarnation이 생기고, 늦게 끝난 옛 callback은 그것을 바꾸지 않는다.
 - User Spot을 폐기하면 local member를 모두 정리한 뒤 Spot을 정리한다. Local member 수가 2,048을 넘어도 끝난다. 다른 host의 member row가
   남아 있는 동안 Spot authority를 바꾸지 않고 기다리며, 그 member가 leave하면 다음 renew interval에 끝난다. 다른 host의 Actor와 그 row는
   지우지 않는다.

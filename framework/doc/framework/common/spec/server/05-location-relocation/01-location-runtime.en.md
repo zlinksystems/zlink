@@ -1049,8 +1049,16 @@ returns or a new claim succeeds.
   included. Their own hosts decide their execution right.
 - For an object in relocation (both source and target), the failure table in Relocation flow §9 and §10 of
   this document settle the result first. After that, if the source remains owner and this host lost its owner
-  lease in the meantime, the host then discards the object and does the cleanup below. `Creating` and
-  `Closing` objects follow §7 and their own lifecycle procedures.
+  lease in the meantime, the host then discards the object and does the cleanup below. `Closing` objects
+  follow their own lifecycle procedure.
+- **Objects that are being created (`Creating`) are discarded too, without waiting for the creation to finish.** A
+  factory, initialization, or creation callback that has already started may run to its end, but its result neither
+  records `Ready` nor opens the queue. The host doesn't continue the creation with a newly acquired token either. The
+  operation that requested the creation and the operations that joined it end once with `Unavailable`, unless their
+  result is already settled, and the handler of a waiting message doesn't run. The remaining reservation is removed by
+  `Abort` when the host's own token is valid, or by the reservation release of [§6.1](#61-read-and-cas) when it is
+  invalid. Neither case has a release wait. If the result of a `Ready` write submitted before the discard is unknown,
+  §10 settles it, and if the write was applied, the object is cleaned up below as a discarded `Ready` object.
 
 **The host cleans up the authority of discarded objects.** After the Store returns, the Location repository
 alone does this cleanup, one object at a time. The cleanup batch of one Actor handles only that Actor and
@@ -2470,6 +2478,10 @@ store record golden fixture. Each item maps to one test.
   the host's own old token that has become invalid, it is released without a wait. An uncertain cleanup response is
   rechecked under §10. Each batch includes §6.1's required conditions and index changes, and a batch whose
   conditions changed ends in `Conflict` with no change.
+- When the host records a discard while a factory or creation callback is running, `Ready` isn't recorded even if that
+  callback finishes normally, and the handler of a waiting message runs 0 times. The creation request and the requests
+  that joined it end once with `Unavailable`. Creating the same ID again after the host acquires a new lease produces a
+  new incarnation, and the old callback that finishes late doesn't change it.
 - When a User Spot is discarded, the Spot is cleaned up after all local members are cleaned up. This finishes even
   when there are more than 2,048 local members. While a member row of another host remains, the Spot authority is
   not changed and the cleanup waits. It finishes at the next renew interval after that member leaves. Another
