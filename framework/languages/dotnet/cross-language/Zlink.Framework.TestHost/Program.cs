@@ -549,7 +549,9 @@ internal sealed class SpotPublishHandler(TestHostEventSink sink)
         CancellationToken cancellationToken
     )
     {
-        sink.Append($"spot-publish-received|{message.Value}|metadata={context.Metadata.Find("spot-publish-key") ?? "missing"}");
+        sink.Append(
+            $"spot-publish-received|{message.Value}|metadata={context.Metadata.Find("spot-publish-key") ?? "missing"}"
+        );
         return ValueTask.CompletedTask;
     }
 }
