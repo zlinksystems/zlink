@@ -335,6 +335,8 @@ final class ZLinkFanoutNoDropTest {
         }
     }
 
+    static final int SOCKET_BUFFER_BYTES = 64 * 1024;
+
     static final class LowHwmBackendProvider implements ZLinkBackendAdapterProvider {
         private final ZLinkJavaBackendAdapterFactory delegate =
                 new ZLinkJavaBackendAdapterFactory();
@@ -413,6 +415,8 @@ final class ZLinkFanoutNoDropTest {
             publisher = (PubSocket) ((ZLinkJavaSocketBacked) configured).nativeSocket();
             publishers.add(publisher);
             publisher.options().sendHwm(HWM_BYTES);
+            // A fixed size keeps Windows from enlarging the buffer of a connection that is full.
+            publisher.options().sendBuffer(SOCKET_BUFFER_BYTES);
             return configured;
         }
 

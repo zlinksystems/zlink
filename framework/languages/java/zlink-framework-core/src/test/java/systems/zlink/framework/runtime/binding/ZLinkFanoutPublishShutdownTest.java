@@ -57,6 +57,7 @@ final class ZLinkFanoutPublishShutdownTest {
                 var subscriber = peer.createSubSocket()) {
             subscriber.options().linger(Duration.ZERO);
             subscriber.options().recvHwm(4_096);
+            subscriber.options().recvBuffer(ZLinkFanoutNoDropTest.SOCKET_BUFFER_BYTES);
             subscriber.setSubscription(TOPIC);
             subscriber.connect(endpoint);
             fillPublisher(backend);

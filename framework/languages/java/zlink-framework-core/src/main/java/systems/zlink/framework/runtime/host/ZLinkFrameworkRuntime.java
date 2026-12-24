@@ -2443,10 +2443,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         coreHwmBudgetSnapshot()
                                 .ifPresent(
                                         snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
-                    } finally {
-                        coreHwmContextActive.set(false);
-                        if (interruptSubmissions) backendContext.shutdown();
+                    } catch (RuntimeException unreadable) {
+                        // The last status is an observation; the context still has to end.
+                        Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                .log(
+                                        java.util.logging.Level.WARNING,
+                                        "The last Core HWM status could not be read",
+                                        unreadable);
                     }
+                    coreHwmContextActive.set(false);
+                    if (interruptSubmissions) backendContext.shutdown();
                     return null;
                 });
     }
