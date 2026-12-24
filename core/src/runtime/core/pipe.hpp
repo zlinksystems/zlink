@@ -58,6 +58,10 @@ void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
 typedef void (*pipe_credit_wait_test_hook_fn) (void *userdata_);
 void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
                                      void *userdata_);
+//  Runs on the writer after its record was refused and before the reader can
+//  observe the credit wait.
+void test_set_pipe_before_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                            void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the
@@ -1005,7 +1009,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     uint64_t _in_incomplete_bytes;
     uint64_t _out_incomplete_bytes;
     uint64_t _out_incomplete_payload_bytes;
-    bool _out_multipart_started_empty;
     bool _decoder_multipart_started_empty;
     //  Public payload bound for one complete message, or 0 when unlimited.
     std::atomic<uint64_t> _max_message_bytes;
@@ -1164,7 +1167,6 @@ inline bool pipe_t::remote_flow_blocked_unlocked () const
     //  bytes reached the pipe, and also once the pipe's owner accepted a part
     //  it has not written yet - the classic ROUTER routing-ID part.
     return _remote_flow_paused && _out_incomplete_bytes == 0
-           && !_out_multipart_started_empty
            && !_out_owner_message_started;
 }
 

@@ -35,7 +35,7 @@ bool zlink::pipe_t::rollback_incomplete ()
 {
     const bool incomplete =
       _out_incomplete_bytes != 0 || _out_incomplete_payload_bytes != 0
-      || _out_multipart_started_empty || _out_owner_message_started
+      || _out_owner_message_started
       || _out_owner_message_start_pending;
     if (incomplete)
         rollback_unlocked ();
@@ -177,7 +177,6 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         const uint64_t incomplete_bytes = _out_incomplete_bytes;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
         //  A hiccup discards the outbound queue, including whatever the owner
         //  had accepted for the message in progress.
         _out_owner_message_started = false;
