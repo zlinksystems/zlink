@@ -184,6 +184,7 @@
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorReplyCodecTests.cs"/>
+        <Compile Include="Runtime/EmptyProtobufPayloadTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
