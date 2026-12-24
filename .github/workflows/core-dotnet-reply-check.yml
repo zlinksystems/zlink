@@ -193,14 +193,23 @@ jobs:
           else
             so=$(find . -name 'libzlink.so' | head -1); g++ -std=c++17 -O2 -I"$inc" ../tools-tmp/tcphold.cpp "$so" -Wl,-rpath,"$(realpath "$(dirname "$so")")" -pthread -o tcphold
           fi
-          p=21000
-          for rt in 15000 0; do for m in unread slow keep frozen; do p=$((p+1))
-            ./tcphold server $p $rt 75 > s$p.log & 
-            c=$m; [ $m = frozen ] && c=keep
-            ./tcphold client $p $rt 75 $c > c$p.log & k=$!
-            if [ $m = frozen ]; then (sleep 5; echo "client $p maxrt $rt: freeze"
-              if [ "$RUNNER_OS" = Windows ]; then w=$(cat /proc/$k/winpid); powershell -NoProfile -Command "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(System.IntPtr h);[DllImport(\"ntdll.dll\")] public static extern int NtResumeProcess(System.IntPtr h);'; \$q=Get-Process -Id $w; [W.N]::NtSuspendProcess(\$q.Handle); Start-Sleep 50; [W.N]::NtResumeProcess(\$q.Handle)"; else kill -STOP $k; sleep 50; kill -CONT $k; fi; echo "client $p: resume") & fi
-          done; done; sleep 2; for i in 10 20 30; do sleep 9; (ss -tno 2>/dev/null | grep ':2100[1246] ' | head -8) || true; done; wait || true; for f in s*.log c*.log; do echo "== $f"; grep -vE 'send result' $f; grep 'send result' $f | tail -3; done
+          set +e; p=21000
+          show() { for f in "$@"; do echo "== $f"; grep -v 'send result' $f; grep 'send result' $f | tail -3; done; }
+          susp() { powershell -NoProfile -Command "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(System.IntPtr h);'; [W.N]::NtSuspendProcess((Get-Process -Id $1).Handle)"; }
+          for rt in 15000 0; do for m in unread slow keep frozen cut; do p=$((p+1)); c=$m; [ $m = frozen ] || [ $m = cut ] && c=keep
+            [ $m = cut ] && [ "$RUNNER_OS" = Windows ] && continue
+            echo "$p: $m maxrt $rt"; ./tcphold server $p $rt 100 > s$p.log 2>&1 &
+            ./tcphold client $p $rt 95 $c > c$p.log 2>&1 & k=$!
+            [ $m = frozen ] && (sleep 5; if [ "$RUNNER_OS" = Windows ]; then susp $(cat /proc/$k/winpid); else kill -STOP $k; fi; echo "$p frozen") &
+            [ $m = cut ] && (sleep 5; sudo iptables -I INPUT -i lo -p tcp --sport $p -j DROP; sudo iptables -I INPUT -i lo -p tcp --dport $p -j DROP; echo "$p cut") &
+          done; done
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp /c/Windows/System32/{vcruntime140,vcruntime140_1,msvcp140}.dll . ; tag=ltsc${{ matrix.os == 'windows-2025' && '2025' || '2022' }}; docker pull -q mcr.microsoft.com/windows/nanoserver:$tag
+            for rt in 15000 0; do p=$((p+1)); echo "$p: cut maxrt $rt"; HOLD_HOST='*' ./tcphold server $p $rt 90 > s$p.log 2>&1 &
+              ip=$(docker network inspect nat -f '{{(index .IPAM.Config 0).Gateway}}'); MSYS2_ARG_CONV_EXCL='*' docker run -d --name c$p -e HOLD_HOST=$ip -v "$(cygpath -w "$PWD"):C:\r" mcr.microsoft.com/windows/nanoserver:$tag 'C:\r\tcphold.exe' client $p $rt 85 keep
+              (sleep 10; docker network disconnect nat c$p; echo "$p cut") & done
+          fi
+          sleep 105; show s*.log c*.log; [ "$RUNNER_OS" = Windows ] && for c in $(docker ps -aq); do docker logs $c | grep -v 'send result'; done; pkill -CONT tcphold; exit 0
   headers:
     if: ${{ inputs.headers }}
     runs-on: macos-15

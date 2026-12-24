@@ -11,7 +11,7 @@
 typedef std::chrono::steady_clock clk;
 int main (int argc, char **argv)
 {
-    const bool server = !strcmp (argv[1], "server"); const std::string ep = std::string ("tcp://127.0.0.1:") + argv[2]; const int maxrt = atoi (argv[3]), seconds = atoi (argv[4]); const std::string mode = argc > 5 ? argv[5] : "";
+    const bool server = !strcmp (argv[1], "server"); const char *host = getenv ("HOLD_HOST"); const std::string ep = std::string ("tcp://") + (host ? host : "127.0.0.1") + ":" + argv[2]; const int maxrt = atoi (argv[3]), seconds = atoi (argv[4]); const std::string mode = argc > 5 ? argv[5] : "";
     setvbuf (stdout, NULL, _IONBF, 0); const clk::time_point t0 = clk::now (); const auto at = [&] { return std::chrono::duration<double> (clk::now () - t0).count (); };
     const std::string who = std::string (argv[1]) + " " + argv[2] + " maxrt " + argv[3];
     void *ctx = zlink_ctx_new (), *s = zlink_socket (ctx, server ? ZLINK_SOCKET_ROUTER : ZLINK_SOCKET_DEALER);
