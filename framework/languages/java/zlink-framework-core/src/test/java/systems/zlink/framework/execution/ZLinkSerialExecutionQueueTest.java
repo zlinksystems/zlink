@@ -576,7 +576,7 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
-    void failedActivationPreparationRejectsPendingApplicationAndCloseWithOriginalFailure()
+    void failedActivationPreparationRejectsPendingApplicationAndRunsTheCloseBehindIt()
             throws Exception {
         var executor = new CountingExecutor();
         var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
@@ -614,14 +614,10 @@ final class ZLinkSerialExecutionQueueTest {
                                     java.util.concurrent.CompletionException.class,
                                     () -> pending.toCompletableFuture().join())
                             .getCause());
-            assertSame(
-                    original,
-                    assertThrows(
-                                    java.util.concurrent.CompletionException.class,
-                                    () -> close.toCompletableFuture().join())
-                            .getCause());
+            // The Close decides its own result: nothing was activated, so it has nothing to close.
+            close.toCompletableFuture().join();
+            assertTrue(closed.get());
             assertFalse(invoked.get());
-            assertFalse(closed.get());
             var admission = new CompletableFuture<Void>();
             var later =
                     queue.enqueueMessage(

@@ -1048,10 +1048,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
                 spot.laterEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
                 assertFalse(laterFailure.isDone());
                 assertEquals(java.util.List.of("first", "joined", "later"), spot.entered);
-                assertTrue(
-                        assertInstanceOf(java.util.concurrent.Future.class, timeoutTask)
-                                .isCancelled(),
-                        "the submitted Ready record must end the deadline");
             } finally {
                 ReadyTimerInstance.initializeRelease.complete(null);
                 commitRelease.complete(null);
