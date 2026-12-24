@@ -65,10 +65,12 @@
             </_ZLinkNativeInput>
             <_ZLinkNativeSource Include="@(_ZLinkNativeInput->'%(Root)/%(Identity)')" />
             <_ZLinkMissingNativeFile Include="@(_ZLinkNativeSource)" Condition="!Exists('%(FullPath)')" />
-            <!-- A Core prefix has no UDP issuer, and a local Core build has no UDP client and may lack
-                 the libraries that Core loads. Such a package still needs Core itself. -->
+            <!-- A Core prefix has no UDP issuer. A local Core build has no UDP client either and may lack
+                 the libraries that Core loads, but it still needs Core itself. -->
             <_ZLinkMissingNativeFile Remove="@(_ZLinkMissingNativeFile)"
-                                     Condition="'$(ZLinkNativeRoot)' == '' And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(lib)?zlink\.'))" />
+                                     Condition="'$(ZLinkNativeRoot)' == '' And $([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(lib)?zlink_udp_issuer\.'))" />
+            <_ZLinkMissingNativeFile Remove="@(_ZLinkMissingNativeFile)"
+                                     Condition="'$(ZLinkNativeRoot)' == '' And '$(ZLinkCoreSource)' == 'local' And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(lib)?zlink\.'))" />
             <!-- A Core archive that ships one more DLL needs one more entry in the list above. -->
             <_ZLinkUnlistedDll Include="%(_ZLinkNativeInput.Root)/*.dll" Exclude="@(_ZLinkNativeSource)" />
             <None Include="@(_ZLinkNativeSource)" Condition="Exists('%(FullPath)')">
