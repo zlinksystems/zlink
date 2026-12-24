@@ -4,6 +4,7 @@ on:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
+      tcphold: { description: Hold connections, default: false, type: boolean }
       open3: { description: Bound the open calls, default: false, type: boolean }
       headers: { description: Compile one header, default: false, type: boolean }
       packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
@@ -14,7 +15,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold }}
     strategy:
       fail-fast: false
       matrix:
@@ -169,6 +170,37 @@ jobs:
           cp -r tools-tmp/app tools-tmp/feed "$RUNNER_TEMP/"; cd "$RUNNER_TEMP/app"; dotnet nuget add source "$RUNNER_TEMP/feed" -n local
           dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.101 -o out | tail -3
           for o in 0 3 0 3; do echo "open $o"; OPEN=$o PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16; done
+  tcphold:
+    if: ${{ inputs.tcphold }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/msvc-env
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p run; cd run; f=libzlink-$([ "$RUNNER_OS" = Windows ] && echo windows || echo linux)-x64.tar.gz
+          gh release download core/v1.34.1 -R "$GITHUB_REPOSITORY" -p "$f"; tar xzf "$f"; inc=$(dirname "$(find . -name zlink.h | head -1)")
+          if [ "$RUNNER_OS" = Windows ]; then
+            d=$(dirname "$inc"); cp "$d"/bin/*.dll .; MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c++17 /O2 /EHsc /MD /D_CRT_SECURE_NO_WARNINGS "/I$inc" ../tools-tmp/tcphold.cpp /Fe:tcphold.exe /link "$d/lib/zlink.lib" | grep -iE 'error' || true
+          else
+            so=$(find . -name 'libzlink.so' | head -1); g++ -std=c++17 -O2 -I"$inc" ../tools-tmp/tcphold.cpp "$so" -Wl,-rpath,"$(realpath "$(dirname "$so")")" -pthread -o tcphold
+          fi
+          p=21000
+          for rt in 15000 0; do for m in unread slow keep frozen; do p=$((p+1))
+            ./tcphold server $p $rt 75 & 
+            c=$m; [ $m = frozen ] && c=keep
+            ./tcphold client $p $rt 75 $c & k=$!
+            if [ $m = frozen ]; then (sleep 5; echo "client $p maxrt $rt: freeze"
+              if [ "$RUNNER_OS" = Windows ]; then w=$(cat /proc/$k/winpid); powershell -NoProfile -Command "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(System.IntPtr h);[DllImport(\"ntdll.dll\")] public static extern int NtResumeProcess(System.IntPtr h);'; \$q=Get-Process -Id $w; [W.N]::NtSuspendProcess(\$q.Handle); Start-Sleep 50; [W.N]::NtResumeProcess(\$q.Handle)"; else kill -STOP $k; sleep 50; kill -CONT $k; fi; echo "client $p: resume") & fi
+          done; done; sleep 2; for i in 10 20 30; do sleep 9; ss -tnoi 2>/dev/null | grep -A1 ':2100[14] ' | head -8; done; wait
   headers:
     if: ${{ inputs.headers }}
     runs-on: macos-15
