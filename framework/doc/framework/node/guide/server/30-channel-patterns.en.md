@@ -383,8 +383,8 @@ subscriber was not connected is not delivered later.
 ### 6.1 Location Store — Where Who-Is-Where Is Written Down
 
 The **Location Store** that keeps appearing in the table above is a store kept outside the
-Framework. It is a component of the system, used by running processes to find one another. The
-Location server that ZLink provides is this store.
+Framework. It is a component of the system, used by running processes to find one another. We
+recommend the Location server that ZLink provides, and you can also register a store you implement yourself.
 
 <iframe class="zlink-diagram" src="/common/diagrams/30-location-store-en.html" title="Location Store — where who-is-where is written down" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/30-location-store-en.html" target="_blank">↗ View larger</a></p>
@@ -419,7 +419,8 @@ client or server. Missing a required one or registering more than one is a confi
 socket opens. The framework does not build a substitute store inside the process when one is absent —
 **it fails rather than quietly running as a single node.**
 
-The result of a request that completes after a move also stays in this Store. The moving state, the queue and
+When a request that was accepted before a move completes after it, the record needed to deliver the reply is also
+kept in this Store. The moving state, the queue and
 the timers themselves do not pass through it; they go straight from the departing node to the arriving node
 over the mesh connection ([Relocation](37-relocation.en.md)).
 

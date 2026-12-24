@@ -50,8 +50,10 @@ same single Store. See [The Location server and Store registration](#store-setup
 
 ### 2.1 The Location Server and Store Registration {#store-setup}
 
-The Location Store is one program that ZLink provides, the **Location server** `zlink-location`. Start the
-server, and register its address in the application.
+For the Location Store, we recommend the **Location server** `zlink-location` that ZLink provides. It has etcd
+embedded. Start the server and register its address in your app. The server initializes the store, advances its
+clock, and cleans up expired records. To use another store, implement the Location Store interface yourself and
+register it.
 
 **Start the server.** For development and for a small service, this one command is enough.
 
@@ -59,12 +61,12 @@ server, and register its address in the application.
 zlink-location --data ./location-data
 ```
 
-It listens on `127.0.0.1:2379`, and its namespace is `zlink`. Records stay in the `--data` folder and
-continue after the server restarts.
+It listens on `127.0.0.1:2379`. Records stay in the `--data` folder and continue after the server restarts.
 
 **Register it in the application.** Run the registration code in the server's Framework configuration
 callback. Place `using`, `import` and `#include` declarations at file scope. All processes that have to find
-each other use the same address and the same namespace.
+each other use the same Location server and the same namespace. The namespace `zlink` in the code below is the
+server's default. If you changed it on the server, give the application the same value.
 
 ```sh
 npm install @zlink-systems/framework-locations-etcd
@@ -83,12 +85,17 @@ After registration, the Framework manages the Store's lifetime.
 
 **In production, add the following.**
 
-- When applications connect from other computers, configure the server's listen address and TLS certificates,
-  and give the applications the `https://` address and the same CA.
-- When the service must survive the loss of one computer, run three servers on different computers and
-  register all three addresses in the applications.
-- Keep the `--data` folder on a disk that survives a power loss. If the folder is lost, stop every
-  application before starting with a new folder.
+- **When applications connect from other computers,** configure the server's listen address and TLS
+  certificates, and give the applications the `https://` address. An application trusts the CAs that the
+  operating system trusts; for a CA of your own, set `trustedCa`. You can also give a user name and a password,
+  or a client certificate.
+- **When the service must survive the loss of one computer,** join three Location servers on different computers
+  into one cluster, and register all three addresses in the applications. This isn't the same as listing the
+  addresses of three servers that were started separately: each of those is a store of its own.
+- **Keep the `--data` folder on a disk that survives a power loss.** If the folder is lost, there is no way to
+  bring back everything up to the last record. When only one of three servers lost its folder, remove that server
+  and add a new one. When a single server lost its folder, stop every application and then start with a new
+  folder. The location records up to then are gone, and the applications start empty.
 
 The meaning and conditions of each option are defined by the
 [etcd Location Store](../../../common/spec/server/05-location-relocation/07-location-store-etcd.en.md#11-public-options).

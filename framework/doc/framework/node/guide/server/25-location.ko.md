@@ -49,7 +49,9 @@ node와 호출만 하는 node가 같은 Store 하나를 등록한다. 등록 코
 
 ### 2.1 Location 서버와 Store 등록 {#store-setup}
 
-Location Store는 ZLink가 제공하는 **Location 서버** `zlink-location` 하나다. 서버를 켜고, 앱에 그 주소를 등록한다.
+Location Store로는 ZLink가 제공하는 **Location 서버** `zlink-location`을 권장한다. etcd를 안에 품은 서버이며, 서버를 켜고 앱에 그 주소를
+등록하면 된다. 저장소의 초기화, 시각 갱신과 만료된 기록의 정리는 서버가 한다. 다른 저장소를 쓰려면 Location Store 인터페이스를 직접
+구현해 등록한다.
 
 **서버를 켠다.** 개발할 때와 소규모 서비스는 이 명령 하나면 된다.
 
@@ -57,10 +59,11 @@ Location Store는 ZLink가 제공하는 **Location 서버** `zlink-location` 하
 zlink-location --data ./location-data
 ```
 
-`127.0.0.1:2379`에서 받고, namespace는 `zlink`다. 기록은 `--data` 폴더에 남아 서버를 다시 켜도 이어진다.
+`127.0.0.1:2379`에서 받는다. 기록은 `--data` 폴더에 남아 서버를 다시 켜도 이어진다.
 
 **앱에 등록한다.** 아래 코드는 server의 Framework 설정 callback 안에서 실행한다. `using`·`import`·`#include`는 파일 맨 위에 둔다.
-서로를 찾아야 하는 process는 모두 같은 주소와 같은 namespace를 쓴다.
+서로를 찾아야 하는 process는 모두 같은 Location 서버와 같은 namespace를 쓴다. 아래 코드의 namespace `zlink`는 서버의 기본값과 같다.
+서버의 namespace를 바꿨으면 앱에도 그 값을 준다.
 
 ```sh
 npm install @zlink-systems/framework-locations-etcd
@@ -79,9 +82,13 @@ builder.addLocationStore(new ZLinkEtcdLocationStore({
 
 **운영 환경에서는 다음을 더한다.**
 
-- 앱이 다른 컴퓨터에서 붙으면 서버에 받는 주소와 TLS 인증서를 설정하고, 앱에는 `https://` 주소와 같은 CA를 준다.
-- 컴퓨터 한 대가 고장 나도 멈추면 안 되면 서버를 서로 다른 컴퓨터에 3대 띄우고, 앱에 세 주소를 모두 등록한다.
-- `--data` 폴더는 전원이 꺼져도 남는 디스크에 둔다. 폴더를 잃었으면 앱을 모두 끈 뒤에 새 폴더로 켠다.
+- **앱이 다른 컴퓨터에서 붙으면** 서버에 받는 주소와 TLS 인증서를 설정하고, 앱에는 `https://` 주소를 준다. 앱은 운영체제가 믿는 CA를
+  쓰며, 직접 만든 CA면 `trustedCa`로 지정한다. 사용자 이름과 비밀번호, client 인증서도 줄 수 있다.
+- **컴퓨터 한 대가 고장 나도 멈추면 안 되면** 서로 다른 컴퓨터에 띄운 Location 서버 3대를 cluster 하나로 묶고, 앱에 세 주소를 모두
+  등록한다. 따로 켠 서버 3대의 주소를 함께 적는 것이 아니다. 따로 켠 서버는 저마다 다른 저장소다.
+- **`--data` 폴더는 전원이 꺼져도 남는 디스크에 둔다.** 폴더를 잃으면 마지막 기록까지 되살릴 방법이 없다. 3대 가운데 한 대만 잃었으면
+  그 서버를 빼고 새 서버로 넣는다. 한 대로 쓰던 서버의 폴더를 잃었으면 앱을 모두 끈 뒤 새 폴더로 켠다. 그때까지의 위치 기록은
+  없어지고, 앱은 빈 상태에서 시작한다.
 
 Option의 뜻과 조건은 [etcd Location Store](../../../common/spec/server/05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)가 정한다.
 
