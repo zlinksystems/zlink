@@ -7,7 +7,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /** Owns the source-side execution order for a User Spot relocation. */
@@ -17,21 +16,18 @@ final class ZLinkUserSpotRetireScheduler {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(cancellation, "cancellation");
         ZLinkSpotRetireControl.StageRequest stage = request.source().stageRequest();
-        return ZLinkRelocationHandOff.runWithAuthority(
-                        request.client(),
-                        stage,
-                        () ->
-                                request.source()
-                                        .relayCapturedIngress(request.client(), request.timeout()),
-                        request.timeout(),
-                        request.restoreDeadline(),
-                        request.source().metrics)
-                .handle(
-                        (settlement, failure) ->
-                                failure == null
-                                        ? settle(request, stage, settlement)
-                                        : abortBeforeRelayReady(request, stage, unwrap(failure)))
-                .thenCompose(outcome -> outcome);
+        return ZLinkRelocationHandOff.relocate(
+                request.client(),
+                stage,
+                ignored ->
+                        request.source().relayCapturedIngress(request.client(), request.timeout()),
+                request.timeout(),
+                request.restoreDeadline(),
+                request.source().metrics,
+                request.source()::abortPrecommit,
+                request.source()::resumePreserved,
+                request.source()::releaseUnsettled,
+                settlement -> settle(request, stage, settlement));
     }
 
     /** Applies the settled authority of the unit (spec 28 §4.4, spec 30 §13). */
@@ -50,7 +46,7 @@ final class ZLinkUserSpotRetireScheduler {
                                 source::discardInitialAfterCommit));
             }
             case SOURCE_PRESERVED ->
-                    source.abortPrecommit()
+                    source.resumePreserved()
                             .whenComplete(
                                     (ignored, failure) ->
                                             source.metrics.complete(
@@ -75,42 +71,6 @@ final class ZLinkUserSpotRetireScheduler {
                                                             "Relocation source owner lease expired or authority is Missing: "
                                                                     + stage.spotId())));
         };
-    }
-
-    /** An explicit failure before relay readiness restores the source (spec 28 §4.2). */
-    private static CompletionStage<Void> abortBeforeRelayReady(
-            RemoteRequest request, ZLinkSpotRetireControl.StageRequest stage, Throwable original) {
-        return request.client()
-                .abort(stage.targetNodeRid(), stage.fence(), request.timeout())
-                .handle((ignored, abortFailure) -> abortFailure)
-                .thenCompose(
-                        abortFailure ->
-                                abortFailure == null
-                                        ? request.source()
-                                                .abortPrecommit()
-                                                .handle(
-                                                        (ignored, sourceFailure) -> {
-                                                            if (sourceFailure != null) {
-                                                                original.addSuppressed(
-                                                                        unwrap(sourceFailure));
-                                                            }
-                                                            throw new CompletionException(original);
-                                                        })
-                                        : CompletableFuture.failedFuture(
-                                                withSuppressed(original, unwrap(abortFailure))));
-    }
-
-    private static Throwable unwrap(Throwable failure) {
-        Throwable current = failure;
-        while (current instanceof CompletionException && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
-    private static CompletionException withSuppressed(Throwable original, Throwable suppressed) {
-        original.addSuppressed(suppressed);
-        return new CompletionException(original);
     }
 
     record RemoteRequest(
