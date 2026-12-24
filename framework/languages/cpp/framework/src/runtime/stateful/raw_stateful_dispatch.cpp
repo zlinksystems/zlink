@@ -17,6 +17,7 @@
 #include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -599,6 +600,9 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
     const bool advances = target_authority_generation
                           && *target_authority_generation > owner.authority_owner_generation;
     const auto hop = previous_hop + (advances ? 1 : 0);
+    std::fprintf (stderr, "PROBE960 forward own_gen=%llu target_gen=%llu\n",
+                  (unsigned long long) owner.authority_owner_generation,
+                  (unsigned long long) target_authority_generation.value_or (0));
     const bool can_forward = target_authority_generation
                              && *target_authority_generation >= owner.authority_owner_generation
                              && hop <= protocol::service_wire::BOUNDS.messageFollowHopCount;
@@ -738,6 +742,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               target_routing_id, application.source_spot_id.value_or (""), target,
               std::move (*application.application), application.operation, hop);
     }
+    std::fprintf (stderr, "PROBE960 forwarded sent=%d\n", int (sent));
     co_return sent;
 }
 
@@ -918,6 +923,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
         }
     }
     if (!validation || validation.value () != stateful_error_t::none || malformed) {
+        std::fprintf (stderr, "PROBE960 ingest invalid error=%d\n", validation ? int (validation.value ()) : -1);
         auto taken = take_original ();
         if (!taken)
             co_return stateful_error_t::not_found;
@@ -1003,6 +1009,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
       owner, turn_record_t{0, {}, application_payload_bytes, std::move (frozen)},
       pending_delivery_t{owner, std::move (accepted_frozen), {}, request, {}, {}}, take,
       stateful_error_t::conflict, admission, accepted_authority->committed_target.get ());
+    if (enqueued != stateful_error_t::none)
+        std::fprintf (stderr, "PROBE960 ingest rejected error=%d\n", int (enqueued));
     if (enqueued == stateful_error_t::none) {
         if (accepted_owner && accepted_authority->committed_target)
             *accepted_owner = accepted_authority->committed_target->target;

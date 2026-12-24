@@ -12,6 +12,7 @@
 #include <zlink/Contracts/Messaging/topic_message.hpp>
 #include <zlink/Contracts/Sockets/results.hpp>
 #include <algorithm>
+#include <cstdio>
 #include <charconv>
 #include <cassert>
 #include <cctype>
@@ -1061,14 +1062,20 @@ spot_node_runtime_t::prepare_spot_dispatch (
             const auto lease = lifecycle
                                  ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
                                  : std::optional<location_owner_token_t>{};
-            if (!context->accepts_route_fence (*route, lease))
+            if (!context->accepts_route_fence (*route, lease)) {
+                std::fprintf (stderr, "PROBE960 fence route_gen=%llu own_gen=%llu route_lease=%llu own_lease=%lld lease=%d\n",
+                              (unsigned long long) route->authority_owner_generation,
+                              (unsigned long long) context->authority_owner_generation,
+                              (unsigned long long) route->owner_lease_generation,
+                              lease ? (long long) lease->lease_generation : -1LL, int (bool (lease)));
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");
+            }
         }
         (void) context->ensure_spot_serial_executor ();
         auto target = std::make_shared<runtime::serial_application_target_t> ();
         if (!context->admit (true))
-            throw context->admission_error ();
+            { std::fprintf (stderr, "PROBE960 admission\n"); throw context->admission_error (); }
         target->queue = context->serial_queue;
         target->context = context;
         target->instance = context->spot_instance;
