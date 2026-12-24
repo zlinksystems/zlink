@@ -1,0 +1,20 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+index 00c0dbd0e2..b90ef0d589 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+@@ -662,11 +662,12 @@ project_snapshot (snapshot_builder_t &output,
+     for (const auto &[id, peer] : peers) {
+         const auto rid = zlink::routing_id_t::from (id);
+         const auto *location = locations && location_is_healthy ? locations->find (id) : nullptr;
++        bool other_record = false;
+         // The record of another lifecycle generation tells nothing about this peer.
+         if (location && location->lifecycle_generation != peer.descriptor.lifecycle_generation)
+-            location = nullptr;
+-        auto projected = location && location->state != framework_runtime_state_t::serving
+-                           ? project_unavailable_peer (rid, location->state, false)
++            other_record = true;
++        auto projected = other_record || (location && location->state != framework_runtime_state_t::serving)
++                           ? project_unavailable_peer (rid, other_record ? framework_runtime_state_t::serving : location->state, false)
+                            : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready,
+                                                             true, topology_reason_t::no_ready_peer);
+         if (projected.state == peer_state_t::ready) {

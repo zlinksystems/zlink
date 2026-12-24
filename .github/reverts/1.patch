@@ -1,0 +1,25 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+index 00c0dbd0e2..6778054034 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+@@ -565,11 +565,15 @@ mesh_peer_snapshot_t project_unavailable_peer (const zlink::routing_id_t &rid,
+                                                framework_runtime_state_t state,
+                                                bool not_required)
+ {
+-    if (not_required)
+-        return {
+-          .node_rid = rid, .state = peer_state_t::not_required, .unavailable_reason = std::nullopt};
+-    return detail::project_topology_peer (rid, state, false, false,
+-                                          topology_reason_t::no_ready_peer);
++    const bool draining = state == framework_runtime_state_t::draining;
++    return {.node_rid = rid,
++            .state = not_required ? peer_state_t::not_required
++                     : draining   ? peer_state_t::draining
++                                  : peer_state_t::not_connected,
++            .unavailable_reason = not_required
++                                    ? std::nullopt
++                                    : std::optional{draining ? topology_reason_t::draining
++                                                             : topology_reason_t::no_ready_peer}};
+ }
+ 
+ mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor_t &descriptor,
