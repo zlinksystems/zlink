@@ -1,0 +1,101 @@
+diff --git a/framework/languages/cpp/samples/ShoppingMall/Server/OrderWorkflow/main.cpp b/framework/languages/cpp/samples/ShoppingMall/Server/OrderWorkflow/main.cpp
+--- a/framework/languages/cpp/samples/ShoppingMall/Server/OrderWorkflow/main.cpp
++++ b/framework/languages/cpp/samples/ShoppingMall/Server/OrderWorkflow/main.cpp
+@@ -27,6 +27,13 @@ using namespace zlink::framework;
+ class order_workflow_spot_t;
+ class planned_relocation_workflow_spot_t;
+ 
++inline void diag (const std::string &text)
++{
++    const auto now =
++      std::chrono::floor<std::chrono::microseconds> (std::chrono::system_clock::now ());
++    std::osyncstream (std::cerr) << std::format ("diag {:%H:%M:%S} {}\n", now, text);
++}
++
+ struct order_workflow_continue_timer_handler_t
+ {
+     task_t<void> handle (order_workflow_spot_t &spot, const timer_tick_t &) const;
+@@ -69,6 +76,12 @@ class order_workflow_spot_t : public instance_spot_t
+     task_t<void> on_initialize () override
+     {
+         _order_id = _context.spot_id ();
++        diag (std::format ("order-init order={} generation={} node={}",
++                           _order_id,
++                           _context.object_generation (),
++                           _instance.instance_id));
++        _diag_end = std::shared_ptr<void> (
++          nullptr, [id = _order_id] (void *) { diag ("order-destroyed order=" + id); });
+         _store.update ([&] (nlohmann::json &state) {
+             state["testHooks"]["activeWorkflowSpots"][_order_id] = nlohmann::json{
+               {"node", _instance.instance_id}, {"generation", _context.object_generation ()}};
+@@ -78,6 +91,7 @@ class order_workflow_spot_t : public instance_spot_t
+ 
+     task_t<void> on_closing (const spot_closing_context_t &, std::stop_token) override
+     {
++        diag ("order-closing order=" + _order_id);
+         co_await _continue_timer.cancel ();
+         co_return;
+     }
+@@ -171,6 +185,7 @@ class order_workflow_spot_t : public instance_spot_t
+     task_t<void> close_if_terminal (const order_state_t &state)
+     {
+         if (state.status == order_status_t::confirmed || state.status == order_status_t::failed) {
++            diag ("order-close-requested order=" + _order_id);
+             (void) _context.close ();
+         }
+         co_return;
+@@ -183,6 +198,7 @@ class order_workflow_spot_t : public instance_spot_t
+     zlink::framework::timer_t _continue_timer;
+     std::string _scheduled_order_id;
+     std::string _order_id;
++    std::shared_ptr<void> _diag_end;
+ };
+ 
+ task_t<void> order_workflow_continue_timer_handler_t::handle (order_workflow_spot_t &spot,
+@@ -316,6 +332,7 @@ class planned_relocation_workflow_spot_t final : public spot_t<actor_t>
+             schedule_readiness_check ();
+             return;
+         }
++        diag ("fixture-ready");
+         _context.relocation_ready ().defer ();
+     }
+ 
+@@ -483,6 +500,7 @@ class planned_relocation_service_t final : public hosted_service_t
+                           framework_error_kind_t::invalid_operation,
+                           "planned relocation has no admitted workflow peer");
+                     }
++                    diag ("relocate-start node=" + _instance_id);
+                     auto operation = _app.relocate ({.mode = relocation_mode_t::planned_maintenance,
+                                                      .deadline = std::chrono::seconds (15)});
+                     const auto readiness_deadline = std::chrono::steady_clock::now ()
+@@ -506,7 +524,12 @@ class planned_relocation_service_t final : public hosted_service_t
+                             }
+                         }
+                     });
++                    diag ("relocating-seen");
+                     const auto result = operation.result ().value ();
++                    diag (std::format ("relocate-end outcome={} reason={} state={}",
++                                       static_cast<int> (result.outcome),
++                                       relocation_reason_name (result.reason),
++                                       static_cast<int> (_runtime->status ().state)));
+                     if (result.outcome != relocation_outcome_t::relocated) {
+                         // A host that serves again kept every Spot. In any other state some Spot
+                         // moved, or this host no longer owns one of them.
+diff --git a/framework/languages/cpp/samples/ShoppingMall/run_sample.ps1 b/framework/languages/cpp/samples/ShoppingMall/run_sample.ps1
+--- a/framework/languages/cpp/samples/ShoppingMall/run_sample.ps1
++++ b/framework/languages/cpp/samples/ShoppingMall/run_sample.ps1
+@@ -178,8 +178,12 @@ function Cleanup([int]$Status) {
+         } catch {
+         }
+     }
+-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
+-    Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "ShoppingMall"
++    if ($RedisContainer) {
++        try { & docker exec $RedisContainer redis-cli --scan *> (Join-Path $LogDir "redis-keys.log") } catch { }
++        Remove-ZlinkSampleRedis $RedisContainer
++    }
++    # The diagnosis keeps every run directory.
++    Close-ZlinkSampleRunDir -RunDir $RunDir -Status 1 -Label "ShoppingMall"
+ }
+ 
+ $Succeeded = $false

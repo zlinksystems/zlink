@@ -1,872 +1,134 @@
 name: Framework C++ Verify
 
-# Framework C++ has a heavier bootstrap than the checks in pr-verify.yml, so it
-# is kept separate. The workflow-level filter prevents unrelated PRs from
-# allocating a runner at all.
+# TEMPORARY (branch only, never main): repeats the C++ ShoppingMall sample on windows-2025 with the
+# packages of release run 51665841790. The framework is not built.
 on:
-# Verification moved to local unit tests before merge; CI runs on request
-# (user decision 2026-09-17). Uncomment the blocks below to restore the
-# automatic triggers. Before restoring pull_request, keep pull requests from forks off the
-# self-hosted runners: they share compiler outputs on disk with every branch, so code from
-# outside must neither run there nor write to that folder.
-#  push:
-#    branches:
-#      - main
-#    paths:
-#      - ".github/workflows/framework-cpp.yml"
-#      - ".github/workflows/framework-cpp-system-toolchain.cmake"
-#      - ".github/actions/msvc-env/**"
-#      - "VERSION"
-#      - "core/**"
-#      - "bindings/cpp/**"
-#      - "framework/languages/cpp/**"
-#      - "framework/runtime/**"
-#      - "scripts/local-package/build-windows.ps1"
-#      - "scripts/local-package/core/**"
-#      - "scripts/local-package/cpp/**"
-#      - "scripts/local-package/sync-version.py"
-#  pull_request:
-#    branches:
-#      - main
-#    paths:
-#      - ".github/workflows/framework-cpp.yml"
-#      - ".github/workflows/framework-cpp-system-toolchain.cmake"
-#      - ".github/actions/msvc-env/**"
-#      - "VERSION"
-#      - "core/**"
-#      - "bindings/cpp/**"
-#      - "framework/languages/cpp/**"
-#      - "framework/runtime/**"
-#      - "scripts/local-package/build-windows.ps1"
-#      - "scripts/local-package/core/**"
-#      - "scripts/local-package/cpp/**"
-#      - "scripts/local-package/sync-version.py"
   workflow_dispatch:
-    inputs:
-      queue_checks_only:
-        # PR verification dispatch (ci-rules, 2026-11-27): Linux checks only, no Windows job.
-        description: Run the checks used to admit a pull request (Linux only).
-        required: false
-        type: boolean
-        default: false
-      windows_only:
-        # Fills the main Windows caches without taking the self-hosted Linux runner.
-        description: Run only the Windows job. Ignored with queue_checks_only.
-        required: false
-        type: boolean
-        default: false
-      windows_test_regex:
-        # Flaky closing rule (supervisor guide 5, 2026-11-30): repeat one Windows test under its own CI conditions.
-        description: Windows only - run just the ctest tests matching this regex instead of the unit and contract labels.
-        required: false
-        type: string
-        default: ''
-      windows_test_repeat:
-        description: Windows only - with windows_test_regex, repeat until the first failure up to this many runs.
-        required: false
-        type: number
-        default: 1
-      linux_test_regex:
-        # Flaky closing rule on Linux: the same shape as windows_test_regex. Set queue_checks_only to skip the Windows job.
-        description: Linux only - run just the ctest tests matching this regex instead of the PR test sets.
-        required: false
-        type: string
-        default: ''
-      linux_test_repeat:
-        description: Linux only - with linux_test_regex, repeat until the first failure up to this many runs.
-        required: false
-        type: number
-        default: 1
-      linux_gtest_filter:
-        description: Linux only - with linux_test_regex, the GoogleTest filter for the selected binaries (empty runs every case).
-        required: false
-        type: string
-        default: ''
-      full:
-        # A release runs this.
-        description: Also run the tests that pull requests leave out, and compile everything again.
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      full:
-        description: Also run the tests that pull requests leave out, and compile everything again.
-        required: false
-        type: boolean
-        default: false
-      skip_tests:
-        description: Succeed without running tests when this language has no changed paths.
-        required: false
-        type: boolean
-        default: false
-      single_worker:
-        description: Run tests with one worker for the nightly stress workflow.
-        required: false
-        type: boolean
-        default: false
-      queue_checks_only:
-        description: Run the checks used to admit a pull request to the merge queue.
-        required: false
-        type: boolean
-        default: false
-      warm_cache:
-        description: >-
-          Cache warming from main. Build and test failures do not fail the job, because the
-          Linux caches are saved only after a successful job. The Windows job saves each cache
-          as soon as it is complete.
-        required: false
-        type: boolean
-        default: false
-      concurrency_key:
-        description: Unique concurrency key supplied by the calling workflow.
-        required: false
-        type: string
-        default: ""
-      ref:
-        # A release started by hand builds its tag's commit, which need not be the dispatched one.
-        description: Git ref to test. Empty tests the commit the run started from.
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: ${{ inputs.concurrency_key || github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
-  ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
-  SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
-  SCCACHE_CACHE_SIZE: 2G
-  SCCACHE_GHA_ENABLED: "false"
-  ZLINK_SCCACHE_LAUNCHER: sccache
-  # A compile whose sccache server stops answering mid-build compiles locally
-  # instead of failing the gate (#3810: the server can stop after the setup check).
-  SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-  # An upper limit for a self-hosted machine, which other jobs share. Each job's
-  # first step turns this into BUILD_PARALLEL for the runner it got.
-  BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
+  group: shopmall-repeat-${{ github.run_id }}
 
 jobs:
-  framework-cpp:
-    name: Framework C++ unit and contract tests
-    if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
-    # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
-    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
-    # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
-    steps:
-      # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
-      # faster there than two, and the self-hosted value once ran a hosted runner out
-      # of memory, so GitHub lost the runner (#5177).
-      # A self-hosted machine also runs other work; its earlyoom killed cc1plus
-      # when the job's -j did not fit the memory left. The largest translation unit
-      # takes about 3.3 GiB. Cap the self-hosted value at one compile per 3 GiB
-      # available when the job starts.
-      - name: Choose build parallelism for this runner
-        shell: bash
-        run: |
-          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
-            echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
-          else
-            avail_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
-            by_memory=$(( avail_kib / (3 * 1024 * 1024) ))
-            parallel=$(( BUILD_PARALLEL_SELF_HOSTED < by_memory ? BUILD_PARALLEL_SELF_HOSTED : by_memory ))
-            (( parallel >= 1 )) || parallel=1
-            echo "BUILD_PARALLEL=${parallel} (variable ${BUILD_PARALLEL_SELF_HOSTED}, MemAvailable ${avail_kib} KiB)"
-            echo "BUILD_PARALLEL=${parallel}" >> "${GITHUB_ENV}"
-          fi
-
-      # A WSL runner inherits the Windows PATH. CMake looks through every entry for each
-      # tool and package it does not find, and each lookup crosses to the Windows host:
-      # one missing package took 4.8 s with those entries and 0.1 s without. When the host
-      # was busy, the configure that test_cpp_framework_tooling_contract runs took minutes.
-      - name: Drop the Windows entries from a WSL runner's PATH
-        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -qi microsoft /proc/version || exit 0
-          linux_path="$(tr ':' '\n' <<< "${PATH}" | grep -v '^/mnt/' | paste -sd: -)"
-          echo "PATH=${linux_path}" >> "${GITHUB_ENV}"
-
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed cpp paths; tests are not required."
-
-      - uses: actions/checkout@v5
-        if: ${{ !inputs.skip_tests }}
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Fetch the zlink-wire generated module
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-
-      - name: Report oversized Framework C++ test sources
-        if: ${{ !inputs.skip_tests }}
-        run: python3 scripts/ci/framework-cpp-build-report.py test-lines
-
-      - name: Setup Node.js for conformance validation
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        if: ${{ !inputs.skip_tests }}
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Cache apt packages
-        if: ${{ !inputs.skip_tests }}
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.APT_CACHE_DIR }}
-          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
-
-      - name: Install system dependencies
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${APT_CACHE_DIR}"
-          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
-          # Self-hosted runners on one host share apt's locks. DPkg::Lock::Timeout waits for the dpkg
-          # lock but `apt-get update` fails at once on the lists lock (home WSL, 2026-12-11), so the
-          # runners on a host take turns through one host-wide lock file.
-          flock -w 900 /tmp/zlink-ci-apt.lock bash -c '
-            set -euo pipefail
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get -o DPkg::Lock::Timeout=600 update
-            # Core is built separately with system OpenSSL.
-            sudo apt-get -o DPkg::Lock::Timeout=600 \
-              -o Dir::Cache::archives="${APT_CACHE_DIR}" \
-              -o APT::Keep-Downloaded-Packages=true \
-              -o Binary::apt::APT::Keep-Downloaded-Packages=true \
-              install -y \
-                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
-          '
-
-      - name: Resolve the runner vcpkg
-        if: ${{ !inputs.skip_tests }}
-        id: vcpkg
-        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
-
-      - name: Cache Framework C++ vcpkg dependencies
-        if: ${{ !inputs.skip_tests }}
-        id: linux-vcpkg-cache
-        uses: ./.github/actions/main-cache
-        with:
-          path: |
-            ${{ env.VCPKG_INSTALLED_DIR }}
-            ${{ env.VCPKG_ARCHIVE_DIR }}
-          key: ${{ steps.vcpkg.outputs.cache-key }}
-          # An older cache restores the binary archives; vcpkg then builds only changed ports.
-          # The hosted image updates its vcpkg checkout often, so the fallback prefix
-          # stops before the revision that the exact key carries.
-          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install Framework C++ vcpkg dependencies
-        if: ${{ !inputs.skip_tests && (steps.linux-vcpkg-cache.outputs.cache-hit != 'true') }}
-        run: bash scripts/ci/framework-cpp-vcpkg.sh install
-
-      - name: Verify vcpkg versions against the manifest and Conan locks
-        if: ${{ !inputs.skip_tests }}
-        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
-
-      - name: Build the checkout Core package
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          set -euo pipefail
-          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
-          core_prefix="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}"
-          cmake -S core -B "${RUNNER_TEMP}/framework-cpp-core-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${core_prefix}" \
-            -DENABLE_LTO=OFF \
-            -DZLINK_BUILD_TESTS=OFF \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF
-          cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
-            --parallel "${BUILD_PARALLEL}" --target install
-          # Core does not ship the UDP issuer; the Framework finds it as the
-          # zlink::udp_issuer package under the same local package root.
-          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
-            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
-          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
-            --parallel "${BUILD_PARALLEL}" --target install udp_issuer_unload_tests
-
-      - name: Check that the UDP issuer can be unloaded
-        if: ${{ !inputs.skip_tests }}
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        run: >-
-          ctest --test-dir "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" --output-on-failure
-          --no-tests=error -R '^udp_issuer_unload$'
-
-      - name: Build the checkout C++ binding package
-        if: ${{ !inputs.skip_tests }}
-        env:
-          ZLINK_BINDING_BUILD_JOBS: "2"
-        run: bash scripts/ci/framework-cpp-build-binding.sh
-
-      - name: Give this runner its own sccache server
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          set -euo pipefail
-          # Self-hosted WSL runners share one user, so the default port would
-          # share one server that dies when the job that started it ends.
-          port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
-          echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
-
-      # A self-hosted machine keeps every run's compiler outputs on its own disk, outside
-      # the checkout that actions/checkout cleans. Branch runs and failed runs keep theirs
-      # too, and the machine's runners share them. Hosted runners use the GitHub cache below.
-      - name: Keep compiler outputs on this machine's disk
-        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
-        run: |
-          set -euo pipefail
-          dir="${HOME}/.cache/zlink/ci-sccache"
-          mkdir -p "${dir}"
-          { echo "SCCACHE_DIR=${dir}"; echo "SCCACHE_CACHE_SIZE=10G"; } | tee -a "${GITHUB_ENV}"
-
-      # The cache key hashes absolute paths. A version bump moves the checkout packages'
-      # install/<package>/<version> roots, and every translation unit that includes their
-      # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
-      # 20/20 misses after a version-only move, 20/20 hits with these base directories).
-      - name: Strip versioned package roots and the checkout root from sccache keys
-        if: ${{ !inputs.skip_tests }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          roots=("${GITHUB_WORKSPACE}")
-          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
-            roots+=("${root%/}")
-          done
-          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
-
-      - name: Setup sccache
-        if: ${{ !inputs.skip_tests }}
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.22.0
-
-      - name: Verify this runner's sccache server
-        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
-        run: bash scripts/ci/setup-sccache.sh
-
-      - name: Cache Framework C++ compiler outputs
-        if: ${{ !inputs.skip_tests && runner.environment == 'github-hosted' }}
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
-
-      - name: Ignore cached compiler outputs
-        if: ${{ !inputs.skip_tests && inputs.full && env.ZLINK_SCCACHE_LAUNCHER == 'sccache' }}
-        shell: bash
-        run: bash scripts/ci/sccache-recompile.sh start
-
-      - name: Configure and build Framework C++ tests
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        id: framework-cpp-build
-        if: ${{ !inputs.skip_tests }}
-        working-directory: framework/languages/cpp
-        run: bash ../../../scripts/ci/framework-cpp-configure-build.sh
-
-      - name: Check that no cached compiler output was used
-        if: ${{ !inputs.skip_tests && inputs.full && env.ZLINK_SCCACHE_LAUNCHER == 'sccache' }}
-        shell: bash
-        run: bash scripts/ci/sccache-recompile.sh check
-
-      - name: Report Framework C++ compile RSS
-        if: ${{ always() && !cancelled() && steps.framework-cpp-build.outcome != 'skipped' && !inputs.skip_tests }}
-        continue-on-error: true
-        run: python3 scripts/ci/framework-cpp-build-report.py tu-rss "${RUNNER_TEMP}/framework-cpp-tu-rss.tsv"
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ !inputs.skip_tests }}
-        uses: ./.github/actions/test-redis
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        id: test-postgres
-        if: ${{ !inputs.skip_tests }}
-        uses: ./.github/actions/test-postgres
-
-      - name: Setup .NET 8 SDK for the engine e2e tests and the etcd 4x4 run
-        if: ${{ !inputs.skip_tests && (inputs.full || inputs.single_worker) }}
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Run Framework C++ unit and contract tests
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        if: ${{ !inputs.skip_tests }}
-        working-directory: framework/languages/cpp
-        env:
-          ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-          ZLINK_REQUIRE_PG: "1"
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_CPP_POSTGRESQL_CONNECTION_STRING }}
-          # The engine e2e and connector package tests run in releases and nightly stress (#5865).
-          ZLINK_TEST_FULL: ${{ (inputs.full || inputs.single_worker) && '1' || '0' }}
-          # Dispatch-only repeat of chosen tests; empty on every other trigger.
-          ZLINK_CPP_TEST_REGEX: ${{ inputs.linux_test_regex }}
-          ZLINK_CPP_TEST_REPEAT: ${{ inputs.linux_test_repeat }}
-          ZLINK_CPP_GTEST_FILTER: ${{ inputs.linux_gtest_filter }}
-        run: bash ../../../scripts/ci/framework-cpp-test.sh
-
-      - name: Verify PostgreSQL failover
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        # Runs after a failed test step too, like the test sets inside that step.
-        if: ${{ !cancelled() && !inputs.skip_tests && steps.framework-cpp-build.outcome == 'success' && steps.test-postgres.outcome == 'success' }}
-        working-directory: framework/languages/cpp
-        run: |
-          bash extensions/framework-locations-postgresql/tests/failover.sh \
-            "${ZLINK_TEST_POSTGRES_CONTAINER}" \
-            "${PWD}/build/linux-ninja-release/test_cpp_framework_locations_postgresql"
-
-      # Nightly only (#4082): the etcd Location Store 4x4 cross-language
-      # conformance run reuses this job's etcd-enabled static build on the
-      # hosted image. The three host-clock cases stay unverified without a VM.
-      - name: Setup Java 25 for the etcd 4x4 run
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - name: Fetch the Core release for the etcd 4x4 Node workspace
-        id: etcd-core
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The Node binding package needs the verified release runtime and its
-          # provenance, as in framework-node.yml; the Core built above has neither.
-          set -euo pipefail
-          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
-          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform linux-x64 \
-            --cache-dir .artifacts/core-release)"
-          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
-
-      - name: Build the checkout Node binding package for the etcd 4x4 run
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        uses: ./.github/actions/node-binding-package
-        env:
-          ZLINK_CORE_SOURCE: release
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.etcd-core.outputs.prefix }}
-        with:
-          core-prefix: ${{ steps.etcd-core.outputs.prefix }}
-
-      - name: Install the Node workspace for the etcd 4x4 run
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        env:
-          ZLINK_CORE_SOURCE: release
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.etcd-core.outputs.prefix }}
-        run: |
-          # Same install as framework-node.yml: the workspace manifest pins
-          # http-client and the binding to tarballs built from this checkout
-          # under .artifacts/wsl, not this job's C++ package root.
-          set -euo pipefail
-          env -u ZLINK_LOCAL_PACKAGE_ROOT bash scripts/local-package/http-client/build-wsl.sh node
-          cd framework/languages/node
-          binding_version=$(node -p "require('./packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          BINDING_VERSION="${binding_version}" node - <<'NODE'
-          const fs = require('node:fs');
-          const file = 'package.json';
-          const packageJson = JSON.parse(fs.readFileSync(file, 'utf8'));
-          packageJson.dependencies['@zlink-systems/zlink'] = `file:../../../.artifacts/wsl/npm/zlink-systems-zlink-${process.env.BINDING_VERSION}.tgz`;
-          fs.writeFileSync(file, `${JSON.stringify(packageJson, null, 2)}\n`);
-          NODE
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm ci
-
-      - name: Prepare the isolated host clock guest
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        run: |
-          set -euo pipefail
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static dropbear-bin linux-image-virtual cpio zstd kmod openssh-client
-          kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)
-          version=${kernel##*/vmlinuz-}
-          sudo cat "$kernel" > "${RUNNER_TEMP}/clock-kernel"
-          bash scripts/etcd/prepare-clock-vm.sh "${RUNNER_TEMP}/clock-vm" \
-            "${RUNNER_TEMP}/clock-kernel" / "$version" /usr/bin/busybox /
-          node - "${RUNNER_TEMP}/clock-vm/config.json" <<'NODE'
-          const fs = require('node:fs');
-          const file = process.argv[2];
-          const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-          config.accel = 'tcg';
-          fs.writeFileSync(file, JSON.stringify(config, null, 2));
-          NODE
-          echo "ZLINK_CLOCK_VM_CONFIG=${RUNNER_TEMP}/clock-vm/config.json" >> "$GITHUB_ENV"
-
-      - name: Run the etcd 4x4 cross-language conformance
-        if: ${{ !inputs.skip_tests && inputs.single_worker }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${ZLINK_LOCAL_PACKAGE_ROOT}/nuget" "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
-          CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL}" bash scripts/etcd/build-and-run-4x4.sh \
-            framework/languages/cpp/build/linux-ninja-release "${RUNNER_TEMP}/etcd-4x4"
-
-      - name: Upload etcd 4x4 logs
-        if: ${{ always() && !inputs.skip_tests && inputs.single_worker }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: etcd-4x4-conformance-logs
-          path: ${{ runner.temp }}/etcd-4x4/logs
-          if-no-files-found: ignore
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-cpp-windows:
-    name: win-x64 / Framework C++ unit and contract tests
-    # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
-    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # A repository variable (a JSON label list) can name a self-hosted runner.
-    runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
-    env:
-      VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
-      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
-    steps:
-      # A hosted Windows runner has 4 cores and 16 GB. One MSVC compile of this unoptimized test
-      # build peaks below 2 GB, unlike the GCC build of the Linux job (#5177), so use every core.
-      - name: Choose build parallelism for this runner
-        shell: pwsh
-        run: |
-          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '4' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
-          "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
-
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Fetch the zlink-wire generated module
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-
-      - name: Setup MSVC environment
-        uses: ./.github/actions/msvc-env
-        with:
-          arch: x64
-
-      - name: Resolve the runner vcpkg
-        id: vcpkg
-        shell: pwsh
-        run: |
-          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
-          if ([string]::IsNullOrWhiteSpace($vcpkgRoot)) {
-            $vcpkgCommand = Get-Command vcpkg.exe -ErrorAction Stop
-            $vcpkgRoot = Split-Path -Parent $vcpkgCommand.Source
-          }
-          $vcpkg = Join-Path $vcpkgRoot "vcpkg.exe"
-          $toolchain = Join-Path $vcpkgRoot "scripts\buildsystems\vcpkg.cmake"
-          if (-not (Test-Path -LiteralPath $vcpkg -PathType Leaf)) {
-            throw "vcpkg.exe was not found at $vcpkg"
-          }
-          if (-not (Test-Path -LiteralPath $toolchain -PathType Leaf)) {
-            throw "vcpkg toolchain was not found at $toolchain"
-          }
-          $revision = (& git -C $vcpkgRoot rev-parse HEAD 2>$null)
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($revision)) {
-            $revision = (Get-FileHash -LiteralPath $vcpkg -Algorithm SHA256).Hash.ToLowerInvariant()
-          } else {
-            $revision = $revision.Trim()
-          }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "revision=$revision"
-
-      - name: Cache Framework C++ dependencies
-        id: vcpkg-cache
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
-          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
-          save: 'false'
-
-      - name: Install Framework C++ dependencies
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          & ./scripts/ci/vcpkg-install.ps1 `
-            --x-manifest-root="framework/languages/cpp" `
-            --x-install-root="$env:VCPKG_INSTALLED_DIR" `
-            --triplet=x64-windows `
-            --clean-after-build
-          if ($LASTEXITCODE -ne 0) {
-            throw "vcpkg install failed with exit code $LASTEXITCODE"
-          }
-
-      - name: Verify vcpkg versions against the manifest and Conan locks
-        shell: pwsh
-        run: |
-          python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "Framework C++ dependency version check failed" }
-
-      - name: Save Framework C++ dependencies
-        uses: ./.github/actions/main-cache/save
-        with:
-          path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
-          cache-hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}
-
-      - name: Fetch the Core release package
-        id: core
-        shell: pwsh
-        run: |
-          $version = (Select-String -LiteralPath "VERSION" `
-            -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
-          $cacheDir = Join-Path $env:RUNNER_TEMP "zlink-core-release"
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
-            -Version $version `
-            -Platform windows-x64 `
-            -CacheDir $cacheDir | Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZLINK_CORE_PACKAGE_PREFIX=$corePrefix"
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $corePrefix "bin")
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prefix=$corePrefix"
-
-      - name: Build the checkout C++ binding package
-        shell: pwsh
-        run: |
-          .\scripts\local-package\cpp\build-windows.ps1 `
-            -CorePrefix "${{ steps.core.outputs.prefix }}"
-
-      # As in the Linux job. The tests find the OpenSSL DLL next to the other vcpkg ones; a release
-      # links it statically (.github/actions/udp-issuer).
-      - name: Build the checkout UDP issuer package
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-udp-issuer-build"
-          cmake -S core/udp -B $buildDir -A x64 `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl `
-            "-DCMAKE_PREFIX_PATH=$env:VCPKG_INSTALLED_DIR/x64-windows" `
-            "-DCMAKE_INSTALL_PREFIX=$env:ZLINK_LOCAL_PACKAGE_ROOT/install/zlink-udp-issuer"
-          cmake --build $buildDir --config Release --parallel $env:BUILD_PARALLEL --target zlink_udp_issuer udp_issuer_unload_tests
-          cmake --install $buildDir --config Release
-
-      - name: Check that the UDP issuer can be unloaded
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        shell: pwsh
-        run: |
-          $env:PATH = "$env:VCPKG_INSTALLED_DIR/x64-windows/bin;$env:PATH"
-          ctest --test-dir (Join-Path $env:RUNNER_TEMP "framework-cpp-udp-issuer-build") -C Release `
-            --output-on-failure --no-tests=error -R '^udp_issuer_unload$'
-
-      # sccache puts the headers' absolute paths into the key of an MSVC compile. The package roots
-      # carry a version, so without this a version bump would miss every file (as on Linux, #6699).
-      - name: Strip versioned package roots and the checkout root from sccache keys
-        shell: pwsh
-        run: |
-          $roots = @($env:GITHUB_WORKSPACE, $env:ZLINK_CORE_PACKAGE_PREFIX) +
-            @(Get-ChildItem -Directory "$env:ZLINK_LOCAL_PACKAGE_ROOT/install/*/*" | ForEach-Object FullName)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_BASEDIRS=$($roots -join ';')"
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.22.0
-
-      - name: Cache Framework C++ compiler outputs
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-
-          save: 'false'
-
-      - name: Ignore cached compiler outputs
-        if: ${{ inputs.full }}
-        shell: bash
-        run: bash scripts/ci/sccache-recompile.sh start
-
-      - name: Configure and build Framework C++ tests
-        id: build
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        shell: pwsh
-        env:
-          # CMake reads these when it configures a new folder.
-          CMAKE_C_COMPILER_LAUNCHER: sccache
-          CMAKE_CXX_COMPILER_LAUNCHER: sccache
-        run: |
-          $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-windows-build"
-          # A self-hosted runner keeps RUNNER_TEMP between jobs; a cache from another
-          # source or vcpkg root makes configure fail. sccache keeps the compile reuse.
-          if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
-          .\framework\languages\cpp\build-windows.ps1 `
-            -BuildDir $buildDir `
-            -LocalPackageRoot $env:ZLINK_LOCAL_PACKAGE_ROOT `
-            -CorePackagePrefix "${{ steps.core.outputs.prefix }}" `
-            -VcpkgInstalledDir $env:VCPKG_INSTALLED_DIR `
-            -Configuration Release `
-            -Parallel $env:BUILD_PARALLEL `
-            -IncludeTests
-          if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
-          # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
-          $frameworkLib = Join-Path $buildDir "zlink_framework.lib"
-          "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
-          sccache --show-stats
-          if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
-
-      - name: Check that no cached compiler output was used
-        if: ${{ inputs.full }}
-        shell: bash
-        run: bash scripts/ci/sccache-recompile.sh check
-
-      # Also after a failed build: the next run then compiles only what this one did not.
-      - name: Save Framework C++ compiler outputs
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        uses: ./.github/actions/main-cache/save
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Verify Framework C++ tests are registered
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        shell: pwsh
-        run: |
-          $listing = @(& ctest `
-            --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-            -N `
-            -L "^(unit|contract)$")
-          $exitCode = $LASTEXITCODE
-          $listing | ForEach-Object { Write-Host $_ }
-          if ($exitCode -ne 0) {
-            throw "ctest discovery failed with exit code $exitCode"
-          }
-          $summary = $listing | Select-String -Pattern "Total Tests:\s*(\d+)" | Select-Object -Last 1
-          if ($null -eq $summary) {
-            throw "ctest discovery did not report a test count"
-          }
-          $testCount = [int]$summary.Matches[0].Groups[1].Value
-          if ($testCount -lt 1) {
-            throw "ctest discovered no Framework C++ unit or contract tests"
-          }
-          Write-Host "Registered Framework C++ unit/contract tests: $testCount"
-
-      - name: Assert gtest binaries register their cases
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        shell: pwsh
-        run: |
-          # ctest counts registered tests, not the cases a binary runs. A
-          # gtest binary can link, register nothing, exit 0 and be scored as
-          # a pass (#422), so ask each one what it actually holds.
-          $programs = [ordered]@{
-            "test_cpp_framework_opaque_store_providers" = "zlink_cpp_framework_tests"
-            "test_cpp_framework_store_location_resolvers" = "zlink_cpp_framework_tests"
-            "test_cpp_framework_in_memory_location_store" = "zlink_cpp_framework_tests"
-            "test_cpp_framework_location_lifecycle" = "zlink_cpp_framework_tests"
-            "test_cpp_framework_location_runtime" = "zlink_cpp_framework_allocation_tests"
-            "test_cpp_framework_location_key_codec" = "zlink_cpp_framework_tests"
-          }
-          foreach ($target in $programs.Keys) {
-            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "$($programs[$target]).exe"
-            if (-not (Test-Path $exe)) { throw "missing gtest binary: $exe" }
-            # A case line is two spaces then the case name, so count any
-            # non-space there. "^  S" counted only names starting with S,
-            # which both failed binaries whose names start otherwise and let
-            # a binary holding one S case pass for the rest (#489).
-            $listing = @(& $exe $target --gtest_list_tests 2>&1)
-            $cases = ($listing | Select-String -Pattern "^  \S").Count
-            if ($cases -lt 1) {
-              $listing | ForEach-Object { Write-Host "  | $_" }
-              throw "$target registered no gtest case; the binary links a " +
-                    "GoogleTest instance its registrations do not reach"
-            }
-            Write-Host "$target : $cases cases"
-          }
-
-      - name: Run Framework C++ unit and contract tests
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        shell: pwsh
-        run: |
-          $selections = @(, @('-L', '^(unit|contract)$'))
-          if ('${{ inputs.windows_test_regex }}' -ne '') {
-            $selections = @(, @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}"))
-          } elseif ('${{ inputs.full }}' -eq 'true') {
-            # Every other test, except those that need Redis, and the samples and the Godot and Axmol
-            # end-to-end tests, which start it with Docker.
-            $selections += , @('-LE', '^(unit|contract)$', '-E', '(_redis$|^sample_|^test_(godot|axmol)_stream_connector$)')
-          }
-          # Every set runs even when an earlier one fails, so one failure does not hide the rest.
-          $failed = $false
-          foreach ($selection in $selections) {
-            ctest `
-              --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-              --output-on-failure --no-tests=error `
-              @selection
-            if ($LASTEXITCODE -ne 0) { $failed = $true }
-          }
-          if ($failed) { throw "Framework C++ tests failed" }
-
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: framework-cpp-test-results-win-x64
-          path: |
-            ${{ runner.temp }}/framework-cpp-windows-build/Testing/**
-            ${{ github.workspace }}/.artifacts/windows/logs/**
-          retention-days: 14
-          if-no-files-found: warn
-
-  # A main job on a GitHub-hosted runner saves its compiler outputs under a key of its own and a restore reads only the
-  # newest, so the older ones just use up the repository cache limit. This deletes them after both
-  # jobs have saved. The vcpkg keys are not listed: they change only with the manifest or the
-  # runner image, and an older one is restored again while two image versions are in use.
-  # A caller of this workflow must grant actions: write as well.
-  prune-main-caches:
-    name: Delete superseded main caches
-    needs: [framework-cpp, framework-cpp-windows]
-    # The Windows job saves its caches before the tests, so a failed job may have saved one too.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.skip_tests }}
+  export:
+    name: Export the C++ examples with the diagnosis
     runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-      # Prefixes are the sccache restore-keys above (scripts/ci/test_actions_cache_prune.py keeps them in step).
-      - name: Delete superseded compiler outputs
+          fetch-depth: 0
+
+      # The export reads a commit, so the diagnosis is committed on the runner only.
+      - name: Commit the diagnosis
+        run: |
+          set -euo pipefail
+          git apply --index .github/shopmall-diag.patch
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "diagnosis"
+
+      - name: Export
+        run: |
+          set -euo pipefail
+          python3 scripts/tutorial/export_examples.py .artifacts/examples HEAD --lang cpp
+          cp scripts/tutorial/start-linux-docker.ps1 scripts/tutorial/install-linux-docker.sh .artifacts/examples/
+          grep -q 'relocate-end' .artifacts/examples/zlink-cpp-examples/samples/ShoppingMall/Server/OrderWorkflow/main.cpp
+          tar -C .artifacts -cf examples-trees.tar examples
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examples-trees
+          path: examples-trees.tar
+          retention-days: 7
+          if-no-files-found: error
+
+  repeat:
+    name: ShoppingMall x10 / ${{ matrix.shard }}
+    needs: export
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: examples-trees
+
+      - name: Unpack the trees
+        shell: pwsh
+        run: tar -xf examples-trees.tar
+
+      - name: Download the packages of the release run
+        uses: actions/download-artifact@v4
+        with:
+          name: framework-cpp-0.36.0-windows-x64
+          path: packages
+          run-id: '51665841790'
+          github-token: ${{ github.token }}
+
+      - name: Put the packages where the samples look for them
+        shell: bash
+        run: |
+          mkdir -p examples/zlink-cpp-examples/samples/.zlink/downloads
+          cp packages/* examples/zlink-cpp-examples/samples/.zlink/downloads/
+
+      - name: Start Linux Docker
+        shell: pwsh
+        run: ./examples/start-linux-docker.ps1
+
+      - name: Build ShoppingMall once
+        working-directory: examples/zlink-cpp-examples/samples
+        shell: bash
+        run: |
+          cmake -P bootstrap.cmake
+          cmake --build build --config Release --parallel --target sample_cpp_framework_shoppingmall_commerce_api sample_cpp_framework_shoppingmall_order_workflow sample_cpp_framework_shoppingmall_client
+          diff -r ../../../packages .zlink/downloads
+
+      - name: Repeat ShoppingMall
+        working-directory: examples/zlink-cpp-examples/samples
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          python3 scripts/ci/actions-cache-prune.py
-          --repo "$GITHUB_REPOSITORY" --ref refs/heads/main
-          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-
-          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache022-v1-
+          SHARD: ${{ matrix.shard }}
+          MSBUILDDISABLENODEREUSE: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $summary = Join-Path $env:GITHUB_WORKSPACE 'sample-run/summary.txt'
+          New-Item -ItemType Directory -Force -Path (Split-Path $summary) | Out-Null
+          $failed = 0
+          foreach ($i in 1..10) {
+            $dir = Join-Path $env:GITHUB_WORKSPACE ('sample-run\{0}-{1:d2}' -f $env:SHARD, $i)
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $env:TEMP = $dir; $env:TMP = $dir
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            # cmd gives the runner a file, not a pipe that a child process could hold open.
+            & cmd.exe /d /c "pwsh -NoProfile -File .\ShoppingMall\run_sample.ps1 > $dir\run.log 2>&1"
+            $code = $LASTEXITCODE
+            $lines = @(Get-ChildItem -Path $dir -Recurse -Filter 'workflow-*.stderr.log' |
+              Select-String -Pattern 'planned relocation failed|relocate-end' | ForEach-Object { $_.Line })
+            $line = '{0}-{1:d2} exit={2} seconds={3} {4}' -f $env:SHARD, $i, $code, [int]$watch.Elapsed.TotalSeconds, ($lines -join ' | ')
+            Write-Host $line
+            Add-Content -LiteralPath $summary -Value $line
+            if ($code -ne 0) {
+              $failed++
+              Write-Host "::group::$env:SHARD-$i"
+              Get-Content -LiteralPath (Join-Path $dir 'run.log') -Tail 25
+              Get-ChildItem -Path $dir -Recurse -Filter 'workflow-*.stderr.log' | ForEach-Object {
+                Write-Host "== $($_.Name)"; Get-Content -LiteralPath $_.FullName }
+              Write-Host '::endgroup::'
+            }
+          }
+          Get-Content -LiteralPath $summary >> $env:GITHUB_STEP_SUMMARY
+          if ($failed) { Write-Host "::error::$failed of 10 runs failed"; exit 1 }
+
+      # Every run directory, so that a passing run can be compared with a failing one.
+      - name: Upload the run directories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopmall-${{ matrix.shard }}
+          path: sample-run
+          retention-days: 7
+          if-no-files-found: warn
