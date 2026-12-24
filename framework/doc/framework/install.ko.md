@@ -81,7 +81,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 플랫폼 | 조건 |
     | --- | --- |
     | Linux | glibc 2.38 이상과 GCC 13 이상의 libstdc++. Ubuntu 24.04와 Debian 13부터 맞는다. Clang도 libstdc++를 쓴다 |
-    | macOS | 앱의 대상 판(`CMAKE_OSX_DEPLOYMENT_TARGET`)이 15.0 이상. 13.3 이상 15.0 미만이면 컴파일러가 알리기만 하지만, 그 앱도 macOS 15.0 이상에서만 쓸 수 있다. 헤더가 13.3 이상을 요구하므로, 그보다 낮으면 소스에서 빌드한 설치본으로도 빌드되지 않는다 |
+    | macOS | 앱의 대상 판(`CMAKE_OSX_DEPLOYMENT_TARGET`)이 15.0 이상. 13.3 이상 15.0 미만이면 컴파일러가 알리기만 하지만, 그 앱도 macOS 15.0 이상에서만 쓸 수 있다. Connector의 헤더는 13.3 이상, Framework의 헤더는 14.0 이상을 요구하므로, 그보다 낮으면 소스에서 빌드한 설치본으로도 빌드되지 않는다 |
     | Windows | MSVC의 `/MD` 런타임. Release나 RelWithDebInfo로 빌드한다. Debug 구성이 필요하면 `CMAKE_MSVC_RUNTIME_LIBRARY`를 `MultiThreadedDLL`로 지정한다. `_ITERATOR_DEBUG_LEVEL`은 기본값(0)을 쓴다. 정적 Release 런타임(`/MT`)은 빌드를 막지 않고 알리기만 하지만, `/MD`로 바꾸는 것이 좋다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다. MSVC는 경로가 259자를 넘는 헤더를 열지 못한다(`C1083`) |
 
     IDE에서는 `CMakePresets.json`의 preset을 선택한다. Visual Studio는 `vs2022`, Rider·VS
