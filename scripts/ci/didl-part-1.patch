@@ -1,0 +1,352 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+index 4bca157e66..b35b523530 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+@@ -446,3 +446,3 @@ internal sealed class ZLinkSpotActivationDispatcher
+         ZLinkFrameworkRuntime runtime,
+-        (string SpotId, string Source, Task Completion)? committedClose = null
++        (string SpotId, string Cause, Task Completion)? committedClose = null
+     )
+@@ -504,3 +504,3 @@ internal sealed class ZLinkSpotActivationDispatcher
+                             errorKind,
+-                            $"{message} Close reason: {ZLinkSpotCloseReason.ExplicitClose} via {close.Source}."
++                            $"{message} Close reason: {close.Cause}."
+                         ),
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+index fe96a69122..2fe4cc169e 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+@@ -1122,3 +1122,3 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    private (string SpotId, string Source, Task Completion)? CommittedClose =>
++    private (string SpotId, string Cause, Task Completion)? CommittedClose =>
+         _successor is { Task: { } completion }
+@@ -1127,5 +1127,5 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    internal void BeginCommittedClose(string source)
++    internal void BeginCommittedClose(string cause)
+     {
+-        _successor = new(source, TaskCreationOptions.RunContinuationsAsynchronously);
++        _successor = new(cause, TaskCreationOptions.RunContinuationsAsynchronously);
+         _serial.SchedulePendingApplications();
+@@ -1364,8 +1365,2 @@ internal abstract partial class ZLinkSpotActivation
+     {
+-        if (
+-            reason == ZLinkSpotCloseReason.IdleEvicted
+-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
+-        )
+-            return false;
+-
+         return await _serial
+@@ -1380,8 +1375,2 @@ internal abstract partial class ZLinkSpotActivation
+                         return false;
+-                    if (
+-                        reason == ZLinkSpotCloseReason.IdleEvicted
+-                        && activation._serial.HasPendingApplicationWork
+-                    )
+-                        return false;
+-
+                     if (activation.TryBeginClosing())
+@@ -1399,3 +1388,14 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
++    // A Spot that takes part in Message Follow is not idle.
++    internal async ValueTask<bool> TryBeginIdleCloseBoundaryAsync(TimeSpan idleTimeout) =>
++        Volatile.Read(ref _messageFollow) is null
++        && !await _lane
++            .RunAsync(() => _holdIngressForMessageFollow || _messageFollowPending.Count != 0)
++            .ConfigureAwait(false)
++        && await _serial.TryBeginCloseBoundaryAsync(idleTimeout).ConfigureAwait(false);
++
++    internal async ValueTask InvokeCommittedClosingAsync(
++        ZLinkSpotCloseReason reason,
++        ZLinkSpotClosingDeadline deadline
++    )
+     {
+@@ -1405,4 +1405,3 @@ internal abstract partial class ZLinkSpotActivation
+         {
+-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
+-                .ConfigureAwait(false);
++            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
+         }
+@@ -1414,22 +1413,2 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    internal bool HasIdleRelocationParticipation
+-    {
+-        get
+-        {
+-            if (
+-                _serial.HasRelocationBarrier
+-                || PerActorShellRelocationPlan is not null
+-                || Volatile.Read(ref _messageFollow) is not null
+-            )
+-                return true;
+-            return AwaitStateLane(
+-                _lane.RunAsync(() =>
+-                    _holdIngressForMessageFollow || _messageFollowPending.Count != 0
+-                )
+-            );
+-        }
+-    }
+-
+-    internal bool HasPendingApplicationWork => _serial.HasPendingApplicationWork;
+-
+     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
+@@ -1438,4 +1417,2 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
+-
+     private ValueTask RunClosingAsync(
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+index 25d083a50b..8db5b7d066 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+@@ -610,17 +610,26 @@ internal sealed class ZLinkSpotNodeCatalog(
+                 {
+-                    if (!IsIdleInstanceCandidate(activation))
++                    if (!activation.SupportsIdleEviction || activation._serial.DelaysLifecycleTurn)
+                         continue;
+-                    var closed = await CloseCoreAsync(
+-                            activation.SpotId,
+-                            null,
+-                            releaseLocation: true,
+-                            requireNoActors: true,
+-                            ZLinkSpotCloseReason.IdleEvicted,
+-                            _idleEvictionStop.Token
+-                        )
+-                        .ConfigureAwait(false);
+-                    if (!closed)
+-                        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+-                            $"instance_spot_idle_eviction_deferred spot={activation.SpotId}"
++                    try
++                    {
++                        await RunCloseOwnerAsync(
++                                activation,
++                                ZLinkSpotCloseReason.IdleEvicted,
++                                "idle timeout",
++                                transaction: null
++                            )
++                            .ConfigureAwait(false);
++                    }
++                    // A host that refuses new work closes its Spots itself, and a paused owner
++                    // lease can reopen: this Spot waits for the next inspection.
++                    catch (ZLinkFrameworkException refused)
++                        when (refused.Kind == ZLinkFrameworkErrorKind.ShuttingDown) { }
++                    catch (Exception exception)
++                    {
++                        // One Spot's failure does not end the inspection of the others.
++                        runtime.ErrorSink.ReportRuntimeTaskException(
++                            "instance-spot-idle-eviction",
++                            exception
+                         );
++                    }
+                 }
+@@ -629,6 +638,2 @@ internal sealed class ZLinkSpotNodeCatalog(
+         catch (OperationCanceledException) when (_idleEvictionStop.IsCancellationRequested) { }
+-        catch (Exception exception)
+-        {
+-            runtime.ErrorSink.ReportRuntimeTaskException("instance-spot-idle-eviction", exception);
+-        }
+     }
+@@ -691,16 +696,25 @@ internal sealed class ZLinkSpotNodeCatalog(
+ 
+-    private bool IsIdleInstanceCandidate(ZLinkSpotActivation activation)
++    // Runs in the Spot's lifecycle turn. Null leaves the Spot open: it is not idle,
++    // another Close owns it, or the inspection has stopped.
++    private async ValueTask<TaskCompletionSource<bool>?> TryClaimIdleCloseAsync(
++        ZLinkSpotActivation activation
++    )
+     {
+         if (
+-            _instanceSpotIdleTimeout <= TimeSpan.Zero
+-            || !activation.SupportsIdleEviction
+-            || activation.JoinedActorCount != 0
+-            || activation.HasIdleRelocationParticipation
+-            || activation.HasPendingApplicationWork
++            _idleEvictionStop.IsCancellationRequested
++            || !await activation
++                .TryBeginIdleCloseBoundaryAsync(_instanceSpotIdleTimeout)
++                .ConfigureAwait(false)
+         )
+-            return false;
+-
+-        var elapsed = Stopwatch.GetTimestamp() - activation.LastApplicationWorkCompletedAt;
+-        var required = _instanceSpotIdleTimeout.TotalSeconds * Stopwatch.Frequency;
+-        return elapsed >= required;
++            return null;
++        var claimed = RegisterClose(
++            activation.SpotId,
++            activation.ObjectGeneration,
++            activation,
++            CancellationToken.None
++        );
++        if (claimed.Owner is { } owner)
++            return owner.Transaction;
++        activation.AbortCloseBoundary();
++        return null;
+     }
+@@ -1599,14 +1613,23 @@ internal sealed class ZLinkSpotNodeCatalog(
+         return callerTurn is null
+-            ? await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false)
++            ? await RunAsync().ConfigureAwait(false)
+             : await callerTurn
+-                .YieldFrameworkCallAsync(
+-                    _ => RunContextCloseOwnerAsync(activation, transaction),
+-                    CancellationToken.None
+-                )
++                .YieldFrameworkCallAsync(_ => RunAsync(), CancellationToken.None)
+                 .ConfigureAwait(false);
++
++        ValueTask<bool> RunAsync() =>
++            RunCloseOwnerAsync(
++                activation,
++                ZLinkSpotCloseReason.ExplicitClose,
++                "Spot context",
++                transaction
++            );
+     }
+ 
+-    private async ValueTask<bool> RunContextCloseOwnerAsync(
++    // A Close that starts inside this node: from the Spot's context or from the idle
++    // inspection. An idle Close has no transaction until its turn finds the Spot idle.
++    private async ValueTask<bool> RunCloseOwnerAsync(
+         ZLinkSpotActivation activation,
+-        TaskCompletionSource<bool> transaction
++        ZLinkSpotCloseReason reason,
++        string source,
++        TaskCompletionSource<bool>? transaction
+     )
+@@ -1620,3 +1643,10 @@ internal sealed class ZLinkSpotNodeCatalog(
+                     var turn = ZLinkSerialTurn.Current!;
+-                    await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
++                    if (transaction is not null)
++                        await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
++                    else
++                    {
++                        transaction = await TryClaimIdleCloseAsync(current).ConfigureAwait(false);
++                        if (transaction is null)
++                            return default;
++                    }
+                     try
+@@ -1636,3 +1666,3 @@ internal sealed class ZLinkSpotNodeCatalog(
+                     }
+-                    return await CloseOnLifecycleLaneAsync(current, null, null, "Spot context", ct)
++                    return await CloseOnLifecycleLaneAsync(current, null, null, reason, source, ct)
+                         .ConfigureAwait(false);
+@@ -1640,2 +1670,6 @@ internal sealed class ZLinkSpotNodeCatalog(
+             );
++            if (transaction is null && attempt is not null)
++                await ((Task)attempt).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
++            if (transaction is null)
++                return attempt is not null && (await attempt.ConfigureAwait(false)).Closed;
+             return await CompleteExplicitCloseAsync(activation, transaction, attempt)
+@@ -1911,5 +1972,5 @@ internal sealed class ZLinkSpotNodeCatalog(
+ 
+-    // Operational cleanup (idle eviction, relocation drain, host shutdown and
+-    // owner-lease loss) quiesces and disposes the Spot without the Spot Close
+-    // authority transition of spec 06-spot-address-messaging §7.
++    // Operational cleanup (relocation drain, host shutdown and owner-lease loss)
++    // quiesces and disposes the Spot without the Spot Close authority transition
++    // of spec 06-spot-address-messaging §7.
+     private async ValueTask<bool> ExecuteCloseTransactionAsync(
+@@ -2024,2 +2085,3 @@ internal sealed class ZLinkSpotNodeCatalog(
+                         deadline,
++                        ZLinkSpotCloseReason.ExplicitClose,
+                         fence is null ? "local Spot manager" : "remote Spot manager (command 48)",
+@@ -2040,3 +2102,4 @@ internal sealed class ZLinkSpotNodeCatalog(
+         DateTimeOffset? deadline,
+-        string closeSource,
++        ZLinkSpotCloseReason reason,
++        string source,
+         CancellationToken cancellationToken
+@@ -2077,3 +2140,3 @@ internal sealed class ZLinkSpotNodeCatalog(
+         // CAS 전에 설정한 gate boundary를 유지하며 이미 시작한 호출만 완료한다.
+-        activation.BeginCommittedClose(closeSource);
++        activation.BeginCommittedClose($"{reason} via {source}");
+         try
+@@ -2082,3 +2145,4 @@ internal sealed class ZLinkSpotNodeCatalog(
+             await activation
+-                .InvokeExplicitClosingAsync(
++                .InvokeCommittedClosingAsync(
++                    reason,
+                     deadline is { } wallTime
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+index 91bd37bbf1..533a74b17a 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+@@ -746,2 +747,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+     internal async ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken)
++    {
++        if (!await TryBeginCloseBoundaryAsync(idleFor: null).ConfigureAwait(false))
++            throw new ZLinkFrameworkException(
++                ZLinkFrameworkErrorKind.Unavailable,
++                "SPOT admission is already sealed by another lifecycle operation."
++            );
++    }
++
++    // An idle Close decides that the Spot is idle in the state-lane turn that places the
++    // seal, so work admitted before the seal keeps the Spot open.
++    internal async ValueTask<bool> TryBeginCloseBoundaryAsync(TimeSpan? idleFor)
+     {
+@@ -749,3 +761,4 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+                 ZLinkExecutionSealKind.Close,
+-                allowActorClaims: false
++                allowActorClaims: false,
++                idleFor: idleFor
+             )
+@@ -753,9 +766,5 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+         if (barrier is null)
+-        {
+-            throw new ZLinkFrameworkException(
+-                ZLinkFrameworkErrorKind.Unavailable,
+-                "SPOT admission is already sealed by another lifecycle operation."
+-            );
+-        }
++            return false;
+         MarkBarrierBoundary(barrier.Generation);
++        return true;
+     }
+@@ -1409,13 +1445,15 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+ 
+-    // Advisory read for the idle-eviction sweep: a stale atomic read is
+-    // tolerated because eviction re-validates before closing, and taking
+-    // a state-lane turn here would contend with every message's claim/release.
+-    internal bool HasPendingApplicationWork => Volatile.Read(ref _activeApplicationClaims) != 0;
++    // Advisory read that keeps the idle inspection from waiting behind started
++    // work or another seal. It does not decide that the Spot is idle, and a
++    // state-lane turn here would contend with every message's claim/release.
++    internal bool DelaysLifecycleTurn =>
++        Volatile.Read(ref _activeApplicationClaims) != 0
++        || Volatile.Read(ref _relocationBarrier) is not null;
+ 
+-    internal int PendingApplicationCount =>
+-        RunBarrierState(() =>
+-            _queue.ApplicationPendingCount
+-            + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+-            + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+-        );
++    internal int PendingApplicationCount => RunBarrierState(CountPendingApplicationOnStateLane);
++
++    private int CountPendingApplicationOnStateLane() =>
++        _queue.ApplicationPendingCount
++        + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
++        + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount);
+ 
+@@ -2249,3 +2287,4 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+         bool allowActorClaims,
+-        ZLinkSpotCloseReason? closeReason = null
++        ZLinkSpotCloseReason? closeReason = null,
++        TimeSpan? idleFor = null
+     )
+@@ -2254,2 +2293,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+         {
++            if (
++                idleFor is { } required
++                && (
++                    CountPendingApplicationOnStateLane() != 0
++                    || Stopwatch.GetElapsedTime(LastApplicationWorkCompletedAt) < required
++                )
++            )
++                return null;
++
+             // Host shutdown closes every Spot after the relocation units have ended

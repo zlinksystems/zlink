@@ -1,0 +1,190 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+index fe96a69122..2fe4cc169e 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+@@ -1136,3 +1136,5 @@ internal abstract partial class ZLinkSpotActivation
+ 
+-    internal ValueTask SetSuccessorAsync(
++    // The queue turn comes first and `commit` takes the catalog lane inside it. A catalog lane
++    // that waits for a queue turn stops the node when every execution worker waits for that lane.
++    internal async ValueTask SetSuccessorAsync(
+         ZLinkSpotActivation? successor,
+@@ -1140,35 +1142,34 @@ internal abstract partial class ZLinkSpotActivation
+         ZLinkFrameworkException? intentFailure,
+-        Func<Func<ValueTask>, ValueTask> commit
++        Action<Action> commit
+     )
+     {
+-        return commit(CompleteSuccessorAsync);
+-
+-        async ValueTask CompleteSuccessorAsync()
+-        {
+-            await _serial
+-                .VisitPendingAcceptedStateAsync(
+-                    successor?._serial,
+-                    state =>
++        await _serial
++            .VisitPendingAcceptedStateAsync(
++                successor?._serial,
++                state =>
++                {
++                    if (state is DurableActivationDispatch pending && authority is { } snapshot)
+                     {
+-                        if (state is DurableActivationDispatch pending && authority is { } snapshot)
+-                        {
+-                            pending.Received.RebindAuthority(
+-                                snapshot.Allocation.DescriptorLifecycleGeneration,
+-                                snapshot.AuthorityOwnerGeneration,
+-                                checked((ulong)snapshot.OwnerLeaseGeneration)
+-                            );
+-                            _ = successor!.DispatchDurableActivationAsync(pending);
+-                        }
++                        pending.Received.RebindAuthority(
++                            snapshot.Allocation.DescriptorLifecycleGeneration,
++                            snapshot.AuthorityOwnerGeneration,
++                            checked((ulong)snapshot.OwnerLeaseGeneration)
++                        );
++                        _ = successor!.DispatchDurableActivationAsync(pending);
+                     }
+-                )
+-                .ConfigureAwait(false);
+-            if (intentFailure is null)
+-                _successor!.TrySetResult(successor);
+-            else
+-            {
+-                _successor!.TrySetException(intentFailure);
+-                _ = _successor.Task.Exception;
+-            }
+-            _serial.SchedulePendingApplications();
+-        }
++                },
++                () =>
++                {
++                    if (intentFailure is null)
++                        _successor!.TrySetResult(successor);
++                    else
++                    {
++                        _successor!.TrySetException(intentFailure);
++                        _ = _successor.Task.Exception;
++                    }
++                },
++                commit
++            )
++            .ConfigureAwait(false);
++        _serial.SchedulePendingApplications();
+     }
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+index 25d083a50b..8db5b7d066 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeCatalog.cs
+@@ -2152,20 +2216,22 @@ internal sealed class ZLinkSpotNodeCatalog(
+             {
+-                await activation
+-                    .SetSuccessorAsync(
+-                        outcome.Successor,
+-                        outcome.Authority,
+-                        outcome.IntentFailure,
+-                        completeSuccessor =>
+-                            _lane.RunAsync(async () =>
+-                            {
+-                                if (outcome.Successor is { } successor)
+-                                {
+-                                    lifecycle?.EnsureSpotAvailable(successor.SpotId);
+-                                    _spots[activation.RuntimeSpotId] = successor;
+-                                }
+-                                await ZLinkRuntimeTaskRunner
+-                                    .WithoutExecutionContextFlow(completeSuccessor)
+-                                    .ConfigureAwait(false);
+-                                outcome.Successor?.AttachNativeDispatch();
+-                            })
++                await ZLinkRuntimeTaskRunner
++                    .WithoutExecutionContextFlow(() =>
++                        activation.SetSuccessorAsync(
++                            outcome.Successor,
++                            outcome.Authority,
++                            outcome.IntentFailure,
++                            completeSuccessor =>
++                                AwaitStateLane(
++                                    _lane.RunAsync(() =>
++                                    {
++                                        if (outcome.Successor is { } successor)
++                                        {
++                                            lifecycle?.EnsureSpotAvailable(successor.SpotId);
++                                            _spots[activation.RuntimeSpotId] = successor;
++                                        }
++                                        completeSuccessor();
++                                        outcome.Successor?.AttachNativeDispatch();
++                                    })
++                                )
++                        )
+                     )
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+index 91bd37bbf1..533a74b17a 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+@@ -1,2 +1,3 @@
+ using System.Diagnostics;
++using System.Runtime.ExceptionServices;
+ using Zlink.Framework.Runtime.Execution;
+@@ -775,11 +784,38 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+ 
+-    internal ValueTask<bool> VisitPendingAcceptedStateAsync(
++    // `commit` runs in the queue turn and calls back, possibly from another lane, to visit.
++    // Ingress admits accepted states in a state lane turn, so the visit and `complete` share one:
++    // a state admitted before it is visited, and one after it sees the completion.
++    internal async ValueTask VisitPendingAcceptedStateAsync(
+         ZLinkSpotSerialExecutor? successor,
+-        Action<object> visit
+-    ) =>
+-        _queue.RunOnSharedGateAsync(() =>
+-        {
+-            _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
+-            return true;
+-        });
++        Action<object> visit,
++        Action complete,
++        Action<Action> commit
++    )
++    {
++        var failure = await _queue
++            .RunOnSharedGateAsync(() =>
++            {
++                var turn = ZLinkSerialTurn.Current;
++                try
++                {
++                    commit(() =>
++                    {
++                        using var scope = turn is null ? default : ZLinkSerialTurn.Push(turn);
++                        RunBarrierState(() =>
++                        {
++                            _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
++                            complete();
++                        });
++                    });
++                    return null;
++                }
++                catch (Exception error)
++                {
++                    // The caller owns the failure; the queue does not report it.
++                    return ExceptionDispatchInfo.Capture(error);
++                }
++            })
++            .ConfigureAwait(false);
++        failure?.Throw();
++    }
+ 
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SpotCloseConformanceTests.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SpotCloseConformanceTests.cs
+index b3db535e3e..f423e641c3 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SpotCloseConformanceTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SpotCloseConformanceTests.cs
+@@ -1776,7 +1776,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
+                     null,
+-                    async completeSuccessor =>
++                    completeSuccessor =>
+                     {
+                         publishEntered.TrySetResult();
+-                        await releasePublication.Task;
+-                        await completeSuccessor();
++                        releasePublication.Task.GetAwaiter().GetResult();
++                        completeSuccessor();
+                     }

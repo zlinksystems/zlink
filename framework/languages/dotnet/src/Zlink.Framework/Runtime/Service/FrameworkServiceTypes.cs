@@ -442,6 +442,21 @@ internal interface IInstanceSpotActivationTarget
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     );
+
+    /// <summary>Whether this owner is closing the Instance Spot (Spot messaging §7).</summary>
+    bool IsClosing(string spotId) => false;
+
+    /// <summary>
+    /// Takes a message on a Ready route whose Spot stopped receiving because this owner closes
+    /// it. Null means that the authority was already released or moved when the message arrived.
+    /// </summary>
+    Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
+        InstanceSpotActivationOperation operation,
+        bool instanceIntent,
+        Pb.MetadataFrame? metadata,
+        IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<InstanceSpotActivationTerminal?>(null);
 }
 
 internal sealed record UserSpotOperationTerminal(
