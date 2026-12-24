@@ -281,11 +281,8 @@ async function runFullLane(ctx) {
     'maintenance-restore'
   );
   await maintenanceRestore.waitFor('scenario ZW-E5 restore armed');
-  await stopAndWaitForLocationLease(
-    ctx,
-    'target-after-failure',
-    'SIGTERM'
-  );
+  // The fixed routing ID claim already fences the previous owner.
+  await ctx.stop('target-after-failure', 'SIGKILL');
   const targetAfterMaintenance = await zoneNodeConfig(ctx, shared, targetNode.nodeId, 'target-after-maintenance', {
     disableBots: true,
     waitForPlacementPeer: true,
