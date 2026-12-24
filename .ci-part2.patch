@@ -1,0 +1,1150 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts b/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
+index 67126040378b7b22924e2ac070202e9f759d477a..f987defa5941a234e0e84db1dbe95d811e143b6e 100644
+--- a/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
++++ b/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
+@@ -2854,6 +2854,7 @@ class MailboxClaim implements RawClaim {
+       } catch (error) {
+         record.applicationJob?.close();
+         if (error instanceof ServiceWireProtocolError) {
++          (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
+           this.runtime.mailbox.releaseClaimedPayload(record);
+           continue;
+         }
+@@ -3135,6 +3136,7 @@ function decodeStatefulRecord(
+       : {
+           spotTargetAdmission: stateful.spotTargetAdmission
+         }),
++    ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
+     statefulMailboxRecord: record,
+     commandId: record.ingress?.command,
+     domain: readyDomain(record.domain),
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
+index f15bc3f043ba9e4c625dd87ee2e28ed7d66c5a40..e5a2b34c5b1bbfef7ac95ee2d3db097972575229 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
+@@ -229,6 +229,7 @@ export interface ReceiveRecord {
+     signal: AbortSignal
+   ) => boolean | Promise<boolean>;
+   readonly spotTargetAdmission?: import('./service-stateful-runtime').ServiceSpotTargetAdmission;
++  readonly publishTurn?: import('./service-stateful-runtime').ServiceSpotPublishTurn;
+   readonly statefulMailboxRecord?: import('./service-mailbox').ServiceMailboxRecord;
+   readonly requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
+   readonly kind: number;
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+index 1e9833673c8284f7e29fd525c1c1f44eba528648..a6c473df04a090f67132da0a3aa5b4244eb48fe9 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+@@ -100,6 +100,7 @@ import {
+   encodeInstanceSpotActivationHeader,
+   encodeInstanceSpotFollow,
+   freezeReadyInstanceSpot,
++  freezeSpotPublish,
+   type ServiceReadyInstanceRecord,
+   type ServiceWireFrozenRecord,
+   type ServiceWireOperationId,
+@@ -151,8 +152,11 @@ export interface ServiceSpotMessageFollowSeal {
+   readonly serial: bigint;
+ }
+ 
++type ServiceSpotPublishWire = Extract<ServiceStatefulWireRecord, { kind: 'logicalMulticast' }>;
++
+ type ServiceSpotMessageFollowWire =
+   | Extract<ServiceStatefulWireRecord, { kind: 'spotSend' | 'spotRequest' }>
++  | ServiceSpotPublishWire
+   | ServiceReadyInstanceRecord;
+ 
+ interface ServiceSpotMessageFollowRecord {
+@@ -177,6 +181,34 @@ interface ServiceSpotMessageFollowState {
+   draining: boolean;
+ }
+ 
++/** The one right to run an accepted publish: its handler turn takes it, or a relocation does. */
++export interface ServiceSpotPublishTurn {
++  readonly pending: boolean;
++  /** Present for a publish that a relocation returned to its source Spot. */
++  readonly admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>;
++  take(): boolean;
++}
++
++class AcceptedSpotPublish implements ServiceSpotMessageFollowRecord, ServiceSpotPublishTurn {
++  constructor(
++    private readonly accepted: Set<AcceptedSpotPublish>,
++    readonly ingress: RawServiceIngressRecord,
++    readonly wire: ServiceSpotPublishWire,
++    readonly bytes: number,
++    readonly admission: ServiceSpotPublishTurn['admission']
++  ) {
++    accepted.add(this);
++  }
++
++  get pending(): boolean {
++    return this.accepted.has(this);
++  }
++
++  take(): boolean {
++    return this.accepted.delete(this);
++  }
++}
++
+ export interface ServiceStatefulResult {
+   readonly terminalResult: number;
+   readonly failureCode: number;
+@@ -214,6 +246,7 @@ export interface ServiceStatefulMailboxData {
+   readonly payloadDescriptor?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>;
+   readonly messageFollowOrigin?: import('./service-runtime-contracts').ZLinkMessageFollowOrigin;
+   readonly spotTargetAdmission?: ServiceSpotTargetAdmission;
++  readonly publishTurn?: ServiceSpotPublishTurn;
+   /** Prevents a local lifecycle callback from publishing after its operation ended. */
+   readonly isPending?: () => boolean;
+   /** Carries the local operation deadline into the lifecycle dispatch lane. */
+@@ -575,6 +608,8 @@ export class ServiceStatefulRuntime {
+   private readonly retiredSessionDeliveries = new Map<string, ServiceSessionDelivery>();
+   private readonly appliedReplacementNotices = new Set<string>();
+   private readonly subscriptions = new Map<string, Set<string>>();
++  /** Publishes each User Spot accepted and has not started, in accepted order. */
++  private readonly acceptedPublishes = new Map<string, Set<AcceptedSpotPublish>>();
+   private readonly instanceIntents = new Map<string, ServiceInstanceIntent>();
+   private readonly admittedInstanceOperations = new Map<string, bigint>();
+   private readonly pendingInstanceAuthorityTerminals = new Map<string, number>();
+@@ -1474,7 +1509,7 @@ export class ServiceStatefulRuntime {
+     if (this.spotMessageFollow.has(key)) return undefined;
+     const sourceSpot = this.registry.requireSpot(source.spot);
+     const seal = Object.freeze({ key, serial: this.nextMessageFollowSerial++ });
+-    this.spotMessageFollow.set(key, {
++    const state: ServiceSpotMessageFollowState = {
+       seal,
+       objectKind: sourceSpot.kind === 'user' ? 'userSpot' : 'instanceSpot',
+       source: freezeDirectSpotRoute(source),
+@@ -1484,7 +1519,13 @@ export class ServiceStatefulRuntime {
+       queuedCount: 0,
+       queuedBytes: 0,
+       draining: false
+-    });
++    };
++    this.spotMessageFollow.set(key, state);
++    // The turns still waiting in the Spot queue end without running these publishes.
++    for (const publish of this.acceptedPublishes.get(source.spot.spotId) ?? []) {
++      publish.take();
++      holdSpotMessage(state, publish);
++    }
+     return seal;
+   }
+ 
+@@ -1495,13 +1536,23 @@ export class ServiceStatefulRuntime {
+     if (state === undefined || state.target !== undefined) {
+       throw new Error('Spot relocation ingress seal is stale.');
+     }
+-    if (state.objectKind !== 'instanceSpot') return [];
+     const end = state.queued.length;
+     const records: ServiceWireFrozenRecord[] = [];
+     // Snapshot the range before resolving requester authority. Ingress admitted
+     // during that lookup belongs to the following range, in arrival order.
+     for (let index = state.frozenCount; index < end; index++) {
+       const { ingress, wire } = state.queued[index]!;
++      if (wire.kind === 'logicalMulticast') {
++        const publish = await this.freezePublish(ingress, wire);
++        if (publish !== undefined) records.push(publish);
++        else {
++          this.mailboxDropHandler?.({
++            kind: 'spot_multicast',
++            owner: state.source.spot.spotId
++          });
++        }
++        continue;
++      }
+       if (wire.kind !== 'instanceSpot') continue;
+       const pendingSource = this.acceptRequestSource(ingress);
+       if (pendingSource !== undefined) await pendingSource;
+@@ -1520,6 +1571,24 @@ export class ServiceStatefulRuntime {
+     return records;
+   }
+ 
++  /** Undefined when no target could run the publish, so it must not stop the relocation. */
++  private async freezePublish(
++    ingress: RawServiceIngressRecord,
++    wire: ServiceSpotPublishWire
++  ): Promise<ServiceWireFrozenRecord | undefined> {
++    const payload = serviceApplicationPayload(statefulIngressBody(ingress), ingress.parts[1]!);
++    try {
++      decodeMultipartParts(payload.payload, (part) => part);
++      await this.acceptRequestSource(ingress);
++    } catch {
++      return undefined;
++    }
++    const source = ingress.requestSource;
++    return source === undefined
++      ? undefined
++      : freezeSpotPublish(source, wire, payload, statefulIngressMetadata(ingress));
++  }
++
+   abortSpotMessageFollowIngress(seal: ServiceSpotMessageFollowSeal): boolean {
+     const state = this.exactSpotMessageFollow(seal);
+     if (state === undefined || state.target !== undefined) return false;
+@@ -1527,7 +1596,7 @@ export class ServiceStatefulRuntime {
+     try {
+       while (state.queuedCount > 0) {
+         const record = this.peekSpotMessageFollow(state)!;
+-        const result = this.restoreSpotMessageFollowRecord(record);
++        const result = this.restoreSpotMessageFollowRecord(state, record);
+         if (result !== 'application') {
+           throw new Error('Aborted Spot ingress could not be restored to its source queue.');
+         }
+@@ -1644,6 +1713,7 @@ export class ServiceStatefulRuntime {
+ 
+   clearSubscriptions(spotId: string): void {
+     this.subscriptions.delete(spotId);
++    this.acceptedPublishes.delete(spotId);
+   }
+ 
+   async publishLogicalMulticast(
+@@ -1653,15 +1723,6 @@ export class ServiceStatefulRuntime {
+     sourceSpotId = this.nodeRid,
+     metadataFrame?: ServiceMetadataWire
+   ): Promise<void> {
+-    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload, metadataFrame);
+-    const targets = this.raw.topology
+-      .peers()
+-      .filter(
+-        (peer) =>
+-          peer.descriptor.channels.some(
+-            (channel) => channel.name === channelName && channel.weight > 0
+-          ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
+-      );
+     const header = encodeLogicalMulticastHeader(
+       channelName,
+       topic,
+@@ -1670,6 +1731,31 @@ export class ServiceStatefulRuntime {
+       metadataFrame
+     );
+     const payloadFrame = payloadView(payload.payload);
++    const { packetName, contentType } = payload;
++    await this.enqueueLogicalMulticast(
++      {
++        command: M6bServiceWireCommand.logicalMulticast,
++        wire: {
++          command: 'logicalMulticast',
++          logicalMulticast: {
++            metadata: metadataFrame,
++            payloadDescriptor: { packetName, contentType }
++          }
++        },
++        sourceRoutingId: this.nodeRid,
++        sourceNodeGeneration: this.nodeGeneration,
++        parts: [header, payloadFrame]
++      },
++      { kind: 'logicalMulticast', channelName, topic, sourceSpotId }
++    );
++    const targets = this.raw.topology
++      .peers()
++      .filter(
++        (peer) =>
++          peer.descriptor.channels.some(
++            (channel) => channel.name === channelName && channel.weight > 0
++          ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
++      );
+     const reporter = this.dispatchErrors;
+     const captureFailures = reporter?.captureEnabled() === true;
+     for (const target of targets) {
+@@ -2589,6 +2675,7 @@ export class ServiceStatefulRuntime {
+       while (state.queuedCount > 0) this.takeSpotMessageFollow(state);
+     }
+     this.spotMessageFollow.clear();
++    this.acceptedPublishes.clear();
+   }
+ 
+   cancelPendingOperations(reason: unknown): void {
+@@ -2835,13 +2922,9 @@ export class ServiceStatefulRuntime {
+       }
+       case 'logicalMulticast':
+         await this.enqueueLogicalMulticastFrame(
+-          record.channelName,
+-          record.topic,
+-          record.sourceSpotId,
+-          serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!),
+-          ingress.sourceRoutingId,
+-          requireApplicationJobOwner(ingress),
+-          metadataFrame
++          { ...ingress, applicationJobOwner: undefined },
++          record,
++          requireApplicationJobOwner(ingress)
+         );
+         return 'application';
+       case 'actorDestroy':
+@@ -4783,80 +4866,119 @@ export class ServiceStatefulRuntime {
+   }
+ 
+   private async enqueueLogicalMulticast(
+-    channelName: string,
+-    topic: string,
+-    sourceSpotId: string,
+-    payload: ServiceApplicationPayload,
+-    metadataFrame?: ServiceMetadataWire
++    ingress: RawServiceIngressRecord,
++    wire: ServiceSpotPublishWire
+   ): Promise<void> {
+     const applicationJobOwner = await this.raw.reserveLocalIngress();
+     try {
+-      await this.enqueueLogicalMulticastFrame(
+-        channelName,
+-        topic,
+-        sourceSpotId,
+-        payload,
+-        this.nodeRid,
+-        applicationJobOwner,
+-        metadataFrame
+-      );
++      await this.enqueueLogicalMulticastFrame(ingress, wire, applicationJobOwner);
+     } finally {
+       applicationJobOwner.close();
+     }
+   }
+ 
+   private async enqueueLogicalMulticastFrame(
+-    channelName: string,
+-    topic: string,
+-    sourceSpotId: string,
+-    payload: ServiceApplicationPayload,
+-    sourceNodeRid: string,
+-    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>,
+-    metadataFrame?: ServiceMetadataWire
++    ingress: RawServiceIngressRecord,
++    wire: ServiceSpotPublishWire,
++    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>
+   ): Promise<void> {
+-    const targets = [...this.subscriptions.entries()]
+-      .filter(([, values]) =>
+-        [...values].some((value) => {
+-          const separator = value.indexOf('\0');
+-          return (
+-            value.slice(0, separator) === channelName &&
+-            topicMatches(value.slice(separator + 1), topic)
+-          );
+-        })
+-      )
+-      .map(([spotId]) => spotId)
++    const targets = [...this.subscriptions.keys()]
++      .filter((spotId) => this.subscribedSpot(spotId, wire) !== undefined)
+       .sort();
+     for (const spotId of targets) {
+-      const spot = this.registry.spot(spotId);
+-      if (spot === undefined) continue;
+       const applicationJob = await applicationJobOwner.acquire('application');
+-      const accepted = this.raw.mailbox.tryEnqueue({
+-        owner: `spot:${spotId}`,
+-        domain: 'application',
+-        parts: [
+-          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload, metadataFrame),
+-          payloadView(payload.payload)
+-        ],
+-        sourceRoutingId: sourceNodeRid,
+-        stateful: {
+-          receiveKind: ReceiveKind.SpotMulticast,
+-          operationKind: 0,
+-          sourceSpotId,
+-          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
+-          ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
+-          channelName,
+-          topic,
+-          targetSpot: spot.ref
+-        } satisfies ServiceStatefulMailboxData,
+-        applicationJob
+-      });
+-      if (!accepted) {
++      // The Spot can close its subscription while the publish waits for this permit.
++      const spot = this.subscribedSpot(spotId, wire);
++      if (spot === undefined) {
++        applicationJob.close();
++      } else if (!this.enqueueSpotPublish(spot, ingress, wire, applicationJob)) {
+         applicationJob.close();
+         this.mailboxDropHandler?.({ kind: 'spot_multicast', owner: spotId });
+       }
+     }
+   }
+ 
++  private subscribedSpot(
++    spotId: string,
++    { channelName, topic }: ServiceSpotPublishWire
++  ): ServiceSpotState | undefined {
++    for (const value of this.subscriptions.get(spotId) ?? []) {
++      const separator = value.indexOf('\0');
++      if (
++        value.slice(0, separator) === channelName &&
++        topicMatches(value.slice(separator + 1), topic)
++      )
++        return this.registry.spot(spotId);
++    }
++    return undefined;
++  }
++
++  /** Queues a publish for its Spot, or for the relocation that sealed the Spot. */
++  private enqueueSpotPublish(
++    spot: ServiceSpotState,
++    ingress: RawServiceIngressRecord,
++    wire: ServiceSpotPublishWire,
++    applicationJob?: ServiceMailboxRecord['applicationJob']
++  ): boolean {
++    const { spotId } = spot.ref;
++    let publishTurn: AcceptedSpotPublish | undefined;
++    if (spot.kind === 'user') {
++      const bytes = ingress.parts.reduce((sum, part) => sum + part.byteLength, 0);
++      const relocation = this.spotMessageFollow.get(spotKey(spot.ref));
++      if (relocation !== undefined && relocation.target === undefined) {
++        holdSpotMessage(relocation, { ingress, wire, bytes });
++        applicationJob?.close();
++        return true;
++      }
++      let accepted = this.acceptedPublishes.get(spotId);
++      if (accepted === undefined) this.acceptedPublishes.set(spotId, (accepted = new Set()));
++      publishTurn = new AcceptedSpotPublish(
++        accepted,
++        ingress,
++        wire,
++        bytes,
++        applicationJob === undefined ? this.returnedPublishAdmission() : undefined
++      );
++    }
++    const metadata = statefulIngressMetadata(ingress);
++    const enqueued = this.raw.mailbox.tryEnqueue({
++      owner: `spot:${spotId}`,
++      domain: 'application',
++      parts: ingress.parts,
++      sourceRoutingId: ingress.sourceRoutingId,
++      stateful: {
++        receiveKind: ReceiveKind.SpotMulticast,
++        operationKind: 0,
++        sourceSpotId: wire.sourceSpotId,
++        payloadDescriptor: statefulIngressBody(ingress)
++          .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor'],
++        ...(metadata === undefined ? {} : { applicationMetadata: metadata }),
++        channelName: wire.channelName,
++        topic: wire.topic,
++        targetSpot: spot.ref,
++        publishTurn
++      } satisfies ServiceStatefulMailboxData,
++      applicationJob
++    });
++    if (!enqueued) publishTurn?.take();
++    return enqueued;
++  }
++
++  /** A returned publish keeps its place and takes a new permit when its turn is next. */
++  private returnedPublishAdmission(): NonNullable<ServiceSpotPublishTurn['admission']> {
++    return {
++      confirmed: Promise.resolve(true),
++      preparePermit: async (signal) => {
++        const owner = await this.raw.reserveLocalIngress(signal);
++        try {
++          return owner.takeInitial('application');
++        } finally {
++          owner.close();
++        }
++      }
++    };
++  }
++
+   private enqueueActorControl(
+     spotId: string,
+     control: ActorControlPayload,
+@@ -6262,7 +6384,7 @@ export class ServiceStatefulRuntime {
+ 
+   private holdOrRelaySpotMessage(
+     ingress: RawServiceIngressRecord,
+-    wire: ServiceSpotMessageFollowWire,
++    wire: Exclude<ServiceSpotMessageFollowWire, ServiceSpotPublishWire>,
+     localReply?: ServiceSpotMessageFollowRecord['localReply']
+   ): RawServicePumpResult | undefined {
+     const instance = wire.kind === 'instanceSpot';
+@@ -6274,23 +6396,26 @@ export class ServiceStatefulRuntime {
+     if (instance) this.validateInstanceIngress(ingress, wire);
+     const bytes = ingress.parts.reduce((sum, part) => sum + part.byteLength, 0);
+     const retained = shareIngressOwnership(ingress);
+-    state.queued.push({
++    holdSpotMessage(state, {
+       ingress: instance ? { ...retained, onAdmitted: undefined } : retained,
+       wire,
+       localReply,
+       bytes
+     });
+-    state.queuedCount += 1;
+-    state.queuedBytes += bytes;
+     if (instance) ingress.onAdmitted?.();
+     if (state.target !== undefined) void this.drainSpotMessageFollow(state);
+     return 'application';
+   }
+ 
+   private restoreSpotMessageFollowRecord(
++    state: ServiceSpotMessageFollowState,
+     retained: ServiceSpotMessageFollowRecord
+   ): RawServicePumpResult {
+     const { ingress, wire } = retained;
++    if (wire.kind === 'logicalMulticast') {
++      const spot = this.registry.requireSpot(state.source.spot);
++      return this.enqueueSpotPublish(spot, ingress, wire) ? 'application' : 'protocolError';
++    }
+     if (wire.kind === 'instanceSpot') {
+       return this.enqueueInstanceSpot(
+         ingress,
+@@ -6324,6 +6449,8 @@ export class ServiceStatefulRuntime {
+         const current = this.peekSpotMessageFollow(state)!;
+         try {
+           const { wire } = current;
++          // The relocation carried every publish; one never follows the Spot by its address.
++          if (wire.kind === 'logicalMulticast') continue;
+           const correlation = statefulCorrelation(wire);
+           const metadataFrame = statefulIngressMetadata(current.ingress);
+           const payloadFrame = current.ingress.parts[1]!;
+@@ -7005,6 +7132,15 @@ function freezeDirectSpotRoute(route: ServiceDirectSpotRouteFence): ServiceDirec
+   });
+ }
+ 
++function holdSpotMessage(
++  state: ServiceSpotMessageFollowState,
++  record: ServiceSpotMessageFollowRecord
++): void {
++  state.queued.push(record);
++  state.queuedCount += 1;
++  state.queuedBytes += record.bytes;
++}
++
+ function shareIngressOwnership(record: RawServiceIngressRecord): RawServiceIngressRecord {
+   // Raw binding ingress already owns stable Buffer values. Relocation follow
+   // queues retain the same record until the route decision completes.
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-wire-codec.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-wire-codec.ts
+index aa90a403a4e967e57b7a75a4f3e224bdb83b7d2c..a2abbbeab805223998ebc1511a475740ecc09a9a 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-wire-codec.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-wire-codec.ts
+@@ -2298,6 +2298,30 @@ export function freezeReadyInstanceSpot(
+   );
+ }
+ 
++/** Freezes a publish that a relocating User Spot accepted and did not run. */
++export function freezeSpotPublish(
++  source: ServiceWireRequestSourceFence,
++  value: Extract<ServiceStatefulWireRecord, { readonly kind: 'logicalMulticast' }>,
++  payload: ServiceApplicationPayload,
++  metadataFrame?: ServiceMetadataWire
++): ServiceWireFrozenRecord {
++  const { channelName, topic, sourceSpotId } = value;
++  return projectFrozenRecord(
++    {
++      source: { case_2: { ...toGeneratedRequestSourceFence(source), sourceSpotId } },
++      metadata: metadataFrame,
++      body: {
++        case_7: {
++          channelName,
++          topic,
++          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
++        }
++      }
++    },
++    payload.payload
++  );
++}
++
+ export function projectRelocationSavedWork(
+   record: ServiceWireValue,
+   payload: Uint8Array,
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+index 6d0f484f6c324afc5f4e048a3214e96cf5d6694d..f25578a157be1e092b0af0fccc74fe04ae934ca5 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -1931,10 +1931,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+       signal
+     );
+     const aggregateId = this.reserveRelocationId();
+-    const freezeIngress = () =>
+-      spotMessageFollowSeal === undefined || kind !== 'instance_spot'
+-        ? Promise.resolve([])
+-        : this.freezeSpotRelocationIngress(meshName, spotMessageFollowSeal);
+     const spotUnit: ServiceRelocationCaptureUnit = {
+       authorityKey: spotKey.value,
+       objectKind: kind,
+@@ -1980,10 +1976,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         spotCapture = await spotCaptureOperation;
+         return {
+           boundSessionState: Buffer.alloc(0),
+-          queuedMessages: (await freezeIngress()).map((record, index) => ({
+-            sequence: BigInt(index + 1),
+-            payload: record
+-          })),
++          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
+           timers: spotCapture!.timers.map(toServiceTimer)
+         };
+       },
+@@ -2079,11 +2072,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         }
+         if (spotMessageFollowSeal !== undefined) {
+           try {
+-            const node = this.requireMeshNode(meshName);
+-            const abort = node.abortSpotMessageFollowIngress;
+-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
+-              throw new Error('Spot Message Follow abort fence became stale.');
+-            }
++            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
+           } catch (error) {
+             cleanupFailures.push(error);
+           }
+@@ -2175,7 +2164,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+           startedAt: interruptionStartedAt,
+           executionMode: kind === 'user_spot' ? 'spot_wide' : undefined
+         },
+-        freezeIngress
++        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
+       );
+     } catch (error) {
+       if (
+@@ -2417,7 +2406,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         spotCapture = await spotCaptureOperation;
+         return {
+           boundSessionState: Buffer.alloc(0),
+-          queuedMessages: [],
++          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
+           timers: []
+         };
+       },
+@@ -2442,11 +2431,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         }
+         if (spotMessageFollowSeal !== undefined) {
+           try {
+-            const node = this.requireMeshNode(meshName);
+-            const abort = node.abortSpotMessageFollowIngress;
+-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
+-              throw new Error('Spot Message Follow abort fence became stale.');
+-            }
++            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
+           } catch (error) {
+             if (onCleanupError === undefined) throw error;
+             onCleanupError(error);
+@@ -2479,7 +2464,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         undefined,
+         undefined,
+         relocationMetric,
+-        { startedAt: interruptionStartedAt, executionMode: 'per_actor' }
++        { startedAt: interruptionStartedAt, executionMode: 'per_actor' },
++        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
+       );
+     } finally {
+       this.completeSourceRelocationMetric(relocationMetric);
+@@ -6114,8 +6100,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+ 
+   private async freezeSpotRelocationIngress(
+     meshName: string,
+-    seal: ServiceSpotMessageFollowSeal
++    seal: ServiceSpotMessageFollowSeal | undefined
+   ): Promise<readonly ServiceWireFrozenRecord[]> {
++    if (seal === undefined) return [];
+     const node = this.requireMeshNode(meshName);
+     if (node.freezeSpotRelocationIngress === undefined) {
+       throw new Error('Spot relocation ingress capture is unavailable.');
+@@ -6123,6 +6110,42 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+     return await node.freezeSpotRelocationIngress(seal);
+   }
+ 
++  /** The held work that belongs to the relocation payload. */
++  private async captureSpotIngress(
++    meshName: string,
++    seal: ServiceSpotMessageFollowSeal | undefined
++  ): Promise<readonly ServiceRelocationQueuedMessage[]> {
++    const records = await this.freezeSpotRelocationIngress(meshName, seal);
++    return records.map((payload, index) => ({ sequence: BigInt(index + 1), payload }));
++  }
++
++  /** §4.4: the turn that fixes the boundary also ends the source's subscriptions. */
++  private freezeSpotBoundary(
++    meshName: string,
++    activation: ZLinkSpotActivation,
++    seal: ServiceSpotMessageFollowSeal | undefined
++  ): Promise<readonly ServiceWireFrozenRecord[]> {
++    activation.actorDispatch?.closeSubscriptions();
++    return this.freezeSpotRelocationIngress(meshName, seal);
++  }
++
++  /** Returns the held work to the source queue, then matches publishes to the Spot again. */
++  private restoreSpotIngress(
++    meshName: string,
++    activation: ZLinkSpotActivation,
++    seal: ServiceSpotMessageFollowSeal
++  ): void {
++    const node = this.requireMeshNode(meshName);
++    const abort = node.abortSpotMessageFollowIngress;
++    try {
++      if (abort === undefined || !abort.call(node, seal)) {
++        throw new Error('Spot Message Follow abort fence became stale.');
++      }
++    } finally {
++      activation.actorDispatch?.openSubscriptions();
++    }
++  }
++
+   /**
+    * Ends a sealed source Spot for good. Its held work follows the committed authority, or ends as
+    * Unavailable when there is none to follow. A cleanup that fails after the seal committed is
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/index.ts b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 7ffbee4c77ff854eae477aba48d7ec51b1485486..3a4fb6bd2fdac19d0fb5d1f9089a60bb675ecf71 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -2065,9 +2065,15 @@ export class DefaultZLinkSpotManager {
+           record.parts,
+           record.sourceNodeRid as unknown as RoutingId | null,
+           record.applicationMetadata,
+-          record.spotTargetAdmission
++          record.spotTargetAdmission,
++          record.publishTurn
+         );
+-      await (admit === undefined ? dispatch() : admit(dispatch));
++      try {
++        await (admit === undefined ? dispatch() : admit(dispatch));
++      } finally {
++        // A publish that ended without a handler turn is no longer the Spot's work.
++        record.publishTurn?.take();
++      }
+       return;
+     }
+     const tracer = this.options.dispatchErrors?.flow;
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-join-dispatch.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-join-dispatch.ts
+index f98e56e68ea56f0c70d96e8c64b8c69930f561eb..a7d2382f28cab0e47d97153e29019aeb419c1373 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-join-dispatch.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-join-dispatch.ts
+@@ -1,5 +1,8 @@
+ import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
+-import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
++import type {
++  ServiceSpotPublishTurn,
++  ServiceSpotTargetAdmission
++} from '../foundation/service-stateful-runtime';
+ import type {
+   RoutingId,
+   ZLinkActor,
+@@ -167,14 +170,16 @@ export class ZLinkSpotActorJoinDispatch {
+     parts: readonly RuntimeMessage[],
+     sourceRid: RoutingId | null,
+     applicationMetadata?: ServiceMetadataWire | null,
+-    relocationAdmission?: ServiceSpotTargetAdmission
++    relocationAdmission?: ServiceSpotTargetAdmission,
++    turn?: ServiceSpotPublishTurn
+   ): Promise<void> {
+     await this.subscriptions.dispatchRecord(
+       topic,
+       parts,
+       sourceRid,
+       applicationMetadata,
+-      relocationAdmission
++      relocationAdmission,
++      turn
+     );
+   }
+ 
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-subscription-dispatch.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-subscription-dispatch.ts
+index 9e4f54464a1c71582c23038cc898a4a3af6171df..ece2b57efaf3ab35c56aef1502e3645ade4ce595 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-subscription-dispatch.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-subscription-dispatch.ts
+@@ -31,7 +31,10 @@ import { resolveLifecycleHandler } from '../handlers/handler-instance-scope';
+ import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
+ import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
+ import { ZLINK_RECV_DONT_WAIT } from './spot-native-flags';
+-import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
++import type {
++  ServiceSpotPublishTurn,
++  ServiceSpotTargetAdmission
++} from '../foundation/service-stateful-runtime';
+ import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
+ import {
+   ZLinkFrameworkInternalErrorKind,
+@@ -114,14 +117,16 @@ export class ZLinkSpotSubscriptionDispatch {
+     parts: readonly Message[],
+     sourceRid: RoutingId | null,
+     applicationMetadata?: ServiceMetadataWire | null,
+-    relocationAdmission?: ServiceSpotTargetAdmission
++    relocationAdmission?: ServiceSpotTargetAdmission,
++    turn?: ServiceSpotPublishTurn
+   ): Promise<void> {
+     await this.dispatch({
+       topic,
+       parts,
+       routingId: sourceRid,
+       applicationMetadata,
+-      relocationAdmission
++      relocationAdmission,
++      turn
+     });
+   }
+ 
+@@ -152,6 +157,7 @@ export class ZLinkSpotSubscriptionDispatch {
+     readonly applicationMetadata?: ServiceMetadataWire | null;
+     readonly routingId: RoutingId | unknown | null;
+     readonly relocationAdmission?: ServiceSpotTargetAdmission;
++    readonly turn?: ServiceSpotPublishTurn;
+   }): Promise<void> {
+     const receivedAt = new Date();
+     let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
+@@ -220,10 +226,14 @@ export class ZLinkSpotSubscriptionDispatch {
+       undefined
+     );
+     const { serial } = this.options;
+-    const { relocationAdmission } = message;
++    const { turn } = message;
++    const admission = message.relocationAdmission ?? turn?.admission;
+     try {
++      // A relocation that sealed the Spot carries this publish.
++      if (turn?.pending === false) return;
+       const runHandlers = () =>
+         runWithFlow(inboundFlow, async () => {
++          if (turn?.take() === false) return;
+           // Payload deserialization belongs to the Spot serial turn. Queue
+           // admission and execution authority therefore precede this work.
+           for (const registration of registrations) {
+@@ -265,9 +275,9 @@ export class ZLinkSpotSubscriptionDispatch {
+             }
+           }
+         });
+-      await (relocationAdmission === undefined
++      await (admission === undefined
+         ? serial.post(runHandlers)
+-        : serial.executeRelocationRequest(runHandlers, undefined, relocationAdmission));
++        : serial.executeRelocationRequest(runHandlers, undefined, admission));
+     } catch (error) {
+       if (
+         error instanceof ZLinkFrameworkException &&
+diff --git a/framework/languages/node/test/contract/fixtures/relocated-user-spot-hosts.js b/framework/languages/node/test/contract/fixtures/relocated-user-spot-hosts.js
+index f5b648f42ba63b0d73b30c1431c92856703b91a2..704534369399440e5ac75e2a42d0f36b00caffdf 100644
+--- a/framework/languages/node/test/contract/fixtures/relocated-user-spot-hosts.js
++++ b/framework/languages/node/test/contract/fixtures/relocated-user-spot-hosts.js
+@@ -64,7 +64,7 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource
+   let warmActors = 0;
+   let joined;
+   // Tests replace these to hold or fail one relocation step.
+-  const hooks = { capture: undefined, restore: undefined };
++  const hooks = { capture: undefined, restore: undefined, handle: undefined };
+ 
+   t.after(async () => {
+     const closing = [...running.values()].reverse();
+@@ -134,8 +134,9 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource
+       }
+     }
+     class ConfiguredSubscription {
+-      handle(...args) {
++      async handle(...args) {
+         record('room')(...args);
++        await hooks.handle?.(label, args[1].marker);
+       }
+     }
+     class DecoratedSubscription extends ConfiguredSubscription {}
+@@ -288,9 +289,9 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource
+         item.marker === marker
+     );
+ 
+-  async function submitPublish(marker, publishedTopics, metadata = {}) {
++  async function submitPublish(marker, publishedTopics, metadata = {}, from = 'P') {
+     for (const topic of publishedTopics) {
+-      const call = client('P', nest.ZLINK_SPOT_PUBLISHER_CLIENT).publish(
++      const call = client(from, nest.ZLINK_SPOT_PUBLISHER_CLIENT).publish(
+         mesh,
+         channel,
+         topic,
+@@ -335,9 +336,12 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource
+       await client(host, nest.ZLINK_ACTOR_CLIENT).requestToActor(actorId, new Join()).submit();
+       assert.equal((await completed).status, 'accepted');
+     },
+-    /** Publishes from P and returns once the Entry Spot of each named node ran its handler. */
+-    async publish(marker, { receivedBy = servers(), publishedTopics = topics, metadata } = {}) {
+-      await submitPublish(marker, publishedTopics, metadata);
++    /** Publishes and returns once the Entry Spot of each named node ran its handler. */
++    async publish(
++      marker,
++      { receivedBy = servers(), publishedTopics = topics, metadata, from } = {}
++    ) {
++      await submitPublish(marker, publishedTopics, metadata, from);
+       for (const host of receivedBy)
+         for (const topic of publishedTopics)
+           await until(
+diff --git a/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js b/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
+index 3191eac4c850d5576658a94fac2c0f99997bbbb6..ea0b56b8287aead20c1e41619283f367c35cd583 100644
+--- a/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
++++ b/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
+@@ -77,6 +77,54 @@ function inherit(target, saved, relayed) {
+   };
+ }
+ 
++/**
++ * Publishes to a source that is busy, sealed, and past its capture, in that order. The first
++ * publish keeps the source's handler turn until the Spot is sealed.
++ */
++async function publishWhileRelocating(t, hosts) {
++  const source = hosts.relocation('A');
++  const target = hosts.relocation('B');
++  const steps = Object.fromEntries(
++    ['running', 'finish', 'sealed', 'captured', 'restore'].map((name) => [name, deferred()])
++  );
++  t.after(() => {
++    steps.finish.resolve();
++    steps.restore.resolve();
++  });
++  hosts.hooks.handle = async (_host, marker) => {
++    if (marker !== 'running') return;
++    steps.running.resolve();
++    await steps.finish.promise;
++  };
++  const decide = source.afterSpotCloseDecision.bind(source);
++  source.afterSpotCloseDecision = async (...args) => {
++    const sealed = await decide(...args);
++    steps.sealed.resolve();
++    return sealed;
++  };
++  const materialize = target.materializeTargetEnvelope.bind(target);
++  target.materializeTargetEnvelope = async (...args) => {
++    steps.captured.resolve();
++    await steps.restore.promise;
++    return await materialize(...args);
++  };
++  const metadata = (trace) => ({ metadata: { trace } });
++  await hosts.publish('running', { publishedTopics: ['configured'] });
++  await steps.running.promise;
++  await hosts.publish('queued', { ...metadata('queued'), from: 'A' });
++  const relocating = hosts.relocate('A');
++  await steps.sealed.promise;
++  await hosts.publish('sealed', metadata('sealed'));
++  steps.finish.resolve();
++  await steps.captured.promise;
++  await hosts.publish('captured', metadata('captured'));
++  steps.restore.resolve();
++  return relocating;
++}
++
++const inOrder = (...markers) =>
++  markers.flatMap((marker) => [`${marker} configured`, `${marker} decorated`]);
++
+ function inheritedRecord(marker, topic) {
+   const publish = topic === undefined ? undefined : { channelName: channel, topic };
+   return ({ objectGeneration, authorityOwnerGeneration }) =>
+@@ -355,3 +403,68 @@ for (const [mode, options] of [
+     assert.deepEqual(hosts.received('after'), once('A'));
+   });
+ }
++
++for (const [mode, options] of [
++  ['SpotWide', spotWide],
++  ['PerActor', perActor]
++]) {
++  test(
++    `a relocated ${mode} User Spot runs each publish its source accepted once on the target`,
++    { timeout },
++    async (t) => {
++      const hosts = await sourceTargetPublisher(t, options);
++      const commit = holdCommit(t, hosts.relocation('B'));
++      const relocating = publishWhileRelocating(t, hosts);
++      await commit.reached;
++      // The boundary is fixed: the source no longer matches this publish and forwards none.
++      await hosts.publish('after-boundary');
++      assert.deepEqual(hosts.sequence('A'), ['running configured']);
++      assert.deepEqual(hosts.sequence('B'), []);
++      commit.release();
++      assert.equal(await relocating, 'Relocated/None');
++      await hosts.ask();
++      assert.deepEqual(hosts.sequence('A'), ['running configured']);
++      assert.deepEqual(
++        hosts.sequence('B'),
++        inOrder('queued', 'sealed', 'captured', 'after-boundary')
++      );
++      for (const marker of ['queued', 'sealed', 'captured'])
++        assert.deepEqual(hosts.metadataOf(marker), [{ trace: marker }, { trace: marker }]);
++    }
++  );
++
++  test(
++    `a ${mode} source that keeps its Spot runs each accepted publish once and subscribes again`,
++    { timeout },
++    async (t) => {
++      const hosts = await sourceTargetPublisher(t, options);
++      const target = hosts.relocation('B');
++      const commit = holdCommit(t, target);
++      const source = hosts.relocation('A');
++      preserveSource(source);
++      const settle = source.settleSourceAuthority;
++      const unmatched = deferred();
++      t.after(() => unmatched.resolve());
++      source.settleSourceAuthority = async (...args) => {
++        await unmatched.promise;
++        return await settle.apply(source, args);
++      };
++      const relocating = publishWhileRelocating(t, hosts);
++      await commit.reached;
++      await hosts.publish('unmatched');
++      unmatched.resolve();
++      assert.match(await relocating, /^Blocked\//);
++      commit.release();
++      await until(() => target.targetStages.size === 0, 'the target kept its staging');
++      await hosts.publish('after');
++      assert.deepEqual(await hosts.ask(), { host: 'A' });
++      assert.deepEqual(hosts.sequence('A'), [
++        'running configured',
++        ...inOrder('queued', 'sealed', 'captured', 'after')
++      ]);
++      assert.deepEqual(hosts.sequence('B'), []);
++      for (const marker of ['queued', 'sealed', 'captured'])
++        assert.deepEqual(hosts.metadataOf(marker), [{ trace: marker }, { trace: marker }]);
++    }
++  );
++}
+diff --git a/framework/languages/node/test/contract/user-spot-publish-ingress.test.js b/framework/languages/node/test/contract/user-spot-publish-ingress.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b286d82eeabacbb5f1f6d5c237faf39803dc592
+--- /dev/null
++++ b/framework/languages/node/test/contract/user-spot-publish-ingress.test.js
+@@ -0,0 +1,157 @@
++'use strict';
++
++const assert = require('node:assert/strict');
++const test = require('node:test');
++const deferred = require('./helpers/deferred.cjs');
++const {
++  ApplicationIngressRecordOwner
++} = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
++const {
++  ApplicationJobQueue,
++  resolveApplicationJobQueueConfiguration
++} = require('../../packages/framework/dist/runtime/host/application-job-queue');
++const { ServiceMailbox } = require('../../packages/framework/dist/runtime/foundation/service-mailbox');
++const {
++  ServiceStatefulRuntime
++} = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
++const {
++  encodeMultipartPayload
++} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
++const {
++  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
++  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
++} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
++
++const publish = {
++  packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
++  contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
++  payload: encodeMultipartPayload([Buffer.from('header'), Buffer.from('body')])
++};
++
++function fixture(t, acquire) {
++  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
++  const supply = { acquire: acquire?.(queue) ?? ((...args) => queue.acquire(...args)) };
++  const mailbox = new ServiceMailbox();
++  const dropped = [];
++  const runtime = new ServiceStatefulRuntime(
++    {
++      mailbox,
++      topology: { peers: () => [] },
++      setServiceIngress() {},
++      reserveLocalIngress: async () =>
++        ApplicationIngressRecordOwner.create(supply, await queue.acquire(undefined, 'local'), {
++          close() {}
++        })
++    },
++    'source',
++    3n
++  );
++  runtime.setMailboxDropHandler((record) => dropped.push(record));
++  t.after(() => {
++    runtime.close();
++    mailbox.close();
++  });
++  return {
++    runtime,
++    dropped,
++    userSpot(spotId) {
++      const spot = runtime.restoreSpotAuthority(spotId, 'user_spot', 'Room', 5n, 7n);
++      runtime.setSubscription(spot, 'events', 'changed');
++      return spot;
++    },
++    seal: (spot) =>
++      runtime.sealSpotMessageFollowIngress({
++        spot: spot.ref,
++        targetNodeRid: 'source',
++        targetNodeGeneration: 3n,
++        authorityOwnerGeneration: 7n,
++        ownerLeaseGeneration: 3n,
++        storeVersion: 'source-version'
++      }),
++    /** The owner of every application record that waits for dispatch. */
++    waiting() {
++      const owners = [];
++      for (;;) {
++        const claim = mailbox.tryClaim('application', 16, 1 << 20);
++        if (claim === undefined) return owners;
++        for (const record of claim.records) {
++          owners.push(claim.owner);
++          record.applicationJob?.close();
++        }
++        mailbox.release(claim);
++      }
++    }
++  };
++}
++
++test('a publish that waits for its permit does not enter a Spot that closed its subscription', async (t) => {
++  const waiting = deferred();
++  const permit = deferred();
++  // Only the second Spot needs a permit beyond the one that the publish already owns.
++  const host = fixture(t, (queue) => async (...args) => {
++    waiting.resolve();
++    await permit.promise;
++    return await queue.acquire(...args);
++  });
++  host.userSpot('room-1');
++  const closing = host.userSpot('room-2');
++  const published = host.runtime.publishLogicalMulticast('events', 'changed', publish);
++  await waiting.promise;
++  host.runtime.unsetSubscription(closing, 'events', 'changed');
++  permit.resolve();
++  await published;
++  assert.deepEqual(host.waiting(), ['spot:room-1']);
++  assert.deepEqual(host.dropped, []);
++});
++
++test('a publish whose sender has no live owner stays with the source and is reported', async (t) => {
++  const host = fixture(t);
++  host.runtime.setRequestSourceAcceptance(() => undefined);
++  const spot = host.userSpot('room');
++  const seal = host.seal(spot);
++  await host.runtime.publishLogicalMulticast('events', 'changed', publish);
++  assert.deepEqual(host.waiting(), []);
++  assert.deepEqual(await host.runtime.freezeSpotRelocationIngress(seal), []);
++  assert.deepEqual(host.dropped, [{ kind: 'spot_multicast', owner: 'room' }]);
++  assert.equal(host.runtime.abortSpotMessageFollowIngress(seal), true);
++  assert.deepEqual(host.waiting(), ['spot:room']);
++});
++
++test('a relocation that commits ends the publishes it carried', async (t) => {
++  const host = fixture(t);
++  host.runtime.setRequestSourceAcceptance((nodeRid, nodeGeneration) => ({
++    nodeRid,
++    nodeGeneration,
++    ownerId: 'owner',
++    leaseGeneration: 9n
++  }));
++  const spot = host.userSpot('room');
++  await host.runtime.publishLogicalMulticast('events', 'changed', publish, 'sender');
++  const seal = host.seal(spot);
++  await host.runtime.publishLogicalMulticast('events', 'changed', publish, 'sender');
++  const carried = await host.runtime.freezeSpotRelocationIngress(seal);
++  assert.deepEqual(
++    carried.map(({ publish: subscription, sourceSpotId, source }) => ({
++      ...subscription,
++      sourceSpotId,
++      source: source.nodeRid
++    })),
++    Array(2).fill({
++      channelName: 'events',
++      topic: 'changed',
++      sourceSpotId: 'sender',
++      source: 'source'
++    })
++  );
++  const target = {
++    spot: spot.ref,
++    targetNodeRid: 'target',
++    targetNodeGeneration: 4n,
++    authorityOwnerGeneration: 8n,
++    ownerLeaseGeneration: 6n,
++    storeVersion: 'target-version'
++  };
++  assert.equal(await host.runtime.commitSpotMessageFollowIngress(seal, target, 0), true);
++  // Only the turn of the publish accepted before the seal is left, and it runs nothing.
++  assert.deepEqual(host.waiting(), ['spot:room']);
++});
