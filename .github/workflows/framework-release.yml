@@ -287,6 +287,18 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
+  # Runs next to the build jobs and makes its own build of the same commit.
+  test-node:
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    name: Test the Node framework
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/framework-node.yml
+    with:
+      full: true
+      concurrency_key: release-node-${{ github.run_id }}
+
   # Only builds, in every run; publish-node publishes the tarballs this job packed.
   build-node:
     name: Build Node framework packages
@@ -433,13 +445,26 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
+  # Runs the examples on the tarballs that build-node uploaded, which publish-node then publishes.
+  examples-node:
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    name: Run the Node examples on the unpublished packages
+    needs: [resolve, build-node]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["node"]'
+      packages_artifact: framework-node-${{ needs.resolve.outputs.node_version }}
+
   # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
   # workflow file, so this job cannot move to another one.
   publish-node:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-node]
+    needs: [resolve, check-mirror-access, test-node, build-node, examples-node]
     permissions:
       id-token: write
     steps:
@@ -1171,7 +1196,9 @@ jobs:
       - resolve
       - check-mirror-access
       - build-node-udp-issuer-windows
+      - test-node
       - build-node
+      - examples-node
       - publish-node
       - wait-tutorial-node
       - tutorial-node
