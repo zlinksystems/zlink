@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>

@@ -7,6 +7,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
