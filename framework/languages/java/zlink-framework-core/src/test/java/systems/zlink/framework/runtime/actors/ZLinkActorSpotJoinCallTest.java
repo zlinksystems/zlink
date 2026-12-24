@@ -114,6 +114,9 @@ final class ZLinkActorSpotJoinCallTest {
                                 .thenAccept(destroyed::complete);
                     };
 
+            // The task that ran the creation of the Actor can still take the next queue item. The
+            // barrier gets a task of its own only after that task has ended.
+            await(CompletableFuture.runAsync(() -> {}, laneExecutor));
             var handlerEnds = new CompletableFuture<Void>();
             var barrierStarted = laneExecutor.nextTask();
             ZLinkDeferredActorJoinHandlerScope.run(
