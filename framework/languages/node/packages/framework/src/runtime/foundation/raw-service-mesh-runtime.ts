@@ -235,6 +235,8 @@ export class RawServiceMeshRuntime {
       readonly endpoint?: string;
       readonly securityIdentity?: string;
       readonly lifecycleGeneration?: bigint;
+      /** The lifecycle whose host Location reports as relocating, relocated or draining. */
+      hostDrainingLifecycle?: bigint;
     }
   >();
   private readonly endpointOnlyPeers = new Set<string>();
@@ -386,6 +388,11 @@ export class RawServiceMeshRuntime {
     );
     this.topology.discardEndedAdmissionFromPreviousLifecycle(nodeRoutingId, lifecycleGeneration);
     this.notifyPeerRouteChanged(nodeRoutingId);
+  }
+
+  setPeerHostDraining(nodeRoutingId: string, lifecycleGeneration: bigint | undefined): void {
+    const expected = this.expectedPeers.get(nodeRoutingId);
+    if (expected !== undefined) expected.hostDrainingLifecycle = lifecycleGeneration;
   }
 
   forgetPeerExpectation(nodeRoutingId: string, lifecycleGeneration: bigint): void {

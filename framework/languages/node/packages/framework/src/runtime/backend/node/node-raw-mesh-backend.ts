@@ -657,7 +657,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   forgetPeer(nodeRoutingId: string, lifecycleGeneration: bigint): void {
     const runtime = this.requireRuntime();
     const endpoint = runtime.observePeerRoute(nodeRoutingId, lifecycleGeneration).endpoint;
-    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) return;
+    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) {
+      runtime.setPeerHostDraining(nodeRoutingId, undefined);
+      return;
+    }
     runtime.forgetPeerExpectation(nodeRoutingId, lifecycleGeneration);
   }
 
@@ -666,12 +669,18 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     readonly endpoint: string;
     readonly securityIdentity?: string;
     readonly lifecycleGeneration: bigint;
+    readonly hostDraining?: boolean;
   }): void {
-    this.requireRuntime().expectPeerByRoutingId(
+    const runtime = this.requireRuntime();
+    runtime.expectPeerByRoutingId(
       peer.endpoint,
       peer.nodeRoutingId,
       peer.securityIdentity,
       peer.lifecycleGeneration
+    );
+    runtime.setPeerHostDraining(
+      peer.nodeRoutingId,
+      peer.hostDraining === true ? peer.lifecycleGeneration : undefined
     );
     this.scheduleMaintenance();
   }
@@ -1013,7 +1022,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           !visit(
             index,
             rid,
-            peer.state,
+            this.monitoredPeerState(rid, peer.state),
             topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration)
           )
         ) {
@@ -1089,7 +1098,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           rank += disconnectedRanks.get(intentId) ?? 0;
         }
         const position = first + rank < end ? first + rank : -1;
-        const state = this.routeMeshPeerState(rid, source, descriptor);
+        const state = this.monitoredPeerState(
+          rid,
+          this.routeMeshPeerState(rid, source, descriptor)
+        );
         const channels =
           state === MeshPeerRuntimeState.Serving && descriptor !== undefined
             ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
@@ -1186,6 +1198,34 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           ? 0
           : MeshPeerRuntimeState.Connecting;
     }
+  }
+
+  /**
+   * The peer state that RouteMesh monitoring shows (Runtime monitoring §5). A drain that the
+   * current lifecycle announced, on the wire or in Location, takes precedence over the connection.
+   * Target selection and peers() keep the connection state.
+   */
+  private monitoredPeerState(
+    rid: string,
+    connection: MeshPeerEntry['state']
+  ): MeshPeerEntry['state'] {
+    const runtime = this.runtime;
+    if (runtime === undefined || connection === MeshPeerRuntimeState.NotRequired) return connection;
+    const known = runtime.topology.knownPeerDescriptor(rid);
+    const expected = runtime.expectedPeers.get(rid);
+    // Discovery can name a newer lifecycle before that lifecycle is admitted.
+    const current =
+      runtime.topology.admittedPeer(rid)?.descriptor.lifecycleGeneration ??
+      expected?.lifecycleGeneration ??
+      expected?.hostDrainingLifecycle ??
+      known?.lifecycleGeneration;
+    if (current === undefined) return connection;
+    const announcedOnWire =
+      known?.lifecycleGeneration === current &&
+      (known.state === 'retiring' || known.state === 'draining');
+    return announcedOnWire || expected?.hostDrainingLifecycle === current
+      ? MeshPeerRuntimeState.Draining
+      : connection;
   }
 
   createPublisher(): MeshPublisher {
