@@ -3567,30 +3567,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             .receiveInstance(
                                     sourceNodeRid, header, metadata, parts, reply, contentType);
             received.retainActivationMessage(header);
-            instanceActivationValidator
-                    .apply(envelope)
-                    .thenCompose(
-                            authority ->
-                                    instanceSpots.activate(
-                                            cold.targetSpotId(),
-                                            cold.stableType(),
-                                            cold.deadlineUnixMs(),
-                                            () ->
-                                                    instanceSpots
-                                                            .reserve(envelope, authority)
-                                                            .thenApply(
-                                                                    route -> {
-                                                                        reconcileInstanceSpotAuthority(
-                                                                                cold.stableType(),
-                                                                                route);
-                                                                        return route;
-                                                                    }),
-                                            (spot, admission) ->
-                                                    ((ZLinkJavaRawSpot) spot)
-                                                            .enqueueRoute(received, admission),
-                                            pendingActivationBytes(received),
-                                            envelope.request(),
-                                            received))
+            activateArrived(cold, envelope, received)
                     .whenComplete(
                             (activation, activationFailure) -> {
                                 if (activationFailure != null) {
@@ -3649,6 +3626,43 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                             });
                         });
         return true;
+    }
+
+    /**
+     * Claims the arrived message's place in the activation before anything asynchronous, so joined
+     * messages keep their arrival order (06-spot-address-messaging §4.2). Only the message that
+     * starts the activation reads the Location Store.
+     */
+    private CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activateArrived(
+            ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
+            ZLinkInstanceActivationRequest envelope,
+            ZLinkBackendReceived received) {
+        try {
+            var refusal = instanceSpots.arrivalRefusal(envelope);
+            if (refusal != null) return CompletableFuture.failedFuture(refusal);
+            return instanceSpots.activate(
+                    cold.targetSpotId(),
+                    cold.stableType(),
+                    cold.deadlineUnixMs(),
+                    () ->
+                            instanceActivationValidator
+                                    .apply(envelope)
+                                    .thenCompose(
+                                            authority -> instanceSpots.reserve(envelope, authority))
+                                    .thenApply(
+                                            route -> {
+                                                reconcileInstanceSpotAuthority(
+                                                        cold.stableType(), route);
+                                                return route;
+                                            }),
+                    (spot, admission) ->
+                            ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission),
+                    pendingActivationBytes(received),
+                    envelope.request(),
+                    received);
+        } catch (RuntimeException | Error failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     private boolean enqueueRemoteInstanceSpotAdmitted(

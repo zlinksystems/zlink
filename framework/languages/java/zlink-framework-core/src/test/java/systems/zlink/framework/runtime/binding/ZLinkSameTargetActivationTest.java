@@ -261,48 +261,15 @@ final class ZLinkSameTargetActivationTest {
                                 String type,
                                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                                 ZLinkBackendSpot spot) {
-                            spot.onDispatchEvent(
-                                    new ZLinkInternalAsyncSpotDispatchHandler() {
-                                        @Override
-                                        public CompletionStage<Void> handleAsync(
-                                                ZLinkBackendSpotDispatchInfo info) {
-                                            return CompletableFuture.completedFuture(null);
-                                        }
-
-                                        @Override
-                                        public CompletionStage<Void> handleRoute(
-                                                ZLinkBackendReceived received,
-                                                CompletableFuture<Void> admission) {
-                                            admitted.add(
-                                                    received.activationMessage()
-                                                            .orElseThrow()
-                                                            .operationLow());
-                                            admission.complete(null);
-                                            received.close();
-                                            receivedAll.countDown();
-                                            return CompletableFuture.completedFuture(null);
-                                        }
-                                    });
+                            recordRoutes(spot, admitted, receivedAll);
                             return ready;
                         }
                     });
             for (long operation = 1; operation <= 3; operation++) {
-                var header =
-                        new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                new ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                                        targetRid, 1, "spot", "fifo", "room", "1", Long.MAX_VALUE),
-                                true,
-                                1,
-                                targetRid,
-                                null,
-                                false,
-                                1571,
-                                operation,
-                                null);
                 assertTrue(
                         target.enqueueRemoteInstanceSpot(
                                 targetRid,
-                                header,
+                                coldMessage(targetRid, "fifo", operation),
                                 MetadataFrame.getDefaultInstance(),
                                 List.of(Message.from(new byte[] {1})),
                                 null,
@@ -319,6 +286,109 @@ final class ZLinkSameTargetActivationTest {
             assertEquals(List.of(), failures);
             assertEquals(List.of(1L, 2L, 3L), admitted);
         }
+    }
+
+    /** 06-spot-address-messaging §4.2: the Store answers neither move nor repeat the arrival. */
+    @Test
+    void storeReadsThatEndOutOfOrderKeepTheTargetArrivalOrder() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var reads = new CopyOnWriteArrayList<CompletableFuture<ZLinkAuthorityReadResult>>();
+        var firstRead = new CompletableFuture<Void>();
+        var admitted = new CopyOnWriteArrayList<Long>();
+        var failures = new CopyOnWriteArrayList<Throwable>();
+        var receivedAll = new CountDownLatch(3);
+        var targetRid = RoutingId.from("store-order-target");
+        try (var context = Zlink.createContext();
+                var owner = new ZLinkJavaRawMeshNode(context, "store-order")) {
+            owner.setRoutingId(targetRid);
+            var target = (ZLinkJavaRawSpotNode) owner.spotNode();
+            target.setInstanceSpotActivationValidator(
+                    envelope -> {
+                        var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+                        reads.add(read);
+                        firstRead.complete(null);
+                        return read;
+                    });
+            target.registerInstanceSpotType(
+                    "room",
+                    new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
+                        @Override
+                        public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
+                                ZLinkInstanceActivationRequest envelope,
+                                ZLinkAuthorityReadResult authority) {
+                            return CompletableFuture.completedFuture(
+                                    new ZLinkServiceM6BWireCodec.InstanceRouteFence(
+                                            targetRid, 1, "spot", 1, "owner", 1, 1, "version"));
+                        }
+
+                        @Override
+                        public CompletionStage<Void> activate(
+                                String type,
+                                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                                ZLinkBackendSpot spot) {
+                            recordRoutes(spot, admitted, receivedAll);
+                            return ready;
+                        }
+                    });
+            for (long operation = 1; operation <= 3; operation++) {
+                assertTrue(
+                        target.enqueueRemoteInstanceSpot(
+                                targetRid,
+                                coldMessage(targetRid, "store-order", operation),
+                                MetadataFrame.getDefaultInstance(),
+                                List.of(Message.from(new byte[] {1})),
+                                null,
+                                reply -> reply.forEach(Message::close),
+                                failures::add));
+            }
+            firstRead.get(2, TimeUnit.SECONDS);
+            var missing =
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing(
+                            java.time.Instant.now());
+            reads.getFirst().complete(missing);
+            for (int next = reads.size() - 1; next > 0; next--) reads.get(next).complete(missing);
+            ready.complete(null);
+            assertTrue(receivedAll.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of(), failures);
+            assertEquals(List.of(1L, 2L, 3L), admitted);
+            assertEquals(1, reads.size(), "a joined operation read the Store again");
+        }
+    }
+
+    private static ZLinkServiceM6BWireCodec.InstanceSpotMessage coldMessage(
+            RoutingId targetRid, String meshName, long operation) {
+        return new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                        targetRid, 1, "spot", meshName, "room", "1", Long.MAX_VALUE),
+                true,
+                1,
+                targetRid,
+                null,
+                false,
+                1571,
+                operation,
+                null);
+    }
+
+    private static void recordRoutes(
+            ZLinkBackendSpot spot, List<Long> admitted, CountDownLatch receivedAll) {
+        spot.onDispatchEvent(
+                new ZLinkInternalAsyncSpotDispatchHandler() {
+                    @Override
+                    public CompletionStage<Void> handleAsync(ZLinkBackendSpotDispatchInfo info) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> handleRoute(
+                            ZLinkBackendReceived received, CompletableFuture<Void> admission) {
+                        admitted.add(received.activationMessage().orElseThrow().operationLow());
+                        admission.complete(null);
+                        received.close();
+                        receivedAll.countDown();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                });
     }
 
     @Test

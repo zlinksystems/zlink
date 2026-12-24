@@ -517,6 +517,12 @@ final class ZLinkJavaInstanceSpotRegistry {
                 : hook.admitExisting(currentRoute, message, received, stageIngress);
     }
 
+    /** The reason to refuse a message on arrival, or null to let it claim its place. */
+    RuntimeException arrivalRefusal(ZLinkInstanceActivationRequest envelope) {
+        Registration registered = factories.get(envelope.stableType());
+        return registered == null ? null : registered.hook().arrivalRefusal(envelope);
+    }
+
     CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
             ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {
         Registration registered = factories.get(envelope.stableType());

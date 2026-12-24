@@ -758,6 +758,11 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
 
+        /** Decides without waiting, because the arrival order is not fixed yet. */
+        default RuntimeException arrivalRefusal(ZLinkInstanceActivationRequest envelope) {
+            return null;
+        }
+
         default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
                 ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {
             return CompletableFuture.failedFuture(
