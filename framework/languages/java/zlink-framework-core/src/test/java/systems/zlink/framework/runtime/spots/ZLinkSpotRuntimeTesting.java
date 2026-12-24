@@ -7,6 +7,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
@@ -43,6 +45,23 @@ public final class ZLinkSpotRuntimeTesting {
                         .get(spotId);
         beforeAdmission.run();
         return activation.admitRoute(received, admission);
+    }
+
+    /** Admits a User Spot message as the receive path does: it already holds its job permit. */
+    public static CompletionStage<Void> admitRemoteSpotRoute(
+            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime runtime,
+            String spotId,
+            ZLinkBackendReceived received,
+            ZLinkApplicationJobQueue.Permit permit) {
+        try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+            return systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            runtime)
+                    .spotLifecycle()
+                    .spotActivationFor(spotId)
+                    .admitRoute(received);
+        } finally {
+            permit.abandonReservation();
+        }
     }
 
     public static ZLinkInternalMeshNode meshNode(

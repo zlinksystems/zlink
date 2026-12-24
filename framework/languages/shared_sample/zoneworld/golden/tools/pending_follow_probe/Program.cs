@@ -10,7 +10,7 @@ var cancellationToken = timeout.Token;
 var playerId = $"golden-pending-{Guid.NewGuid():N}"[..23];
 
 await using var player = await GameClient.ConnectAsync(
-    new ClientOptions(gateway, "unused", StreamTrace: true, FaultArmFile: null),
+    new ClientOptions(gateway, "unused", StreamTrace: true),
     playerId,
     cancellationToken);
 await using var probes = await RelocationProbeClient.ConnectAsync(gateway, cancellationToken);

@@ -2,6 +2,7 @@
 
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -11,6 +12,8 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <algorithm>
 #include <chrono>

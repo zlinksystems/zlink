@@ -11,6 +11,7 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <thread>
 #include <atomic>

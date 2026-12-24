@@ -29,6 +29,8 @@ NODE_BUILD = ["build-node-native", "test-node", "build-node", "check-node-native
 NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet",
                 "examples-dotnet"]
+BINDING_BUILD = ["resolve-dotnet-binding", "prepare-dotnet-native", "build-dotnet-binding", "check-dotnet-binding"]
+BINDING = [*BINDING_BUILD, "publish-dotnet-binding"]
 CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -113,13 +115,23 @@ class RulesTest(unittest.TestCase):
                                   tag_push=False, cpp_single_platform=True))
 
     def test_the_dotnet_binding_and_framework_releases_need_their_own_jobs(self):
-        binding = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
-        framework = release.JOBS["release-dotnet"].keys() - set(binding)
-        self.assertEqual([], problems("release-dotnet", binding, "binding"))
+        framework = release.JOBS["release-dotnet"].keys() - set(BINDING)
+        self.assertEqual([], problems("release-dotnet", BINDING, "binding"))
         self.assertEqual([], problems("release-dotnet", framework, "framework"))
         self.assertEqual(
             ["check-mirror-access: skipped, but this release needs it (framework, publishing runs)"],
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
+
+    def test_the_dotnet_binding_is_published_only_by_a_publishing_run(self):
+        self.assertEqual([], problems("release-dotnet", BINDING_BUILD, "binding", publishing=False, tag_push=False))
+        self.assertEqual(
+            ["publish-dotnet-binding: skipped, but this release needs it (binding, publishing runs)"],
+            problems("release-dotnet", BINDING_BUILD, "binding"))
+        for job in BINDING_BUILD:
+            with self.subTest(job):
+                run = [other for other in BINDING_BUILD if other != job]
+                self.assertEqual([f"{job}: skipped, but this release needs it (binding, every run)"],
+                                 problems("release-dotnet", run, "binding", publishing=False, tag_push=False))
 
     def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
         self.assertEqual([], problems("release-dotnet", DOTNET_BUILD, "framework",
@@ -154,15 +166,15 @@ class CommandTest(unittest.TestCase):
             return result.returncode, result.stdout, summary.read_text(encoding="utf-8")
 
     def test_exit_code_error_lines_and_summary(self):
-        run = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
-        code, output, summary = self.run_script(run)
+        code, output, summary = self.run_script(BINDING)
         self.assertEqual((0, False), (code, "::error::" in output))
-        self.assertIn("| release-dotnet | success | yes | ok |", summary)
+        self.assertIn("| publish-dotnet-binding | success | yes | ok |", summary)
 
-        code, output, summary = self.run_script(run[:-1])
+        code, output, summary = self.run_script(BINDING_BUILD)
         self.assertEqual(1, code)
-        self.assertIn("::error::release-dotnet: skipped, but this release needs it (binding, every run)\n", output)
-        self.assertIn("| release-dotnet | skipped | yes | **problem** |", summary)
+        self.assertIn("::error::publish-dotnet-binding: skipped, but this release needs it (binding, publishing runs)\n",
+                      output)
+        self.assertIn("| publish-dotnet-binding | skipped | yes | **problem** |", summary)
 
 
 class WorkflowTest(unittest.TestCase):
@@ -173,13 +185,18 @@ class WorkflowTest(unittest.TestCase):
 
     def test_a_publication_waits_for_the_build_the_tests_the_examples_and_the_mirror_check(self):
         for workflow, publish, gates in (
-                ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
-                ("framework-release", "publish-node", ["test-node", "build-node", "check-node-native", "examples-node"]),
-                ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
+                ("framework-release", "publish-cpp",
+                 ["check-mirror-access", "test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
+                ("framework-release", "publish-node",
+                 ["check-mirror-access", "test-node", "build-node", "check-node-native",
+                  "examples-node"]),
+                ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
+                # The binding has no examples repository to write to.
+                ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
             with self.subTest(publish):
                 body = self.job_bodies(workflow)[publish]
                 needs = re.search(r"^    needs: \[(.+)\]$", body, re.M).group(1).split(", ")
-                self.assertLessEqual({"check-mirror-access", *gates}, set(needs))
+                self.assertLessEqual(set(gates), set(needs))
                 # A status function would replace the implicit success() that reads those needs.
                 condition = re.search(r"^    if:(.*(?:\n      .*)*)", body, re.M).group(1)
                 self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")

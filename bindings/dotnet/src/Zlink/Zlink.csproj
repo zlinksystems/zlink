@@ -21,62 +21,28 @@
         <EmbeddedResource Include="../../../common/errno/*.properties"
                           LogicalName="Zlink.Errno.%(Filename)%(Extension)" />
     </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkLinuxX64NativeRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64NativeRoot)\libzlink.so;$(ZLinkLinuxX64NativeRoot)\libzlink.so.0;$(ZLinkLinuxX64NativeRoot)\libzlink.so.$(ZLinkCoreVersion)">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
+    <!-- The platforms of this package and the native files of each. No other file lists them:
+         bindings/dotnet/scripts/native_package.py reads this list for the release workflow.
+         CorePlatform is the name in the Core release archives (libzlink-<CorePlatform>). zlink.dll and
+         libzlink.dylib load their OpenSSL (and MSVC runtime) libraries from their own folder, so
+         those are listed too; libzlink.so uses the OpenSSL 3 of the system. The UDP issuer is built
+         from core/udp, and every other file comes unchanged from the Core release.
+
+         ZLinkNativeRoot names a folder with one folder per Rid, and packs every platform complete.
+         Root lets a local build pack one platform from the library folder of a Core prefix. -->
+    <ItemGroup>
+        <ZLinkNativeFile Rid="linux-x64" CorePlatform="linux-x64" Root="$(ZLinkLinuxX64NativeRoot)"
+                         Include="libzlink.so;libzlink.so.0;libzlink.so.$(ZLinkCoreVersion);libzlink_udp_client.so;libzlink_udp_issuer.so" />
+        <ZLinkNativeFile Rid="linux-arm64" CorePlatform="linux-arm64"
+                         Include="libzlink.so;libzlink.so.0;libzlink.so.$(ZLinkCoreVersion);libzlink_udp_client.so;libzlink_udp_issuer.so" />
+        <ZLinkNativeFile Rid="osx-arm64" CorePlatform="macos-arm64"
+                         Include="libzlink.dylib;libcrypto.3.dylib;libssl.3.dylib;libzlink_udp_client.dylib;libzlink_udp_issuer.dylib" />
+        <ZLinkNativeFile Rid="win-x64" CorePlatform="windows-x64" Root="$(ZLinkWindowsX64NativeRoot)"
+                         Include="zlink.dll;libcrypto-3-x64.dll;libssl-3-x64.dll;concrt140.dll;msvcp140.dll;msvcp140_1.dll;msvcp140_2.dll;msvcp140_atomic_wait.dll;msvcp140_codecvt_ids.dll;ucrtbase.dll;vcruntime140.dll;vcruntime140_1.dll;zlink_udp_client.dll;zlink_udp_issuer.dll" />
     </ItemGroup>
-    <!-- zlink.dll links OpenSSL (libcrypto/libssl) and the MSVC runtime, which the Core
-         Windows archive ships next to it in bin/. LoadLibrary resolves those from the loaded
-         DLL's own directory, so every bin/*.dll travels with zlink.dll — the same set the
-         Node prebuild carries under prebuilds/win32-x64. -->
-    <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll"
-              Exclude="$(ZLinkWindowsX64NativeRoot)\zlink_udp_client.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <!-- The UDP connect-token issuer (core/udp) ships only in this package; Zlink.Framework
-         gets it through its Zlink PackageReference. -->
-    <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64UdpIssuerRoot)\libzlink_udp_issuer.so">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkWindowsX64UdpIssuerRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64UdpIssuerRoot)\zlink_udp_issuer.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <!-- The UDP client (core/udp, Core 1.30.0 asset) ships the same way as the issuer. -->
-    <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkWindowsX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
+    <PropertyGroup>
+        <BeforePack>$(BeforePack);AddZLinkNativeFiles</BeforePack>
+    </PropertyGroup>
     <ItemGroup Condition="'$(ZLinkCoreProvenancePath)' != ''">
         <None Include="$(ZLinkCoreProvenancePath)">
             <Pack>true</Pack>
@@ -85,24 +51,36 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <Target Name="ValidateCorePackageInput" BeforeTargets="Pack">
-        <Error Condition="'$(ZLinkLinuxX64NativeRoot)' == '' And '$(ZLinkWindowsX64NativeRoot)' == ''"
-                Text="ZLinkLinuxX64NativeRoot or ZLinkWindowsX64NativeRoot must identify the approved Core 1.34.0 package runtime directory." />
+    <Target Name="AddZLinkNativeFiles">
+        <Error Condition="'$(ZLinkNativeRoot)' == '' And '$(ZLinkLinuxX64NativeRoot)' == '' And '$(ZLinkWindowsX64NativeRoot)' == ''"
+               Text="ZLinkNativeRoot, ZLinkLinuxX64NativeRoot or ZLinkWindowsX64NativeRoot must name the folder of the Core libraries to pack." />
         <Error Condition="'$(ZLinkCoreVersion)' == ''"
-               Text="ZLinkCoreVersion must identify the approved Core 1.34.0 package version." />
+               Text="ZLinkCoreVersion must name the version of the Core libraries to pack." />
         <Error Condition="'$(ZLinkCoreSource)' != 'local' And ('$(ZLinkCoreProvenancePath)' == '' Or !Exists('$(ZLinkCoreProvenancePath)'))"
-               Text="ZLinkCoreProvenancePath must identify the approved Core 1.34.0 package provenance." />
-        <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so')"
-               Text="The approved Core 1.34.0 package is missing libzlink.so." />
-        <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so.0')"
-               Text="The approved Core 1.34.0 package is missing libzlink.so.0." />
-        <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so.$(ZLinkCoreVersion)')"
-               Text="The approved Core 1.34.0 package is missing its exact versioned runtime." />
-        <Error Condition="'$(ZLinkWindowsX64NativeRoot)' != '' And !Exists('$(ZLinkWindowsX64NativeRoot)\zlink.dll')"
-                Text="The approved Core 1.34.0 package is missing zlink.dll." />
-        <Error Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != '' And !Exists('$(ZLinkLinuxX64UdpIssuerRoot)\libzlink_udp_issuer.so')"
-               Text="libzlink_udp_issuer.so was not found under ZLinkLinuxX64UdpIssuerRoot." />
-        <Error Condition="'$(ZLinkWindowsX64UdpIssuerRoot)' != '' And !Exists('$(ZLinkWindowsX64UdpIssuerRoot)\zlink_udp_issuer.dll')"
-               Text="zlink_udp_issuer.dll was not found under ZLinkWindowsX64UdpIssuerRoot." />
+               Text="ZLinkCoreProvenancePath must name the provenance file of the Core package." />
+        <ItemGroup>
+            <_ZLinkNativeInput Include="@(ZLinkNativeFile)"
+                               Condition="'$(ZLinkNativeRoot)' != '' Or '%(ZLinkNativeFile.Root)' != ''">
+                <Root Condition="'%(ZLinkNativeFile.Root)' == ''">$(ZLinkNativeRoot)/%(ZLinkNativeFile.Rid)</Root>
+            </_ZLinkNativeInput>
+            <_ZLinkNativeSource Include="@(_ZLinkNativeInput->'%(Root)/%(Identity)')" />
+            <_ZLinkMissingNativeFile Include="@(_ZLinkNativeSource)" Condition="!Exists('%(FullPath)')" />
+            <!-- A Core prefix has no UDP issuer. A local Core build has no UDP client either and may lack
+                 the libraries that Core loads, but it still needs Core itself. -->
+            <_ZLinkMissingNativeFile Remove="@(_ZLinkMissingNativeFile)"
+                                     Condition="'$(ZLinkNativeRoot)' == '' And $([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(lib)?zlink_udp_issuer\.'))" />
+            <_ZLinkMissingNativeFile Remove="@(_ZLinkMissingNativeFile)"
+                                     Condition="'$(ZLinkNativeRoot)' == '' And '$(ZLinkCoreSource)' == 'local' And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(lib)?zlink\.'))" />
+            <!-- A Core archive that ships one more DLL needs one more entry in the list above. -->
+            <_ZLinkUnlistedDll Include="%(_ZLinkNativeInput.Root)/*.dll" Exclude="@(_ZLinkNativeSource)" />
+            <None Include="@(_ZLinkNativeSource)" Condition="Exists('%(FullPath)')">
+                <Pack>true</Pack>
+                <PackagePath>runtimes/%(_ZLinkNativeSource.Rid)/native/%(_ZLinkNativeSource.Filename)%(_ZLinkNativeSource.Extension)</PackagePath>
+            </None>
+        </ItemGroup>
+        <Error Condition="'@(_ZLinkMissingNativeFile)' != ''"
+               Text="Native files to pack are missing: @(_ZLinkMissingNativeFile, ', ')" />
+        <Error Condition="'@(_ZLinkUnlistedDll)' != ''"
+               Text="Zlink.csproj does not list these files of the Core archive: @(_ZLinkUnlistedDll, ', ')" />
     </Target>
 </Project>

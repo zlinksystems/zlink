@@ -6,10 +6,12 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "stateful_object_sync.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "scope_exit.hpp"
 
 #include <array>

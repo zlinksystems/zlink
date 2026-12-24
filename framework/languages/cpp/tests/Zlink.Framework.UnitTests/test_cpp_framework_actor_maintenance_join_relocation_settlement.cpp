@@ -13,6 +13,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <zlink/framework.hpp>

@@ -19,6 +19,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests.ActorDestroyAcceptance;
@@ -42,6 +43,7 @@ internal sealed class DestroyHost : IAsyncDisposable
         Runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
         Probe = app.Services.GetRequiredService<DestroyProbe>();
         Actors = app.Services.GetRequiredService<IZLinkActorManager>();
+        Spots = app.Services.GetRequiredService<IZLinkSpotManager>();
         Repository = new ZLinkProviderLocationRepository(store.Inner);
         Runtime.ErrorSink.UnhandledCallbackException += Failures.Enqueue;
     }
@@ -50,17 +52,21 @@ internal sealed class DestroyHost : IAsyncDisposable
     internal DestroyProbe Probe { get; }
     internal DestroyStore Store { get; }
     internal IZLinkActorManager Actors { get; }
+    internal IZLinkSpotManager Spots { get; }
 
     /// <summary>Reads the shared records without the steps that a test put on the host's store.</summary>
     internal ZLinkProviderLocationRepository Repository { get; }
 
     internal ConcurrentQueue<Exception> Failures { get; } = new();
     internal IZLinkBackendSpotNode Node => Runtime.GetSpotNodeRuntime(Mesh).Node;
+    internal ZLinkEntrySpotActivation EntrySpot =>
+        Runtime.GetSpotNodeRuntime(Mesh).EntrySpotActivation!;
 
     internal static async Task<DestroyHost> StartAsync(
         IZLinkLocationStore? store = null,
         bool client = false,
-        TimeSpan? requestTimeout = null
+        TimeSpan? requestTimeout = null,
+        TimeSpan? pollingInterval = null
     )
     {
         var own = new DestroyStore(store ?? new ZLinkInMemoryProviderLocationStore());
@@ -70,7 +76,8 @@ internal sealed class DestroyHost : IAsyncDisposable
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(own);
-            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options.ConfigureLocations().PollingInterval =
+                pollingInterval ?? TimeSpan.FromMilliseconds(10);
             options.DefaultRequestTimeout = requestTimeout ?? Limit;
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             if (client)
@@ -207,35 +214,51 @@ internal sealed class DestroyHost : IAsyncDisposable
     /// </summary>
     internal async Task ReturnToEntrySpotAsync(Func<Task> joined, Func<Task> completed)
     {
-        Assert.True(Runtime.TryGetActorState(Target, out var state));
-        var context = state.Actor!.Context;
-        var room = await CreateRoomAsync();
-        await JoinAsync(() => context.JoinSpot(room).Defer(), () => Task.CompletedTask);
-        var ended = Probe.Add(joined, out var callback);
-        Probe.OnJoined = async () => await Probe.RunAsync(new DestroyWork(ended));
-        await JoinAsync(() => context.JoinEntrySpot().Defer(), completed);
-        await callback;
-
-        async Task JoinAsync(Action join, Func<Task> work)
-        {
-            var id = Probe.Add(work, out var done);
-            Probe.OnJoinCompleted = async () => await Probe.RunAsync(new DestroyWork(id));
-            await RequestActorAsync(
-                Target,
-                () =>
-                {
-                    join();
-                    return Task.CompletedTask;
-                }
-            );
-            await done;
-        }
+        await EnterRoomAsync();
+        await LeaveRoomAsync(joined, completed);
     }
 
-    internal async Task RequestActorAsync(string actorId, Func<Task>? work = null) =>
+    /// <summary>Moves the target from its User Spot to its Entry Spot.</summary>
+    internal async Task LeaveRoomAsync(Func<Task> joined, Func<Task> completed)
+    {
+        var ended = Probe.Add(joined, out var callback);
+        Probe.OnJoined = async () => await Probe.RunAsync(new DestroyWork(ended));
+        await JoinAsync(context => context.JoinEntrySpot().Defer(), completed);
+        await callback;
+    }
+
+    /// <summary>Moves the target from its Entry Spot to a new User Spot.</summary>
+    internal async Task EnterRoomAsync()
+    {
+        var room = await CreateRoomAsync();
+        await JoinAsync(context => context.JoinSpot(room).Defer(), () => Task.CompletedTask);
+    }
+
+    private async Task JoinAsync(Action<IZLinkActorContext> join, Func<Task> completed)
+    {
+        Assert.True(Runtime.TryGetActorState(Target, out var state));
+        var id = Probe.Add(completed, out var done);
+        Probe.OnJoinCompleted = async () => await Probe.RunAsync(new DestroyWork(id));
+        await RequestActorAsync(
+            Target,
+            () =>
+            {
+                join(state.Actor!.Context);
+                return Task.CompletedTask;
+            }
+        );
+        await done;
+    }
+
+    internal async Task RequestActorAsync(
+        string actorId,
+        Func<Task>? work = null,
+        TimeSpan? timeout = null
+    ) =>
         await _app
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(actorId, new DestroyWork(Probe.Add(work, out _)))
+            .Timeout(timeout ?? Runtime.Registration.DefaultRequestTimeout)
             .Async<DestroyWorkDone>();
 
     private async Task RequestSpotAsync(string spotId, Func<Task> work) =>
@@ -250,7 +273,7 @@ internal sealed class DestroyHost : IAsyncDisposable
     /// </summary>
     internal async Task<Task> DisconnectAsync(string actorId)
     {
-        var queue = Runtime.GetSpotNodeRuntime(Mesh).EntrySpotActivation!._serial;
+        var queue = EntrySpot._serial;
         var before = queue.ApplicationPendingCount;
         Task disconnected;
         using (ExecutionContext.SuppressFlow())
@@ -439,10 +462,20 @@ public sealed class DestroyProbe
     internal DestroyEntry Entry { get; set; } = null!;
     internal Func<Task>? OnCreate;
     internal int OnTick;
+    internal Func<Task>? OnInitialize;
+    internal Func<Task>? OnClosing;
     internal Func<Task>? OnJoined;
+    internal Func<Task>? OnLeave;
+    internal Func<Task>? OnDisconnect;
     internal Func<Task>? OnJoinCompleted;
     internal ConcurrentQueue<string> Disconnected { get; } = new();
     internal int Created;
+
+    /// <summary>Runs the work that a test gave one callback, once.</summary>
+    internal static ValueTask RunOnceAsync(ref Func<Task>? callback) =>
+        Interlocked.Exchange(ref callback, null) is { } work
+            ? new ValueTask(work())
+            : ValueTask.CompletedTask;
 
     /// <summary><paramref name="done"/> completes when a handler has run the work.</summary>
     internal int Add(Func<Task>? work, out Task done)
@@ -470,14 +503,10 @@ public sealed class DestroyActor(IZLinkActorContext context, DestroyProbe probe)
 {
     public IZLinkActorContext Context { get; } = context;
 
-    public async ValueTask OnJoinCompletedAsync(
+    public ValueTask OnJoinCompletedAsync(
         ZLinkActorJoinCompletion completion,
         CancellationToken ct
-    )
-    {
-        if (Interlocked.Exchange(ref probe.OnJoinCompleted, null) is { } work)
-            await work();
-    }
+    ) => DestroyProbe.RunOnceAsync(ref probe.OnJoinCompleted);
 }
 
 public sealed class DestroyActorFactory(DestroyProbe probe) : IZLinkActorFactory<DestroyActor>
@@ -511,30 +540,32 @@ public sealed class DestroyEntry : IZLinkEntrySpot<DestroyActor>
         Context.Handlers.AddActorPacket<DestroyActorHandler, DestroyActor>();
     }
 
+    public ValueTask OnInitializeAsync(CancellationToken ct) =>
+        DestroyProbe.RunOnceAsync(ref _probe.OnInitialize);
+
+    public ValueTask OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct) =>
+        DestroyProbe.RunOnceAsync(ref _probe.OnClosing);
+
     public async ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
         DestroyActor actor,
         ZLinkMessage createRequest,
         CancellationToken ct
     )
     {
-        if (Interlocked.Exchange(ref _probe.OnCreate, null) is { } work)
-            await work();
+        await DestroyProbe.RunOnceAsync(ref _probe.OnCreate);
         return ZLinkActorCreateResponse.Accept();
     }
 
-    public async ValueTask OnJoinedActorAsync(DestroyActor actor, CancellationToken ct)
-    {
-        if (Interlocked.Exchange(ref _probe.OnJoined, null) is { } work)
-            await work();
-    }
+    public ValueTask OnJoinedActorAsync(DestroyActor actor, CancellationToken ct) =>
+        DestroyProbe.RunOnceAsync(ref _probe.OnJoined);
 
     public ValueTask OnLeaveActorAsync(DestroyActor actor, CancellationToken ct) =>
-        ValueTask.CompletedTask;
+        DestroyProbe.RunOnceAsync(ref _probe.OnLeave);
 
     public ValueTask OnDisconnectActorAsync(DestroyActor actor, CancellationToken ct)
     {
         _probe.Disconnected.Enqueue(actor.Context.ActorId);
-        return ValueTask.CompletedTask;
+        return DestroyProbe.RunOnceAsync(ref _probe.OnDisconnect);
     }
 }
 
