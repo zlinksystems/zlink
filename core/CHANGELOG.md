@@ -18,6 +18,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - The TCP keepalive options (`ZLINK_OPT_TCP_KEEPALIVE`, `_IDLE`, `_CNT`, `_INTVL`) take effect in the macOS arm64 package. Since 1.31.0 that package was built on an Intel machine, where the build could not run its feature probes and left the keepalive code out, so setting the options succeeded but did nothing. The probes now only compile, so the result no longer depends on the build machine (#799).
 - `ZLINK_OPT_BINDTODEVICE` works in the macOS arm64 package. For the same reason it was refused with `ENOTSUP` since 1.31.0 (#799).
 - On Windows, the CMake package lists the two OpenSSL DLLs that `zlink.dll` loads. An application that copies `$<TARGET_RUNTIME_DLLS>` beside its program now also starts on a machine without its own OpenSSL (#849).
+- Closing a socket while it is still connecting no longer frees a connection attempt before the operating system has finished it. The late completion could use freed memory; this affected tcp, ipc, tls and ws (#56).
 
 ### Changed
 
