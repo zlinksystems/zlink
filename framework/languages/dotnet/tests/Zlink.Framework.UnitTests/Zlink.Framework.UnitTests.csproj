@@ -60,6 +60,7 @@
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
+        <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionSendTests.cs"/>
         <Compile Include="Runtime/BoundSessionCloseOrderTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>
@@ -162,6 +163,7 @@
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
+        <Compile Include="Runtime/CreationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
         <Compile Include="Runtime/ProtobufNativePayloadTests.cs"/>
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
@@ -199,6 +201,7 @@
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
         <Compile Include="Runtime/ClientServerLivenessLaneTests.cs"/>
         <Compile Include="Runtime/ClientServerClientAckTests.cs"/>
+        <Compile Include="Runtime/ClientServerControlReplyTests.cs"/>
         <Compile Include="Runtime/SelfClientServerAckFailureRecoveryTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/ControllableTimeProvider.cs"/>
