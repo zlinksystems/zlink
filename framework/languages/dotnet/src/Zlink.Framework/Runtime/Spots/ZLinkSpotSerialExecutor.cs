@@ -654,6 +654,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
         try
         {
+            if (closeReason == ZLinkSpotCloseReason.IdleEvicted && ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeSealed)
+                await probeSealed("sealed", _activation!.SpotId).ConfigureAwait(false);
             await _queue
                 .RunLifecycleAsync(
                     _ =>

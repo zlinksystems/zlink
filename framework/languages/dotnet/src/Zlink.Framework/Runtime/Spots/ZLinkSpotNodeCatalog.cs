@@ -110,6 +110,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ToArray()
         );
 
+    internal static Func<string, string, Task>? IdleCloseProbe;
+
     internal void StartIdleEviction()
     {
         if (_instanceSpotIdleTimeout <= TimeSpan.Zero)
@@ -610,6 +612,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 {
                     if (!IsIdleInstanceCandidate(activation))
                         continue;
+                    if (ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeClose)
+                        await probeClose("close-decided", activation.SpotId).ConfigureAwait(false);
                     var closed = await CloseCoreAsync(
                             activation.SpotId,
                             null,
@@ -1961,14 +1965,22 @@ internal sealed class ZLinkSpotNodeCatalog(
                 return false;
             }
 
+            if (reason == ZLinkSpotCloseReason.IdleEvicted && ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeClosing)
+                await probeClosing("closing-called", spotId).ConfigureAwait(false);
             await activation.DisposeAsync().ConfigureAwait(false);
+            if (reason == ZLinkSpotCloseReason.IdleEvicted && ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeDisposed)
+                await probeDisposed("disposed", spotId).ConfigureAwait(false);
             await RemoveActivationAsync(activation).ConfigureAwait(false);
+            if (reason == ZLinkSpotCloseReason.IdleEvicted && ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeRemoved)
+                await probeRemoved("removed", spotId).ConfigureAwait(false);
             if (releaseLocation)
                 await ReleaseSpotLocationAsync(
                         ZLinkSpotId.FromBoundary(spotId, nameof(spotId)),
                         hostShutdown: reason == ZLinkSpotCloseReason.HostShutdown
                     )
                     .ConfigureAwait(false);
+            if (reason == ZLinkSpotCloseReason.IdleEvicted && ZLinkSpotNodeCatalog.IdleCloseProbe is { } probeReleased)
+                await probeReleased("released", spotId).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
