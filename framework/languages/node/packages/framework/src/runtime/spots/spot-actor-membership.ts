@@ -24,6 +24,8 @@ import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '.
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import { ZLinkDispatchErrorReporter } from '../channels';
 import { ZLinkConfigurationException } from '../configuration';
+import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
+import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
@@ -36,6 +38,7 @@ export interface ZLinkSpotActorMembershipOptions {
   ) => ZLinkSpotActivation | undefined;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
+  readonly closeErrorSink?: ZLinkDispatchErrorSink;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
   readonly entrySpotCallbacks?: {
     onLeaveActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void>;
@@ -47,6 +50,33 @@ export interface ZLinkSpotActorMembershipOptions {
   readonly entrySpotIdProvider?: (meshName: string) => string | undefined;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
   readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
+}
+
+/**
+ * OnJoinedActor and OnJoinCompleted run after the Join commit, so their failure is
+ * reported and does not change the committed result.
+ */
+export function reportActorJoinCallbackFailure(
+  sinks: Pick<ZLinkSpotActorMembershipOptions, 'closeErrorSink' | 'dispatchErrors'>,
+  meshName: string,
+  actorId: string,
+  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
+  error: unknown
+): void {
+  sinks.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
+  const reporter = sinks.dispatchErrors;
+  if (reporter?.captureEnabled() === true) {
+    reporter.report({
+      surface: ZLinkDispatchErrorSurface.ActorRelocation,
+      messageKind: ZLinkDispatchMessageKind.Control,
+      reason: dispatchReasonFromError(error),
+      action: ZLinkRuntimeDispatchErrorAction.Drop,
+      packetName,
+      meshName,
+      actorId,
+      error
+    });
+  }
 }
 
 export class ZLinkSpotActorMembership {
@@ -69,7 +99,6 @@ export class ZLinkSpotActorMembership {
         actor,
         request,
         commit,
-        signal,
         leaveSource,
         contentType
       );
@@ -81,7 +110,6 @@ export class ZLinkSpotActorMembership {
     actor: ZLinkActor,
     request: Message,
     commit: (spot: ZLinkSpot) => Promise<void> | void,
-    signal: AbortSignal | undefined,
     leaveSource: (() => Promise<void>) | undefined,
     contentType: string
   ): Promise<ZLinkSpotActorJoinResult> {
@@ -92,21 +120,29 @@ export class ZLinkSpotActorMembership {
       activation.commitActorJoin(actor);
       try {
         await dispatcher.notifyJoinActor(actor);
-      } finally {
-        if (leaveSource === undefined) {
-          void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
-            this.options.dispatchErrors?.report({
-              surface: ZLinkDispatchErrorSurface.SpotActor,
-              messageKind: ZLinkDispatchMessageKind.ActorSend,
-              reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
-              action: ZLinkRuntimeDispatchErrorAction.Drop,
-              actorId: actor.context.actorId,
-              error
-            });
+      } catch (error) {
+        reportActorJoinCallbackFailure(
+          this.options,
+          activation.meshName,
+          actor.context.actorId,
+          'OnJoinedActor',
+          error
+        );
+      }
+      if (leaveSource === undefined) {
+        // The Join is committed: a cancelled wait does not skip the source's OnLeaveActor.
+        void this.options.entrySpotCallbacks?.onLeaveActor(actor).catch((error) => {
+          this.options.dispatchErrors?.report({
+            surface: ZLinkDispatchErrorSurface.SpotActor,
+            messageKind: ZLinkDispatchMessageKind.ActorSend,
+            reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            actorId: actor.context.actorId,
+            error
           });
-        } else {
-          await leaveSource();
-        }
+        });
+      } else {
+        await leaveSource();
       }
     }
     return {
@@ -195,13 +231,14 @@ export class ZLinkSpotActorMembership {
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(async () => {
-        activation.beginActorTransfer(actor.context.actorId);
+    await this.runDeparture(activation, async () => {
+      activation.beginActorTransfer(actor.context.actorId);
+      try {
         await activation.spot.onLeaveActor(actor);
+      } finally {
         activation.commitActorDeparture(actor.context.actorId);
-      })
-    );
+      }
+    });
   }
 
   async prepareActorLeaveForTransfer(
@@ -211,30 +248,22 @@ export class ZLinkSpotActorMembership {
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.spot.onLeaveActor(actor))
-    );
+    await this.runDeparture(activation, () => activation.spot.onLeaveActor(actor));
   }
 
   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.commitActorDeparture(actorId))
-    );
+    await this.runDeparture(activation, () => activation.commitActorDeparture(actorId));
   }
 
   async beginActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.beginActorTransfer(actorId))
-    );
+    await this.runDeparture(activation, () => activation.beginActorTransfer(actorId));
   }
 
   async cancelActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.cancelActorTransfer(actorId))
-    );
+    await this.runDeparture(activation, () => activation.cancelActorTransfer(actorId));
   }
 
   async notifyJoinedActorDisconnected(
@@ -251,7 +280,9 @@ export class ZLinkSpotActorMembership {
     if (joinedActor === undefined) {
       return false;
     }
-    await activation.serial.execute(() => activation.spot.onDisconnectActor?.(joinedActor));
+    await activation.serial.executeForMember(() =>
+      activation.spot.onDisconnectActor?.(joinedActor)
+    );
     return true;
   }
 
@@ -266,12 +297,28 @@ export class ZLinkSpotActorMembership {
     return activation;
   }
 
-  private async runLifecycleOperation<T>(
+  private runLifecycleOperation<T>(
     activation: ZLinkSpotActivation,
     operation: () => Promise<T> | T,
     signal?: AbortSignal
   ): Promise<T> {
-    const pending = awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal);
+    return this.awaitLifecycle(
+      activation,
+      awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal)
+    );
+  }
+
+  private runDeparture<T>(
+    activation: ZLinkSpotActivation,
+    operation: () => Promise<T> | T
+  ): Promise<T> {
+    return this.awaitLifecycle(activation, activation.serial.executeDeparture(operation));
+  }
+
+  private async awaitLifecycle<T>(
+    activation: ZLinkSpotActivation,
+    pending: Promise<T>
+  ): Promise<T> {
     return activation.serial.isCurrentTurn
       ? await activation.serial.currentTurn!.yieldFrameworkPromise(pending)
       : await pending;

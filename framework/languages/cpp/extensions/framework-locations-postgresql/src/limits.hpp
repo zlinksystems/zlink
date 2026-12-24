@@ -2,7 +2,7 @@
 #pragma once
 
 #include "runtime/locations/location_store_limits.hpp"
-#include "../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
+#include <service_wire_constants.hpp>
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/detail/utf8.hpp>
