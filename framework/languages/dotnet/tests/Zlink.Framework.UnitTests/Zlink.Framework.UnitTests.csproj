@@ -120,6 +120,8 @@
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.HostReady.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
+        <Compile Include="Runtime/HostRelocationSealStageTests.NextRelocation.cs"/>
+        <Compile Include="Runtime/RelocatedBindingCommitOrderTests.cs"/>
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
@@ -181,6 +183,7 @@
         <Compile Include="Runtime/PerActorShellClosingTests.cs"/>
         <Compile Include="Runtime/ActorRemoteJoinRecoveryCodecBoundaryTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTests.cs"/>
+        <Compile Include="Runtime/RelocatedBindingRebindTests.cs"/>
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>

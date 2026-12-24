@@ -917,39 +917,12 @@ internal sealed class ZLinkActorRuntimeState(
         });
     }
 
-    public void RecordRelocatedSessionAccepted(RoutingId sessionRid)
-    {
-        RunState(() =>
-        {
-            if (
-                _pendingSessionRoute is { } pending
-                && pending.Route.SessionRid is { } pendingSessionRid
-                && pendingSessionRid == sessionRid
-            )
-            {
-                _pendingSessionRoute = pending with
-                {
-                    Route = pending.Route with
-                    {
-                        AcceptedHighWater = checked(pending.Route.AcceptedHighWater + 1),
-                    },
-                };
-                return;
-            }
-
-            if (_boundSession is not { } current || current.SessionRid != sessionRid)
-                return;
-            _boundSession = current with
-            {
-                AcceptedHighWater = checked(current.AcceptedHighWater + 1),
-            };
-        });
-    }
-
     // A relayed frame carries the sequence assigned by the Session owner.
     // That value is authoritative across relay hops; incrementing it at
     // every hop counts one accepted frame more than once.
-    public bool RecordRelocatedSessionAccepted(RoutingId sessionRid, ulong acceptedHighWater)
+    // The binding can change after the frame was compared with it, so the token names the one
+    // whose sequence advances.
+    public bool RecordRelocatedSessionAccepted(string bindingToken, ulong acceptedHighWater)
     {
         if (acceptedHighWater == 0)
             return false;
@@ -957,23 +930,8 @@ internal sealed class ZLinkActorRuntimeState(
         return RunState(() =>
         {
             if (
-                _pendingSessionRoute is { } pending
-                && pending.Route.SessionRid is { } pendingSessionRid
-                && pendingSessionRid == sessionRid
-            )
-            {
-                if (acceptedHighWater <= pending.Route.AcceptedHighWater)
-                    return false;
-                _pendingSessionRoute = pending with
-                {
-                    Route = pending.Route with { AcceptedHighWater = acceptedHighWater },
-                };
-                return true;
-            }
-
-            if (
                 _boundSession is not { } current
-                || current.SessionRid != sessionRid
+                || !string.Equals(current.BindingToken, bindingToken, StringComparison.Ordinal)
                 || acceptedHighWater <= current.AcceptedHighWater
             )
                 return false;
@@ -996,7 +954,8 @@ internal sealed class ZLinkActorRuntimeState(
                 return;
             }
             if (
-                _pendingSessionRoute is { } pending
+                // A committed one only holds the route update of an earlier stay on this node.
+                _pendingSessionRoute is { TargetActor: null } pending
                 && !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
             )
                 throw new ZLinkFrameworkException(
@@ -1079,8 +1038,14 @@ internal sealed class ZLinkActorRuntimeState(
     {
         RunState(() =>
         {
+            // From the commit on, the binding that relocated with the Actor is the bound Session,
+            // and one left from an earlier stay on this node is not. The local authority of
+            // the Actor opens after this, so no Session has bound here yet.
             if (_pendingSessionRoute is not { } pending)
+            {
+                _boundSession = null;
                 return;
+            }
             if (
                 !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
                 || pending.Route.ObjectGeneration != targetActor.Generation
@@ -1093,6 +1058,9 @@ internal sealed class ZLinkActorRuntimeState(
                     ZLinkFrameworkErrorKind.InvalidOperation,
                     $"Actor '{ActorId}' staged session route does not match committed authority."
                 );
+            // A repeated commit must not take back the sequence of frames accepted since.
+            if (pending.TargetActor is not null)
+                return;
             var committed = pending with
             {
                 TargetActor = targetActor,
@@ -1102,6 +1070,7 @@ internal sealed class ZLinkActorRuntimeState(
                 TargetOwnerLeaseGeneration = targetOwnerLeaseGeneration,
             };
             _pendingSessionRoute = committed;
+            _boundSession = CreateCommittedRelocationSession(committed);
         });
     }
 
@@ -1166,20 +1135,6 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
-    internal bool TryGetAnyStagedRelocationSessionRoute(out ZLinkRemoteActorBoundSessionRoute route)
-    {
-        var result = RunState(() =>
-        {
-            if (_pendingSessionRoute is { } pending)
-            {
-                return (pending.Route.IsBound, pending.Route);
-            }
-            return (false, default(ZLinkRemoteActorBoundSessionRoute));
-        });
-        route = result.Item2;
-        return result.Item1;
-    }
-
     public void CompleteRelocationSessionRoute(string handoffId)
     {
         RunState(() =>
@@ -1189,7 +1144,6 @@ internal sealed class ZLinkActorRuntimeState(
                 || !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
             )
                 return;
-            _boundSession = CreateCommittedRelocationSession(pending);
             _pendingSessionRoute = null;
         });
     }
@@ -1219,14 +1173,6 @@ internal sealed class ZLinkActorRuntimeState(
             )
             {
                 _boundSession = null;
-            }
-            else if (
-                _pendingSessionRoute is { Route.BindingToken: var pendingToken }
-                && string.Equals(pendingToken, bindingToken, StringComparison.Ordinal)
-            )
-            {
-                // Exact disconnect also retires a staged relocation route.
-                _pendingSessionRoute = null;
             }
         });
     }
@@ -1267,31 +1213,13 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
-    internal bool TryGetBoundSessionForOutbound(out ZLinkActorBoundSession session)
-    {
-        var (route, _) = ResolveBoundSessionPush(close: false);
-        session = route.GetValueOrDefault();
-        return route.HasValue;
-    }
-
-    private ZLinkActorBoundSession? GetBoundSessionForOutboundOnLane()
-    {
-        // A committed target can push before its staged route is promoted.
-        if (
-            _pendingSessionRoute is
-            { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-        )
-            return CreateCommittedRelocationSession(pending);
-        return _boundSession;
-    }
-
     internal (
         ZLinkActorBoundSession? Route,
         ZLinkFrameworkErrorKind Failure
     ) ResolveBoundSessionPush(bool close) =>
         RunState(() =>
         {
-            var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
+            var route = _boundSession;
             var failure = BoundSessionPushFailureOnLane(route.HasValue);
             return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
@@ -1315,33 +1243,8 @@ internal sealed class ZLinkActorRuntimeState(
             || RetiredLocalActorRef is not null
             || Actor is not null
             || _boundSession is not null
-            || _pendingSessionRoute is not null
             ? ZLinkFrameworkErrorKind.InvalidOperation
             : ZLinkFrameworkErrorKind.NotFound;
-    }
-
-    internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
-    {
-        var result = RunState(() =>
-        {
-            // During relocation, the target accepts frames before the staged
-            // route is promoted to _boundSession. Use the committed target
-            // projection while retaining the source session identity fence.
-            if (
-                _pendingSessionRoute is
-                { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-            )
-            {
-                return (true, CreateCommittedRelocationSession(pending));
-            }
-            if (_boundSession is { } current)
-            {
-                return (true, current);
-            }
-            return (false, default(ZLinkActorBoundSession));
-        });
-        session = result.Item2;
-        return result.Item1;
     }
 
     private static ZLinkActorBoundSession CreateCommittedRelocationSession(
