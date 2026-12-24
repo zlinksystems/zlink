@@ -57,6 +57,10 @@
     <ItemGroup>
         <Compile Include="Runtime/CanonicalSessionBindCrossLanguageTests.cs" Condition="'$(ZLinkCrossLanguageBind)' == 'true'"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
+        <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
+        <Compile Include="Runtime/SameNodeJoinedCallbackFailureTests.cs"/>
+        <Compile Include="Runtime/StreamListenOrderTests.cs"/>
+        <Compile Include="Runtime/SessionDisconnectDuringStopTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
