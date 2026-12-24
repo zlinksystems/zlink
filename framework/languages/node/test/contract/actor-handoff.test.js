@@ -4083,3 +4083,82 @@ for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
     }
   });
 }
+
+test('a relocated Spot source closes once its last member left and its held messages were forwarded', { timeout: 10_000 }, async (t) => {
+  const {
+    ZLinkRuntimeTaskErrorSink,
+    ZLinkRuntimeTaskRunner
+  } = require('../../packages/framework/dist/runtime/execution');
+  let forwarding;
+  const forwardingStarted = new Promise((resolve) => (forwarding = resolve));
+  let forward;
+  const forwarded = new Promise((resolve) => (forward = resolve));
+  t.after(() => forward());
+  let closed;
+  const closing = new Promise((resolve) => (closed = resolve));
+  const events = [];
+  const coordinator = new framework.ZLinkActorHandoffCoordinator({
+    relayMessageFollow: async () => {
+      forwarding();
+      await forwarded;
+      events.push('forwarded');
+    },
+    messageFollowDurationMs: 60_000,
+    requestSource: () => ({
+      meshName: 'mesh',
+      objectGeneration: 1n,
+      ownerId: 'source-owner',
+      ownerLeaseGeneration: 1n,
+      nodeRid: 'source-node',
+      nodeGeneration: 1n,
+      authorityOwnerGeneration: 1n
+    }),
+    validateReplySource: () => true
+  });
+  class Room {
+    async onClosing({ reason }) {
+      events.push(framework.ZLinkSpotCloseReason[reason]);
+      closed();
+    }
+  }
+  const manager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    ),
+    spotFactories: [],
+    instanceSpotFactories: new Map([['mesh', new Map([['room', Room]])]]),
+    actorHandoffRuntime: coordinator
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await manager.materializeInstance('mesh', 'room', 'room-1', 1n);
+  const activation = manager.resolveRelocationActivation('mesh', 'room-1');
+  activation.commitActorJoin({ context: { actorId: 'actor-1' } });
+
+  manager.completeRelocationSource('mesh', 'room-1');
+  assert.equal(await activation.commitRelocation(await activation.captureRelocation()), true);
+  manager.completeRelocationSource('mesh', 'room-1');
+  await settle();
+  assert.deepEqual(events, []);
+
+  coordinator.begin('actor-1', 1n);
+  coordinator.snapshot('actor-1');
+  const parts = frame('held');
+  const held = coordinator.capture('remote', 'actor-1', parts, false, undefined, contextRef(parts));
+  parts.forEach((part) => part.close());
+  coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+  activation.commitActorDeparture('actor-1');
+  manager.completeRelocationSource('mesh', 'room-1');
+  manager.completeRelocationSource('mesh', 'room-1');
+  await forwardingStarted;
+  await settle();
+  assert.deepEqual(events, []);
+  assert.notEqual(manager.resolveRelocationActivation('mesh', 'room-1'), undefined);
+
+  forward();
+  await held;
+  await closing;
+  await manager.drainForShutdown('mesh');
+  assert.deepEqual(events, ['forwarded', 'RelocationOut']);
+  assert.equal(manager.resolveRelocationActivation('mesh', 'room-1'), undefined);
+});
