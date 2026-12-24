@@ -1,0 +1,11 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
+@@ -83,7 +83,6 @@
+             std::string (actor_id.value ()), current.object_generation)});
+     };
+     // The terminal lookup below also serves submitted work, so it has no admission check of its own.
+-    _location_store->require_admission ();
+     const auto terminal = co_await _location_store->read_creation_terminal (operation);
+     if (terminal || !exclusive) {
+         live_location_reader_t reader (*_location_store);

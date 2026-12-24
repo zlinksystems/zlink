@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp
+@@ -76,7 +76,7 @@
+         zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
+       request.source_node_generation,
+       {request.operation.high, request.operation.low}};
+-    if (const auto retained = co_await store->read_creation_terminal_for_new_work (operation)) {
++    if (const auto retained = co_await store->read_creation_terminal (operation)) {
+         if (auto replay =
+               decode_actor_creation_terminal_reply (retained->terminal_envelope, request)) {
+             completion (std::move (*replay));

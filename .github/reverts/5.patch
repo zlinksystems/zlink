@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/location_store_format.cpp b/framework/languages/cpp/framework/src/runtime/locations/location_store_format.cpp
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_store_format.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_store_format.cpp
+@@ -2051,7 +2051,7 @@
+     location_page_request_t page;
+     do {
+         const auto descriptors =
+-          co_await _store->list_mesh_nodes_without_lease (target.mesh_name, page);
++          co_await _store->query_mesh_nodes (target.mesh_name, page);
+         if (std::any_of (
+               descriptors.items.begin (), descriptors.items.end (), [&] (const auto &descriptor) {
+                   return descriptor.rid == rid

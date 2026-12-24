@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation_target_authority.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation_target_authority.cpp
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation_target_authority.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation_target_authority.cpp
+@@ -284,8 +284,7 @@
+     catch (const framework_exception_t &error) {
+         // Closed Location admission is ShuttingDown and may reopen (Location runtime §5), so it
+         // leaves this step to the next poll like an unavailable Store.
+-        if (!detail::is_transient_error (error.kind ())
+-            && error.kind () != framework_error_kind_t::shutting_down)
++        if (!detail::is_transient_error (error.kind ()))
+             throw;
+         co_return false;
+     }

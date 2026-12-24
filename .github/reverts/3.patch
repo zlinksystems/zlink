@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/live_location_reader.hpp b/framework/languages/cpp/framework/src/runtime/locations/live_location_reader.hpp
+--- a/framework/languages/cpp/framework/src/runtime/locations/live_location_reader.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/live_location_reader.hpp
+@@ -259,7 +259,7 @@
+ 
+     task_t<authority_read_result_t> query_authority (authority_key_t key)
+     {
+-        return _store->read_stored_authority (std::move (key));
++        return _store->read_authority (std::move (key));
+     }
+ 
+     task_t<authority_read_result_t> read_authority (authority_key_t key)

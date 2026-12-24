@@ -1,0 +1,16 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+@@ -1548,11 +1548,7 @@
+             const auto failure = detail::current_exception_result<void> ();
+             const auto *error = failure.error ();
+             const auto kind = error ? error->kind () : framework_error_kind_t::internal_failure;
+-            if (kind == framework_error_kind_t::shutting_down) {
+-                // Location runtime §5: work this host refuses while admission is closed.
+-                const auto refused = failure_mapper.target_failure_reply (kind).value ();
+-                dispatch_failure = {refused.terminal_result, refused.failure_code};
+-            } else if (kind == framework_error_kind_t::deadline_exceeded) {
++            if (kind == framework_error_kind_t::deadline_exceeded) {
+                 dispatch_failure = {
+                   protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                   static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};

@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+@@ -748,7 +748,7 @@
+     {
+         const auto access = std::atomic_load (&_access);
+         if (access && access->admit && !access->admit ())
+-            throw framework_exception_t (framework_error_kind_t::shutting_down,
++            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                          "Location admission is closed");
+     }
+     virtual ~location_repository_t () = default;

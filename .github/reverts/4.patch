@@ -1,0 +1,15 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp b/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
+--- a/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
++++ b/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
+@@ -897,6 +897,11 @@
+         terminal.outcome = relocation_outcome_t::relocated;
+         terminal.reason = relocation_reason_t::none;
+     }
++    catch (const framework_exception_t &error) {
++        terminal.reason = error.kind () == framework_error_kind_t::shutting_down
++                            ? relocation_reason_t::shutdown_requested
++                            : relocation_reason_t::store_unavailable;
++    }
+     catch (...) {
+         // Closed Location admission is also ShuttingDown, so the error kind does not name the
+         // host's stop. complete () misses a stop that began before this relocation was started.

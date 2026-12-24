@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+index 551afce664..b076dfe74f 100644
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+@@ -898,7 +898,6 @@ class location_repository_t
+             co_return co_await read_creation_terminal (std::move (operation), cancellation);
+         }
+         catch (...) {
+-            require_admission ();
+             throw;
+         }
+     }
