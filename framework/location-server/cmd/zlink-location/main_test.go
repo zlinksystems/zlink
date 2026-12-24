@@ -74,14 +74,20 @@ const (
 )
 
 type output struct {
-	mutex sync.Mutex
-	text  bytes.Buffer
+	changed chan struct{}
+	mutex   sync.Mutex
+	text    bytes.Buffer
 }
 
 func (o *output) Write(p []byte) (int, error) {
 	o.mutex.Lock()
 	defer o.mutex.Unlock()
-	return o.text.Write(p)
+	n, err := o.text.Write(p)
+	select {
+	case o.changed <- struct{}{}:
+	default:
+	}
+	return n, err
 }
 
 func (o *output) String() string {
@@ -99,8 +105,18 @@ type server struct {
 
 func start(t *testing.T, args ...string) *server {
 	t.Helper()
-	s := &server{t: t, cmd: exec.Command(executable, args...), output: &output{}, exited: make(chan struct{})}
-	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
+	cmd := exec.Command(executable, args...)
+	out := newOutput()
+	cmd.Stdout = out
+	return runServer(t, cmd, out)
+}
+
+func newOutput() *output { return &output{changed: make(chan struct{}, 1)} }
+
+func runServer(t *testing.T, cmd *exec.Cmd, log *output) *server {
+	t.Helper()
+	s := &server{t: t, cmd: cmd, output: log, exited: make(chan struct{})}
+	cmd.Stderr = log
 	isolate(s.cmd)
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -113,7 +129,7 @@ func start(t *testing.T, args ...string) *server {
 		_ = s.cmd.Process.Kill()
 		<-s.exited
 		if t.Failed() {
-			t.Logf("%q wrote:\n%s", args, s.output)
+			t.Logf("%q wrote:\n%s", s.cmd.Args[1:], s.output)
 		}
 	})
 	return s
@@ -121,14 +137,22 @@ func start(t *testing.T, args ...string) *server {
 
 func (s *server) waitReady() {
 	s.t.Helper()
-	for deadline := time.Now().Add(startTimeout); !strings.Contains(s.output.String(), "\tready"); {
+	s.waitFor(s.output, "\tready")
+}
+
+func (s *server) waitFor(out *output, marker string) string {
+	s.t.Helper()
+	timeout := time.After(startTimeout)
+	for {
+		if value := out.String(); strings.Contains(value, marker) {
+			return value
+		}
 		select {
 		case <-s.exited:
-			s.t.Fatalf("ended with code %d before it was ready", s.cmd.ProcessState.ExitCode())
-		case <-time.After(20 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			s.t.Fatal("not ready in time")
+			s.t.Fatalf("exit %d before %q", s.cmd.ProcessState.ExitCode(), marker)
+		case <-out.changed:
+		case <-timeout:
+			s.t.Fatalf("timeout waiting for %q", marker)
 		}
 	}
 }

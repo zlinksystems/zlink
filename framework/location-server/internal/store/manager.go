@@ -60,11 +60,31 @@ func New(kv KV, folder Folder, time Time, namespace string, log *zap.Logger) *Ma
 	return &Manager{kv: kv, folder: folder, time: time, keys: keysOf(namespace), log: log}
 }
 
-// Open initializes the namespace unless the folder remembers that this was done, and checks it.
-// It reports a failed request and tries again until ctx ends. It returns an error only when the store
-// has lost its content.
+// Open checks the folder once and retries failed etcd requests until ctx ends.
 func (m *Manager) Open(ctx context.Context) error {
-	return m.attempt(ctx, m.open)
+	initialized, err := m.folder.Initialized()
+	if err != nil {
+		return err
+	}
+	if !initialized {
+		if err := m.attempt(ctx, func(ctx context.Context) error {
+			created, err := m.initialize(ctx)
+			if created {
+				m.log.Info("initialized a new namespace")
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if err := m.attempt(ctx, m.check); err != nil || ctx.Err() != nil {
+		return err
+	}
+	if err := m.folder.SetInitialized(); err != nil {
+		return err
+	}
+	m.log.Info("ready")
+	return nil
 }
 
 // Run manages an open namespace until ctx ends and then waits for the request it has already sent.
@@ -112,30 +132,6 @@ func (m *Manager) attempt(ctx context.Context, action func(context.Context) erro
 			m.time.Sleep(ctx, retryInterval)
 		}
 	}
-	return nil
-}
-
-func (m *Manager) open(ctx context.Context) error {
-	initialized, err := m.folder.Initialized()
-	if err != nil {
-		return err
-	}
-	if !initialized {
-		created, err := m.initialize(ctx)
-		if err != nil {
-			return err
-		}
-		if created {
-			m.log.Info("initialized a new namespace")
-		}
-	}
-	if err := m.check(ctx); err != nil {
-		return err
-	}
-	if err := m.folder.SetInitialized(); err != nil {
-		return err
-	}
-	m.log.Info("ready")
 	return nil
 }
 

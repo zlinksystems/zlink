@@ -20,6 +20,7 @@ import (
 const Usage = `Usage:
   zlink-location --data <folder>
   zlink-location --config <file.json>
+  zlink-location --config -  (read JSON from standard input, paths relative to the working directory)
 `
 
 const (
@@ -31,11 +32,12 @@ const (
 
 // Config is a checked configuration. Every path in it can be used as is.
 type Config struct {
-	Data       string
-	Namespace  string
-	Listen     netip.AddrPort
-	TLS        *TLS
-	QuotaBytes int64
+	Data        string
+	Namespace   string
+	Listen      netip.AddrPort
+	TLS         *TLS
+	QuotaBytes  int64
+	Credentials *Credentials
 }
 
 // TLS names the PEM files of the server. Clients must present a certificate issued by CA.
@@ -45,14 +47,24 @@ type TLS struct {
 	Key  string `json:"key"`
 }
 
+// Credentials identifies the application account.
+type Credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// NamespacePrefix is the shared key prefix from the etcd specification, section 3.1.
+func NamespacePrefix(namespace string) string { return namespace + "\x00" }
+
 // file is the JSON form. A pointer tells a missing field from an empty one.
 type file struct {
-	Data           string  `json:"data"`
-	Namespace      *string `json:"namespace"`
-	Listen         *string `json:"listen"`
-	TLS            *TLS    `json:"tls"`
-	QuotaBytes     *int64  `json:"quotaBytes"`
-	AllowPlaintext bool    `json:"allowPlaintext"`
+	Data           string          `json:"data"`
+	Namespace      *string         `json:"namespace"`
+	Listen         *string         `json:"listen"`
+	TLS            *TLS            `json:"tls"`
+	QuotaBytes     *int64          `json:"quotaBytes"`
+	Credentials    json.RawMessage `json:"credentials"`
+	AllowPlaintext bool            `json:"allowPlaintext"`
 
 	Members      json.RawMessage `json:"members"`
 	ClusterToken json.RawMessage `json:"clusterToken"`
@@ -76,26 +88,34 @@ func Parse(args []string) (Config, error) {
 	if *path == "" {
 		return file{Data: *data}.check(".")
 	}
-	settings, err := read(*path)
+	if *path == "-" {
+		settings, err := read(os.Stdin)
+		if err != nil {
+			return Config{}, errors.New("invalid JSON configuration on standard input")
+		}
+		return settings.check(".")
+	}
+	input, err := os.Open(*path)
 	if err != nil {
 		return Config{}, err
+	}
+	defer input.Close()
+	settings, err := read(input)
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", *path, err)
 	}
 	return settings.check(filepath.Dir(*path))
 }
 
-func read(path string) (file, error) {
+func read(input io.Reader) (file, error) {
 	var settings file
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return settings, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(content))
+	decoder := json.NewDecoder(input)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
-		return settings, fmt.Errorf("%s: %w", path, err)
+		return settings, err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return settings, fmt.Errorf("%s: unexpected content after the configuration object", path)
+		return settings, errors.New("unexpected content after the configuration object")
 	}
 	return settings, nil
 }
@@ -120,9 +140,24 @@ func (f file) check(folder string) (Config, error) {
 	if config.QuotaBytes <= 0 {
 		return Config{}, errors.New("quotaBytes must be greater than 0")
 	}
+	if f.Credentials != nil {
+		var c Credentials
+		decoder := json.NewDecoder(bytes.NewReader(f.Credentials))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&c); err != nil {
+			return Config{}, errors.New("credentials must contain only username and password strings")
+		}
+		if c.Username == "" || c.Username == "root" {
+			return Config{}, errors.New("credentials.username must be nonempty and different from root")
+		}
+		if len(c.Password) == 0 || len(c.Password) > 72 {
+			return Config{}, errors.New("credentials.password must contain 1..72 bytes")
+		}
+		config.Credentials = &c
+	}
 	var err error
 	config.Listen, err = netip.ParseAddrPort(valueOr(f.Listen, defaultListen))
-	if err != nil || config.Listen.Port() == 0 || config.Listen.Addr().Zone() != "" {
+	if err != nil || config.Listen.Addr().Zone() != "" {
 		return Config{}, errors.New("listen must be an IP address and a port, for example 127.0.0.1:2379")
 	}
 	if f.TLS != nil {

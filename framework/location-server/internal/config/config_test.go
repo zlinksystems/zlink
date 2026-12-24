@@ -42,7 +42,7 @@ func TestFileValuesAndPathsRelativeToTheFile(t *testing.T) {
 }
 
 func TestLoopbackNeedsNeitherTLSNorPermission(t *testing.T) {
-	for _, listen := range []string{"127.0.0.1:1", "127.8.8.8:1", "[::1]:1"} {
+	for _, listen := range []string{"127.0.0.1:0", "127.0.0.1:1", "127.8.8.8:1", "[::1]:1"} {
 		if _, _, err := parseFile(t, `{"data":"d","listen":"`+listen+`"}`); err != nil {
 			t.Errorf("%s: %v", listen, err)
 		}
@@ -51,28 +51,35 @@ func TestLoopbackNeedsNeitherTLSNorPermission(t *testing.T) {
 
 func TestWrongFilesAreRejected(t *testing.T) {
 	for name, test := range map[string]struct{ content, message string }{
-		"not JSON":              {`{`, "location.json"},
-		"content after JSON":    {`{"data":"d"} {}`, "unexpected content"},
-		"unknown field":         {`{"data":"d","maxTxnOps":1}`, "maxTxnOps"},
-		"unknown field in tls":  {`{"data":"d","tls":{"ca":"a","cert":"b","key":"c","insecure":true}}`, "insecure"},
-		"members":               {`{"data":"d","members":{}}`, "not supported yet"},
-		"cluster token":         {`{"data":"d","clusterToken":"x"}`, "not supported yet"},
-		"no data":               {`{}`, "data is required"},
-		"empty namespace":       {`{"data":"d","namespace":""}`, "namespace"},
-		"long namespace":        {`{"data":"d","namespace":"` + strings.Repeat("n", 65) + `"}`, "namespace"},
-		"NUL in namespace":      {`{"data":"d","namespace":"a\u0000b"}`, "namespace"},
-		"zero quota":            {`{"data":"d","quotaBytes":0}`, "quotaBytes"},
-		"negative quota":        {`{"data":"d","quotaBytes":-1}`, "quotaBytes"},
-		"listen without port":   {`{"data":"d","listen":"127.0.0.1"}`, "listen"},
-		"listen on port 0":      {`{"data":"d","listen":"127.0.0.1:0"}`, "listen"},
-		"listen on a name":      {`{"data":"d","listen":"localhost:2379"}`, "listen"},
-		"listen on a zone":      {`{"data":"d","listen":"[fe80::1%eth0]:2379"}`, "listen"},
-		"every IPv4 address":    {`{"data":"d","listen":"0.0.0.0:2379"}`, "allowPlaintext"},
-		"every IPv6 address":    {`{"data":"d","listen":"[::]:2379"}`, "allowPlaintext"},
-		"mapped IPv4 address":   {`{"data":"d","listen":"[::ffff:10.0.0.1]:2379"}`, "allowPlaintext"},
-		"plaintext not allowed": {`{"data":"d","listen":"10.0.0.1:2379","allowPlaintext":false}`, "allowPlaintext"},
-		"incomplete tls":        {`{"data":"d","tls":{"ca":"a","cert":"b"}}`, "tls requires"},
-		"missing tls file":      {`{"data":"d","tls":{"ca":"a","cert":"b","key":"c"}}`, "tls.ca"},
+		"not JSON":                   {`{`, "location.json"},
+		"content after JSON":         {`{"data":"d"} {}`, "unexpected content"},
+		"unknown field":              {`{"data":"d","maxTxnOps":1}`, "maxTxnOps"},
+		"unknown field in tls":       {`{"data":"d","tls":{"ca":"a","cert":"b","key":"c","insecure":true}}`, "insecure"},
+		"members":                    {`{"data":"d","members":{}}`, "not supported yet"},
+		"cluster token":              {`{"data":"d","clusterToken":"x"}`, "not supported yet"},
+		"no data":                    {`{}`, "data is required"},
+		"empty namespace":            {`{"data":"d","namespace":""}`, "namespace"},
+		"long namespace":             {`{"data":"d","namespace":"` + strings.Repeat("n", 65) + `"}`, "namespace"},
+		"NUL in namespace":           {`{"data":"d","namespace":"a\u0000b"}`, "namespace"},
+		"zero quota":                 {`{"data":"d","quotaBytes":0}`, "quotaBytes"},
+		"negative quota":             {`{"data":"d","quotaBytes":-1}`, "quotaBytes"},
+		"listen without port":        {`{"data":"d","listen":"127.0.0.1"}`, "listen"},
+		"port above 65535":           {`{"data":"d","listen":"127.0.0.1:65536"}`, "listen"},
+		"null credentials":           {`{"data":"d","credentials":null}`, "username"},
+		"unknown credential field":   {`{"data":"d","credentials":{"username":"app","password":"secret","other":1}}`, "credentials"},
+		"too long password":          {`{"data":"d","credentials":{"username":"app","password":"` + strings.Repeat("a", 73) + `"}}`, "password"},
+		"reserved user":              {`{"data":"d","credentials":{"username":"root","password":"secret"}}`, "username"},
+		"missing password":           {`{"data":"d","credentials":{"username":"app"}}`, "password"},
+		"missing username":           {`{"data":"d","credentials":{"password":"secret"}}`, "username"},
+		"plaintext with credentials": {`{"data":"d","listen":"10.0.0.1:0","credentials":{"username":"app","password":"secret"}}`, "allowPlaintext"},
+		"listen on a name":           {`{"data":"d","listen":"localhost:2379"}`, "listen"},
+		"listen on a zone":           {`{"data":"d","listen":"[fe80::1%eth0]:2379"}`, "listen"},
+		"every IPv4 address":         {`{"data":"d","listen":"0.0.0.0:2379"}`, "allowPlaintext"},
+		"every IPv6 address":         {`{"data":"d","listen":"[::]:2379"}`, "allowPlaintext"},
+		"mapped IPv4 address":        {`{"data":"d","listen":"[::ffff:10.0.0.1]:2379"}`, "allowPlaintext"},
+		"plaintext not allowed":      {`{"data":"d","listen":"10.0.0.1:2379","allowPlaintext":false}`, "allowPlaintext"},
+		"incomplete tls":             {`{"data":"d","tls":{"ca":"a","cert":"b"}}`, "tls requires"},
+		"missing tls file":           {`{"data":"d","tls":{"ca":"a","cert":"b","key":"c"}}`, "tls.ca"},
 	} {
 		if _, _, err := parseFile(t, test.content); err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Errorf("%s: %v", name, err)

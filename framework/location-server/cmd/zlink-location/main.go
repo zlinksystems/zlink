@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 
 	"go.uber.org/zap"
@@ -24,7 +26,15 @@ const (
 	exitLost   = 3 // the store was initialized before and has lost its content
 	exitEtcd   = 4 // etcd did not start or stopped on its own
 	exitInUse  = 5 // another server uses the data folder
+	exitData   = 6 // the data folder could not be opened
 )
+
+var version = "dev"
+
+type readiness struct {
+	Version string `json:"version"`
+	Listen  string `json:"listen"`
+}
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -39,7 +49,9 @@ func run(args []string) int {
 		return exitConfig
 	}
 
-	log := newLogger()
+	opened := new(atomic.Bool)
+	log := newLogger(opened)
+	signal.Ignore(syscall.SIGPIPE) // A closed readiness pipe must not stop the server.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, stop) // A second signal ends the process at once.
@@ -51,11 +63,16 @@ func run(args []string) int {
 	case errors.Is(err, etcdnode.ErrInUse):
 		log.Error("not started", zap.Error(err), zap.String("data", cfg.Data))
 		return exitInUse
+	case errors.Is(err, etcdnode.ErrData):
+		log.Error("not started", zap.Error(err))
+		return exitData
 	case err != nil:
 		log.Error("not started", zap.Error(err))
 		return exitEtcd
 	}
-	log.Info("etcd is open", zap.Stringer("listen", cfg.Listen), zap.Bool("tls", cfg.TLS != nil),
+	opened.Store(true)
+	listen := node.Listen()
+	log.Info("etcd is open", zap.String("version", version), zap.Stringer("listen", listen), zap.Bool("tls", cfg.TLS != nil),
 		zap.String("namespace", cfg.Namespace), zap.String("data", cfg.Data))
 
 	serving, end := context.WithCancelCause(ctx)
@@ -66,6 +83,9 @@ func run(args []string) int {
 		if err := manager.Open(serving); err != nil {
 			end(err)
 			return
+		}
+		if serving.Err() == nil {
+			_ = json.NewEncoder(os.Stdout).Encode(readiness{Version: version, Listen: listen.String()})
 		}
 		if err := manager.Run(serving); err != nil {
 			log.Error("store maintenance ended, every request of the application fails", zap.Error(err))
@@ -85,21 +105,34 @@ func run(args []string) int {
 			zap.Error(cause), zap.String("namespace", cfg.Namespace), zap.String("data", cfg.Data))
 		return exitLost
 	}
+	if cause := context.Cause(serving); errors.Is(cause, etcdnode.ErrData) {
+		log.Error("stopped", zap.Error(cause))
+		return exitData
+	}
 	log.Info("stopped")
 	return 0
 }
 
-func newLogger() *zap.Logger {
+func newLogger(opened *atomic.Bool) *zap.Logger {
 	format := zap.NewProductionEncoderConfig()
 	format.EncodeTime = zapcore.ISO8601TimeEncoder
 	format.EncodeLevel = zapcore.CapitalLevelEncoder
 	format.CallerKey = zapcore.OmitKey
 	format.StacktraceKey = zapcore.OmitKey
 	core := zapcore.NewCore(zapcore.NewConsoleEncoder(format), zapcore.Lock(os.Stderr), zap.InfoLevel)
-	return zap.New(core, zap.WithFatalHook(fatalExit{}))
+	hook := fatalExit{opened: opened}
+	return zap.New(core, zap.WithFatalHook(hook), zap.WithPanicHook(hook))
 }
 
 // fatalExit ends the process when etcd logs a fatal error. zap would use the code of a configuration error.
-type fatalExit struct{}
+type fatalExit struct{ opened *atomic.Bool }
 
-func (fatalExit) OnWrite(*zapcore.CheckedEntry, []zapcore.Field) { os.Exit(exitEtcd) }
+func (f fatalExit) OnWrite(entry *zapcore.CheckedEntry, fields []zapcore.Field) {
+	if !f.opened.Load() {
+		os.Exit(exitData)
+	}
+	if entry.Level == zap.FatalLevel {
+		os.Exit(exitEtcd)
+	}
+	zapcore.WriteThenPanic.OnWrite(entry, fields)
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,6 +50,11 @@ const (
 // ErrInUse means that another server holds the data folder.
 var ErrInUse = errors.New("the data folder is in use by another server")
 
+// ErrData means the data folder could not be opened or written.
+var ErrData = errors.New("cannot use the data folder")
+
+func dataError(err error) error { return fmt.Errorf("%w: %w", ErrData, err) }
+
 // Node is a running etcd together with the lock of its data folder.
 type Node struct {
 	folder string
@@ -60,18 +66,21 @@ type Node struct {
 func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, error) {
 	_, missing := os.Stat(cfg.Data)
 	if err := os.MkdirAll(cfg.Data, fileutil.PrivateDirMode); err != nil {
-		return nil, err
+		return nil, dataError(err)
 	}
 	// Windows may refuse to open the parent of a folder it let us create.
 	if errors.Is(missing, os.ErrNotExist) && runtime.GOOS != "windows" {
 		if err := syncFolder(filepath.Dir(cfg.Data)); err != nil {
-			return nil, err
+			return nil, dataError(err)
 		}
 	}
 	// etcd's own file locks make a second process wait, so this lock has to come first.
 	lock, err := tryLock(filepath.Join(cfg.Data, lockFile))
-	if err != nil {
+	if errors.Is(err, ErrInUse) {
 		return nil, err
+	}
+	if err != nil {
+		return nil, dataError(err)
 	}
 	etcd, err := openStore(ctx, cfg, log)
 	if err != nil {
@@ -90,7 +99,7 @@ func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*server
 			return nil, err
 		}
 	} else if err != nil {
-		return nil, err
+		return nil, dataError(err)
 	}
 	etcd := settings(folder, cfg)
 	// The store exists by now. If its content is gone, this makes the start fail instead of beginning an empty one.
@@ -107,7 +116,7 @@ func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*server
 	}
 	etcd.ListenClientUrls = []url.URL{client}
 	etcd.AdvertiseClientUrls = []url.URL{client}
-	return open(ctx, etcd, log)
+	return open(ctx, etcd, &cfg, log)
 }
 
 // createStore makes a store that has committed its first write appear at folder in one step.
@@ -116,17 +125,20 @@ func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*server
 func createStore(ctx context.Context, folder string, cfg config.Config, log *zap.Logger) error {
 	unfinished := folder + ".new"
 	if err := os.RemoveAll(unfinished); err != nil {
-		return err
+		return dataError(err)
 	}
-	etcd, err := open(ctx, settings(unfinished, cfg), log)
+	etcd, err := open(ctx, settings(unfinished, cfg), nil, log)
 	if err != nil {
 		return err
 	}
 	etcd.Close()
 	if err := os.Rename(unfinished, folder); err != nil {
-		return err
+		return dataError(err)
 	}
-	return syncFolder(filepath.Dir(folder))
+	if err := syncFolder(filepath.Dir(folder)); err != nil {
+		return dataError(err)
+	}
+	return nil
 }
 
 // syncFolder makes the names in folder survive a power failure.
@@ -152,19 +164,26 @@ func (s *server) Close() {
 }
 
 // open returns once etcd has committed a write and has freed the space of a full store.
-func open(ctx context.Context, settings *embed.Config, log *zap.Logger) (*server, error) {
+func open(ctx context.Context, settings *embed.Config, cfg *config.Config, log *zap.Logger) (*server, error) {
 	stopping := new(atomic.Bool)
 	settings.LogLevel = zap.WarnLevel.String()
 	settings.ZapLoggerBuilder = embed.NewZapLoggerBuilder(log.Named("etcd").WithOptions(
 		zap.WrapCore(func(core zapcore.Core) zapcore.Core { return etcdLog{core, stopping} }),
 		zap.IncreaseLevel(zap.WarnLevel)))
 	// etcd calls this when it is ready and before it answers the first client.
+	if cfg != nil && cfg.Credentials != nil {
+		passwordAccess(settings)
+	}
 	prepared := make(chan struct{})
 	settings.ServiceRegister = func(*grpc.Server) { <-prepared }
 
 	running, err := embed.StartEtcd(settings)
 	if err != nil {
-		return nil, err
+		var network *net.OpError
+		if errors.As(err, &network) && network.Op == "listen" {
+			return nil, err
+		}
+		return nil, dataError(err)
 	}
 	etcd := &server{running, stopping}
 	select {
@@ -172,11 +191,21 @@ func open(ctx context.Context, settings *embed.Config, log *zap.Logger) (*server
 		if err := freeSpace(ctx, etcd.Server, settings.QuotaBackendBytes, log); err != nil && ctx.Err() == nil {
 			log.Error("the store is full and rejects every write", zap.Error(err))
 		}
-		close(prepared)
-		return etcd, nil
+		if cfg != nil {
+			err = configureAuth(ctx, etcd.Server, cfg, log)
+		}
+		if err == nil {
+			close(prepared)
+			return etcd, nil
+		}
 	case err = <-etcd.Err():
 	case <-ctx.Done():
 		err = ctx.Err()
+	}
+	// A failed start must never let the queued client connections reach a handler.
+	etcd.stopping.Store(true)
+	for _, client := range etcd.Clients {
+		_ = client.Close()
 	}
 	close(prepared)
 	etcd.Close()
@@ -270,6 +299,9 @@ func settings(folder string, cfg config.Config) *embed.Config {
 	return etcd
 }
 
+// Listen returns the address actually bound by the client listener.
+func (n *Node) Listen() net.Addr { return n.etcd.Clients[0].Addr() }
+
 // Wait returns nil when ctx ends and an error when etcd stops on its own.
 func (n *Node) Wait(ctx context.Context) error {
 	select {
@@ -288,20 +320,26 @@ func (n *Node) Initialized() (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, dataError(err)
+	}
+	return true, nil
 }
 
 // SetInitialized returns once the data folder remembers it across a power failure.
 func (n *Node) SetInitialized() error {
 	file, err := os.OpenFile(filepath.Join(n.folder, initializedFile), os.O_WRONLY|os.O_CREATE, fileutil.PrivateFileMode)
 	if err != nil {
-		return err
+		return dataError(err)
 	}
 	defer file.Close()
 	if err := fileutil.Fsync(file); err != nil {
-		return err
+		return dataError(err)
 	}
-	return syncFolder(n.folder)
+	if err := syncFolder(n.folder); err != nil {
+		return dataError(err)
+	}
+	return nil
 }
 
 // Close closes etcd and releases the folder.

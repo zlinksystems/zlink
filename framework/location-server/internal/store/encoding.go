@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/zlinksystems/zlink/framework/location-server/internal/config"
 )
 
 // The key and value bytes of etcd spec §3. The provider of every language shares this format.
@@ -36,7 +38,7 @@ type keys struct {
 }
 
 func keysOf(namespace string) keys {
-	prefix := namespace + "\x00"
+	prefix := config.NamespacePrefix(namespace)
 	return keys{
 		namespace: prefix,
 		metadata:  prefix + "m\x00",
