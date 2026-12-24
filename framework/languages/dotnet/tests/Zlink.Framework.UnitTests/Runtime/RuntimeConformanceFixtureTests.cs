@@ -1035,7 +1035,7 @@ public sealed class RuntimeConformanceFixtureTests
                 return result;
             };
             var read = ReadAsync();
-            await answered.Task;
+            await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Provider.OnDescriptorScan = null;
             return (read, release);
         }
@@ -1267,27 +1267,55 @@ public sealed class RuntimeConformanceFixtureTests
             kind,
             async (store, writeAsync, createAsync) =>
             {
-                var rejected = new TaskCompletionSource<ZLinkObjectReserveResult>(
+                var fromCreation = new AsyncLocal<bool>();
+                var preparingRead = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
+                ZLinkObjectReserveResult? first = null;
                 var reservations = 0;
                 store.OnReserve = async reserve =>
                 {
                     if (Interlocked.Increment(ref reservations) != 1)
+                    {
+                        Assert.True(
+                            preparingRead.Task.IsCompleted,
+                            "The creation reserved again without reading a new record."
+                        );
                         return await reserve();
+                    }
                     await writeAsync(ZLinkFrameworkRuntimeState.Preparing);
-                    var result = await reserve();
-                    rejected.SetResult(result);
-                    return result;
+                    return first = await reserve();
                 };
-                var creation = createAsync();
-                Assert.IsType<ZLinkAuthorityReadResult.Missing>(
-                    Assert.IsType<ZLinkObjectReserveResult.Conflict>(await rejected.Task).Current
-                );
+                // Only the creation's own read may bring in the new record first.
+                store.AfterMeshNodeRead = async (nodes, cancellationToken) =>
+                {
+                    if (nodes.All(node => node.State != ZLinkFrameworkRuntimeState.Preparing))
+                        return;
+                    if (fromCreation.Value)
+                        preparingRead.TrySetResult();
+                    await preparingRead.Task.WaitAsync(cancellationToken);
+                };
+                try
+                {
+                    fromCreation.Value = true;
+                    var creation = createAsync();
+                    fromCreation.Value = false;
+                    var ended = await Task.WhenAny(preparingRead.Task, creation)
+                        .WaitAsync(TimeSpan.FromSeconds(5));
+                    await ended;
+                    Assert.Same(preparingRead.Task, ended);
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        Assert.IsType<ZLinkObjectReserveResult.Conflict>(first).Current
+                    );
 
-                await writeAsync(ZLinkFrameworkRuntimeState.Serving);
-                await creation;
-                Assert.Equal(2, reservations);
+                    await writeAsync(ZLinkFrameworkRuntimeState.Serving);
+                    await creation.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(2, reservations);
+                }
+                finally
+                {
+                    preparingRead.TrySetResult();
+                }
             }
         );
     }
