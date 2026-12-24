@@ -887,3 +887,50 @@ test('presents client certificate for mTLS', async () => {
     await server.close();
   }
 });
+
+test('typed HTTP body preserves JSON.stringify behavior', { timeout: 15000 }, async () => {
+  const received = [];
+  const server = await startServer(async (req, res) => {
+    received.push(await readBody(req));
+    res.end();
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  try {
+    const dto = {
+      date: new Date(0),
+      missing: undefined,
+      items: [undefined, { toJSON: (key) => ({ key }) }]
+    };
+    await client.post('/json').body(dto).submitRaw();
+    assert.deepEqual(received, [JSON.stringify(dto)]);
+    const cycle = {};
+    cycle.self = cycle;
+    for (const value of [cycle, 1n]) {
+      assert.throws(() => client.post('/json').body(value), TypeError);
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('typed HTTP body rejects reflected protobuf messages before sending', { timeout: 15000 }, async () => {
+  const protobuf = require('protobufjs');
+  const type = protobuf.parse('message Item { string name = 1; }').root.lookupType('Item');
+  const message = type.create({ name: 'example' });
+  let requests = 0;
+  const server = await startServer((_req, res) => {
+    requests++;
+    res.end();
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  try {
+    for (const value of [message, { message }, [message]]) {
+      await assert.rejects(async () => client.post('/json').body(value).submitRaw(), ZLinkFrameworkException);
+    }
+  } finally {
+    await client.close();
+    await server.close();
+    assert.equal(requests, 0);
+  }
+});
