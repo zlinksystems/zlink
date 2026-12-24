@@ -279,11 +279,17 @@ func TestRestartDuringAuthentication(t *testing.T) {
 	first := launch(t, folder, inputFor("d", "old", "first-password"), false)
 	first.address()
 	first.kill()
-	interrupted := launch(t, folder, inputFor("d", "app", "second-password"), false)
-	interrupted.waitFor(interrupted.output, "namespace permission is set")
-	interrupted.kill()
-	if len(interrupted.stdout.String()) != 0 {
-		t.Fatal("did not interrupt authentication before readiness")
+	for try := 1; ; try++ {
+		interrupted := launch(t, folder, inputFor("d", "app", "second-password"), false)
+		interrupted.waitFor(interrupted.output, "namespace permission is set")
+		interrupted.kill()
+		if len(interrupted.stdout.String()) == 0 {
+			break
+		}
+		// On a busy computer the server can finish before it is killed.
+		if try == 20 {
+			t.Fatal("did not interrupt authentication before readiness")
+		}
 	}
 	last := launch(t, folder, inputFor("d", "final", "third-password"), false)
 	address := last.address()

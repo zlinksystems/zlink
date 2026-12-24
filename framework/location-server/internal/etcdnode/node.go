@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -62,7 +63,8 @@ type Node struct {
 	lock   io.Closer
 }
 
-// Start opens the data folder and returns once etcd reads and writes.
+// Start opens the data folder and returns once etcd reads and writes inside this process. Clients can
+// connect to its address, but they get no answer before Serve.
 func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, error) {
 	_, missing := os.Stat(cfg.Data)
 	if err := os.MkdirAll(cfg.Data, fileutil.PrivateDirMode); err != nil {
@@ -90,7 +92,7 @@ func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, erro
 	return &Node{folder: cfg.Data, etcd: etcd, lock: lock}, nil
 }
 
-// openStore opens the store of the data folder for clients and creates it first if there is none.
+// openStore opens the store of the data folder and creates it first if there is none.
 func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*server, error) {
 	folder := filepath.Join(cfg.Data, etcdFolder)
 	if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
@@ -151,15 +153,27 @@ func syncFolder(folder string) error {
 	return fileutil.Fsync(opened)
 }
 
-// server is a running etcd whose messages about its own orderly shutdown are not shown as errors.
+// server is a running etcd that answers clients from serve on. Its messages about its own orderly
+// shutdown are not shown as errors.
 type server struct {
 	*embed.Etcd
 	stopping *atomic.Bool
+	gate     sync.Once
+	answer   chan struct{} // closed to let the clients in
 }
+
+func (s *server) serve() { s.gate.Do(func() { close(s.answer) }) }
 
 // Close stops accepting requests, waits for those being served and closes etcd.
 func (s *server) Close() {
 	s.stopping.Store(true)
+	// Without serve, the connections that already wait must never reach a handler.
+	s.gate.Do(func() {
+		for _, client := range s.Clients {
+			_ = client.Close()
+		}
+		close(s.answer)
+	})
 	s.Etcd.Close()
 }
 
@@ -174,8 +188,8 @@ func open(ctx context.Context, settings *embed.Config, cfg *config.Config, log *
 	if cfg != nil && cfg.Credentials != nil {
 		passwordAccess(settings)
 	}
-	prepared := make(chan struct{})
-	settings.ServiceRegister = func(*grpc.Server) { <-prepared }
+	answer := make(chan struct{})
+	settings.ServiceRegister = func(*grpc.Server) { <-answer }
 
 	running, err := embed.StartEtcd(settings)
 	if err != nil {
@@ -185,7 +199,7 @@ func open(ctx context.Context, settings *embed.Config, cfg *config.Config, log *
 		}
 		return nil, dataError(err)
 	}
-	etcd := &server{running, stopping}
+	etcd := &server{Etcd: running, stopping: stopping, answer: answer}
 	select {
 	case <-etcd.Server.ReadyNotify():
 		if err := freeSpace(ctx, etcd.Server, settings.QuotaBackendBytes, log); err != nil && ctx.Err() == nil {
@@ -195,19 +209,12 @@ func open(ctx context.Context, settings *embed.Config, cfg *config.Config, log *
 			err = configureAuth(ctx, etcd.Server, cfg, log)
 		}
 		if err == nil {
-			close(prepared)
 			return etcd, nil
 		}
 	case err = <-etcd.Err():
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
-	// A failed start must never let the queued client connections reach a handler.
-	etcd.stopping.Store(true)
-	for _, client := range etcd.Clients {
-		_ = client.Close()
-	}
-	close(prepared)
 	etcd.Close()
 	return nil, err
 }
@@ -298,6 +305,9 @@ func settings(folder string, cfg config.Config) *embed.Config {
 	etcd.WarningUnaryRequestDuration = embed.DefaultWarningUnaryRequestDuration
 	return etcd
 }
+
+// Serve lets clients in. An application must not read or write the namespace before it is initialized.
+func (n *Node) Serve() { n.etcd.serve() }
 
 // Listen returns the address actually bound by the client listener.
 func (n *Node) Listen() net.Addr { return n.etcd.Clients[0].Addr() }

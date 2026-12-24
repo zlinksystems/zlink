@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/pkg/v3/traceutil"
@@ -45,6 +46,32 @@ func TestWaitReportsThatEtcdStopped(t *testing.T) {
 	node.etcd.Server.Stop()
 	if err := node.Wait(t.Context()); err == nil {
 		t.Error("etcd stopped without an error")
+	}
+}
+
+func TestClientsAreAnsweredFromServeOn(t *testing.T) {
+	cfg := testConfig(t)
+	node, err := Start(t.Context(), cfg, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	client, err := clientv3.New(clientv3.Config{Endpoints: []string{cfg.Listen.String()}, Logger: zap.NewNop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	early, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := client.Put(early, "early", "value"); err == nil {
+		t.Error("a client was answered before Serve")
+	}
+	if stored, err := node.KV().Get(t.Context(), "early"); err != nil || stored.Count != 0 {
+		t.Errorf("the write before Serve: %v, %v", stored, err)
+	}
+	node.Serve()
+	if _, err := client.Put(t.Context(), "late", "value"); err != nil {
+		t.Errorf("a write after Serve: %v", err)
 	}
 }
 

@@ -32,6 +32,8 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 
 	"github.com/zlinksystems/zlink/framework/location-server/internal/config"
 	"github.com/zlinksystems/zlink/framework/location-server/internal/etcdnode"
@@ -648,6 +650,19 @@ func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
 	t.Run("with credentials", func(t *testing.T) { restartFullStore(t, true) })
 }
 
+// connectAs connects as the application account if the server was started with credentials.
+func connectAs(t *testing.T, address string, login bool) *clientv3.Client {
+	t.Helper()
+	if !login {
+		return connect(t, address, nil)
+	}
+	client, err := account(t, address, "app", "test-private-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func restartFullStore(t *testing.T, login bool) {
 	t.Parallel()
 	address := freeAddress(t)
@@ -658,16 +673,7 @@ func restartFullStore(t *testing.T, login bool) {
 	path := writeConfig(t, cfg)
 	s := start(t, "--config", path)
 	s.waitReady()
-	var client *clientv3.Client
-	if login {
-		var err error
-		client, err = account(t, address, "app", "test-private-value")
-		if err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		client = connect(t, address, nil)
-	}
+	client := connectAs(t, address, login)
 	if _, err := client.Put(deadline(t), "zlink\x00record", "value"); err != nil {
 		t.Fatal(err)
 	}
@@ -719,35 +725,44 @@ func restartFullStore(t *testing.T, login bool) {
 
 // Records that do not fit keep the store full, readable and running until quotaBytes is increased.
 func TestAStoreWithTooManyRecordsStaysFull(t *testing.T) {
+	t.Run("without credentials", func(t *testing.T) { restartWithTooManyRecords(t, false) })
+	t.Run("with credentials", func(t *testing.T) { restartWithTooManyRecords(t, true) })
+}
+
+func restartWithTooManyRecords(t *testing.T, login bool) {
 	t.Parallel()
 	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
 	startWith := func(quotaBytes int) *server {
-		s := start(t, "--config", writeConfig(t, map[string]any{"data": data, "listen": address, "quotaBytes": quotaBytes}))
+		cfg := map[string]any{"data": data, "listen": address, "quotaBytes": quotaBytes}
+		if login {
+			cfg["credentials"] = map[string]string{"username": "app", "password": "test-private-value"}
+		}
+		s := start(t, "--config", writeConfig(t, cfg))
 		s.waitReady()
 		return s
 	}
 	s := startWith(20 << 20)
-	client := connect(t, address, nil)
-	fill(t, client, func(i int) string { return fmt.Sprint("record", i) })
+	client := connectAs(t, address, login)
+	fill(t, client, func(i int) string { return fmt.Sprint("zlink\x00record", i) })
 	s.kill()
 
 	s = startWith(10 << 20)
 	if output := s.output.String(); strings.Count(output, "increase quotaBytes") != 1 || strings.Contains(output, "accepts writes again") {
 		t.Errorf("a store that stays full wrote:\n%s", output)
 	}
-	if _, err := client.Put(deadline(t), "after", "value"); !isFull(err) {
+	if _, err := client.Put(deadline(t), "zlink\x00after", "value"); !isFull(err) {
 		t.Errorf("writing to the full store: %v", err)
 	}
-	if got := read(t, client, "record0"); len(got) != 1<<20 {
+	if got := read(t, client, "zlink\x00record0"); len(got) != 1<<20 {
 		t.Errorf("the record has %d bytes", len(got))
 	}
 	s.kill()
 
 	startWith(2 * fillLimit << 20)
-	if _, err := client.Put(deadline(t), "after", "value"); err != nil {
+	if _, err := client.Put(deadline(t), "zlink\x00after", "value"); err != nil {
 		t.Errorf("writing after quotaBytes was increased: %v", err)
 	}
-	if got := read(t, client, "record0"); len(got) != 1<<20 {
+	if got := read(t, client, "zlink\x00record0"); len(got) != 1<<20 {
 		t.Errorf("the record has %d bytes", len(got))
 	}
 }
@@ -790,6 +805,44 @@ func TestAFolderWithoutInitializationIsContinued(t *testing.T) {
 	if !strings.Contains(s.output.String(), createdMessage) {
 		t.Error("the namespace was not initialized")
 	}
+}
+
+// An application that already tries to connect must not write into a namespace without a Store time.
+func TestAnEarlyApplicationFindsAnInitializedNamespace(t *testing.T) {
+	t.Parallel()
+	address := freeAddress(t)
+	client, err := clientv3.New(clientv3.Config{Endpoints: []string{address}, Logger: zap.NewNop(), DialOptions: []grpc.DialOption{
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: time.Millisecond, Multiplier: 1, MaxDelay: time.Millisecond}, MinConnectTimeout: 20 * time.Second}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	type answer struct {
+		clocks int64
+		err    error
+	}
+	first := make(chan answer, 1)
+	ctx := deadline(t)
+	go func() {
+		for {
+			stored, err := client.Get(ctx, clockKey)
+			if err == nil {
+				first <- answer{stored.Count, nil}
+				return
+			}
+			if ctx.Err() != nil {
+				first <- answer{0, err}
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	s := start(t, "--config", writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address}))
+	if got := <-first; got.err != nil || got.clocks != 1 {
+		t.Errorf("the first read found %d Store times: %v", got.clocks, got.err)
+	}
+	s.waitReady()
 }
 
 func TestAServerKilledDuringItsFirstStartStartsAgain(t *testing.T) {

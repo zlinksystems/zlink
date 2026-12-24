@@ -85,6 +85,7 @@ func run(args []string) int {
 			return
 		}
 		if serving.Err() == nil {
+			node.Serve()
 			_ = json.NewEncoder(os.Stdout).Encode(readiness{Version: version, Listen: listen.String()})
 		}
 		if err := manager.Run(serving); err != nil {
