@@ -578,7 +578,7 @@ one aggregate, and doesn't put a fixed cap on the total participant
 count. A `PerActor` User Spot only rebuilds the stateless shell at the
 new target and moves the Actor as an independent unit.
 
-[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope of stored creation intent resumption and the distinction
+[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope in which a cold activation continues and the distinction
 from steady `Ready` owner failure.
 
 `spot_ref_t` is an immutable location snapshot holding the global
