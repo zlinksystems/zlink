@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -335,6 +336,136 @@ final class ZLinkBoundActorRouteContractTest {
         assertEquals(1, replies.get());
         assertEquals(ZLinkStreamMessageKind.RESPONSE, clientReply.get().kind());
         assertEquals(Optional.of(41L), clientReply.get().requestSequence());
+    }
+
+    @Test
+    void remoteOneWayRelayOfACompressedPacketDoesNotClaimCompression() {
+        assertCompressedRelay(false, Optional.empty());
+    }
+
+    @Test
+    void remoteRequestRelayOfACompressedPacketDoesNotClaimCompression() {
+        assertCompressedRelay(false, Optional.of(41L));
+    }
+
+    @Test
+    void localRelayOfACompressedPacketDoesNotClaimCompression() {
+        assertCompressedRelay(true, Optional.empty());
+        assertCompressedRelay(true, Optional.of(41L));
+    }
+
+    /** The Session handler relays the decompressed payload of a compressed STREAM packet. */
+    private static void assertCompressedRelay(boolean local, Optional<Long> requestSequence) {
+        AtomicReference<ZLinkStreamHeader> relayed = new AtomicReference<>();
+        AtomicReference<String> relayedPayload = new AtomicReference<>();
+        AtomicReference<ZLinkStreamHeader> clientReply = new AtomicReference<>();
+        ZLinkBackendStreamSocket stream =
+                (ZLinkBackendStreamSocket)
+                        Proxy.newProxyInstance(
+                                ZLinkBackendStreamSocket.class.getClassLoader(),
+                                new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("replyAsync")) {
+                                        clientReply.set((ZLinkStreamHeader) arguments[1]);
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (!method.getName().equals("relayBoundActorAsync")
+                                            && !method.getName().equals("requestBoundActor")) {
+                                        throw new UnsupportedOperationException(method.getName());
+                                    }
+                                    var header = (ZLinkStreamHeader) arguments[3];
+                                    relayed.set(header);
+                                    relayedPayload.set(
+                                            ((Message) ((List<?>) arguments[4]).getFirst())
+                                                    .toUtf8String());
+                                    if (method.getName().equals("relayBoundActorAsync")) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    return CompletableFuture.completedFuture(
+                                            List.of(
+                                                    Message.from(
+                                                            ZLinkStreamFrameCodec.encode(
+                                                                    ZLinkStreamHeader
+                                                                            .createResponse(
+                                                                                    header,
+                                                                                    ZLinkStreamCodec
+                                                                                            .JSON,
+                                                                                    EnumSet.noneOf(
+                                                                                            ZLinkStreamHeaderFlag
+                                                                                                    .class),
+                                                                                    "",
+                                                                                    Map.of()),
+                                                                    new byte[0]))));
+                                });
+        ZLinkActor managed = () -> null;
+        ZLinkSessionRelayHeaders relayHeaders = new ZLinkSessionRelayHeaders();
+        AtomicReference<ZLinkStreamHeader> settled = new AtomicReference<>();
+        relayHeaders.observeReplyAcceptance(settled::set);
+        ZLinkBoundActor actor =
+                new ZLinkBoundActor(
+                        stream,
+                        RoutingId.from("session"),
+                        new ZLinkBackendActorRef(RoutingId.from("actor-node-a"), "actor-1", 7),
+                        "game",
+                        local ? Optional.of(managed) : Optional.empty(),
+                        null,
+                        new RawSerializer(),
+                        0,
+                        new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
+                        (ignoredActor,
+                                sourceNode,
+                                sourceSession,
+                                generation,
+                                sequence,
+                                header,
+                                payload,
+                                submitReply) -> {
+                            relayed.set(header);
+                            relayedPayload.set(payload.toUtf8String());
+                            payload.close();
+                            submitReply.accept(
+                                    new ZLinkSessionActorsRuntime.LocalActorReply(
+                                            Message.from(new byte[0]), ZLinkStreamCodec.JSON));
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        true,
+                        ZLinkStreamCodec.JSON,
+                        relayHeaders,
+                        null,
+                        () -> true,
+                        operation -> operation.apply(1),
+                        ZLinkRelayMetadataPolicy.EMPTY);
+        ZLinkStreamHeader dispatched =
+                new ZLinkStreamHeader(
+                        requestSequence.isPresent()
+                                ? ZLinkStreamMessageKind.REQUEST
+                                : ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.JSON,
+                        EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED),
+                        requestSequence,
+                        "Packet",
+                        Map.of(),
+                        Optional.of("corr-1"));
+        relayHeaders.enter(dispatched);
+        try {
+            actor.relay(ZLinkMessage.of("decompressed")).toCompletableFuture().join();
+        } finally {
+            relayHeaders.exit();
+        }
+
+        assertEquals("decompressed", relayedPayload.get());
+        assertFalse(relayed.get().flags().contains(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED));
+        assertEquals(dispatched.kind(), relayed.get().kind());
+        assertEquals(requestSequence, relayed.get().requestSequence());
+        assertEquals("Packet", relayed.get().packetName());
+        assertEquals(Optional.of("corr-1"), relayed.get().correlationId());
+        // The reply settles the header of the dispatch itself, which stays as it arrived.
+        assertTrue(dispatched.flags().contains(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED));
+        if (requestSequence.isPresent()) {
+            assertSame(dispatched, settled.get());
+            assertEquals(requestSequence, clientReply.get().requestSequence());
+        }
     }
 
     @Test
