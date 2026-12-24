@@ -157,7 +157,7 @@ const projections = {
     'class spot_ref_t final',
     'std::uint64_t object_generation() const noexcept;',
     'class instance_spot_t {',
-    'class instance_spot_handler_registry_t {',
+    'class spot_handler_registry_t {',
     'spot_send_call_t send_to_spot(spot_id_t target, TCommand command);',
     'spot_request_call_t request_to_spot( spot_id_t target, TRequest request);',
     '`instance_spot()`은 [stable type]',

@@ -12,6 +12,12 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.34.0]
+
+### Added
+
+- A DEALER or ROUTER sends its initial weight in READY, so a new network connection takes part in selection with that weight from the start. When it is not 100, `PEER_WEIGHT_CHANGED` is reported once as the connection is attached. Core 1.33.0 and older ignore the new property, so versions can be mixed (#521).
+
 ### Fixed
 
 - On macOS, `libzlink_udp_client.dylib` has the install name `@rpath/libzlink_udp_client.dylib`, like `libzlink`. With `@loader_path`, a program that links it found it only when the program was in the library's own folder (#849).
@@ -26,10 +32,20 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - A blocked `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, or `zlink_reply()` no longer misses a close, a context shutdown, or new room that arrives just before it goes to sleep. It could then sleep until `ZLINK_OPT_SNDTIMEO`, or forever with -1. This affected contexts with `ZLINK_IO_THREADS` 0, and requests on a DEALER whose completions a poller receives (#56).
 - `zlink_reply()` no longer returns `ZLINK_SUBMIT_BACKPRESSURED` before `ZLINK_OPT_SNDTIMEO` has passed; on Windows it could return several milliseconds early. When the time is up it tries once more, so a peer that made room at the last moment gets the reply (#803).
 - On Windows, child processes no longer inherit the TCP, TLS, WebSocket and UDP sockets that Core opens or accepts. A child started with inherited handles kept a port listening after its socket was closed, and `zlink_ctx_term()` could wait until that child ended (#790).
+- The monitor's `remote_addr` keeps the endpoint given to `zlink_connect()` after a reconnect. Before, a host name could turn into the resolved address (#56).
+- Monitor and Auto-HWM statistics include the oversized messages that a network connection accepted into an empty queue. Before, only inproc ones were counted (#56).
+- With inproc, connecting before binding keeps the HWM set on the connecting socket and treats `ZLINK_OPT_CONFLATE` on the binding socket the same as the other order (#56).
+- Ending an inproc connection could use the peer socket after it was freed. It no longer does (#56).
+- Unloading the UDP client library also removes its thread cleanup function (#886).
+- The Linux package no longer contains a static UDP client library that only tests use (#56).
 
 ### Changed
 
 - Multipart records are admitted, accounted, and read once per record instead of once per part (#56).
+- A `DONTWAIT` `zlink_request()` on a DEALER skips a peer that is paused, has no room, or has reached its limit of pending requests, and goes to another peer that accepts it. It is blocked only when no peer accepts it (#56).
+- Core executes fewer instructions per message when sending and receiving over inproc and when a request is answered (#56).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
 
 ## [1.33.0]
 
