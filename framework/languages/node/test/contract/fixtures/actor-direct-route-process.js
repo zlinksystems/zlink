@@ -5,6 +5,7 @@ const { inspect } = require('node:util');
 const flow = require('../helpers/telemetry-log-capture');
 const { testRedisUrl } = require('../helpers/test-redis');
 const { fixedRidHostClock } = require('../../helpers/fixed-rid-host-clock');
+const { destroyTerminal } = require('../../helpers/actor-destroy-terminal');
 const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
 const {
   internalFrameworkErrorKind
@@ -263,7 +264,9 @@ async function execute(action) {
     case 'findActor':
       return await actors.find('alice');
     case 'destroyActor':
-      return await actors.destroy(await actors.find('alice'));
+      return await actors.destroy(await actors.find('alice')).finally(() =>
+        destroyTerminal(actors, 'alice')
+      );
     case 'relocate':
       return await app
         .get(n.ZLINK_FRAMEWORK_RUNTIME)

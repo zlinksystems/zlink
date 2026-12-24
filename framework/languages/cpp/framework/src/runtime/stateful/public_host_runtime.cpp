@@ -662,7 +662,7 @@ void public_host_runtime_t::close () noexcept
         _session_journal_terminals.clear ();
     });
     _sessions.drop_held_relays (message_flow_reason_t::shutdown);
-    _transport->close ();
+    _options.mesh.runtime_failures->capture ([&] { _transport->close (); });
     (void) _objects.retire_population_metrics_async ();
     _local_dispatch_completion_lane.run_sync ([&] { _local_application_dispatches.clear (); });
     _lifecycle_configuration_lane.run_sync ([&] {

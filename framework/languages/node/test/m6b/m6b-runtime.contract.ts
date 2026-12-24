@@ -3217,7 +3217,7 @@ test('Spot Message Follow holds ingress, relays with the committed fence, and re
   assert.equal(replies.length, 2);
   assert.equal(
     decodeStatefulReply(replies[1]![0]!, 92n, 'spotRequest').failureCode,
-    ServiceWireFrameworkErrorCode.actorLocationStale
+    ServiceWireFrameworkErrorCode.routeNotConnected
   );
   runtime.close();
 });

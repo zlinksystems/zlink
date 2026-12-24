@@ -927,6 +927,10 @@ export class ZLinkSpotNodeRuntimeManager {
     return startActorTeardown(publishClosing, terminal);
   }
 
+  currentEntrySpotTurn(actor: ZLinkActor): object | undefined {
+    return this.entryActivations.get(actor.context.meshName)?.spotSerialExecutor.currentSpotTurn;
+  }
+
   notifyPrimaryEntrySpotActorLeft(
     actor: ZLinkActor,
     signal?: AbortSignal,

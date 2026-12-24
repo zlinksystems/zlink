@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -256,9 +257,15 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                         }));
     }
 
-    void setCommittedSpotAuthority(Staged staged, ZLinkAuthoritySnapshot snapshot) {
+    void setCommittedAuthorities(Staged staged, Map<String, ZLinkAuthoritySnapshot> snapshots) {
         requireActive(staged);
-        staged.spot.setCommittedAuthority(snapshot);
+        staged.spot.setCommittedAuthority(
+                snapshots.get(ZLinkAuthorityKeyCodec.spot(staged.request.spotId())));
+        for (int index = 0; index < staged.actors.size(); index++) {
+            String actorId = staged.request.actors().get(index).actorId();
+            backend.setCommittedActorAuthority(
+                    staged.actors.get(index), snapshots.get(ZLinkAuthorityKeyCodec.actor(actorId)));
+        }
     }
 
     CompletionStage<Void> publishHidden(
@@ -965,6 +972,9 @@ final class ZLinkUserSpotAggregateStagingOwner {
             return preparedSpot.publish();
         }
 
+        default void setCommittedActorAuthority(
+                Object preparedActor, ZLinkAuthoritySnapshot snapshot) {}
+
         void publishActor(
                 PreparedSpot preparedSpot,
                 Object preparedActor,
@@ -1323,6 +1333,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
 
         @Override
+        public void setCommittedActorAuthority(Object value, ZLinkAuthoritySnapshot snapshot) {
+            ((ZLinkActorRuntime.PreparedTransferredActor) value).setCommittedAuthority(snapshot);
+        }
+
+        @Override
         public void publishActor(
                 PreparedSpot spot, Object value, String targetSpotId, Long targetOwnerGeneration) {
             var prepared = (ZLinkActorRuntime.PreparedTransferredActor) value;
@@ -1361,6 +1376,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         private final class PreparedUserSpot implements PreparedSpot {
             private final ZLinkSpotLifecycle.PreparedUserSpot prepared;
+            private ZLinkAuthoritySnapshot committed;
 
             private PreparedUserSpot(ZLinkSpotLifecycle.PreparedUserSpot prepared) {
                 this.prepared = prepared;
@@ -1395,8 +1411,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
             }
 
             @Override
+            public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
+                committed = snapshot;
+            }
+
+            @Override
             public CompletionStage<Void> publish() {
-                return spots.publishReserved(prepared);
+                return spots.publishReserved(prepared, committed);
             }
 
             @Override
@@ -1444,6 +1465,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         private final class PreparedInstanceSpot implements PreparedSpot {
             private final ZLinkInstanceSpotActivation activation;
+            private ZLinkAuthoritySnapshot committed;
 
             private PreparedInstanceSpot(ZLinkInstanceSpotActivation activation) {
                 this.activation = activation;
@@ -1495,6 +1517,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
             @Override
             public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
+                committed = snapshot;
                 runtime.setRelocatedInstanceAuthority(activation, snapshot);
             }
 
@@ -1505,7 +1528,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
             @Override
             public CompletionStage<Void> publish() {
-                return runtime.publishRelocatedInstanceSpot(activation);
+                return runtime.publishRelocatedInstanceSpot(activation, committed);
             }
 
             @Override

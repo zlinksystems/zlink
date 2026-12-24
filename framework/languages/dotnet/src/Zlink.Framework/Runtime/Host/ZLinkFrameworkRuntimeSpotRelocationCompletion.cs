@@ -7,11 +7,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     ) =>
         stage
             .Envelope.Participants.SelectMany(participant =>
-                (
-                    participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
-                        ? participant.AcceptedJobs.Concat(stage.SnapshotHeldRecords())
-                        : participant.AcceptedJobs
-                )
+                stage
+                    .SnapshotAcceptedJobs(participant)
                     .Where(static job => job.CanonicalRequest is { ReplyRouteId: not 0 })
                     .Select(job =>
                     {

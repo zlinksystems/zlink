@@ -58,17 +58,32 @@ public final class ZLinkServiceFrozenRecordCodec {
         }
     }
 
-    public static boolean isCanonical(WireRecord record) {
-        if (record == null) return false;
+    private enum Destination {
+        SPOT,
+        ACTOR,
+        UNSUPPORTED
+    }
+
+    /** The only list of record kinds a relocation accepts, by the queue that runs them. */
+    private static Destination destination(WireRecord record) {
+        if (record == null) return Destination.UNSUPPORTED;
         return switch (record.header().getBody().getSelectedCaseCase()) {
-            case CASE_5, CASE_6, CASE_9, CASE_10, CASE_14 -> true;
-            default -> false;
+            case CASE_5, CASE_6, CASE_7, CASE_14 -> Destination.SPOT;
+            case CASE_9, CASE_10 -> Destination.ACTOR;
+            default -> Destination.UNSUPPORTED;
         };
     }
 
+    public static boolean isCanonical(WireRecord record) {
+        return destination(record) != Destination.UNSUPPORTED;
+    }
+
+    public static boolean isSpotRecord(WireRecord record) {
+        return destination(record) == Destination.SPOT;
+    }
+
     public static boolean isActorRecord(WireRecord record) {
-        return record != null
-                && (record.header().getBody().hasCase9() || record.header().getBody().hasCase10());
+        return destination(record) == Destination.ACTOR;
     }
 
     public static boolean mayHaveReplyRoute(WireRecord record) {
@@ -81,7 +96,18 @@ public final class ZLinkServiceFrozenRecordCodec {
         String spotId;
         long generation;
         ServiceWireV1.PayloadDescriptor descriptor;
-        if (body.hasCase14()) {
+        Publication publication = null;
+        if (body.hasCase7()) {
+            // A publish names a subscription instead of a target Spot and never has a reply.
+            if (header.hasReplyRoute()) {
+                throw new IllegalArgumentException("frozen publish record has a reply route");
+            }
+            var publish = body.getCase7();
+            publication = new Publication(publish.getChannelName(), publish.getTopic());
+            spotId = null;
+            generation = 0;
+            descriptor = publish.getPayloadDescriptor();
+        } else if (body.hasCase14()) {
             var activation = body.getCase14();
             if (!activation.getRoute().hasCase1()) {
                 throw new IllegalArgumentException(
@@ -121,7 +147,8 @@ public final class ZLinkServiceFrozenRecordCodec {
                 descriptor.getContentType(),
                 record.payload(),
                 spotId,
-                generation);
+                generation,
+                publication);
     }
 
     public static DecodedActor decodeActor(WireRecord record) {
@@ -518,6 +545,10 @@ public final class ZLinkServiceFrozenRecordCodec {
         return ByteString.copyFrom(rid.toBytes());
     }
 
+    /** The subscription a frozen publish was accepted for. */
+    public record Publication(String channelName, String topic) {}
+
+    /** {@code publication} is set only for a publish, which has no target Spot or generation. */
     public record DecodedSpot(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
@@ -532,7 +563,8 @@ public final class ZLinkServiceFrozenRecordCodec {
             String contentType,
             byte[] payload,
             String targetSpotId,
-            long objectGeneration) {
+            long objectGeneration,
+            Publication publication) {
         public DecodedSpot {
             payload = payload.clone();
         }
