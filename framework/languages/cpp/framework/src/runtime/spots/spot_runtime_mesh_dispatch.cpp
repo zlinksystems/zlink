@@ -79,10 +79,19 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         const auto &context = binding.first;
         if (!context)
             return true;
+        // Relocated work settles its accepted record at the handler terminal. A further
+        // export keeps the record unsettled for the queue that receives it.
+        using accepted_t = std::weak_ptr<runtime::serial_application_record_t>;
+        const auto accepted = record.application_record
+                                ? std::make_shared<accepted_t> (record.application_record)
+                                : std::shared_ptr<accepted_t>{};
+        std::function<void ()> on_export;
+        if (accepted)
+            on_export = [accepted] { accepted->reset (); };
         auto submission = dispatch_subscription (
           *context, record.topic, parts, services, serializers,
           std::move (before_application_handler), record.release_mailbox_reservation,
-          record.transferred_owner_byte_cost, &record);
+          record.transferred_owner_byte_cost, &record, std::move (on_export));
         auto dispatched =
           submission && submission.value ()
             ? std::move (*submission.value ())
@@ -96,8 +105,10 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             *terminal_deferred = true;
         detail::observe_task_terminal (
           dispatched,
-          [state = _state, topic = record.topic, context_state = context->_state,
+          [state = _state, topic = record.topic, context_state = context->_state, accepted,
            deferred_terminal = defer_terminal ()] (const result_t<zlink::message_t> &result) {
+              if (const auto application = accepted ? accepted->lock () : nullptr)
+                  (void) application->complete_native (std::nullopt);
               if (!result) {
                   const framework_exception_t error (
                     result.error_kind (), result.error () ? result.error ()->what ()
