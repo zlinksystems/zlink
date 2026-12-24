@@ -45,28 +45,24 @@ void observe_decoder_credit (zlink::pipe_t *pipe_,
 }
 #endif
 
-//  The single decoder admission decision. Both the first check and the
-//  recheck after the credit waiter is published call this function, so the
-//  empty-pipe exception is recomputed from the same sampled ledger values in
-//  both. started_empty_ carries the fixed multipart eligibility in and the
-//  possibly-upgraded eligibility out.
+//  The single decoder admission decision. Every check samples the ledger
+//  again and asks this function. The decoder is the only writer of its
+//  direction and _bytes_written counts complete records only, so nothing in
+//  flight means that the record being decoded is the only one left. The frame
+//  that completes it then enters even above the HWM.
 bool decoder_admission_ready (uint64_t hwm_,
                               uint64_t bytes_written_,
                               uint64_t peers_bytes_read_,
                               uint64_t candidate_bytes_,
-                              uint64_t out_incomplete_bytes_,
-                              bool track_multipart_,
-                              bool more_,
-                              bool *started_empty_)
+                              bool more_)
 {
-    if (track_multipart_ && !*started_empty_ && out_incomplete_bytes_ == 0
-        && bytes_written_ <= peers_bytes_read_)
-        *started_empty_ = true;
-    if (hwm_ == 0 || (!more_ && *started_empty_))
+    if (hwm_ == 0)
         return true;
     const uint64_t in_flight = bytes_written_ > peers_bytes_read_
                                  ? bytes_written_ - peers_bytes_read_
                                  : 0;
+    if (!more_ && in_flight == 0)
+        return true;
     return candidate_bytes_ != UINT64_MAX && in_flight <= hwm_
            && candidate_bytes_ <= hwm_ - in_flight;
 }
@@ -410,7 +406,7 @@ void zlink::pipe_t::read_record_tail (msg_t *parts_out_, size_t part_count_)
 }
 
 int zlink::pipe_t::reserve_inbound_decoder_frame (
-  uint64_t payload_bytes_, unsigned char msg_flags_, bool track_multipart_,
+  uint64_t payload_bytes_, unsigned char msg_flags_,
   decoder_frame_reservation_t *reservation_storage_,
   decoder_frame_reservation_t **reservation_out_)
 {
@@ -425,19 +421,6 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         errno = ETERM;
         return -1;
     }
-    uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
-
-    uint64_t bytes_written =
-      _bytes_written.load (std::memory_order_acquire);
-    uint64_t peers_bytes_read =
-      _peers_bytes_read.load (std::memory_order_acquire);
-    if (track_multipart_ && _out_incomplete_bytes == 0
-        && bytes_written > peers_bytes_read) {
-        refresh_peer_credit_snapshot_unlocked ();
-        peers_bytes_read = _peers_bytes_read.load (std::memory_order_acquire);
-    }
-    bool multipart_started_empty =
-      track_multipart_ && _decoder_multipart_started_empty;
 
     const uint64_t frame_bytes =
       payload_bytes_ > UINT64_MAX - static_cast<uint64_t> (sizeof (msg_t))
@@ -449,44 +432,35 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         ? UINT64_MAX
         : _out_incomplete_bytes + frame_bytes;
     const bool more = (msg_flags_ & msg_t::more) != 0;
-    if (!decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
-                                  candidate_bytes, _out_incomplete_bytes,
-                                  track_multipart_, more,
-                                  &multipart_started_empty)) {
+    const auto admission_ready = [&] {
+        return decoder_admission_ready (
+          _out_planned_hwm->load (std::memory_order_acquire),
+          _bytes_written.load (std::memory_order_acquire),
+          _peers_bytes_read.load (std::memory_order_acquire),
+          candidate_bytes, more);
+    };
+    if (!admission_ready ()) {
         refresh_peer_credit_snapshot_unlocked ();
-        bytes_written = _bytes_written.load (std::memory_order_acquire);
-        peers_bytes_read =
-          _peers_bytes_read.load (std::memory_order_acquire);
-        if (!decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
-                                      candidate_bytes, _out_incomplete_bytes,
-                                      track_multipart_, more,
-                                      &multipart_started_empty)) {
+        if (!admission_ready ()) {
 #ifdef ZLINK_BUILD_TESTS
             observe_decoder_credit (this, pipe_decoder_before_waiter);
 #endif
+            //  Publish the waiter before the last sample. A credit return
+            //  racing this transition either observes the waiter or is visible
+            //  to the last check.
             arm_hwm_credit_wait_unlocked ();
 #ifdef ZLINK_BUILD_TESTS
             observe_decoder_credit (this, pipe_decoder_after_waiter);
 #endif
             refresh_peer_credit_snapshot_unlocked ();
-            hwm = _out_planned_hwm->load (std::memory_order_acquire);
-            bytes_written =
-              _bytes_written.load (std::memory_order_acquire);
-            peers_bytes_read =
-              _peers_bytes_read.load (std::memory_order_acquire);
-            if (decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
-                                         candidate_bytes, _out_incomplete_bytes,
-                                         track_multipart_, more,
-                                         &multipart_started_empty))
-                clear_hwm_credit_wait_unlocked ();
-            else {
+            if (!admission_ready ()) {
                 errno = EAGAIN;
                 return -1;
             }
+            clear_hwm_credit_wait_unlocked ();
         }
     }
 
-    int rc = 0;
     if (!_registry_accounting) {
         if (reservation_storage_->active) {
             errno = EBUSY;
@@ -497,58 +471,29 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         reservation_storage_->frame_bytes = frame_bytes;
         reservation_storage_->payload_bytes = payload_bytes_;
         reservation_storage_->msg_flags = msg_flags_;
-        reservation_storage_->multipart_started_empty =
-          multipart_started_empty;
         reservation_storage_->active = true;
         *reservation_out_ = reservation_storage_;
     } else {
         decoder_frame_reservation_request_t request;
         request.payload_bytes = payload_bytes_;
         request.msg_flags = msg_flags_;
-        request.multipart_started_empty = multipart_started_empty;
-        request.qualify_multipart_from_queue_state = false;
-        rc = get_ctx ()->_physical_queue_registry.reserve_decoder_frame (
-          _out_physical_queue, request, reservation_storage_, reservation_out_);
+        if (get_ctx ()->_physical_queue_registry.reserve_decoder_frame (
+              _out_physical_queue, request, reservation_storage_,
+              reservation_out_)
+            != 0)
+            return -1;
     }
-    if (rc == 0) {
-        if (track_multipart_ && (msg_flags_ & msg_t::more) != 0)
-            _decoder_multipart_started_empty =
-              multipart_started_empty;
-        //  Admission normally stays writable for many frames. Publish the
-        //  waiter transition only when credit recovery actually changes the
-        //  writer state; rewriting the shared marker for every decoded frame
-        //  creates avoidable reader-side cache traffic.
-        bool expected = false;
-        if (_out_active.compare_exchange_strong (
-              expected, true, std::memory_order_acq_rel,
-              std::memory_order_acquire)) {
-            discard_credit_wait_unlocked ();
-        }
-        return 0;
+    //  Admission normally stays writable for many frames. Publish the
+    //  waiter transition only when credit recovery actually changes the
+    //  writer state; rewriting the shared marker for every decoded frame
+    //  creates avoidable reader-side cache traffic.
+    bool expected = false;
+    if (_out_active.compare_exchange_strong (
+          expected, true, std::memory_order_acq_rel,
+          std::memory_order_acquire)) {
+        discard_credit_wait_unlocked ();
     }
-
-    if (errno != EAGAIN)
-        return -1;
-
-    //  Mark the exact writer as waiting before rechecking its physical
-    //  direction. A credit return racing this transition will either observe
-    //  the waiter or be visible to this second admission attempt.
-    arm_hwm_credit_wait_unlocked ();
-    refresh_peer_credit_snapshot_unlocked ();
-    decoder_frame_reservation_request_t request;
-    request.payload_bytes = payload_bytes_;
-    request.msg_flags = msg_flags_;
-    request.multipart_started_empty = multipart_started_empty;
-    request.qualify_multipart_from_queue_state = false;
-    rc = get_ctx ()->_physical_queue_registry.reserve_decoder_frame (
-      _out_physical_queue, request, reservation_storage_, reservation_out_);
-    if (rc == 0) {
-        clear_hwm_credit_wait_unlocked ();
-        if (track_multipart_ && (msg_flags_ & msg_t::more) != 0)
-            _decoder_multipart_started_empty =
-              multipart_started_empty;
-    }
-    return rc;
+    return 0;
 }
 
 int zlink::pipe_t::write_reserved_decoder_frame (
@@ -620,8 +565,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
                 ++new_msgs_written;
             _out_incomplete_bytes = 0;
             _out_incomplete_payload_bytes = 0;
-            _out_multipart_started_empty = false;
-            _decoder_multipart_started_empty = false;
             if (incomplete_before != 0)
                 publish_outbound_provisional_unlocked ();
             publish_outbound_ledger_unlocked (new_msgs_written,
@@ -637,8 +580,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
 
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
-    const bool multipart_started_empty_before =
-      _out_multipart_started_empty;
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         get_ctx ()->_physical_queue_registry.release_decoder_frame (
           reservation_);
@@ -648,7 +589,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     if (UINT64_MAX - _out_incomplete_payload_bytes < payload_bytes) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
-        _out_multipart_started_empty = multipart_started_empty_before;
         get_ctx ()->_physical_queue_registry.release_decoder_frame (
           reservation_);
         errno = EMSGSIZE;
@@ -677,7 +617,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     if (commit_rc != 0) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
-        _out_multipart_started_empty = multipart_started_empty_before;
         return -1;
     }
     oversize = oversize || registry_oversize;
@@ -697,8 +636,6 @@ int zlink::pipe_t::write_reserved_decoder_frame (
             ++new_msgs_written;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
-        _decoder_multipart_started_empty = false;
         if (incomplete_before != 0)
             publish_outbound_provisional_unlocked ();
         publish_outbound_ledger_unlocked (new_msgs_written,

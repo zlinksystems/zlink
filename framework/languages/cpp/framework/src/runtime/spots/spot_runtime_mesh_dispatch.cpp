@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_ingress_internal.hpp"
+#include "runtime/execution/task_result.hpp"
 
 namespace zlink::framework
 {

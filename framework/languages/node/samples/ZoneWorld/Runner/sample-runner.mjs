@@ -40,8 +40,7 @@ async function runFullLane(ctx) {
   const west = await zoneNodeConfig(ctx, shared, 'zone-node-1', 'west', {
     botStartSignalPath,
     faultTickZone: 'zone-nw',
-    faultTickSignalPath,
-    waitForPlacementPeer: true
+    faultTickSignalPath
   });
   const ops = {
     streamEndpoint: `ws://127.0.0.1:${await ctx.port()}`,
@@ -83,8 +82,7 @@ async function runFullLane(ctx) {
   const east = await zoneNodeConfig(ctx, shared, 'zone-node-2', 'east', {
     botStartSignalPath,
     faultTickZone: 'zone-nw',
-    faultTickSignalPath,
-    waitForPlacementPeer: true
+    faultTickSignalPath
   });
   await ctx.start('zone-node-2', 'dist/Server/ZoneNode/main.js', ['--config', east.path]);
   await ctx.waitTcp(east.value.zoneNode.spotRouterEndpoint);
@@ -236,18 +234,7 @@ async function runFullLane(ctx) {
   await transition.complete();
   process.stdout.write(transition.output());
   collectVerdicts(verdicts, transition.output());
-  const targetAfterFailure = await zoneNodeConfig(ctx, shared, targetNode.nodeId, 'target-after-failure', {
-    disableBots: true,
-    waitForPlacementPeer: true,
-    allowEmptyZoneSet: true
-  });
-  await ctx.start('target-after-failure', 'dist/Server/ZoneNode/main.js', ['--config', targetAfterFailure.path]);
-  await waitForExactLogLine(
-    ctx,
-    'target-after-failure',
-    `topology=ready node=${targetNode.nodeId} zones=`
-  );
-  await ctx.waitLog('target-after-failure', `mesh status node=${targetNode.nodeId} state=1`);
+  const crashReplacementRid = await startReplacement(ctx, shared, targetNode.nodeId, 'target-after-failure');
   const crashRecreation = startScenarioClient(
     ctx,
     specialClientConfig(
@@ -262,11 +249,10 @@ async function runFullLane(ctx) {
   );
   await crashRecreation.complete();
   process.stdout.write(crashRecreation.output());
-  const crashProof = assertFreshReplacementProof(
+  assertFreshReplacementProof(
     parseFreshActorProofs(crashRecreation.output(), 'G4'),
     targetNode.nodeId,
-    layout.pair.sourceOwnerNodeRid,
-    layout.pair.targetOwnerNodeRid
+    crashReplacementRid
   );
   recordVerdict(verdicts, 'ZW-G4');
   const maintenanceArm = startScenarioClient(
@@ -281,28 +267,16 @@ async function runFullLane(ctx) {
     'maintenance-restore'
   );
   await maintenanceRestore.waitFor('scenario ZW-E5 restore armed');
-  await stopAndWaitForLocationLease(
-    ctx,
-    'target-after-failure',
-    'SIGTERM'
-  );
-  const targetAfterMaintenance = await zoneNodeConfig(ctx, shared, targetNode.nodeId, 'target-after-maintenance', {
-    disableBots: true,
-    waitForPlacementPeer: true,
-    allowEmptyZoneSet: true
-  });
+  await ctx.stop('target-after-failure', 'SIGKILL');
   await maintenanceRestore.waitFor('scenario ZW-E5 replacement waiting');
-  await ctx.start('target-after-maintenance', 'dist/Server/ZoneNode/main.js', ['--config', targetAfterMaintenance.path]);
-  await waitForExactLogLine(
-    ctx,
-    'target-after-maintenance',
-    `topology=ready node=${targetNode.nodeId} zones=`
-  );
+  await startReplacement(ctx, shared, targetNode.nodeId, 'target-after-maintenance');
   await ctx.waitLog('target-after-maintenance', `maintenance restored node=${targetNode.nodeId} enabled=true`);
   await maintenanceRestore.complete();
   process.stdout.write(maintenanceRestore.output());
   collectVerdicts(verdicts, maintenanceRestore.output());
 
+  await ctx.stop('target-after-maintenance', 'SIGTERM');
+  const normalReplacementRid = await startReplacement(ctx, shared, targetNode.nodeId, 'target-after-stop');
   const normalRecreation = startScenarioClient(
     ctx,
     specialClientConfig(
@@ -320,16 +294,11 @@ async function runFullLane(ctx) {
   assertFreshReplacementProof(
     parseFreshActorProofs(normalRecreation.output(), 'G3'),
     targetNode.nodeId,
-    layout.pair.sourceOwnerNodeRid,
-    crashProof.nodeRid
+    normalReplacementRid
   );
   recordVerdict(verdicts, 'ZW-G3');
 
-  await stopAndWaitForLocationLease(
-    ctx,
-    'target-after-maintenance',
-    'SIGTERM'
-  );
+  await ctx.stop('target-after-stop', 'SIGTERM');
   recordVerdict(verdicts, 'ZW-G5');
   const c2 = startScenarioClient(
     ctx,
@@ -396,7 +365,6 @@ async function runB8Lane(ctx) {
 
     const west = await zoneNodeConfig(ctx, shared, 'zone-node-1', 'west', {
       disableBots: true,
-      waitForPlacementPeer: true,
       spotRouterEndpoint: westRouter.bindEndpoint,
       spotRouterAdvertiseHost: '127.0.0.1'
     });
@@ -420,7 +388,6 @@ async function runB8Lane(ctx) {
 
     const east = await zoneNodeConfig(ctx, shared, 'zone-node-2', 'east', {
       disableBots: true,
-      waitForPlacementPeer: true,
       spotRouterEndpoint: eastRouter.bindEndpoint,
       spotRouterAdvertiseHost: '127.0.0.1'
     });
@@ -589,11 +556,32 @@ function startScenarioClient(ctx, configPath, name, relativeExecutable = 'dist/C
   };
 }
 
+// Every restart uses the replacement configuration: the same NodeId, no zones and a new RID.
+// Returns the RID that Ops receives from the new process.
+async function startReplacement(ctx, shared, nodeId, name) {
+  // A late report of an earlier process can still arrive, so every RID reported so far is excluded.
+  const earlierNodeRids = new Set(reportedNodeRids(ctx, nodeId));
+  const config = await zoneNodeConfig(ctx, shared, nodeId, name, {
+    disableBots: true,
+    allowEmptyZoneSet: true
+  });
+  await ctx.start(name, 'dist/Server/ZoneNode/main.js', ['--config', config.path]);
+  await waitForExactLogLine(ctx, name, `topology=ready node=${nodeId} zones=`);
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const nodeRid = reportedNodeRids(ctx, nodeId).find((rid) => !earlierNodeRids.has(rid));
+    if (nodeRid !== undefined) return nodeRid;
+    await delay(50);
+  }
+  throw new Error(`Ops did not receive a new RID for replacement '${nodeId}'.`);
+}
 
-async function stopAndWaitForLocationLease(ctx, name, signal) {
-  await ctx.stop(name, signal);
-  // The sample config fixes ownerLeaseTtlMs at 3 seconds.
-  await delay(3_100);
+function reportedNodeRids(ctx, nodeId) {
+  const log = fs.readFileSync(path.join(ctx.logDir, 'ops.log'), 'utf8');
+  // The last line can still be in the middle of a write; read only lines that end with a newline.
+  return [...log.matchAll(/^node status received node=(\S+) rid=(\S+)\r?\n/gm)]
+    .filter((match) => match[1] === nodeId)
+    .map((match) => match[2]);
 }
 
 function collectVerdicts(verdicts, output) {
@@ -640,19 +628,17 @@ function parseFreshActorProofs(output, expectedScenario) {
   return matching;
 }
 
-function assertFreshReplacementProof(proofs, expectedNodeId, sourceNodeRid, previousNodeRid) {
+function assertFreshReplacementProof(proofs, expectedNodeId, replacementNodeRid) {
   const canonical = /^zn-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const proof = proofs.find((candidate) => candidate.nodeId === expectedNodeId
     && canonical.test(candidate.nodeRid)
-    && candidate.nodeRid !== sourceNodeRid
-    && candidate.nodeRid !== previousNodeRid
+    && candidate.nodeRid === replacementNodeRid
     && /^[1-9][0-9]*$/.test(candidate.objectGeneration));
   if (proof === undefined) {
     throw new Error(
       `Replacement '${expectedNodeId}' did not accept a fresh Actor on a new RID: ${JSON.stringify(proofs)}.`
     );
   }
-  return proof;
 }
 
 function assertZoneLayout(layout) {

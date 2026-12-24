@@ -3062,7 +3062,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     state,
                     state == MeshPeerState.Closed || rid.IsEmpty
                         ? null
-                        : ChannelsForGeneration(peer, generation)
+                        : ChannelsForGeneration(peer, generation),
+                    generation,
+                    peer?.Admission is { } admission && admission.LifecycleGeneration == generation
+                        ? admission.RuntimeState
+                        : null
                 );
         }
     }
@@ -3070,7 +3074,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal readonly record struct TopologyPeer(
         RoutingId Rid,
         MeshPeerState State,
-        IReadOnlyDictionary<string, uint>? Channels
+        IReadOnlyDictionary<string, uint>? Channels,
+        ulong LifecycleGeneration,
+        ZLinkFrameworkRuntimeState? HostState
     );
 
     private static RoutingId IntentRoutingId(ZLinkMeshConnectionIntent intent) =>
@@ -11008,6 +11014,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         _deadlineTimeProvider
                     );
                 RebuildChannelSelectionPlansUnderLock();
+                // A Hello can announce a draining host before the peer is admitted.
+                Publish(MeshMonitorEventKind.PeerConnecting, peerRid: sourceRid);
             }
             admissionCompleted = peer.Admitted;
         }

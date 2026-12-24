@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/timers/timer_runtime.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
