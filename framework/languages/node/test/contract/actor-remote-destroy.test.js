@@ -16,7 +16,8 @@ const deferred = require('./helpers/deferred.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { decodeHeader } = require('./helpers/route-mesh-wire');
 const {
-  decodeActorAuthorityPayload
+  decodeActorAuthorityPayload,
+  encodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 const {
   encodeAuthorityKey
@@ -425,17 +426,27 @@ for (const [name, project] of Object.entries({
   );
 }
 
-test(
-  'remote destroy ends with its deadline while the authority stays Ready',
-  { timeout: 15000 },
-  async (t) => {
+const undecided = {
+  'the authority stays Ready': (authority) => authority,
+  // Only the Closing of the destroyed generation counts.
+  'an older generation is Closing': (authority) => ({
+    ...authority,
+    objectGeneration: authority.objectGeneration - 1n,
+    payload: encodeActorAuthorityPayload({
+      ...decodeActorAuthorityPayload(authority.payload),
+      state: 'closing'
+    })
+  })
+};
+for (const [name, project] of Object.entries(undecided)) {
+  test(`remote destroy ends with its deadline while ${name}`, { timeout: 15000 }, async (t) => {
     const host = await startActors(t);
     const commands = observeCommands(t, host);
     dropDestroyCommand(t, host.ownerStateful);
     const observedAgain = deferred();
     observeAuthority(t, host.callerStore, (authority, reads) => {
       if (reads === 3) observedAgain.resolve();
-      return authority;
+      return reads === 1 ? authority : project(authority);
     });
     const caller = new AbortController();
     const expired = new Error('caller deadline');
@@ -443,17 +454,17 @@ test(
       host.actors.destroy(host.ref, caller.signal),
       (error) => error === expired
     );
-    await observedAgain.promise;
+    await Promise.race([observedAgain.promise, destroy]);
     caller.abort(expired);
     await destroy;
     assert.equal(commands.submitted, 1);
     assert.equal(await authorityState(host.store), 'ready');
-  }
-);
+  });
+}
 
 test('remoteDestroyReleasesClosingAfterOwnerLeaseEnds', { timeout: 15000 }, async (t) => {
   const host = await startActors(t);
-  const { actors, ref, store } = host;
+  const { actors, ref, store, callerStore } = host;
   const commands = observeCommands(t, host);
   const deletion = holdDelete(t, store);
   try {
@@ -462,15 +473,25 @@ test('remoteDestroyReleasesClosingAfterOwnerLeaseEnds', { timeout: 15000 }, asyn
     const authority = await store.read(authorityKey);
     const record = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
     const leaseKey = { value: 'owner-lease\0' + record.ownerId };
-    const lease = await store.read(leaseKey);
-    assert.equal(lease.kind, 'found');
     // Only the owner's delete stays held; the release of the ended record goes through.
     store.write.mock.mockImplementation(deletion.write);
-    const removed = await store.write({
-      conditions: [{ kind: 'version', key: leaseKey, expected: lease.value.version }],
-      mutations: [{ kind: 'delete', key: leaseKey }]
-    });
-    assert.equal(removed.kind, 'applied');
+    let removed;
+    do {
+      // The owner renews its lease meanwhile, which changes the version.
+      const lease = await store.read(leaseKey);
+      assert.equal(lease.kind, 'found');
+      removed = await store.write({
+        conditions: [{ kind: 'version', key: leaseKey, expected: lease.value.version }],
+        mutations: [{ kind: 'delete', key: leaseKey }]
+      });
+    } while (removed.kind !== 'applied');
+    const release = t.mock.method(callerStore, 'releaseEndedReservation', () =>
+      Promise.reject(new Error('Store is unavailable.'))
+    );
+    assert.equal(await actors.destroy(ref, AbortSignal.timeout(3000)), true);
+    assert.equal(release.mock.callCount(), 1);
+    assert.equal(await authorityState(store), 'closing');
+    release.mock.restore();
     assert.equal(await actors.destroy(ref, AbortSignal.timeout(3000)), true);
     assert.equal(await authorityState(store), 'missing');
     assert.equal(commands.submitted, 1);

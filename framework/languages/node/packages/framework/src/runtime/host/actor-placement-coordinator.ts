@@ -145,7 +145,8 @@ export class ZLinkActorPlacementCoordinator {
       decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration).state ===
       'closing';
     if (sent) {
-      return authority.objectGeneration > actor.objectGeneration || closing() || authority;
+      if (authority.objectGeneration > actor.objectGeneration) return true;
+      return (authority.objectGeneration === actor.objectGeneration && closing()) || authority;
     }
     if (authority.objectGeneration !== actor.objectGeneration) {
       throw createInternalFrameworkException(
@@ -160,8 +161,11 @@ export class ZLinkActorPlacementCoordinator {
       );
     }
     if (closing()) {
-      // Location runtime §6.1 releases the record only when its owner lease has ended.
-      await this.options.store.releaseEndedReservation?.(key, authority.storeVersion.value, signal);
+      // Location runtime §6.1 releases the record only when its owner lease has ended. The
+      // destroy was accepted before, so a failed release does not change its result.
+      await this.options.store
+        .releaseEndedReservation?.(key, authority.storeVersion.value, signal)
+        .catch(() => undefined);
       return true;
     }
     const owner = { ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration };
