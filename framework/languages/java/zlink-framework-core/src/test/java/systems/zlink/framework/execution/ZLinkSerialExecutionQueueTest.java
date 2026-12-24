@@ -1773,6 +1773,85 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
+    void completeActivationPreparationWhilePausedFailsPendingImmediatelyAndReleasesOwnership()
+            throws Exception {
+        class PausedExecution
+                implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+            private volatile boolean paused = true;
+            private Runnable resume;
+
+            @Override
+            public void check(boolean application) {
+                if (application && paused) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Execution is paused");
+                }
+            }
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {
+                resume = action;
+            }
+
+            void reopen() {
+                paused = false;
+                if (resume != null) resume.run();
+            }
+        }
+
+        var executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        var execution = new PausedExecution();
+        queue.executionPolicy(execution);
+        var prepared = new CompletableFuture<Void>();
+        var releaseCount = new AtomicInteger();
+        var invoked = new AtomicBoolean();
+        try {
+            queue.prepareActivation(() -> prepared);
+            var first =
+                    queue.enqueueMessage(
+                                    new Object(),
+                                    ignored -> true,
+                                    null,
+                                    () -> {
+                                        invoked.set(true);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    releaseCount::incrementAndGet,
+                                    null)
+                            .toCompletableFuture();
+            var failure = new IllegalStateException("commit failed while lease paused");
+            var done =
+                    queue.completeActivationPreparation(
+                                    null, failure, () -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture();
+            executor.runUntil(done);
+            executor.runUntil(first.handle((ignored, err) -> null));
+            assertTrue(
+                    first.isDone(),
+                    "first message must fail immediately without waiting for paused execution");
+            assertSame(
+                    failure,
+                    assertThrows(java.util.concurrent.CompletionException.class, first::join)
+                            .getCause());
+            assertEquals(1, releaseCount.get(), "relocationRelease must run once");
+            assertFalse(invoked.get());
+            execution.reopen();
+            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
+            assertFalse(invoked.get());
+            assertEquals(1, releaseCount.get());
+        } finally {
+            prepared.complete(null);
+            queue.close();
+        }
+    }
+
+    @Test
     void pausedExecutionHoldsAcceptedWorkAndRejectsNewApplicationOperations() throws Exception {
         class PausedExecution
                 implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {

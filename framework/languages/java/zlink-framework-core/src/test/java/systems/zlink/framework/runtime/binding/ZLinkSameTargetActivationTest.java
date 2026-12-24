@@ -420,6 +420,353 @@ final class ZLinkSameTargetActivationTest {
         registry.closeAll();
     }
 
+    @Test
+    void joinArrivingAfterTailReadAndLaterMessagePreserveOrder() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var f1Entered = new CompletableFuture<Void>();
+        var f1Release = new CompletableFuture<Void>();
+        var f2Entered = new CompletableFuture<Void>();
+        var f2Release = new CompletableFuture<Void>();
+        var laneQueue = new ConcurrentLinkedDeque<Runnable>();
+        var ingressLane = new ZLinkStateLane(laneQueue::add);
+        var appQueue = new ConcurrentLinkedDeque<Runnable>();
+        var scheduled = new CopyOnWriteArrayList<Integer>();
+        var released = new AtomicInteger();
+        var registry = new ZLinkJavaInstanceSpotRegistry(ingressLane, appQueue::add);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
+                    @Override
+                    public CompletionStage<Void> activate(
+                            String stableType,
+                            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                            ZLinkBackendSpot backendSpot) {
+                        return ready;
+                    }
+                });
+        Runnable drainAll =
+                () -> {
+                    while (!laneQueue.isEmpty() || !appQueue.isEmpty()) {
+                        Runnable task;
+                        while ((task = laneQueue.poll()) != null) task.run();
+                        while ((task = appQueue.poll()) != null) task.run();
+                    }
+                };
+        try {
+            var first =
+                    submitWithHook(
+                            registry, "a", 1, 10, 1, scheduled, released, null, null);
+            drainAll.run();
+            var f1 =
+                    submitWithHook(
+                            registry, "a", 1, 11, 2, scheduled, released, f1Entered, f1Release);
+            drainAll.run();
+
+            ready.complete(null);
+            // Turn 1 of admitJoined reads tail = f1 and releases f1.
+            drainAll.run();
+            f1Entered.get(3, TimeUnit.SECONDS);
+
+            // f2 arrives AFTER tail = f1 was already read; duplicate of Op10 arrives before queue opens.
+            var f2 =
+                    submitWithHook(
+                            registry, "a", 1, 12, 3, scheduled, released, f2Entered, f2Release);
+            var dupBeforeOpen =
+                    submitWithHook(
+                            registry, "a", 1, 10, 99, scheduled, released, null, null);
+            drainAll.run();
+            assertTrue(dupBeforeOpen.toCompletableFuture().isDone(), "duplicate before open must drop");
+            assertNull(dupBeforeOpen.toCompletableFuture().join());
+
+            // Release f1; admitJoined MUST re-read tail = f2 and wait for f2 before opening.
+            f1Release.complete(null);
+            drainAll.run();
+            assertFalse(first.toCompletableFuture().isDone(), "must wait for f2 before finishing");
+            f2Entered.get(3, TimeUnit.SECONDS);
+
+            // Release f2; now admitJoined closes the join turn and clears first.
+            f2Release.complete(null);
+            drainAll.run();
+
+            // Same operation ID after queue opened MUST run as a normal message on the Spot.
+            var sameAfterOpen =
+                    submitWithHook(
+                            registry, "a", 1, 10, 4, scheduled, released, null, null);
+            drainAll.run();
+
+            CompletableFuture.allOf(
+                            first.toCompletableFuture(),
+                            f1.toCompletableFuture(),
+                            f2.toCompletableFuture(),
+                            sameAfterOpen.toCompletableFuture())
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2, 3, 4), scheduled);
+        } finally {
+            ready.complete(null);
+            f1Release.complete(null);
+            f2Release.complete(null);
+            drainAll.run();
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void newOperationAfterFailureDoesNotInheritPreviousFailure() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var ready2 = new CompletableFuture<Void>();
+        var created = new AtomicInteger();
+        var laneQueue = new ConcurrentLinkedDeque<Runnable>();
+        var appQueue = new ConcurrentLinkedDeque<Runnable>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(laneQueue::add), appQueue::add);
+        registry.register(
+                "room",
+                (id, generation) -> {
+                    created.incrementAndGet();
+                    return backendSpot(generation);
+                },
+                (type, route, spot) -> created.get() == 1 ? ready : ready2);
+        Runnable drainLane =
+                () -> {
+                    Runnable task;
+                    while ((task = laneQueue.poll()) != null) task.run();
+                };
+        Runnable drainApp =
+                () -> {
+                    Runnable task;
+                    while ((task = appQueue.poll()) != null) task.run();
+                };
+        var scheduled = new CopyOnWriteArrayList<Integer>();
+        var released = new AtomicInteger();
+        try {
+            var op1 = submitDuringActivation(registry, "a", 1, 1, 1, scheduled, released);
+            drainLane.run();
+            drainApp.run();
+            var op2 = submitDuringActivation(registry, "a", 1, 2, 2, scheduled, released);
+            drainLane.run();
+            drainApp.run();
+
+            // Fail op1 and process ONLY ingressLane, leaving op2's appQueue tasks unrun.
+            var failure = new IllegalStateException("activation failed");
+            ready.completeExceptionally(failure);
+            drainLane.run();
+
+            // Submit fresh op3 (and retry of op1's ID) before op2's terminal/removal runs.
+            var op3 =
+                    registry.activate(
+                            "spot",
+                            "room",
+                            Long.MAX_VALUE,
+                            () -> CompletableFuture.completedFuture(route()),
+                            (spot, admission) -> {
+                                scheduled.add(3);
+                                admission.complete(null);
+                                return CompletableFuture.completedFuture(null);
+                            });
+            drainLane.run();
+            ready2.complete(null);
+            // Do NOT drain appQueue for op2 yet; check op3 gets a fresh activation once app runs.
+            drainApp.run();
+            drainLane.run();
+            drainApp.run();
+            drainLane.run();
+            drainApp.run();
+
+            assertTrue(op1.toCompletableFuture().isCompletedExceptionally());
+            assertTrue(op2.toCompletableFuture().isCompletedExceptionally());
+            assertEquals(2, created.get(), "new operation after failure must start a fresh activation");
+            op3.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(3), scheduled);
+        } finally {
+            ready.complete(null);
+            ready2.complete(null);
+            drainLane.run();
+            drainApp.run();
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void failureAfterEnqueueWaitsForFirstTerminalBeforeNotifyingCaller() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var firstTerminal = new CompletableFuture<Void>();
+        var enqueued = new CompletableFuture<Void>();
+        var cleanupDone = new java.util.concurrent.atomic.AtomicBoolean();
+        var laneQueue = new ConcurrentLinkedDeque<Runnable>();
+        var appQueue = new ConcurrentLinkedDeque<Runnable>();
+        var targetRid = RoutingId.from("target");
+        try (var context = Zlink.createContext();
+                var owner = new ZLinkJavaRawMeshNode(context, "first-terminal")) {
+            owner.setRoutingId(targetRid);
+            var target = (ZLinkJavaRawSpotNode) owner.spotNode();
+            target.setInstanceSpotActivationValidator(
+                    envelope ->
+                            CompletableFuture.completedFuture(
+                                    new systems.zlink.framework.runtime.internal.locations
+                                            .ZLinkAuthorityMissing(java.time.Instant.now())));
+            target.registerInstanceSpotType(
+                    "room",
+                    new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
+                        @Override
+                        public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
+                                ZLinkInstanceActivationRequest envelope,
+                                ZLinkAuthorityReadResult authority) {
+                            return CompletableFuture.completedFuture(
+                                    new ZLinkServiceM6BWireCodec.InstanceRouteFence(
+                                            targetRid, 1, "spot", 1, "owner", 1, 1, "version"));
+                        }
+
+                        @Override
+                        public CompletionStage<Void> activate(
+                                String stableType,
+                                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                                ZLinkBackendSpot backendSpot) {
+                            return ready;
+                        }
+
+                        @Override
+                        public CompletionStage<Void> activate(
+                                String stableType,
+                                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                                ZLinkBackendSpot backendSpot,
+                                long deadlineUnixMs,
+                                java.util.function.BiFunction<
+                                                ZLinkBackendSpot,
+                                                CompletableFuture<Void>,
+                                                CompletionStage<Void>>
+                                        enqueueFirst) {
+                            backendSpot.onDispatchEvent(
+                                    new ZLinkInternalAsyncSpotDispatchHandler() {
+                                        @Override
+                                        public CompletionStage<Void> handleAsync(
+                                                ZLinkBackendSpotDispatchInfo info) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+
+                                        @Override
+                                        public CompletionStage<Void> handleRoute(
+                                                ZLinkBackendReceived received,
+                                                CompletableFuture<Void> admission) {
+                                            admission.complete(null);
+                                            enqueued.complete(null);
+                                            return firstTerminal;
+                                        }
+                                    });
+                            enqueueFirst.apply(backendSpot, new CompletableFuture<>());
+                            return ready;
+                        }
+                    });
+            var failureReported = new CompletableFuture<Throwable>();
+            var failuresCount = new AtomicInteger();
+            var header =
+                    new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                            new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                                    targetRid, 1, "spot", "first-terminal", "room", "1", Long.MAX_VALUE),
+                            true,
+                            1,
+                            targetRid,
+                            null,
+                            false,
+                            1571,
+                            77L,
+                            null);
+            assertTrue(
+                    target.enqueueRemoteInstanceSpot(
+                            targetRid,
+                            header,
+                            MetadataFrame.getDefaultInstance(),
+                            List.of(Message.from(new byte[] {1})),
+                            null,
+                            reply -> reply.forEach(Message::close),
+                            err -> {
+                                failuresCount.incrementAndGet();
+                                failureReported.complete(err);
+                            }));
+            enqueued.get(3, TimeUnit.SECONDS);
+            var commitFailure = new IllegalStateException("commit failed");
+            ready.completeExceptionally(commitFailure);
+            assertThrows(
+                    java.util.concurrent.TimeoutException.class,
+                    () -> failureReported.get(150, TimeUnit.MILLISECONDS),
+                    "registry must wait for firstTerminal after enqueueFirst before reporting failure");
+            cleanupDone.set(true);
+            firstTerminal.completeExceptionally(commitFailure);
+            assertSame(commitFailure, failureReported.get(3, TimeUnit.SECONDS));
+            assertEquals(1, failuresCount.get());
+            assertTrue(cleanupDone.get());
+        } finally {
+            firstTerminal.complete(null);
+            ready.complete(null);
+        }
+    }
+
+    private static CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> submitWithHook(
+            ZLinkJavaInstanceSpotRegistry registry,
+            String source,
+            long generation,
+            long operation,
+            int payload,
+            List<Integer> scheduled,
+            AtomicInteger released,
+            CompletableFuture<Void> entered,
+            CompletableFuture<Void> release) {
+        var rid = RoutingId.from(source);
+        var message =
+                new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                        new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                                route().targetNodeRid(),
+                                1,
+                                "spot",
+                                "mesh",
+                                "room",
+                                "1",
+                                Long.MAX_VALUE),
+                        true,
+                        generation,
+                        rid,
+                        null,
+                        false,
+                        1,
+                        operation,
+                        null);
+        var received =
+                new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
+                        systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
+                                .OK,
+                        java.util.Optional.of(rid),
+                        java.util.Optional.empty(),
+                        java.util.Optional.empty(),
+                        zlink.framework.service.v1.ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                        null,
+                        java.util.List.of(
+                                systems.zlink.contracts.messaging.Message.from(
+                                        new byte[] {(byte) payload})),
+                        null,
+                        released::incrementAndGet,
+                        "application/json");
+        received.retainActivationMessage(message);
+        return registry.activate(
+                "spot",
+                "room",
+                Long.MAX_VALUE,
+                () -> CompletableFuture.completedFuture(route()),
+                (spot, admission) -> {
+                    if (entered != null) entered.complete(null);
+                    CompletionStage<Void> wait =
+                            release == null ? CompletableFuture.completedFuture(null) : release;
+                    return wait.thenRun(
+                            () -> {
+                                scheduled.add(payload);
+                                admission.complete(null);
+                                received.close();
+                            });
+                },
+                1L,
+                false,
+                received);
+    }
+
     private static ZLinkServiceM6BWireCodec.InstanceRouteFence route() {
         return new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                 RoutingId.from("target"), 1, "spot", 1, "owner", 1, 1, "version");

@@ -140,8 +140,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     }
 
     CompletionStage<Void> failActivationPreparation(Throwable failure) {
-        return dispatchQueue.completeActivationPreparation(
-                null, failure, () -> CompletableFuture.completedFuture(null));
+        return dispatchQueue.discardActivationPreparation(failure);
+    }
+
+    boolean isAwaitingReadyAdmission() {
+        return dispatchQueue.isAwaitingReadyAdmission();
     }
 
     // Only the registry's initializing operation has submitted a cold message.
@@ -150,7 +153,12 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return dispatchQueue.openActivationPreparationAdmission(
                 message ->
                         message instanceof ZLinkBackendReceived received
-                                && received.activationMessage().isPresent());
+                                && received.activationMessage().isPresent(),
+                message -> {
+                    if (message instanceof ZLinkBackendReceived received) {
+                        received.requestProgress().peerAdmitted();
+                    }
+                });
     }
 
     ZLinkUserSpotRelocationBarrier relocationBarrier() {

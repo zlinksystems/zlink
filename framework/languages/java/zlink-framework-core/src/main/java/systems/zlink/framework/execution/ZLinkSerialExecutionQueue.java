@@ -899,16 +899,21 @@ public final class ZLinkSerialExecutionQueue {
 
         private void rewritePending(Throwable failure) {
             if (!committed.getAsBoolean()) return;
+            List<Entry> failed = List.of();
+            List<CompletableFuture<Void>> quiescent = List.of();
             synchronized (ZLinkSerialExecutionQueue.this) {
                 materializePublished();
                 if (failure != null) {
-                    failPendingApplications(failure);
+                    failed = failPendingApplicationsLocked(failure);
+                    quiescent = takeQuiescenceWaitersIfReady();
                 } else {
                     for (Entry entry : applicationPending) {
                         entry.operation = () -> dispatchPending(entry);
                     }
                 }
             }
+            completeFailedApplications(failed, failure);
+            quiescent.forEach(waiter -> waiter.complete(null));
         }
 
         private void commit() {
@@ -953,15 +958,25 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
-    private void failPendingApplications(Throwable failure) {
+    private List<Entry> failPendingApplicationsLocked(Throwable failure) {
         closingAdmissionSeal = CLOSING_SEAL;
         materializePublished();
-        for (Entry entry : applicationPending) {
-            entry.operation =
-                    () -> {
-                        entry.relocationRelease.run();
-                        return CompletableFuture.failedFuture(failure);
-                    };
+        if (applicationPending.isEmpty()) return List.of();
+        List<Entry> failed = new ArrayList<>(applicationPending);
+        applicationPending.clear();
+        updatePendingApplicationTailDurable();
+        failed.forEach(entry -> decrementOutstanding());
+        return failed;
+    }
+
+    private void completeFailedApplications(List<Entry> failed, Throwable failure) {
+        for (Entry entry : failed) {
+            try {
+                release(entry);
+                entry.relocationRelease.run();
+            } finally {
+                entry.result.completeExceptionally(failure);
+            }
         }
     }
 
@@ -1408,10 +1423,22 @@ public final class ZLinkSerialExecutionQueue {
         return preparation.prepared.minimalCompletionStage();
     }
 
+    public boolean isAwaitingReadyAdmission() {
+        synchronized (this) {
+            return activationPreparation != null && !activationPreparation.admission.isDone();
+        }
+    }
+
     public CompletionStage<Void> openActivationPreparationAdmission(Predicate<Object> firstRecord) {
+        return openActivationPreparationAdmission(firstRecord, ignored -> {});
+    }
+
+    public CompletionStage<Void> openActivationPreparationAdmission(
+            Predicate<Object> firstRecord, java.util.function.Consumer<Object> onAdmitted) {
         return underSharedSpotGateAsync(
                 () -> {
                     boolean schedule;
+                    List<Object> admitted = List.of();
                     synchronized (this) {
                         materializePublished();
                         ActivationPreparation<?> preparation = activationPreparation;
@@ -1425,8 +1452,17 @@ public final class ZLinkSerialExecutionQueue {
                                     break;
                                 }
                             }
+                            if (!applicationPending.isEmpty()) {
+                                admitted = new ArrayList<>(applicationPending.size());
+                                for (Entry entry : applicationPending) {
+                                    admitted.add(entry.message);
+                                }
+                            }
                         }
                         schedule = requestDrainLocked();
+                    }
+                    for (Object message : admitted) {
+                        onAdmitted.accept(message);
                     }
                     scheduleDrainIfNeeded(schedule, null);
                     return null;
@@ -1457,17 +1493,25 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> discardActivationPreparation() {
+        return discardActivationPreparation(
+                new IllegalStateException("Spot activation was discarded"));
+    }
+
+    public CompletionStage<Void> discardActivationPreparation(Throwable failure) {
         return completePreparation(
                 null,
                 null,
                 () ->
                         underSharedSpotGateAsync(
                                 () -> {
+                                    List<Entry> failed;
+                                    List<CompletableFuture<Void>> quiescent;
                                     synchronized (this) {
-                                        failPendingApplications(
-                                                new IllegalStateException(
-                                                        "Spot activation was discarded"));
+                                        failed = failPendingApplicationsLocked(failure);
+                                        quiescent = takeQuiescenceWaitersIfReady();
                                     }
+                                    completeFailedApplications(failed, failure);
+                                    quiescent.forEach(waiter -> waiter.complete(null));
                                     return null;
                                 }));
     }
@@ -1512,30 +1556,47 @@ public final class ZLinkSerialExecutionQueue {
                                             terminalFailure ->
                                                     underSharedSpotGateAsync(
                                                             () -> {
+                                                                List<Entry> failed = List.of();
+                                                                List<CompletableFuture<Void>>
+                                                                        quiescent = List.of();
+                                                                boolean finish = false;
                                                                 synchronized (this) {
                                                                     if (activationPreparation
                                                                             == preparation) {
+                                                                        finish = true;
                                                                         if (terminalFailure
                                                                                 != null) {
-                                                                            failPendingApplications(
-                                                                                    terminalFailure);
+                                                                            failed =
+                                                                                    failPendingApplicationsLocked(
+                                                                                            terminalFailure);
                                                                         }
                                                                         activationPreparation =
                                                                                 null;
-                                                                        preparation.continuation
-                                                                                .complete(
-                                                                                        () ->
-                                                                                                CompletableFuture
-                                                                                                        .completedFuture(
-                                                                                                                null));
-                                                                        if (terminalFailure == null)
-                                                                            preparation.terminal
-                                                                                    .complete(null);
-                                                                        else
-                                                                            preparation.terminal
-                                                                                    .completeExceptionally(
-                                                                                            terminalFailure);
+                                                                        quiescent =
+                                                                                takeQuiescenceWaitersIfReady();
                                                                     }
+                                                                }
+                                                                if (finish) {
+                                                                    completeFailedApplications(
+                                                                            failed,
+                                                                            terminalFailure);
+                                                                    quiescent.forEach(
+                                                                            waiter ->
+                                                                                    waiter.complete(
+                                                                                            null));
+                                                                    preparation.continuation
+                                                                            .complete(
+                                                                                    () ->
+                                                                                            CompletableFuture
+                                                                                                    .completedFuture(
+                                                                                                            null));
+                                                                    if (terminalFailure == null)
+                                                                        preparation.terminal
+                                                                                .complete(null);
+                                                                    else
+                                                                        preparation.terminal
+                                                                                .completeExceptionally(
+                                                                                        terminalFailure);
                                                                 }
                                                                 return null;
                                                             }));
