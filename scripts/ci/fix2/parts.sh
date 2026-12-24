@@ -1,0 +1,20 @@
+order=$(n StreamListenOrderTests)
+member=$(n ActorLeaveStoreFailureTests CommittedJoinCallbackTests)
+stop=$(n SessionDisconnectDuringStopTests Disconnect_ended_by_the_host_stop Disconnect_cleanup_callback_survives)
+loops() { [ "$RUNNER_OS" = Linux ] && echo 50 || echo 20; }
+# mutate <patch> <filter>: the fixed source with one rule removed
+mutate() { git apply "scripts/ci/fix2/$1.patch" || { echo "@@MUTATE FAILED $1"; return; }; build "$1"; cell "$1" fail "$2"; git apply -R "scripts/ci/fix2/$1.patch"; }
+case "$PART" in
+  order-loop) build now; loop order "$(loops)" "$order" ;;
+  order-revert) revert dn-monitor; cell order-revert fail "$order" ;;
+  related-stream) build now; related stream "$(n Stream Session Listener Connector)" ;;
+  stop-diag) build now; cell stop pass "$stop"; NODIAG= cell diag fail "$(n Fix2Diag)" ;;
+  member-now) build now; loop changed "$(loops)" "$(n EntryReturn_SourceLeaveDoesNotBlockJoined LocalEntrySpotJoin_DestroyFromJoinedCallback PerActor_source_closing_waits_for_message_follow_and_last_member)"; cell member pass "$member"; related member "$(n Actor Spot Join Leave Membership)" ;;
+  member-loop) build now; loop member "$(loops)" "$member" ;;
+  member-mut)
+    revert dn-membership-src; cell member-revert fail "$member"; restore dn-membership-src
+    for m in memory-first no-settle callback-fails-move left-first no-move-runs-callbacks deadline-ends-callback deadline-ends-commit; do mutate "m-$m" "$member"; done ;;
+  stop-now) build now; cell stop pass "$stop"; related stop "$(n Shutdown Drain Session Disconnect Dispatch)" ;;
+  stop-loop) build now; loop stop "$(loops)" "$stop" ;;
+  stop-mut) revert dn-stop; cell stop-revert fail "$stop"; restore dn-stop; mutate m-stop-any-failure "$stop"; mutate m-stop-without-shutdown "$stop" ;;
+esac
