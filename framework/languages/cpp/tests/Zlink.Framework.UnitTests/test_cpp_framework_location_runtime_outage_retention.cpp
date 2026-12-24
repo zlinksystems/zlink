@@ -550,7 +550,6 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     const auto lease_generation = static_cast<std::uint64_t> (owner.lease_generation);
     const auto publish = [&] (object_reserve_request_t request, std::vector<std::byte> ready) {
         request.target = {descriptor.mesh_name, node_rid, 1, owner};
-        request.creating_payload = {std::byte{0}};
         const auto reserved = store ().reserve (request).result ().value ();
         const auto *winner = std::get_if<object_reserved_t> (&reserved);
         ASSERT_TRUE (winner);
@@ -563,6 +562,10 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     spot.intent.stable_type = "room";
     spot.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    spot.creating_payload = encode_user_spot_authority_payload (
+      {user_spot_authority_state_t::creating, spot.intent.stable_type, spot.key.global_id,
+       owner.owner_id, lease_generation, descriptor.mesh_name, node_rid,
+       descriptor.lifecycle_generation});
     publish (spot, encode_user_spot_authority_payload (
                      user_spot_authority_payload_t{.state = user_spot_authority_state_t::ready,
                                                    .stable_type = "room",
@@ -576,6 +579,7 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     actor.key = {placement_object_kind_t::actor, "cached-actor"};
     actor.intent.stable_type = "player";
     actor.capacity_bundle.actor_slots = 1;
+    actor.creating_payload = {std::byte{0}};
     publish (actor, encode_actor_authority_payload (actor_authority_payload_t{
                       .state = actor_authority_state_t::ready,
                       .stable_type = "player",
