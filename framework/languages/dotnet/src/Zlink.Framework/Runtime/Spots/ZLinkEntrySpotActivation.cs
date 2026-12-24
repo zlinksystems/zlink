@@ -304,8 +304,17 @@ internal sealed partial class ZLinkEntrySpotActivation
     /// <paramref name="nodeRid"/>. An Actor handler of that Entry Spot runs outside a Spot turn.
     /// </summary>
     internal static ZLinkSerialTurn? CurrentTurnOf(RoutingId nodeRid) =>
-        Current.Value is { } activation
-        && activation.NodeRid == nodeRid
+        Current.Value is { } activation && activation.NodeRid == nodeRid
+            ? activation.CurrentTurn
+            : null;
+
+    /// <summary>
+    /// The running turn that holds this Entry Spot's gate in the current call. Current alone does
+    /// not say that: an Actor handler has it without the gate, and work that a turn started keeps
+    /// it after that turn ended.
+    /// </summary>
+    private ZLinkSerialTurn? CurrentTurn =>
+        ReferenceEquals(Current.Value, this)
         && ZLinkSerialTurn.Current is { Item.Completion.IsCompleted: false } turn
             ? turn
             : null;
