@@ -156,6 +156,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                 );
 
             socket.ApplySocketConfig(streamNodeRegistration.SocketConfig);
+            var monitorFirst = Environment.GetEnvironmentVariable("DREP_MONITOR_FIRST") == "1";
+            if (monitorFirst)
+                runtime.AttachMonitor(monitoringAdapter.OpenSocketMonitor(socket));
             var boundEndpoint = BindEndpoints(
                 socket,
                 streamNodeRegistration,
@@ -170,7 +173,13 @@ internal sealed class ZLinkStreamRuntimeManager(
                     registration.NetworkOptions
                 )
             );
-            runtime.AttachMonitor(monitoringAdapter.OpenSocketMonitor(socket));
+            if (
+                int.TryParse(Environment.GetEnvironmentVariable("DREP_GAP_MS"), out var gap)
+                && gap > 0
+            )
+                await Task.Delay(gap).ConfigureAwait(false);
+            if (!monitorFirst)
+                runtime.AttachMonitor(monitoringAdapter.OpenSocketMonitor(socket));
             runtime.Start();
             await state
                 .ListenerRecords.RecordAsync(
