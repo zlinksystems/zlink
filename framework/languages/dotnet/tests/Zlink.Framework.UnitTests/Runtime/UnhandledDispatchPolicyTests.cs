@@ -56,6 +56,43 @@ public sealed partial class UnhandledDispatchPolicyTests
         Assert.Empty(result.LogMessages);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task SpotSubscription_InvalidFrame_DropsOnce(int count)
+    {
+        var registry = new ZLinkSpotSubscriptionRegistry();
+        var spot = new CapturingSpot();
+        registry.Add("events", "events", typeof(TestSubscriptionHandler));
+        registry.Bind(new TestSubscriptionSpot(), spot, ["events"]);
+        var parts = Enumerable.Range(0, count).Select(_ => Message.From("{")).ToArray();
+        spot.NextSubscriptionMessage = new ZLinkBackendSubscribeMessage("events", "events", parts);
+        var options = new ZLinkDispatchOptionsModel();
+        options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Detailed);
+        var logger = new CapturingLogger<ZLinkSpotSubscriptionRegistry>();
+        var calls = 0;
+
+        await registry.DrainAsync(
+            spot,
+            null,
+            new ZLinkDispatchErrorReporter(options, logger),
+            logger,
+            (_, _, _, _) =>
+            {
+                calls++;
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(0, calls);
+        var error = Assert.Single(logger.Messages.Where(m => m.Contains("event=zlink.dispatch_error")));
+        Assert.Contains("reason=invalid_frame", error);
+    }
+
     [Fact]
     public async Task SpotSubscription_Context_KeepsAcceptedTimeAcrossDrainWait()
     {

@@ -71,6 +71,8 @@ public sealed class PreReadyLogicalMulticastTests
             await provider
                 .GetRequiredService<IZLinkSpotPublisherClient>()
                 .Publish(MeshName, Topic, PublishedMessage)
+                .Metadata("tenant", "blue")
+                .Metadata("trace", "42")
                 .Async();
             Assert.True(SpinWait.SpinUntil(() => !mailbox.Subscriptions.IsEmpty, Hang));
             Assert.True(mailbox.Subscriptions.TryPeek(out var retained));
@@ -223,6 +225,13 @@ public sealed class PreReadyLogicalMulticastTests
             CancellationToken cancellationToken
         )
         {
+            if (probe.Handled == 0)
+            {
+                Assert.Equal("blue", context.Metadata.Values["tenant"]);
+                Assert.Equal("42", context.Metadata.Values["trace"]);
+            }
+            else
+                Assert.Empty(context.Metadata.Values);
             Interlocked.Increment(ref probe.Handled);
             probe.Delivered.TrySetResult(message);
             return ValueTask.CompletedTask;
