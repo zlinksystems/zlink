@@ -80,7 +80,6 @@ function pair() {
         ingress = handler;
       },
       reserveLocalIngress: async () => ingressOwner(),
-      takeResidentIngress: () => ingressOwner(),
       mailbox: {
         tryEnqueue(record) {
           queued.push(record);

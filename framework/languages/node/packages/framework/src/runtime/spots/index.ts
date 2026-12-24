@@ -288,11 +288,6 @@ export interface ZLinkSpotManagerOptions {
     meshName: string,
     spotId: RoutingId
   ) => { readonly stableType: string; readonly objectGeneration: bigint } | undefined;
-  readonly instanceSpotApplicationQuiescenceProvider?: (
-    meshName: string,
-    spotId: RoutingId,
-    signal?: AbortSignal
-  ) => Promise<void>;
   // Backs each user Spot with a core-native Spot object (registered for join
   // routing by rid) so actor-join admission uses the same recv/reply round-trip
   // as the Entry Spot and .NET, for local and remote callers alike.
@@ -1530,7 +1525,7 @@ export class DefaultZLinkSpotManager {
     deadline?: SpotClosingDeadline
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
-    const seal = await this.beginCloseAuthority(meshName, spotId, operation, signal);
+    const seal = await this.beginCloseAuthority(meshName, spotId, operation);
     if (seal === undefined) return false;
     if (seal !== true) {
       await this.activationLifecycle.sealForClose(operation.activation, seal, signal);
@@ -1642,12 +1637,8 @@ export class DefaultZLinkSpotManager {
   private async beginCloseAuthority(
     meshName: string,
     spotId: RoutingId,
-    operation: ZLinkTargetSpotCloseOperation,
-    signal?: AbortSignal
+    operation: ZLinkTargetSpotCloseOperation
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
-    // Spot messaging §4 step 12 with §7 step 1: a Close of any reason begins its
-    // Closing CAS only after the first terminal record of an activated message.
-    await this.options.instanceSpotApplicationQuiescenceProvider?.(meshName, spotId, signal);
     if (!operation.activation.canClose(operation.reason)) return undefined;
     if (operation.activation.executionBarrier.isSealed) {
       throw createInternalFrameworkException(
