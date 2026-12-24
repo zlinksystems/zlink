@@ -15,7 +15,6 @@ public sealed record ZoneNodeSettings(
     bool DisableBots = false,
     bool SubscriberOnly = false,
     bool AllowEmptyZoneSet = false,
-    string? MeshAdvertiseHost = null,
     int ZoneCapacity = 0,
     string? TestZoneClaim = null,
     string? TestD1SourceLeaveFile = null
@@ -23,8 +22,7 @@ public sealed record ZoneNodeSettings(
 
 public sealed record GatewaySettings(
     string StreamEndpoint,
-    string MeshEndpoint,
-    string? MeshAdvertiseHost = null
+    string MeshEndpoint
 );
 
 public sealed record OpsSettings(string StreamEndpoint, string MeshEndpoint);
@@ -34,7 +32,6 @@ public sealed record ZoneWorldClientSettings(
     string OpsEndpoint,
     string Scenarios = "all",
     bool StreamTrace = false,
-    string? FaultArmFile = null,
     string? TestD1SourceLeaveFile = null
 );
 
