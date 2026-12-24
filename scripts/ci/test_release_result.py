@@ -19,6 +19,7 @@ spec.loader.exec_module(release)
 NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examples-node"]
 NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet", "examples-dotnet"]
+DOTNET_DRY_BUILD = [*DOTNET_BUILD, "build-framework-dotnet-windows-binding"]
 CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -84,7 +85,7 @@ class RulesTest(unittest.TestCase):
     def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
         for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
                                         ("framework-release", "node", ["resolve", *NODE_BUILD]),
-                                        ("release-dotnet", "framework", DOTNET_BUILD)):
+                                        ("release-dotnet", "framework", DOTNET_DRY_BUILD)):
             for job in (job for job in build if job.startswith(("test-", "examples-"))):
                 with self.subTest(job):
                     run = [other for other in build if other != job]
@@ -112,8 +113,11 @@ class RulesTest(unittest.TestCase):
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
 
     def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
-        self.assertEqual([], problems("release-dotnet", DOTNET_BUILD, "framework",
+        self.assertEqual([], problems("release-dotnet", DOTNET_DRY_BUILD, "framework",
                                       publishing=False, tag_push=False))
+        self.assertEqual(
+            ["build-framework-dotnet-windows-binding: skipped, but this release needs it (framework, non-publishing runs)"],
+            problems("release-dotnet", DOTNET_BUILD, "framework", publishing=False, tag_push=False))
         run = release.JOBS["release-dotnet"].keys() - {"publish-framework-dotnet"}
         self.assertEqual(
             ["publish-framework-dotnet: skipped, but this release needs it (framework, publishing runs)"],
@@ -177,8 +181,9 @@ class WorkflowTest(unittest.TestCase):
     def test_the_dotnet_tests_run_in_every_run_that_builds_the_framework(self):
         # The daily build is also judged as a framework release, so skipped tests would fail it every day.
         bodies = self.job_bodies("release-dotnet")
-        tests, build = (re.search(r"^    if: (.+)$", bodies[job], re.M).group(1)
-                        for job in ("test-dotnet", "build-framework-dotnet"))
+        tests = re.search(r"^    if: (.+)$", bodies["test-dotnet"], re.M).group(1)
+        build = re.search(r"^    if: >-\n      !cancelled\(\) && !failure\(\) &&\n      \((.+)\)$",
+                          bodies["build-framework-dotnet"], re.M).group(1)
         self.assertEqual(build, tests)
 
     def test_the_sample_readmes_run_every_sample_on_both_platforms(self):
@@ -210,12 +215,24 @@ class WorkflowTest(unittest.TestCase):
                 "Prepare the Core release runtime for the binding of this commit": False,
                 "Build the Node binding of this commit": False,
                 "Pin the workspace to the Node binding of this commit": False,
+                "Prepare the Core runtime for the Windows Node binding": False,
+                "Build the Windows Node binding of this commit": False,
+                "Upload the Windows Node binding of this commit": False,
+                "Download the Windows Node binding of this commit": False,
+                "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
                 "Build the Java binding of this commit": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
                 "Build the .NET binding of this commit": False,
+                "Check out the Windows .NET binding sources": False,
+                "Set up .NET for the Windows binding": False,
+                "Set up Python for the Windows .NET package script": False,
+                "Pack the Windows .NET binding of this commit": False,
+                "Upload the Windows .NET binding of this commit": False,
+                "Download the Windows .NET binding of this commit": False,
+                "Add the .NET binding of this commit to the examples packages": False,
             },
         }
         for workflow, expected in steps.items():
