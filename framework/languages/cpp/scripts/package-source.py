@@ -125,7 +125,7 @@ def broken_includes(entries):
     for name, (info, data) in entries.items():
         if data is None or not name.endswith((".hpp", ".cpp", ".h", ".c", ".ipp", ".inl")):
             continue
-        for include in re.findall(rb'(?m)^\s*#\s*include\s*"((?:[^"\n]*/)?\.\./[^"\n]*)"', data):
+        for include in re.findall(rb'(?m)^\s*#\s*include\s*["<]((?:[^">\n]*/)?\.\./[^">\n]*)[">]', data):
             target = posixpath.normpath(posixpath.join(posixpath.dirname(name), include.decode()))
             if target not in entries:
                 broken.append(f"{name}: {include.decode()}")

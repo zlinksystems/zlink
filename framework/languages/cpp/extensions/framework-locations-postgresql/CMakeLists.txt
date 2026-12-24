@@ -12,7 +12,6 @@ target_include_directories(zlink_framework_locations_postgresql
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src"
-          "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp"
           "$<TARGET_PROPERTY:zlink_framework_service_wire_proto,INTERFACE_INCLUDE_DIRECTORIES>")
 # runtime/locations/location_store_write.hpp includes the generated service wire validator (#66).
 add_dependencies(zlink_framework_locations_postgresql zlink_framework_service_wire_proto)
