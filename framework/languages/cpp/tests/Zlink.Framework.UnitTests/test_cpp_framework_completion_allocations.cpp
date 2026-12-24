@@ -139,7 +139,7 @@ bool exceeds_main_baseline (const char *variable, std::size_t observed)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     void *probe_allocation = nullptr;

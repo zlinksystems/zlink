@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const internal = require('../../packages/framework/dist/internal');
+const { idleTime } = require('../helpers/fixed-rid-host-clock');
 
 function coldSend(defaultRequestTimeoutMs, resolve) {
   let admit;
@@ -54,7 +55,8 @@ function coldSend(defaultRequestTimeoutMs, resolve) {
   };
 }
 
-test('cold public send stays pending beyond activation deadline and completes once on envelope admission', async () => {
+test('cold public send stays pending beyond activation deadline and completes once on envelope admission', async (t) => {
+  const passTime = idleTime(t);
   const fixture = coldSend(100, async () => undefined);
   let terminals = 0;
   const pending = fixture.call.submit().finally(() => {
@@ -63,7 +65,7 @@ test('cold public send stays pending beyond activation deadline and completes on
   // Observe rejection immediately so the old caller timer is a test failure, not an unhandled rejection.
   pending.catch(() => {});
   try {
-    await delay(3100);
+    await passTime(3100);
     assert.equal(terminals, 0);
     assert.equal(fixture.submissions, 1);
   } finally {

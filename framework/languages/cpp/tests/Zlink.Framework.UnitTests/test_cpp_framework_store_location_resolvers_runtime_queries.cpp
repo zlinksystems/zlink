@@ -533,8 +533,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RuntimeQueryProjectsExactAndPagedObj
 TEST (ZLinkFrameworkStoreLocationResolvers, ObjectLocationPagesFollowSharedFixture)
 {
     using namespace zlink::framework;
-    const auto root = zlink::framework::test::repository_root ();
-    std::ifstream input (root / "framework/runtime/conformance/object-location-pages-v1.json");
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/object-location-pages-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     const std::string escaped_utf8_probe = "é\\\"\b\t\n\f\r\x01";
     EXPECT_EQ (nlohmann::json (escaped_utf8_probe).dump ().size (),

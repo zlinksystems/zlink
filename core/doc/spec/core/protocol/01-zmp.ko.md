@@ -330,12 +330,12 @@ sequenceDiagram
     R-->>R: router_recv_part로 RID·reply token·payload 공개
     R->>R: reply token으로 internal sequence N 조회
     R->>R: 첫 reply payload에 reply kind와 sequence N 연결
-    R->>R: routing_id와 peer type으로 reply pipe 선택 (local key)
+    R->>R: token의 transport pair와 peer type으로 reply pipe 선택
     R->>D: [REPLY + sequence N][application reply payload]
     D->>D: pending[seq=N] 매칭 → REQUEST completion enqueue
 ```
 
-이 diagram에서 wire에 나타나는 header 배치는 위 kind와 sequence 규칙이 계약이다. `routing_id`는 reply wire part가 아닌 local 선택 key다. Source RID의 reply route와 현재 pipe 선택은 [Socket Request와 reply](../socket/README.ko.md#request와-reply)를 따른다. Pending 매칭과 completion enqueue는 [§9 내부 구조](#9-내부-구조)의 구현 서술이다.
+이 diagram에서 wire에 나타나는 header 배치는 위 kind와 sequence 규칙이 계약이다. `routing_id`는 reply wire part가 아니며 token을 확인하는 데 쓴다. Reply가 가는 transport pair는 [Socket Request와 reply](../socket/README.ko.md#request와-reply)를 따른다. Pending 매칭과 completion enqueue는 [§9 내부 구조](#9-내부-구조)의 구현 서술이다.
 
 ## 6. Transport routing_id와의 관계
 
@@ -471,7 +471,7 @@ enqueue하며 late loser는 버린다.
 
 Inbound request의 reply target은 public receive 역할에 따라 다르게 보관한다.
 
-- `ROUTER`: socket-local public reply token → source logical RID와 wire sequence
+- `ROUTER`: socket-local public reply token → source logical RID, transport pair와 wire sequence
 
 완료 규칙(첫 reply 완료, timeout, 중복 reply 무시, error reply 전달)은
 [§10 검증 요구](#10-구현-및-contract-test-검증-요구)가 소유한다.

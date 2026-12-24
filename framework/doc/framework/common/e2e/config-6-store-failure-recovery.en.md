@@ -143,7 +143,7 @@ while the transport is kept?
 - Procedure: The owner lease deadline is passed while the Store stays stopped. A request is sent to
   the same Instance Spot, and the timer's application evidence is read.
 - Verification: The RouteMesh peer can have normal transport liveness, but the new stateful request
-  ends in a formal unavailable result. The timer callback evidence also does not increase past the
+  ends in `ShuttingDown`. The timer callback evidence also does not increase past the
   lease deadline.
 - Detailed behavior: verifies [Object Routing And Creation Recovery](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#4-object-routing-and-creation-recovery)
   and [Store Failure](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#7-store-failure).
@@ -412,7 +412,8 @@ new, higher value?
 
 - Starting condition: The initial public refs of an Actor and Instance Spot are saved.
 - Procedure: Each object is relocated to a different node, and the ref is re-queried. It is then
-  publicly closed/destroyed and recreated with the same ID.
+  publicly closed/destroyed and recreated with the same ID: the Actor with `GetOrCreate`, the Instance Spot
+  with a new message that carries Instance intent.
 - Verification: After relocation, generation is the same as the initial one, with only the location
   changed to target. The recreate ref has a different, nonzero generation, and the previous exact
   ref's lifecycle call does not change the current object.

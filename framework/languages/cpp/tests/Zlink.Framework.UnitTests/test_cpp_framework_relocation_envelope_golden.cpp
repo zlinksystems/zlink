@@ -2,6 +2,7 @@
 
 #include "service-wire-v1.pb.h"
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
@@ -56,9 +57,9 @@ void require (bool condition, const char *message)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
-    std::ifstream input (ZLINK_RELOCATION_ENVELOPE_GOLDEN_PATH);
+    std::ifstream input (zlink::framework::test::wire_golden ("relocation-envelope-v2.json"));
     require (input.good (), "golden fixture must open");
     if (!input.good ())
         return EXIT_FAILURE;

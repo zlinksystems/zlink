@@ -20,20 +20,38 @@ on:
         description: 'Version to release; must match the target binding or framework VERSION file'
         required: true
         type: string
+      publish_registry:
+        description: 'Publish the packages to nuget.org; off builds and packs them only'
+        required: true
+        default: false
+        type: boolean
 
+# A tag push always publishes. Only the jobs that push to nuget.org may request its credential.
 permissions:
-  id-token: write
   contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The projects in framework/languages/dotnet/src that a framework release publishes.
+  # release-check.sh reads both lists and fails for a packable project that is in neither, so a
+  # new one cannot be forgotten.
+  DOTNET_PACKAGES: >-
+    Systems.Zlink.Stream.Connector
+    Zlink.Framework
+    Zlink.Framework.AspNetCore
+    Zlink.Framework.Codecs.MessagePack
+    Zlink.Framework.Codecs.Protobuf
+    Zlink.Framework.Contracts
+    Zlink.Framework.Locations.Etcd
+    Zlink.Framework.Locations.Redis
+    Zlink.Framework.Provider.Abstractions
+    Zlink.HttpClient
+  # Built and tested, but not published.
+  DOTNET_PACKAGES_UNPUBLISHED: Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin
 
 jobs:
   resolve-dotnet-binding:
-    # nuget.org's zlink-dotnet-release Trusted Publishing policy is bound to this
-    # workflow file name, so both the binding and the framework .NET packages
-    # are pushed from here (one job each).
-    if: startsWith(github.ref_name, 'dotnet/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'binding')
+    if: (github.event_name == 'push' && startsWith(github.ref_name, 'dotnet/v')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'binding')
     name: Resolve .NET binding release inputs
     runs-on: ubuntu-24.04
     steps:
@@ -190,6 +208,9 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [resolve-dotnet-binding, prepare-dotnet-windows-native]
     if: needs.resolve-dotnet-binding.result == 'success' && needs.prepare-dotnet-windows-native.result == 'success'
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
 
@@ -302,11 +323,13 @@ jobs:
 
       - name: Log in to NuGet with trusted publishing
         id: login
+        if: github.event_name == 'push' || inputs.publish_registry
         uses: NuGet/login@v1
         with:
           user: zlink
 
       - name: Publish packages to nuget.org
+        if: github.event_name == 'push' || inputs.publish_registry
         shell: bash
         run: |
           # Push the package without its adjacent symbols first; nuget.org accepts
@@ -328,9 +351,22 @@ jobs:
           done
           echo "::warning::symbol package (.snupkg) was not accepted after 30 attempts; the package itself is published"
 
-  release-framework-dotnet:
-    if: startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
-    name: Build and publish .NET framework packages
+  # A mirror that cannot be written would otherwise show up only after the packages are public.
+  # The binding release mirrors no examples, so it does not run this check.
+  check-mirror-access:
+    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework' && inputs.publish_registry)
+    name: Check write access to the examples repositories
+    uses: ./.github/workflows/examples-mirror.yml
+    secrets: inherit
+    with:
+      check_only: true
+      ref: ${{ github.ref_name }}
+      language: all
+
+  # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
+  build-framework-dotnet:
+    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    name: Build .NET framework packages
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.versions.outputs.version }}
@@ -381,7 +417,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # Every packable framework project is published together: the public
+      # Every project in DOTNET_PACKAGES is published together: the public
       # packages (Zlink.HttpClient, Zlink.Framework.AspNetCore,
       # Systems.Zlink.Stream.Connector) depend on Zlink.Framework and
       # Zlink.Framework.Contracts, so a partial push would leave consumers
@@ -423,11 +459,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/framework-dotnet
-          for project in framework/languages/dotnet/src/*/*.csproj; do
-            if grep -q '<IsPackable>true</IsPackable>' "${project}"; then
-              dotnet pack "${project}" -c Release \
-                -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/framework-dotnet"
-            fi
+          for name in ${DOTNET_PACKAGES}; do
+            dotnet pack "framework/languages/dotnet/src/${name}/${name}.csproj" -c Release \
+              -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/framework-dotnet"
           done
           ls dist/framework-dotnet
           for package in dist/framework-dotnet/*.nupkg; do
@@ -471,8 +505,7 @@ jobs:
 
       # The network-sync Unity connector ships as a UPM tarball with the same
       # version as the framework (#3774). UPM installs from a git URL or a local
-      # tarball, so the release attaches the tarball; release-network-sync-unity
-      # attaches it because this job holds the NuGet publishing credential.
+      # tarball, so the release attaches the tarball (release-network-sync-unity).
       - name: Pack and verify the network-sync Unity UPM package
         env:
           FRAMEWORK_VERSION: ${{ steps.versions.outputs.version }}
@@ -502,6 +535,25 @@ jobs:
             dist/framework-dotnet/*.snupkg
           if-no-files-found: error
 
+  # No status function in the `if`: the implicit success() then requires every job in `needs`,
+  # and a skipped one (a binding release) also holds the publication back.
+  publish-framework-dotnet:
+    if: github.event_name == 'push' || inputs.publish_registry
+    name: Publish .NET framework packages
+    runs-on: ubuntu-24.04
+    needs: [check-mirror-access, build-framework-dotnet]
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-dotnet-${{ needs.build-framework-dotnet.outputs.version }}
+          path: dist/framework-dotnet
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Log in to NuGet with trusted publishing
         id: login
         uses: NuGet/login@v1
@@ -528,22 +580,22 @@ jobs:
             echo "symbols push attempt ${attempt} failed (package validation pending?); retrying in 60s"
             sleep 60
           done
-          echo "::warning::symbol package (.snupkg) was not accepted after 30 attempts; the package itself is published"
+          echo "::warning::symbol package (.snupkg) was not accepted after 15 attempts; the package itself is published"
 
-  # Separate from release-framework-dotnet on purpose: that job carries the
+  # Separate from publish-framework-dotnet on purpose: that job carries the
   # NuGet trusted-publishing credential (id-token: write). This job only
   # downloads the UPM tarball and attaches it to the tag's release.
   release-network-sync-unity:
-    if: github.event_name == 'push' && needs.release-framework-dotnet.result == 'success'
+    if: github.event_name == 'push' && needs.publish-framework-dotnet.result == 'success'
     name: Attach the network-sync Unity UPM package to the release
     runs-on: ubuntu-24.04
-    needs: release-framework-dotnet
+    needs: [build-framework-dotnet, publish-framework-dotnet]
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: network-sync-unity-${{ needs.release-framework-dotnet.outputs.version }}
+          name: network-sync-unity-${{ needs.build-framework-dotnet.outputs.version }}
           path: dist/network-sync-unity
 
       - uses: softprops/action-gh-release@v3
@@ -552,10 +604,10 @@ jobs:
           files: dist/network-sync-unity/com.zlink.network-sync-*.tgz
 
   wait-tutorial-dotnet:
-    if: needs.release-framework-dotnet.result == 'success'
+    if: needs.publish-framework-dotnet.result == 'success'
     name: Wait for the published .NET framework package
     runs-on: ubuntu-24.04
-    needs: release-framework-dotnet
+    needs: publish-framework-dotnet
     steps:
       - name: Wait for the NuGet flatcontainer (external propagation, not a publish retry)
         env:
@@ -588,9 +640,38 @@ jobs:
   mirror-dotnet:
     if: needs.tutorial-dotnet.result == 'success'
     name: Mirror zlink-dotnet-examples
-    needs: [release-framework-dotnet, tutorial-dotnet]
+    needs: [build-framework-dotnet, tutorial-dotnet]
     uses: ./.github/workflows/examples-mirror.yml
     secrets: inherit
     with:
-      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-dotnet/v{0}', needs.release-framework-dotnet.outputs.version) }}
+      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-dotnet/v{0}', needs.build-framework-dotnet.outputs.version) }}
       language: dotnet
+
+  # A skipped job does not fail a run, so a release that stopped half way can look finished.
+  # scripts/ci/release-result.py owns which jobs each release must have run.
+  release-result:
+    if: always()
+    name: Judge the release result
+    runs-on: ubuntu-24.04
+    needs:
+      - resolve-dotnet-binding
+      - prepare-dotnet-windows-native
+      - release-dotnet
+      - check-mirror-access
+      - build-framework-dotnet
+      - publish-framework-dotnet
+      - release-network-sync-unity
+      - wait-tutorial-dotnet
+      - tutorial-dotnet
+      - mirror-dotnet
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Judge every job of this release
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TARGET: ${{ github.event_name != 'push' && inputs.target || startsWith(github.ref_name, 'dotnet/v') && 'binding' || 'framework' }}
+          PUBLISHING: ${{ github.event_name == 'push' || inputs.publish_registry }}
+        run: python3 scripts/ci/release-result.py release-dotnet

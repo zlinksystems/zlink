@@ -595,6 +595,7 @@ final class InstanceSpotColdActivationTest {
         var store = new ZLinkInMemoryLocationStore();
         var recovery = new InMemoryRelocationStore();
         var targetOptions = new DefaultZLinkFrameworkOptions();
+        targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         targetOptions
                 .configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
@@ -608,6 +609,7 @@ final class InstanceSpotColdActivationTest {
                 .addInstanceSpotFactory(
                         "cold", Instance.class, factory -> factory.disableRelocation());
         var sourceOptions = new DefaultZLinkFrameworkOptions();
+        sourceOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         sourceOptions.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
         sourceOptions
                 .configureDispatch()

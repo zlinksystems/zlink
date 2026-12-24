@@ -1,0 +1,24 @@
+name: Save a main-owned cache
+description: >-
+  Save the directory on main as soon as it is complete. Call it right after the step that fills
+  the directory: a test that fails later in the job then does not lose the cache.
+inputs:
+  path:
+    description: Files or directories to cache
+    required: true
+  key:
+    description: Primary cache key
+    required: true
+  cache-hit:
+    description: The cache-hit output of the restoring step; an exact hit has nothing to save
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Save on main
+      if: github.ref == 'refs/heads/main' && inputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

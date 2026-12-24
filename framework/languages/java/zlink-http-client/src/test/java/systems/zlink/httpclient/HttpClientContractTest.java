@@ -4,6 +4,7 @@ package systems.zlink.httpclient;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,6 +38,9 @@ import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
 final class HttpClientContractTest {
+    // The first TLS test of a JVM takes about 2 s, later ones 0.1 s. The default of 3 s was too
+    // short for it on a slow machine (#763).
+    private static final Duration TLS_TIMEOUT = Duration.ofSeconds(15);
 
     @Test
     void serverClientHasOnlyTheManagedConstructionSurface() throws Exception {
@@ -1111,6 +1115,7 @@ final class HttpClientContractTest {
                         exchange -> TestSupport.respond(exchange, 200, "{}"), false);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/server-cert.pem"))
                         .build()) {
             assertEquals(
@@ -1127,11 +1132,17 @@ final class HttpClientContractTest {
                         exchange -> TestSupport.respond(exchange, 200, "{}"), false);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/other-cert.pem"))
                         .build()) {
-            assertThrows(
-                    CompletionException.class,
-                    () -> client.get("/secure").submitRaw().toCompletableFuture().join());
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> client.get("/secure").submitRaw().toCompletableFuture().join());
+            // A timeout fails with DEADLINE_EXCEEDED.
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
         } finally {
             server.closeable().close();
         }
@@ -1143,6 +1154,7 @@ final class HttpClientContractTest {
                 TestSupport.httpsServer(exchange -> TestSupport.respond(exchange, 200, "{}"), true);
         try (ZLinkHttpClient client =
                 ZLinkHttpClient.create(server.baseUrl())
+                        .timeout(TLS_TIMEOUT)
                         .trustCertificateFile(TestSupport.resourcePath("/tls/server-cert.pem"))
                         .clientCertificateFile(
                                 TestSupport.resourcePath("/tls/client-cert.pem"),

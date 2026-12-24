@@ -32,7 +32,8 @@ The command blocks of `Build`, `Run` and `Verify` are marked `title="linux"` (ba
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 | Tool | Windows | Linux / WSL |
 |---|---|---|
@@ -60,7 +61,7 @@ archive and extracted prefix. To start over, delete `.zlink/` and `build/`.
 
 ## Build
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 cmake -P bootstrap.cmake
@@ -86,7 +87,7 @@ Every sample has a `run_sample.ps1` and a `run_sample.sh`; one invocation runs o
 20000-20099 on `127.0.0.1`) and removes it at the end. Nothing has to be started beforehand.
 The block below runs the seven in turn.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./Bingo/run_sample.sh
@@ -135,7 +136,7 @@ items the client self-check confirmed precede it as `<sample>-...=verified` line
 
 The block below checks this with TicTacToe alone.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'

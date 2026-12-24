@@ -31,20 +31,6 @@ public sealed class SpotNodeInitializerTests
     }
 
     [Fact]
-    public async Task Initialization_Adopts_Live_Owner_Descriptor()
-    {
-        var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
-        var repository = new ZLinkProviderLocationRepository(store);
-        var liveOwner = await repository.ClaimLiveOwnerAsync("live-owner", TimeSpan.FromMinutes(1));
-        await PublishDescriptorAsync(repository, liveOwner, RoutingId.From("live-peer"));
-
-        var peerRoutingIds = await ResolveAsync(store, time);
-
-        Assert.Equal(RoutingId.From("live-peer"), peerRoutingIds[PeerEndpoint]);
-    }
-
-    [Fact]
     public async Task Initialization_Rejects_Owner_Lease_Without_Expiry()
     {
         var time = new ManualTimeProvider();

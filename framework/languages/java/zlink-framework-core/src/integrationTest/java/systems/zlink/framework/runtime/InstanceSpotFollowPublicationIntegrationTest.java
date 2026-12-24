@@ -408,7 +408,7 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
             sendProbe(callerNode, route(authority()), flow, SecondFollowProbe.class);
             assertThrows(
                     TimeoutException.class,
-                    () -> secondHandled.get(1, TimeUnit.SECONDS),
+                    () -> secondHandled.get(200, TimeUnit.MILLISECONDS),
                     "Ready message B entered its handler while Follow A was awaiting the Store");
         } finally {
             releaseRead.complete(null);

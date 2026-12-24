@@ -8,6 +8,7 @@
 //  count, on every completion pull shape (blocking, DONTWAIT, poller).
 
 #include "testutil.hpp"
+#include "testutil_monitoring.hpp"
 #include "testutil_unity.hpp"
 
 #include <chrono>
@@ -204,9 +205,14 @@ void run_case (const char *endpoint_kind_, size_t part_count_,
       ZLINK_CONFIG_OK,
       zlink_get_option (router, ZLINK_OPT_LAST_ENDPOINT, connect_endpoint,
                         &connect_size));
+    // The DEALER submits next, so its own route is the one that must be ready.
+    test_monitor_probe_t probe;
+    void *monitor =
+      open_test_monitor_probe (dealer, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY, &probe);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (dealer, connect_endpoint));
-    msleep (SETTLE_TIME);
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_count (&probe, 1, kWaitMilliseconds));
+    close_test_monitor_probe (&monitor, &probe);
 
     zlink_msg_t request;
     init_part (&request, "part-count-boundary-request");

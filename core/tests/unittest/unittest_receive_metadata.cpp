@@ -41,12 +41,14 @@ void test_router_direct_single_part_uses_owned_source_rid_storage ()
 
     const zlink_routing_id_t *source_rid = NULL;
     uint64_t request_seq = 0;
-    zlink_msg_t *parts = NULL;
+    zlink::socket_reqrep_internal::request_reply_frame_buffer_t record;
+    zlink_msg_t parts[1];
     size_t part_count = 0;
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink::socket_reqrep_internal::recv_router_record (
-        as_socket_handle (router), &source_rid, &request_seq, &parts,
+        as_socket_handle (router), &record, &source_rid, &request_seq, parts, 1,
         &part_count, 0));
+    TEST_ASSERT_TRUE (record.empty ());
 
     TEST_ASSERT_EQUAL_PTR (
       router_handle.socket->last_recv_source_rid_view (), source_rid);

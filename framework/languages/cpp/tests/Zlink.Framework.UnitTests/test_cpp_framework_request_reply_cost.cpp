@@ -251,7 +251,7 @@ void verify_failure_identity (detail::mesh_node_runtime_t &runtime, bool ready)
 }
 }
 
-int main ()
+int main (int, char **)
 {
     // Asynchronous completions require a live owner (#1867); it exists before any
     // allocation is measured.

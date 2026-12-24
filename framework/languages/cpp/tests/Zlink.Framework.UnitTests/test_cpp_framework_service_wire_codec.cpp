@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 
@@ -97,7 +98,7 @@ int main (int argc, char **argv)
         return 0;
     }
     {
-        std::ifstream input (ZLINK_SESSION_DISCONNECTED_GOLDEN_PATH);
+        std::ifstream input (zlink::framework::test::wire_golden ("session-disconnected-v1.json"));
         assert (input);
         nlohmann::json fixture;
         input >> fixture;
@@ -765,8 +766,8 @@ int main (int argc, char **argv)
       instance_activation,
       instance_metadata,
       {"quest.start", "application/json", {'{', '"', 'x', '"', ':', '1', '}'}}};
-    const auto recovery_fixture =
-      nlohmann::json::parse (std::ifstream (ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH));
+    const auto recovery_fixture = nlohmann::json::parse (
+      std::ifstream (zlink::framework::test::wire_golden ("instance-activation-recovery-v2.json")));
     const auto golden_instance_recovery =
       from_hex (recovery_fixture.at ("canonical").at (0).at ("hex").get<std::string> ());
     assert (protocol::encode_instance_activation_recovery (instance_recovery)

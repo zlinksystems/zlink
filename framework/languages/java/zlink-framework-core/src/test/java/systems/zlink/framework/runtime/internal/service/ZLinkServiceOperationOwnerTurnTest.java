@@ -43,7 +43,7 @@ final class ZLinkServiceOperationOwnerTurnTest {
                         terminal -> {
                             submissionEntered.countDown();
                             try {
-                                interleaved.set(closeReturned.await(1, TimeUnit.SECONDS));
+                                interleaved.set(closeReturned.await(200, TimeUnit.MILLISECONDS));
                             } catch (InterruptedException failure) {
                                 throw new AssertionError(failure);
                             }

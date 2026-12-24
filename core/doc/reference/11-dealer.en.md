@@ -164,8 +164,8 @@ zlink_reply_part(router, source_rid, reply_token, &reply_part, ZLINK_PART_FINAL)
 request receive. It is not a wire sequence and must not be synthesized or interpreted.
 
 **Return and errno.** `zlink_reply_part()` validates the source RID, token, and owning ROUTER.
-Only successful FINAL consumes the token; a failed attempt leaves it available for a complete
-retry while the request lifecycle still exists.
+A successful FINAL consumes the token; a failed attempt can be retried with a complete reply until the
+connection pair that carried the REQUEST ends.
 
 **When to use.** Pair DEALER request submission with a ROUTER responder. `ZLINK_POLLIN` on DEALER
 means DATA can be received; `ZLINK_POLLCOMPLETION` means a SEND or REQUEST completion can be

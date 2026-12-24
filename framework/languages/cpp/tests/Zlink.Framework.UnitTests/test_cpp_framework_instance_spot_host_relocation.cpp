@@ -495,7 +495,7 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
       [held] { held->release_refresh.complete (fw::result_t<void>::success ()); });
     auto expiring = client.request_to_spot (spot_id, request_t{})
                       .instance_spot (stable_type)
-                      .timeout (1s)
+                      .timeout (500ms)
                       .async<reply_t> ();
     ASSERT_TRUE (observe ([&] { return held->refreshes == 1; }));
     const auto expired = expiring.result ();

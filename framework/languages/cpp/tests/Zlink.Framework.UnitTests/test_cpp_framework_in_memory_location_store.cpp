@@ -6,6 +6,8 @@
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "../support/in_memory_location_repository_test_access.hpp"
+#include "../support/in_memory_store_continuation_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -18,35 +20,6 @@
 #include <sched.h>
 #include <unistd.h>
 #endif
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static void stop_mesh_node (in_memory_location_repository_t &store,
-                                const std::string &mesh,
-                                const std::string &rid)
-    {
-        const auto key =
-          in_memory_location_repository_t::mesh_node_key (mesh, zlink::routing_id_t::from (rid));
-        store._mesh_nodes.at (key).state = framework_runtime_state_t::stopped;
-    }
-
-    static void corrupt_creation_reference (in_memory_location_repository_t &store,
-                                            const authority_key_t &key)
-    {
-        store._authorities.at (key.value).pending_creation->request_content_reference =
-          "unrecognized";
-    }
-
-    static void clear_actor_pending_capacity (in_memory_location_repository_t &store,
-                                              const object_creation_target_t &target)
-    {
-        store._pending_by_placement.erase (
-          in_memory_location_repository_t::actor_capacity_key (target));
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {
@@ -1609,15 +1582,6 @@ TEST (ZLinkFrameworkInMemoryLocationStore, SignedWeightBoundariesAreValidatedWit
 } // namespace
 
 #if defined(__linux__)
-namespace zlink::framework::runtime
-{
-struct in_memory_store_continuation_test_access_t
-{
-    static state_lane_t &lane (in_memory_location_repository_t &store) { return store._lane; }
-    static state_lane_t &lane (in_memory_location_store_t &store) { return store._lane; }
-};
-} // namespace zlink::framework::runtime
-
 namespace
 {
 using namespace zlink::framework;

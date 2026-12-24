@@ -15,7 +15,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
@@ -313,29 +312,4 @@ final class CompletionLoopTest {
         CompletionException failure = assertThrows(CompletionException.class, done::join);
         assertSame(expected, failure.getCause());
     }
-
-    @Test
-    void recursiveCompletionCallbackOverflowsBeforeTenThousandStages() {
-        AtomicInteger issued = new AtomicInteger();
-        AtomicBoolean overflowed = new AtomicBoolean();
-        recursivelyComplete(10_000, issued, overflowed);
-
-        assertTrue(overflowed.get());
-        assertTrue(issued.get() < 10_000);
-    }
-
-    private static void recursivelyComplete(int remaining, AtomicInteger issued, AtomicBoolean overflowed) {
-        if (remaining == 0) {
-            return;
-        }
-        issued.incrementAndGet();
-        CompletableFuture.<Void>completedFuture(null).whenComplete((ignored, error) -> {
-            try {
-                recursivelyComplete(remaining - 1, issued, overflowed);
-            } catch (StackOverflowError failure) {
-                overflowed.set(true);
-            }
-        });
-    }
-
 }

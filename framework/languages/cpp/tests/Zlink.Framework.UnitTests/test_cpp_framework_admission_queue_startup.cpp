@@ -4,6 +4,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
 #include "runtime/streams/admission_queue_setup.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -67,10 +68,11 @@ void run (const json_t &fixture)
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
-        const auto fixture = json_t::parse (std::ifstream (ZLINK_ADMISSION_QUEUE_PATH));
+        const auto fixture = json_t::parse (std::ifstream (
+          zlink::framework::test::runtime_fixture ("conformance/login-admission-queue-v1.json")));
         const auto &scenarios = fixture.at ("startupScenarios");
         if (scenarios.size () != 7)
             throw std::runtime_error ("Expected seven admission startup scenarios");
@@ -83,4 +85,5 @@ int main ()
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

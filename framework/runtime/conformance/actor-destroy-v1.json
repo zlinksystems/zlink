@@ -42,7 +42,6 @@
     },
     "actorDestroy": {
       "command": 27,
-      "flags": 0,
       "payload": "forbidden",
       "reply": "none",
       "correlation": "nonzero-u64",

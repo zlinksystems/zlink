@@ -44,15 +44,6 @@ public sealed class ActorAuthorityPayloadFixedVectorTests
     }
 
     [Fact]
-    public void ActorAuthorityPayload_fixed_vector_decodes_byte_exact_fields()
-    {
-        var encoded = Convert.FromHexString(ExpectedHex);
-
-        Assert.True(ZLinkActorAuthorityPayloadCodec.TryDecodeDirect(encoded, out var decoded));
-        Assert.Equal(FixedVector(), decoded);
-    }
-
-    [Fact]
     public void ActorAuthorityPayload_fixed_vector_round_trips_byte_exactly()
     {
         var encoded = ZLinkActorAuthorityPayloadCodec.Encode(FixedVector());

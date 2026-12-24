@@ -33,7 +33,7 @@ cmake --build "$BUILD_DIR" --parallel 2 --target \
   $(zlink_cpp_sample_framework_test_targets \
     test_cpp_framework_sample_parity \
     zlink_cpp_framework_mesh_node_vertical_test \
-    test_cpp_framework_actor_gateway)
+    zlink_cpp_framework_allocation_tests)
 
 PLAY_BIN="$BIN_DIR/sample_cpp_framework_tictactoe_play"
 API_BIN="$BIN_DIR/sample_cpp_framework_tictactoe_api"

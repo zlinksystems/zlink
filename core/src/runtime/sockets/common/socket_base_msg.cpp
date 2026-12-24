@@ -1116,26 +1116,44 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
     return 0;
 }
 
-int zlink::socket_base_t::recv_record_continuation (
-  msg_t *msg_, socket_receive_record_scope_t &record_scope_)
+int zlink::socket_base_t::inspect_record_tail (
+  size_t *part_count_out_, socket_receive_record_scope_t &record_scope_)
 {
-    if (unlikely (_ctx_terminated)) {
-        errno = ETERM;
+    zlink_assert (record_scope_.owns (&receive_runtime ()));
+    pipe_t *const source = xopen_record_source ();
+    if (unlikely (!source)) {
+        // ROUTER keeps a first part it took for a readiness check even when
+        // its pipe is deactivated before the receive, for example by a
+        // completion drain of a pipe that is ending. The scheduler then holds
+        // an abort mark. One more read fails on it, which consumes the mark
+        // and ends the record in the socket, as for any other record that lost
+        // its pipe.
+        *part_count_out_ = 0;
+        msg_t none;
+        const int init_rc = none.init ();
+        errno_assert (init_rc == 0);
+        (void) xrecv (&none);
+        const int close_rc = none.close ();
+        errno_assert (close_rc == 0);
+        errno = EAGAIN;
         return -1;
     }
-    if (unlikely (!msg_ || !msg_->check ())
-        || unlikely (!record_scope_.owns (&receive_runtime ()))) {
-        errno = EFAULT;
+    if (unlikely (!source->inspect_record_tail (part_count_out_))) {
+        errno = EPROTO;
         return -1;
     }
-
-    const int rc = xrecv (msg_);
-    if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
-        return -1;
-    if (rc != 0)
-        return -1;
-    extract_flags (msg_);
     return 0;
+}
+
+void zlink::socket_base_t::recv_record_tail (
+  msg_t *parts_out_, size_t part_count_,
+  socket_receive_record_scope_t &record_scope_)
+{
+    zlink_assert (record_scope_.owns (&receive_runtime ()));
+    pipe_t *const source = xopen_record_source ();
+    zlink_assert (source);
+    source->read_record_tail (parts_out_, part_count_);
+    xend_record ();
 }
 
 void zlink::socket_base_t::extract_flags (const msg_t *msg_)

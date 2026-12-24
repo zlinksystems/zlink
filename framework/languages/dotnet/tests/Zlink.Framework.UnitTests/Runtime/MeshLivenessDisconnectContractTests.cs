@@ -427,7 +427,12 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         var captured = new CapturingMeshSocketContext(context);
-        await using var owner = NewNode(captured, "liveness-running-owner");
+        var time = new ControllableTimeProvider();
+        await using var owner = NewNode(
+            captured,
+            "liveness-running-owner",
+            deadlineTimeProvider: time
+        );
         owner.SetBind("tcp://127.0.0.1:0");
         owner.Start();
         await using (var peer = NewNode(context, "liveness-departing-peer"))
@@ -440,9 +445,8 @@ public sealed partial class StatefulServiceRuntimeTests
             await VerifyLivenessDeliveryAsync(owner, peer, "before-disconnect");
             captured.Router!.DisconnectRid(peer.RoutingId);
             peer.DisconnectPeer(owner.RoutingId);
-            // Liveness uses Stopwatch, independently of the operation deadline clock.
-            // Keep the original 15-second liveness interval and five-second observation bound.
-            await Task.Delay(ZLinkServiceLiveness.PeerTimeout);
+            time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout);
+            owner.SignalReceiveOwner();
             await ObserveAsync(() =>
                 !owner.Peers().Any(candidate => candidate.RoutingId == peer.RoutingId)
             );

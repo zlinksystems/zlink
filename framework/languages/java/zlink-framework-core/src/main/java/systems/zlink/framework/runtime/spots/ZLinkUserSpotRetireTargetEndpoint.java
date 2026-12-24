@@ -1799,7 +1799,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                             SpotDispatchLine context =
                                     Objects.requireNonNull(
                                             SpotDispatchLine.from(directAdmission.targetSpot()));
-                            context.enqueueLifecycle(
+                            context.postLifecycle(
                                             () ->
                                                     ZLinkSerialExecutionQueue.yieldCurrent(
                                                                     target.publishRequested())

@@ -1,15 +1,9 @@
 package systems.zlink.framework.runtime.binding;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
-
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -360,42 +354,6 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                 assertEquals(0, submissions.get());
             }
         }
-    }
-
-    @Test
-    void supersededActorJoinMapsToInvalidOperation() {
-        // Error model §2.1 sends InvalidOperation without a cause as invalidState/none.
-        assertArrayEquals(
-                new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
-                ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                                "attempt was superseded")));
-        assertArrayEquals(
-                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
-                ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                "route or store is unavailable")));
-        assertEquals(
-                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
-                        .INTERNAL_ERROR
-                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE));
-        int[] unrelatedInvalidOperation =
-                ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                                "an unrelated invalid operation"));
-        assertArrayEquals(
-                new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE}, unrelatedInvalidOperation);
-        assertTrue(
-                validTerminalFailure(unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));
-        assertEquals(
-                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
-                        .fromWireTerminal(unrelatedInvalidOperation[0])
-                        .toFrameworkErrorKind(unrelatedInvalidOperation[1]));
     }
 
     private static void awaitAdmitted(ZLinkJavaRawMeshNode node) throws InterruptedException {

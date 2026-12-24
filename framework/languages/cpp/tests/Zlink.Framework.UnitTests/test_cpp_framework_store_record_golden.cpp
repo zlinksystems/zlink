@@ -39,6 +39,7 @@
 // provider_location_repository.hpp (below) are the real production writer
 // driven by the finding-3 block near the end of main(); unlike the headers
 // above, that does pull in zlink::framework (see the CMakeLists.txt target).
+#include "../support/cpp_source_root.hpp"
 #include "../support/provider_location_repository_test_access.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -281,9 +282,9 @@ std::string unescape_nul (std::string value)
 
 }
 
-int main ()
+int main (int, char **)
 {
-    std::ifstream fixture (ZLINK_STORE_RECORD_GOLDEN_PATH);
+    std::ifstream fixture (zlink::framework::test::wire_golden ("store-record-v1.json"));
     assert (fixture.good ());
     const auto root = nlohmann::json::parse (fixture);
     const auto prefix = root.at ("prefixExample").get<std::string> ();

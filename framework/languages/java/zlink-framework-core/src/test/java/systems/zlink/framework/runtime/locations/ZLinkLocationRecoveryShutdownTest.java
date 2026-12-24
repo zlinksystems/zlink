@@ -5,11 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.RepeatedTest;
-import org.junit.jupiter.api.RepetitionInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -20,15 +24,27 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 final class ZLinkLocationRecoveryShutdownTest {
-    @RepeatedTest(40)
-    void stopMustJoinPublicationWhoseListenerHasNotReturned(RepetitionInfo repetition)
-            throws Exception {
-        exercise(
-                true,
-                repetition.getCurrentRepetition() % 2 == 0,
-                repetition.getCurrentRepetition() % 4 < 2);
+    @ParameterizedTest
+    @MethodSource("publicationOrders")
+    void stopMustJoinPublicationWhoseListenerHasNotReturned(
+            boolean lateFailure, boolean storeBeforeStop) throws Exception {
+        exercise(true, lateFailure, storeBeforeStop);
+    }
+
+    private static Stream<Arguments> publicationOrders() {
+        return IntStream.range(0, ZLinkTestRepeat.count(10))
+                .boxed()
+                .flatMap(
+                        ignored ->
+                                Stream.of(
+                                        Arguments.of(false, true),
+                                        Arguments.of(true, false),
+                                        Arguments.of(false, false),
+                                        Arguments.of(true, true)));
     }
 
     @Test
@@ -79,7 +95,7 @@ final class ZLinkLocationRecoveryShutdownTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void completedRecoveryMustRepublishBeforeItsDrainAndStopMustJoinBoth() throws Exception {
         var firstPublication = new CompletableFuture<Void>();
         var callbackEntered = new CountDownLatch(1);

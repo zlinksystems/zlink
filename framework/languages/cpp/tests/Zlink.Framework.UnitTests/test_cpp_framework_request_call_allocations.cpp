@@ -15,6 +15,7 @@
 #include <thread>
 #include <atomic>
 #include "runtime_failure_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include <array>
 #include <cstdio>
 #include <functional>
@@ -27,21 +28,6 @@
 #include <string>
 #include <span>
 #include <variant>
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static void register_local_actor_request (
-      public_host_runtime_t &host,
-      pending_operation_t &operation,
-      const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation)
-    {
-        (void) host.register_local_completion (operation, reservation, std::chrono::seconds (5), {},
-                                               {}, mesh_request_surface_t::actor);
-    }
-};
-}
 
 #if defined(ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
 namespace

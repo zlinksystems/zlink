@@ -113,6 +113,58 @@ public sealed class StreamFlowEndToEndTests
         }
     }
 
+    // #846 broke this order on about 6 of 100 new connections, so 200 of them show it.
+    [Fact]
+    public async Task New_Connections_Keep_The_Order_Of_Messages_Sent_In_A_Row()
+    {
+        const int connections = 200;
+        var expected = new[] { "1", "2", "3", "4", "5" };
+        var orders = new ConnectionOrders(connections, expected.Length);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton(orders);
+        builder.Services.AddZLinkFramework(options =>
+            options
+                .AddStreamNode("order.stream")
+                .Bind("tcp://127.0.0.1:0")
+                .AddSession<OrderSession>()
+        );
+        using var host = builder.Build();
+        await host.StartAsync();
+        try
+        {
+            var options = new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri(
+                    host
+                        .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                        .GetListenerStatus(ZLinkListenerKind.Stream, "order.stream")
+                        .Endpoint!
+                ),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            };
+            var wrong = new List<string>();
+            for (var connection = 0; connection < connections; connection++)
+            {
+                await using var connector = ZlinkStreamConnectorFactory.Create(options);
+                await connector.Connect.Async();
+                foreach (var value in expected)
+                    await connector.Send(new OrderMessage(connection, value)).Async();
+                var received = await orders
+                    .Completed[connection]
+                    .Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (!received.SequenceEqual(expected))
+                    wrong.Add($"{connection}: {string.Join(",", received)}");
+            }
+            Assert.Empty(wrong);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task Connector_Request_Starts_Server_Flow_At_Stream_Ingress()
     {
@@ -463,6 +515,61 @@ public sealed class StreamFlowEndToEndTests
             await Context
                 .Client.Reply(new FlowReply(payload.Decode<FlowRequest>().Value, Context.SessionId))
                 .Async();
+        }
+    }
+
+    private sealed record OrderMessage(int Connection, string Value);
+
+    private sealed class ConnectionOrders(int connections, int messages)
+    {
+        private readonly List<string>[] _received =
+        [
+            .. Enumerable.Range(0, connections).Select(static _ => new List<string>()),
+        ];
+
+        internal TaskCompletionSource<string[]>[] Completed { get; } =
+        [
+            .. Enumerable
+                .Range(0, connections)
+                .Select(static _ => new TaskCompletionSource<string[]>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                )),
+        ];
+
+        // The session runs one callback at a time, so each list has one writer.
+        internal void Record(OrderMessage message)
+        {
+            var received = _received[message.Connection];
+            received.Add(message.Value);
+            if (received.Count == messages)
+                Completed[message.Connection].TrySetResult([.. received]);
+        }
+    }
+
+    private sealed class OrderSession(IZLinkSessionContext context, ConnectionOrders orders)
+        : IZLinkSession
+    {
+        public IZLinkSessionContext Context { get; } = context;
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnDispatchAsync(
+            ZLinkSessionDispatchContext dispatch,
+            ZLinkMessage payload,
+            CancellationToken cancellationToken
+        )
+        {
+            orders.Record(payload.Decode<OrderMessage>());
+            return ValueTask.CompletedTask;
         }
     }
 

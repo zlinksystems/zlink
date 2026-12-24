@@ -460,7 +460,8 @@ api.Client();
 ### 10.9 Handlers and Execution Order
 
 - Do not block in handlers or HTTP threads. Do not do other work while holding a transaction open (blocking bridge calls, idle in transaction).
-- Do not await your own Spot's or Actor's lifecycle operations (close, destroy) inside a handler. They wait on the same execution order and stall.
+- Do not wait inside a handler for your own Spot's close to finish. It waits on the same execution order and stalls.
+- After an Entry Spot callback, handler, or timer destroys an Actor, or an Actor destroys itself in its own handler, do not create the same ID again there. The Actor is still being destroyed, so it fails at once. The cleanup continues after that work ends ([Activation and Lifetime §3.2](34-activation-lifetime.en.md#32-actor-creation-and-destruction-happen-in-the-entry-spot)).
 - Do not send a request to another Actor or Spot and await its reply inside a turn. If the other side sends a request back, both wait until timeout, and other players' requests to the same Spot are blocked meanwhile. Send state notifications with send (no reply awaited) and let the state owner decide.
 - Do not rebuild request on top of send. A home-made correlation ID and reply table that holds back the next step brings the same wait back, and a waiter whose only exits are the reply or a disconnect never ends when the reply is lost. Only replies that must hold the game back (settlement, admission) are awaited; everything else is send only. A wait you keep needs its own end condition.
 - Propagating a versioned value such as a balance needs only send. If the other Actor does not exist, do not create it; it reads the database when it is next created.

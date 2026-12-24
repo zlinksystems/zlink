@@ -150,7 +150,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked(
                     (ulong)
                         DateTimeOffset
-                            .UtcNow.AddSeconds(exit == "late-accept" ? 1 : 5)
+                            .UtcNow.AddSeconds(exit == "late-accept" ? 0.3 : 5)
                             .ToUnixTimeMilliseconds()
                 )
             );
@@ -486,7 +486,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked(
                     (ulong)
                         DateTimeOffset
-                            .UtcNow.AddSeconds(exit == "late-accept" ? 1 : 5)
+                            .UtcNow.AddSeconds(exit == "late-accept" ? 0.3 : 5)
                             .ToUnixTimeMilliseconds()
                 )
             );

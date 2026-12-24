@@ -956,7 +956,11 @@ retention does not shorten §6.1's release wait.
   that were steady `Ready` before the outage while below `T`. Mesh peer counts and connectivity
   are not execution-right conditions. This includes messaging between retained objects on the
   same node. Exclude new route lookups, object creation, factory/restore commits, new relocation,
-  and capacity changes. Keep existing queues, timers, bindings, and delayed completions.
+  and capacity changes. In this state, when a new application call needs an excluded route lookup or
+  object creation, the host that received the call ends it with `ShuttingDown` before submission. The
+  host has stopped new admission, so the result is the same as in §5's temporary closure and does not
+  become the `Unavailable` of a failed Store read. Operational queries follow
+  [§7.4](#74-querying-the-current-location-from-operational-tools). Keep existing queues, timers, bindings, and delayed completions.
 - Discard at `T` applies only until an outage that began with a Store communication failure ends.
   The outage ends once the lease is held again (a renewal of the same token or a new claim) and every
   retained object that was not discarded has been validated; if a new outage under the rule above
@@ -1407,7 +1411,7 @@ in the table below apply only to a record whose owner lease is valid.
 |---|---|---|
 | `Ready` of the same type | `AlreadyExists` | existing ref |
 | `Creating` of the same type | `AlreadyExists` | waits for the in-progress creation result. |
-| `Closing` of the same type | `AlreadyExists` | For Actors and User Spots, follows the authority-change wait and subsequent steps in [Spot address messaging §3.2](../03-spot-actor/06-spot-address-messaging.en.md#32-convergence-of-concurrent-requests). |
+| `Closing` of the same type | `AlreadyExists` | For Actors and User Spots, follows the authority-change wait and subsequent steps in [Spot address messaging §3.2](../03-spot-actor/06-spot-address-messaging.en.md#32-convergence-of-concurrent-requests). When called in the turn that destroyed that Actor, it ends with the error in [Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate) before the Store is read. |
 | A different Actor type | `TypeMismatch` | `TypeMismatch` |
 | A different Spot kind or type | `TypeMismatch` | `TypeMismatch` |
 

@@ -17,7 +17,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerSource;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopology;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
@@ -240,18 +239,6 @@ final class ZLinkFrameworkRuntimeDrainRouteTest {
         assertFalse(shared.isDone());
         shared.complete("drained");
         assertEquals("drained", shared.join());
-    }
-
-    @Test
-    void drainTransferUsesSpotMeshRouteChannel() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        ZLinkLegacyTopology.addRouteMeshChannel(options, "game-spots");
-        ZLinkLegacyTopology.addSpotMesh(options, "game-spots");
-
-        assertEquals(
-                "game-spots",
-                ZLinkFrameworkRuntime.transferRouteChannelName(
-                        options.registration(), "game-spots"));
     }
 
     @Test

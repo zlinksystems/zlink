@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-int main ()
+int main (int, char **)
 {
     using zlink::framework::detail::channel_runtime_bundle_t;
     channel_runtime_bundle_t bundle;
