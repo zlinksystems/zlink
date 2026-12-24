@@ -214,6 +214,16 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
              registration.application_reply ? &*registration.application_reply : nullptr);
 }
 
+const service::v1::ActorRouteFence *
+frozen_actor_target (const service::v1::FrozenRecordBody &body) noexcept
+{
+    if (body.has_case_9 ())
+        return &body.case_9 ().target_actor ();
+    if (body.has_case_10 ())
+        return &body.case_10 ().target_actor ();
+    return nullptr;
+}
+
 }
 
 bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
@@ -231,12 +241,11 @@ bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &fro
                && matches (spot.spot_id (), spot.spot_object_generation (),
                            spot.expected_authority_owner_generation ());
     };
-    const auto matches_actor = [&] (const service::v1::ActorRouteFence &actor) {
-        return participant.kind == kind_t::actor
-               && matches (actor.actor_id (), actor.actor_object_generation (),
-                           actor.expected_authority_owner_generation ());
-    };
     const auto &body = frozen.body ();
+    if (const auto *actor = frozen_actor_target (body))
+        return participant.kind == kind_t::actor
+               && matches (actor->actor_id (), actor->actor_object_generation (),
+                           actor->expected_authority_owner_generation ());
     switch (body.selected_case_case ()) {
         case body_t::kCase5:
             return matches_spot (body.case_5 ().target_spot ());
@@ -246,10 +255,6 @@ bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &fro
             // A publish names no target: the participant that carries it is the target. Only a
             // User Spot subscribes (01-spot-model).
             return participant.kind == kind_t::user_spot;
-        case body_t::kCase9:
-            return matches_actor (body.case_9 ().target_actor ());
-        case body_t::kCase10:
-            return matches_actor (body.case_10 ().target_actor ());
         case body_t::kCase14: {
             const auto &route = body.case_14 ().route ();
             const auto &spot = route.case_1 ();
@@ -1882,28 +1887,48 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
     };
     auto work =
       _lane
-        .run ([this, &state_key, &record, &data] {
+        .run ([this, &state_key, &record, &data, &activity_guard] {
             stage_work_t work;
-            const auto found = _targets.find (state_key);
-            if (found == _targets.end ()) {
+            const auto root = _targets.find (state_key);
+            if (root == _targets.end ()) {
                 work.result = raw_relocation_replay_result_t::not_registered;
+                return work;
+            }
+            const auto &unit = root->second.registration;
+            if (root->second.closing || root->second.removing || unit.wire_unit != data.object
+                || unit.coordinator != data.coordinator
+                || record.source_routing_id != unit.relocation_source_node_routing_id
+                || record.source_node_generation != unit.relocation_source_node_generation) {
+                work.result = raw_relocation_replay_result_t::stale_fence;
+                return work;
+            }
+
+            // The outer identity binds the attempt. A member's frozen target supplies
+            // its registration key, and Spot work belongs to the unit's own Spot.
+            auto found = root;
+            if (const auto *actor = frozen_actor_target (data.record.record.body ());
+                actor && data.object.kind != protocol::relocation_object_kind_t::actor) {
+                found = _targets.find (key (data.relocation, data.target_attempt_generation,
+                                            {protocol::relocation_object_kind_t::actor,
+                                             {},
+                                             actor->actor_id (),
+                                             actor->actor_object_generation (),
+                                             actor->expected_authority_owner_generation ()}));
+            }
+            if (found == _targets.end () || found->second.registration.wire_unit != data.object
+                || !frozen_matches_relocation_participant (data.record.record,
+                                                           found->second.registration.object)) {
+                work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }
             auto &state = found->second;
             const auto &registration = state.registration;
-            if (registration.coordinator != data.coordinator
-                || record.source_routing_id != registration.relocation_source_node_routing_id
-                || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_relocation_participant (data.record.record,
-                                                           registration.object)) {
-                work.result = raw_relocation_replay_result_t::stale_fence;
-                return work;
-            }
             if (state.closing || state.removing) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }
             try {
+                activity_guard.target = found->first;
                 work.stage = registration.stage;
                 work.rollback = registration.rollback;
                 ++state.active_stages;

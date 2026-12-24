@@ -219,6 +219,44 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
     }
 }
 
+TEST (FrameworkRelocationSealContract, relocation_cut_refreshes_late_actor_registration)
+{
+    using namespace zlink::framework::runtime;
+    for (const bool has_bound_work : {false, true}) {
+        SCOPED_TRACE (has_bound_work);
+        zlink::framework::test::manual_internal_scheduler_t worker;
+        auto gate = std::make_shared<serial_execution_queue_t> (
+          worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+          serial_lane_policy_t::spot_wide ());
+        auto actor = std::make_shared<serial_execution_queue_t> (worker);
+        auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+        bool cut_succeeded = false;
+        auto cut = gate->take_application_suffix (
+          [&] { binding->bound.store (true, std::memory_order_release); },
+          [&] (const std::function<bool ()> &step) {
+              actor->attach_spot_gate (gate);
+              if (has_bound_work)
+                  EXPECT_TRUE (actor->try_post ("bound work", [] {}));
+              cut_succeeded = step ();
+              return cut_succeeded;
+          },
+          binding);
+        worker.run_until (cut);
+        EXPECT_TRUE (cut.result ().value ().empty ());
+        EXPECT_EQ (cut_succeeded, !has_bound_work);
+        EXPECT_EQ (gate->relocation_sealed (), !has_bound_work);
+        if (cut_succeeded) {
+            auto released = gate->release_relocation_seal (binding);
+            worker.run_until (released);
+            EXPECT_TRUE (released.result ().value ());
+        }
+        worker.run_all ();
+        gate->drain ();
+        actor.reset ();
+        worker.run_all ();
+    }
+}
+
 // The same seal admission applies to Actors inside and outside the cut inventory.
 TEST (FrameworkRelocationSealContract, sealed_gate_rejects_recordless_actor_work_until_reopen)
 {
@@ -476,9 +514,10 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
 {
     using namespace zlink::framework::runtime;
     using access_t = host::public_host_runtime_test_access_t;
+    const auto local = test_descriptor ("source");
     auto host = std::make_shared<host::public_host_runtime_t> (
       host::host_options_t{mesh::raw_mesh_node_options_t{
-        .descriptor = test_descriptor ("\x01"),
+        .descriptor = local,
         .runtime_failures = std::make_shared<runtime_failure_collector_t> ()}});
     zlink::framework::test::manual_internal_scheduler_t worker;
     auto gate = std::make_shared<serial_execution_queue_t> (
@@ -492,7 +531,8 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
       location_owner_token_t{"relocating-owner", 3});
     host->configure_stateful_dispatch ([lease] { return lease; });
     const std::vector<stateful::object_ref_t> participants{
-      {stateful::object_kind_t::user_spot, "publish-spot", 1, 1, "mesh", "source"}};
+      {stateful::object_kind_t::user_spot, "publish-spot", 1, 1, local.mesh_name,
+       zlink::routing_id_t::from (local.node_routing_id).to_string ()}};
     const auto &spot = participants.front ();
     const auto created = begin_reserved_object (host->objects (), spot, "room", {});
     ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
@@ -504,7 +544,8 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
         dispatch.record.kind = host::record_kind_t::spot_multicast;
         dispatch.record.channel_name = "events";
         dispatch.record.topic = topic;
-        dispatch.record.spot_route = protocol::spot_route_fence_t{spot.key, 1, {1}, 1, 1, 3};
+        dispatch.record.spot_route = protocol::spot_route_fence_t{
+          spot.key, 1, local.node_routing_id, local.lifecycle_generation, 1, 3};
         dispatch.parts.push_back (zlink::message_t::from ("published"));
         publishes.emplace_back ().application.emplace (std::move (dispatch));
     }
@@ -729,15 +770,18 @@ TEST (FrameworkRelocationSealContract, aggregate_cut_uses_spot_gate_after_actor)
       stateful::object_kind_t::actor, "actor", 1, 1, "mesh", "source"};
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "spot", 1, 1, "mesh", "source"};
-    auto cutting = host::public_host_runtime_test_access_t::cut (*host, {actor, spot});
+    std::vector<std::vector<stateful::turn_record_t>> exported (2);
+    auto cutting = host::public_host_runtime_test_access_t::cut (*host, {actor, spot}, exported);
     worker.run_until (cutting);
-    ASSERT_TRUE (cutting.await_ready ());
-    const auto exported = cutting.result ().value ();
-    ASSERT_TRUE (exported);
-    ASSERT_EQ (exported->size (), 2u);
-    EXPECT_TRUE ((*exported)[0].empty ());
-    ASSERT_EQ ((*exported)[1].size (), 1u);
-    EXPECT_EQ ((*exported)[1][0].sequence, 42u);
+    ASSERT_TRUE (cutting.result ().value ());
+    ASSERT_EQ (exported.size (), 2u);
+    EXPECT_TRUE (exported[0].empty ());
+    ASSERT_EQ (exported[1].size (), 1u);
+    // A Spot exports the accepted owner. Only an Actor copies its ingress sequence to
+    // the outer turn for merging with its source FIFO.
+    ASSERT_EQ (exported[1][0].accepted_owner, record);
+    ASSERT_NE (record->identity (), nullptr);
+    EXPECT_EQ (record->identity ()->sequence, 42u);
     finish ([] {});
     worker.run_all ();
     EXPECT_FALSE (ran);

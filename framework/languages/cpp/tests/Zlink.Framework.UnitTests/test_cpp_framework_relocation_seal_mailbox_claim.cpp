@@ -76,10 +76,17 @@ TEST (FrameworkRelocationSealContract, mailbox_cut_takes_each_untaken_original_o
     ASSERT_TRUE (first);
     bool cut = false;
     EXPECT_FALSE (mailbox.cut_owners (
-      {"spot:cut"}, [&] (const auto &value) { return id_of (value) != 3; }, [&] { cut = true; }));
+      {"spot:cut"}, [&] (const auto &value) { return id_of (value) != 3; },
+      [&] {
+          cut = true;
+          return true;
+      }));
     EXPECT_FALSE (cut);
     EXPECT_EQ (mailbox.pending_messages (domain), 1u);
-    auto taken = mailbox.cut_owners ({"spot:cut", "spot:other"}, {}, [&] { cut = true; });
+    auto taken = mailbox.cut_owners ({"spot:cut", "spot:other"}, {}, [&] {
+        cut = true;
+        return true;
+    });
     ASSERT_TRUE (taken);
     EXPECT_TRUE (cut);
     ASSERT_EQ (taken->size (), 2u);

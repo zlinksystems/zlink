@@ -653,7 +653,10 @@ TEST (SameOwner, CutAgainstEnqueueAndClaim)
     });
     start.arrive_and_wait ();
     bool cut = false;
-    auto originals = mailbox.cut_owners ({"node"}, {}, [&] { cut = true; });
+    auto originals = mailbox.cut_owners ({"node"}, {}, [&] {
+        cut = true;
+        return true;
+    });
     claimant.join ();
     producer.join ();
     ASSERT_TRUE (originals && cut);

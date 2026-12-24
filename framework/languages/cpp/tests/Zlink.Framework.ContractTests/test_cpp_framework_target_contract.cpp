@@ -1118,12 +1118,13 @@ int main ()
                          "                                       const "
                          "instance_spot_retained_message_t *retained_record,\n"
                          "                                       std::string_view "
-                         "actor_request_packet_name) noexcept")
+                         "actor_request_packet_name,\n"
+                         "                                       bool returned) noexcept")
           != std::string::npos
         && spot_runtime.find ("return state_sync ([this, claim, retained_record, "
-                              "actor_request_packet_name] {\n"
+                              "actor_request_packet_name, returned] {\n"
                               "        return admit_core (claim, retained_record, "
-                              "actor_request_packet_name);")
+                              "actor_request_packet_name, returned);")
              != std::string::npos
         && spot_runtime.find ("!= runtime::protocol::session_disconnected_packet_name")
              != std::string::npos

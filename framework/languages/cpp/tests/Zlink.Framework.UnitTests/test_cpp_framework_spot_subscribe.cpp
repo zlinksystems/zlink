@@ -119,7 +119,7 @@ class SpotSubscribe : public testing::Test
         auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
           header, zlink::message_t::from (std::string ("{\"value\":1}")));
         auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
-          context, topic, parts.items (), provider, serializers);
+          context, topic, std::move (parts).take_items (), provider, serializers);
         if (!submitted)
             return fw::result_t<bool>::failure (submitted.error_kind (),
                                                 submitted.error ()->what ());
@@ -165,7 +165,7 @@ TEST_F (SpotSubscribe, ClosedTurnDoesNotEnterApplicationHandler)
       header, zlink::message_t::from (std::string ("{\"value\":1}")));
     std::atomic_int handler_entries{0};
     auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
-      context, "closed-turn", parts.items (), provider, serializers,
+      context, "closed-turn", std::move (parts).take_items (), provider, serializers,
       [&] { handler_entries.fetch_add (1, std::memory_order_relaxed); });
     node->lane.run ([this] { state->closed = fw::spot_close_reason_t::explicit_close; }).get ();
     // The admitted turn must observe the closed incarnation before handler entry.
