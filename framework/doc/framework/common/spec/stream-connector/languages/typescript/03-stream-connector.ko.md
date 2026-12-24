@@ -8,8 +8,8 @@
 > transport·wire·생명주기·오류 의미는 공통 스펙이 소유하고, 이 문서는 그 의미가
 > TypeScript에서 갖는 **정확한 public 표면**을 고정한다.
 
-TypeScript connector는 `@zlink-systems/stream-connector` 패키지로 제공하는 브라우저 client
-connector다.
+TypeScript connector는 `@zlink-systems/stream-connector` 패키지로 제공하는 브라우저와
+React Native의 client connector다.
 서버 framework와 별도 모듈이며 request/reply, dispatch(`Manual`/`Immediate`), typed payload API를
 client code에서 사용하게 한다. JSON, MessagePack, Protobuf 또는 custom codec은 connector를 만들 때
 `codec` option 하나로 주입한다. typed `send`/`request`/`on`/`waitFor` 표면은 주입된 codec으로 업무
@@ -19,7 +19,7 @@ DTO를 encode/decode한다.
 
 **엔진 × 빌드 타깃별 담당 connector는 [공통 스펙 §2](../../32-stream-connector.ko.md)가 소유한다.**
 그 배정에 따라 TypeScript connector가 담당하는 것은 **브라우저 계열**(웹 client, Unity WebGL,
-Cocos Creator web, Godot Web)이다. Node.js process는 connector의 제품 실행 환경이 아니다.
+Cocos Creator web, Godot Web)과 **React Native 앱**(0.80 이상, Hermes)이다. Node.js process는 connector의 제품 실행 환경이 아니다.
 
 **웹(브라우저·WASM)으로 빌드하는 모든 엔진이 언어와 무관하게 이 connector를 사용한다.**
 Unity WebGL은 npm package root의 browser bundle과 jslib·C# 호출 경계를 제공하는
@@ -75,13 +75,17 @@ wire runtime 안에 남으며 public C# 값으로 노출하지 않는다. Connec
 ## 2. 진입점(entrypoint)
 
 공개 진입점은 package root인 `@zlink-systems/stream-connector` 하나다. 이 진입점은 플랫폼
-`WebSocket`을 사용하는 브라우저 구현과 ESM type declaration을 직접 내보낸다. `/browser` subpath와
-Node 조건부 export는 제공하지 않는다.
+`WebSocket`을 사용하는 구현과 ESM type declaration을 직접 내보낸다. 브라우저와 React Native가 같은
+파일을 쓴다. `/browser`·`/react-native` subpath와 Node 조건부 export는 제공하지 않는다.
 
 **계약:**
 
 - package root의 번들 그래프에는 **`net`·`tls`·`Buffer` 같은 Node 전용 모듈이 포함되지
   않는다.** 검증 범위는 §7의 문서가 소유한다.
+- package root와 공개 codec package의 `exports`는 `import` 조건을 쓰지 않는 해석기(예: React Native의 Jest 환경)에서도 같은
+  파일로 해석된다.
+- **package root와 공개 codec package를 import하고 사용하는 데 `TextDecoder`가 필요하지 않다.** 잘못된 byte와 BOM을 포함한
+  UTF-8 해석 결과는 어느 환경에서나 브라우저의 `TextDecoder`를 쓴 것과 같다.
 - 공통 wire 계층(`@zlink-systems/stream-wire`)은 두 런타임에서 **같은 코드**로 동작한다.
   브라우저 ESM과 server CommonJS 산출물은 같은 source와 wire 상수를 사용하며 `Uint8Array` byte
   fixture가 일치해야 한다.
@@ -94,8 +98,13 @@ TypeScript connector가 사용할 수 있는 transport는 **`ws`와 `wss`뿐**�
 **package root가 `tcp://`·`tls://` endpoint를 받으면 `ZlinkStreamErrorCode.ConfigurationError`로
 즉시 실패한다.** 연결을 시도하다 런타임에 조용히 실패하지 않는다.
 
-브라우저에서 `ws`·`wss`는 **플랫폼의 네이티브 `WebSocket`** 으로 구현한다. 핸드셰이크와 프레이밍을
-브라우저가 수행하므로 connector가 직접 구현하지 않는다.
+`ws`·`wss`는 **플랫폼의 네이티브 `WebSocket`** 으로 구현한다. 핸드셰이크와 프레이밍을
+플랫폼이 수행하므로 connector가 직접 구현하지 않는다.
+
+- Endpoint의 scheme은 대소문자를 구분하지 않으며, host가 없는 endpoint는 `ConfigurationError`로 실패한다. 결과는 플랫폼의
+  `URL` 구현에 따라 달라지지 않는다.
+- 연결 시간 초과, 취소나 `close()`로 포기한 `WebSocket`이 나중에 열리면 connector가 바로 닫는다. 열리기 전의 `close()`를
+  따르지 않는 플랫폼에서도 연결이 남지 않는다.
 
 ### 3.1 transport factory 주입
 
@@ -475,7 +484,16 @@ TypeScript는 읽기 속성 쪽을 택한다. 아직 끊긴 적이 없으면 `un
 
 공통 동작의 검증 범위는 [공통 Stream Connector 스펙 §12](../../32-stream-connector.ko.md#12-회귀-테스트)가
 소유한다. TypeScript 표면은 해당 항목을 browser의 WS/WSS 환경에서 같은 의미로 검증해야 한다. 이 문서는
-공개 TypeScript 시그니처와 브라우저 실행 환경을 고정한다.
+공개 TypeScript 시그니처와 실행 환경을 고정한다.
+
+React Native는 polyfill을 넣지 않은 앱에서 다음을 확인한다.
+
+- 앱을 Android 에뮬레이터에서 실행해, 네이티브 `WebSocket`으로 연결하고 JSON과 Protobuf의 request, server push, 연결이 끊긴
+  뒤의 재연결이 된다.
+- Metro로 묶은 package root와 공개 codec package가 Hermes에서 import되고, 잘못된 byte와 BOM이 든 입력의 UTF-8 해석 결과가
+  브라우저와 같다.
+- `WS://`처럼 대문자인 scheme이 받아들여지고, host가 없는 endpoint는 `ConfigurationError`로 실패한다.
+- 포기한 `WebSocket`이 나중에 열려도 닫히고 연결 이벤트를 내지 않는다.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->

@@ -10,8 +10,8 @@
 > and this document fixes the **exact public surface** that meaning
 > has in TypeScript.
 
-The TypeScript connector is a browser client connector provided as the
-`@zlink-systems/stream-connector` package.
+The TypeScript connector is a client connector for browsers and React
+Native, provided as the `@zlink-systems/stream-connector` package.
 It's a module separate from the server framework, letting client code
 use request/reply, dispatch (`Manual`/`Immediate`), and a typed payload
 API. JSON, MessagePack, Protobuf, or a custom codec is injected as one
@@ -25,7 +25,7 @@ the injected codec.
 [Common Spec §2](../../32-stream-connector.en.md).** Per that
 assignment, what the TypeScript connector is responsible for is the
 **browser family** (web client, Unity WebGL, Cocos Creator web, Godot
-Web). A Node.js process isn't the connector's product execution
+Web) and **React Native apps** (0.80 or later, Hermes). A Node.js process isn't the connector's product execution
 environment.
 
 **Every engine building for web (browser/WASM) uses this connector
@@ -86,15 +86,22 @@ is never exposed as a public C# value. Connector type-based `Send<T>`/`Request<T
 
 The public entrypoint is a single package root,
 `@zlink-systems/stream-connector`. This entrypoint directly exports the
-browser implementation using the platform `WebSocket` and the ESM type
-declaration. A `/browser` subpath and a Node conditional export aren't
-provided.
+implementation using the platform `WebSocket` and the ESM type
+declaration. Browsers and React Native use the same file. `/browser` and
+`/react-native` subpaths and a Node conditional export aren't provided.
 
 **Contract:**
 
 - The package root's bundle graph **doesn't include a Node-only
   module such as `net`/`tls`/`Buffer`.** The verification scope is
   owned by §7's document.
+- The `exports` of the package root and the public codec packages resolve
+  to the same file in a resolver that doesn't use the `import` condition,
+  such as React Native's Jest environment.
+- **Importing and using the package root and the public codec packages
+  doesn't need `TextDecoder`.** In every environment, the result of
+  decoding UTF-8, including invalid bytes and a BOM, is the same as with
+  the browser's `TextDecoder`.
 - The common wire layer (`@zlink-systems/stream-wire`) runs as **the
   same code** in both runtimes. The browser ESM and server CommonJS
   deliverables use the same source and wire constants, and their
@@ -110,9 +117,16 @@ transport the TypeScript connector can use is **`ws` and `wss`.**
 immediately with `ZlinkStreamErrorCode.ConfigurationError`.** It
 doesn't attempt to connect and silently fail at runtime.
 
-In the browser, `ws`/`wss` are implemented with the **platform's
-native `WebSocket`.** Since the browser performs the handshake and
-framing, the connector doesn't implement it directly.
+`ws`/`wss` are implemented with the **platform's native `WebSocket`.**
+Since the platform performs the handshake and framing, the connector
+doesn't implement it directly.
+
+- The endpoint's scheme is case-insensitive, and an endpoint without a
+  host fails with `ConfigurationError`. The result doesn't depend on the
+  platform's `URL` implementation.
+- When a `WebSocket` abandoned by a connect timeout, a cancellation, or
+  `close()` opens later, the connector closes it at once. No connection
+  is left behind even on a platform that ignores `close()` before open.
 
 ### 3.1 Transport Factory Injection
 
@@ -527,7 +541,20 @@ The verification scope of common behavior is owned by
 [Common Stream Connector Spec §12](../../32-stream-connector.en.md#12-regression-test).
 The TypeScript surface must verify that item with the same meaning in
 the browser's WS/WSS environment. This document fixes the public
-TypeScript signature and browser execution environment.
+TypeScript signature and execution environments.
+
+React Native is checked with an app that adds no polyfill.
+
+- The app runs on an Android emulator, connects through the native
+  `WebSocket`, and completes JSON and Protobuf requests, a server push,
+  and a reconnect after the connection is lost.
+- The package root and the public codec packages, bundled with Metro, are
+  imported in Hermes, and decoding UTF-8 input with invalid bytes and a
+  BOM gives the same result as in a browser.
+- An uppercase scheme such as `WS://` is accepted, and an endpoint without
+  a host fails with `ConfigurationError`.
+- An abandoned `WebSocket` that opens later is closed and raises no
+  connection event.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->
