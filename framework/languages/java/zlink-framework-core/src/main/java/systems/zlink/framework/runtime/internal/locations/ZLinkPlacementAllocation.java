@@ -25,6 +25,16 @@ public record ZLinkPlacementAllocation(
         Objects.requireNonNull(capacityBundle, "capacityBundle");
     }
 
+    public ZLinkPlacementAllocation withState(ZLinkPlacementAllocationState next) {
+        return new ZLinkPlacementAllocation(
+                next,
+                objectKind,
+                stableType,
+                descriptor,
+                descriptorLifecycleGeneration,
+                capacityBundle);
+    }
+
     public ZLinkPlacementAllocation moveTo(
             ZLinkMeshNodeDescriptorKey target, long targetLifecycleGeneration) {
         return new ZLinkPlacementAllocation(

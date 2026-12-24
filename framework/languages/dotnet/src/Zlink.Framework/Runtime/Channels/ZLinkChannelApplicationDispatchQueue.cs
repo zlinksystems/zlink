@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using ThreadChannels = System.Threading.Channels;
@@ -11,7 +12,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly CancellationTokenSource _stop;
     private readonly string _name;
-    private readonly Task _worker;
     private readonly ZLinkProcessExecutionPool.ApplicationSource _applicationSource;
     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
     private readonly Action<TWork> _reject;
@@ -57,7 +57,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             maximumConcurrentTurns: maximumConcurrentTurns,
             hasMoreWork: () => _queue.Reader.TryPeek(out _)
         );
-        _worker = _applicationSource.Completion;
     }
 
     internal bool TryEnqueue(
@@ -91,33 +90,17 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         _queue.Writer.TryComplete();
         await _stop.CancelAsync().ConfigureAwait(false);
 
-        var disposal = _applicationSource.DisposeAsync().AsTask();
-
         // Accepted handlers deliver their replies until the host deadline; the reply path
         // closes after them (client-server channel section 6, steps 3 and 4).
-        try
-        {
-            await _worker.WaitAsync(_disposeDeadline).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (_disposeDeadline.IsCancellationRequested)
-        {
-            await CloseReplyGateAsync().ConfigureAwait(false);
-            // The host deadline expired while a handler ignores cancellation. The worker is
-            // observed late, and its stop source is released only after it completes.
-            ZLinkUnawaitedSubmit.Observe(
-                new ValueTask(CompleteLateStopAsync(disposal)),
-                $"channel-application-dispatch-late-stop:{_name}",
-                _errorSink
-            );
-            return;
-        }
-        catch
-        {
-            await CompleteLateStopAsync(disposal).ConfigureAwait(false);
-            throw;
-        }
-
-        await CompleteLateStopAsync(disposal).ConfigureAwait(false);
+        await ZLinkApplicationSourceStop
+            .StopAsync(
+                _applicationSource,
+                _disposeDeadline,
+                CloseReplyGateAsync,
+                CompleteStopAsync,
+                Report
+            )
+            .ConfigureAwait(false);
     }
 
     private ValueTask RunTurnAsync(CancellationToken cancellationToken)
@@ -174,7 +157,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         }
     }
 
-    private async Task CompleteLateStopAsync(Task disposal)
+    private async Task CompleteStopAsync(Task disposal)
     {
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(() => new ValueTask(disposal)).ConfigureAwait(false);

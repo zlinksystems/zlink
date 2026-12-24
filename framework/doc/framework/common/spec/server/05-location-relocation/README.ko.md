@@ -16,9 +16,7 @@ Actor와, message를 계속 받는 실행 대상인 [Spot](../00-foundation/02-g
 
 - **Location** — Framework가 지금 어느 node가 어떤 Actor·Spot·server를 처리하는지 찾는
   방법. [Location Store](../00-foundation/02-glossary.ko.md#location-store)가 owner, [ObjectGeneration](../00-foundation/02-glossary.ko.md#objectgeneration)과
-  membership을 보관하고, Instance Spot 최초 생성 정보와 relocation 뒤 완료되는 request의
-  결과만 저장하는 [Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)가
-  그 값을 보관한다.
+  membership과 relocation 뒤 완료되는 request의 결과를 보관한다.
 - **Relocation** — Actor·Spot 하나 또는 host 전체의 stateful workload를 계획적으로 다른
   node로 옮기는 방법. Message를 계속 받아들이면서 owner, queue와 bound Session route를
   바꾼다.
@@ -34,7 +32,6 @@ Actor와, message를 계속 받는 실행 대상인 [Spot](../00-foundation/02-g
 | Target runtime | Temporary queue를 먼저 준비하고 object를 생성·복원한다. 준비가 끝난 뒤에만 Location Store CAS를 실행하고, 성공한 경우에만 queue를 연다. |
 | Session owner | Bound Actor의 physical Session을 유지한다. Relocation 중 binding을 seal하고, 전환 뒤 route를 바꾸고 seal을 해제한다. 자세한 책임은 [Session과 Actor binding 「8. Actor relocation 중 Session의 책임」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 소유한다. |
 | Location Store | 현재 owner, object generation과 membership을 보관한다. 예상한 source 값이 그대로일 때만 target이 요청한 값을 한 번에 반영한다. |
-| Relocation Store | Instance Spot cold activation의 최초 message·생성 정보와, relocation 뒤 완료되는 pending request의 결과만 보관한다. Owner는 결정하지 않는다. |
 
 ## 3. 한 흐름으로 보기
 
@@ -65,7 +62,7 @@ sequenceDiagram
 
 | 문서 | 다루는 것 | 층 |
 |---|---|---|
-| [01. Location runtime](01-location-runtime.ko.md) | Location Store·Relocation Store 사용 순서, generation 체계, Redis record 상호운용 | 계약 |
+| [01. Location runtime](01-location-runtime.ko.md) | Location Store 사용 순서, generation 체계, Redis record 상호운용 | 계약 |
 | [02. Location Store (Redis)](02-location-store-redis.ko.md) | Location Store provider SPI와 공식 Redis 구현 | 계약 + 구현 스펙 |
 | [03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) | Relocation Store provider SPI와 공식 Redis 구현 | 계약 + 구현 스펙 |
 | [04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md) | Actor·Spot 하나를 옮기는 단일 handoff 프로토콜 — owner 전환, message 처리 순서와 실패 규칙 | 계약 + 구현 스펙 |
@@ -80,7 +77,7 @@ sequenceDiagram
 | 질문 | 답이 있는 절 |
 |---|---|
 | Framework는 object의 현재 위치를 어떻게 찾는가 | [01. Location runtime](01-location-runtime.ko.md)의 개요 |
-| Location Store와 Relocation Store는 각각 무엇을 책임지는가 | [01. Location runtime](01-location-runtime.ko.md)의 역할과 책임 절 |
+| Location Store는 무엇을 책임지는가 | [01. Location runtime](01-location-runtime.ko.md)의 역할과 책임 절 |
 | Location Store·Relocation Store를 직접 구현하려면 무엇을 보장해야 하는가 | [02. Location Store (Redis)](02-location-store-redis.ko.md) · [03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) |
 | 장애 전환 뒤에도 Location Store가 되돌아가지 않게 운영하려면 무엇을 써야 하는가 | [07. Location Store (etcd)](07-location-store-etcd.ko.md), [08. PostgreSQL](08-location-store-postgresql.ko.md) |
 | protobuf로 옮기지 않은 저장 형식은 무엇이고 어느 문서가 소유하는가 | [09. JSON 저장 형식](09-json-storage-formats.ko.md) |

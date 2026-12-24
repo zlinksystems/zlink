@@ -129,7 +129,14 @@ function fixture({
       onJoinedActor: joined
     }
   };
-  const membership = new ZLinkSpotActorMembership({ resolveActivation: () => activation });
+  const membership = new ZLinkSpotActorMembership({
+    resolveActivation: () => activation,
+    closeErrorSink: {
+      reportRuntimeTaskException(taskName, error) {
+        events.push(`reported:${taskName}:${error.message}`);
+      }
+    }
+  });
   const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
     node,
     completionTableProvider: () => ({
@@ -266,7 +273,7 @@ test('same-node Entry Join retains committed identity when the joined callback d
   assert.deepEqual(bindings, []);
 });
 
-test('same-node lifecycle failure reports Failed while committed membership remains', async () => {
+test('same-node OnJoinedActor failure is reported and keeps the committed Accepted', async () => {
   const f = fixture({ lifecycleFailure: true });
   await f.run();
   assert.deepEqual(f.events, [
@@ -274,8 +281,9 @@ test('same-node lifecycle failure reports Failed while committed membership rema
     'store',
     'membership',
     'joined',
+    'reported:OnJoinedActor alice:OnJoinedActor failed',
     'source-left',
-    'completion:failed'
+    'completion:accepted'
   ]);
   assert.equal(f.location().spotId, 'room');
   assert.equal(f.frameworkJoined(), true);

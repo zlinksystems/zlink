@@ -442,21 +442,8 @@ type and the Actor stable type that Entry Spot accepts (`actorType`), with the s
 format `<prefix>-entry-<lowercase-canonical-uuid-v4>`, and there's no
 caller-specified identity option.
 
-An Object Server with even one `RecreateOnRelocation` or
-`PreserveStateWith` factory, or even one registered Instance Spot
-[factory](../../../00-foundation/02-glossary.en.md#factory), must call
-`addRelocationStore(...)` exactly once. Only a same-node configuration
-with no
-[Instance Spot](../../../00-foundation/02-glossary.en.md#entry-user-instance-spot)
-factory where every factory is `DisableRelocation` can omit the
-Relocation Store. A missing or duplicate registration is a
-configuration error before socket bind. The Relocation Store doesn't
-hold the state/queue/timer handoff payload of Actor and Spot
-relocation — the handoff payload is sent directly from source memory
-to the target. The Store owns recording the first message and creation
-information of Instance Spot cold activation, and recording the
-terminal result of pending requests that complete after relocation, so
-this registration requirement remains as is.
+No factory needs `addRelocationStore(...)` ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+A missing or duplicate Location Store registration is a configuration error before socket bind.
 
 `sessionRelocationSealTimeoutMs(value)` is a startup-only positive finite millisecond value
 with a 3,000 default. Zero, negative, `NaN`, infinity, non-integer, or a value outside the

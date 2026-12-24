@@ -112,7 +112,6 @@ class spot_context_t;
 class entry_spot_context_t;
 class instance_spot_context_t;
 class spot_handler_registry_t;
-class instance_spot_handler_registry_t;
 struct spot_actor_join_result_t;
 struct actor_create_response_t;
 struct spot_create_response_t;
@@ -266,7 +265,7 @@ public:
     instance_spot_context_t(const instance_spot_context_t &) = delete;
     instance_spot_context_t &operator=(const instance_spot_context_t &) = delete;
 
-    instance_spot_handler_registry_t handlers();
+    spot_handler_registry_t handlers();
     task_t<bool> close();
 };
 
@@ -333,6 +332,7 @@ struct spot_create_result_t {
     std::optional<zlink::framework::message_t> reply;
 };
 
+// An Instance Spot uses this registry too. It has no member Actor, so it does not use add_actor_*.
 class spot_handler_registry_t {
 public:
     template <auto Method>
@@ -348,13 +348,6 @@ public:
 
     template <auto Method>
     spot_handler_registry_t &add_actor_request(std::string packet_name = {});
-};
-
-class instance_spot_handler_registry_t {
-public:
-    template <auto Method>
-    instance_spot_handler_registry_t &add_handler(
-      std::string packet_name = {});
 };
 
 class bound_session_t {
@@ -578,7 +571,7 @@ one aggregate, and doesn't put a fixed cap on the total participant
 count. A `PerActor` User Spot only rebuilds the stateless shell at the
 new target and moves the Actor as an independent unit.
 
-[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope of stored creation intent resumption and the distinction
+[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope in which a cold activation continues and the distinction
 from steady `Ready` owner failure.
 
 `spot_ref_t` is an immutable location snapshot holding the global

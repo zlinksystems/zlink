@@ -837,6 +837,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .ZLinkServiceM6BWireCodec
                                                                         .InstanceRouteFence
                                                                 route,
+                                                        ZLinkAuthoritySnapshot committed,
                                                         Throwable failure) {
                                                     ZLinkInstanceSpotActivation activation =
                                                             instanceSpotActivations.get(
@@ -847,6 +848,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                     route)
                                                             ? activation.context
                                                                     .completeRecoveredPreparation(
+                                                                            committed,
                                                                             failure,
                                                                             () ->
                                                                                     discardInstanceSpotActivation(
@@ -3759,7 +3761,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 key,
                                                                 snapshot)
                                                         .thenCompose(
-                                                                ignored ->
+                                                                completed ->
                                                                         activation == null
                                                                                 ? CompletableFuture
                                                                                         .completedFuture(
@@ -3767,6 +3769,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 : activation.context
                                                                                         .completeActivationRecovery(
                                                                                                 message,
+                                                                                                completed,
                                                                                                 null,
                                                                                                 () ->
                                                                                                         CompletableFuture
@@ -3782,6 +3785,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 failure,
                                                 activation.context.completeActivationRecovery(
                                                         message,
+                                                        null,
                                                         failure,
                                                         () ->
                                                                 discardInstanceSpotActivation(
@@ -3828,7 +3832,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .registerInstanceIntent(allocation.stableType(), route);
     }
 
-    CompletionStage<Void> publishRelocatedInstanceSpot(ZLinkInstanceSpotActivation activation) {
+    CompletionStage<Void> publishRelocatedInstanceSpot(
+            ZLinkInstanceSpotActivation activation, ZLinkAuthoritySnapshot committed) {
         return activation
                 .context
                 .ownerQueue()
@@ -3837,7 +3842,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             registerInstanceActivation(activation);
                             return null;
                         })
-                .thenCompose(ignored -> activation.context.confirmReady())
+                .thenCompose(ignored -> activation.context.confirmReady(committed))
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 
@@ -3851,12 +3856,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         activation.context.meshName(), Duration.ZERO));
     }
 
+    /** {@code committed} is null until the first message completes its activation recovery. */
     private CompletionStage<Void> publishInstanceActivation(
             ZLinkInstanceSpotActivation activation,
             java.util.function.BiFunction<
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst,
-            boolean recoveryPending) {
+            ZLinkAuthoritySnapshot committed) {
         CompletableFuture<Void> admission = new CompletableFuture<>();
         return activation
                 .context
@@ -3873,11 +3879,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         })
                 .thenCompose(
                         ignored ->
-                                recoveryPending
+                                committed == null
                                         ? CompletableFuture.completedFuture(null)
                                         : activation
                                                 .context
-                                                .confirmReady()
+                                                .confirmReady(committed)
                                                 .thenCompose(
                                                         ready ->
                                                                 activation.context
@@ -4094,8 +4100,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     activation,
                                                                     restoreFirst,
                                                                     authority
-                                                                            .activationRecoveryState()
-                                                                            .isPresent())
+                                                                                    .activationRecoveryState()
+                                                                                    .isPresent()
+                                                                            ? null
+                                                                            : snapshot)
                                                             .exceptionallyCompose(
                                                                     failure ->
                                                                             SpotActivationBase
@@ -4227,7 +4235,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                             return publishInstanceActivation(
                                                                                     activated,
                                                                                     restoreFirst,
-                                                                                    true);
+                                                                                    null);
                                                                         })
                                                                 .exceptionallyCompose(
                                                                         failure ->
@@ -7045,6 +7053,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 SpotActivationBase.finishCleanup(
                                         cleanupFailure,
                                         activation.context.completeRecoveredPreparation(
+                                                null,
                                                 preparationFailure,
                                                 () -> CompletableFuture.completedFuture(null))))
                 .thenCompose(stage -> stage);

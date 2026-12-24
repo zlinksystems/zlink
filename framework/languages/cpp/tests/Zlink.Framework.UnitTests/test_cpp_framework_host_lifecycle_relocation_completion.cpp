@@ -133,9 +133,11 @@ class relocation_ready_adapter_t final
         co_return std::vector<std::byte>{std::byte{0x51}, std::byte{0x52}};
     }
 
-    zlink::framework::task_t<void>
-    restore (relocation_ready_spot_t &, std::vector<std::byte> payload, std::stop_token) override
+    zlink::framework::task_t<void> restore (relocation_ready_spot_t &spot,
+                                            std::vector<std::byte> payload,
+                                            std::stop_token) override
     {
+        spot.restored = true;
         restored.store (payload == std::vector<std::byte>{std::byte{0x51}, std::byte{0x52}},
                         std::memory_order_release);
         co_return;
@@ -513,6 +515,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
     relocation_ready_spot_t::readiness_release =
       std::make_shared<zlink::framework::task_completion_source_t<void>> ();
     relocation_ready_spot_t::completion_count.store (0, std::memory_order_release);
+    relocation_ready_spot_t::source_relocated_count.store (0, std::memory_order_release);
+    relocation_ready_spot_t::target_relocated_count.store (0, std::memory_order_release);
     relocation_ready_spot_t::last_outcome.store (-1, std::memory_order_release);
     relocation_ready_adapter_t::restored.store (false, std::memory_order_release);
     if (shutdown_during_move) {
@@ -639,6 +643,7 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
           && stopped.reason == zlink::framework::termination_reason_t::none
           && source.runtime_state () == zlink::framework::framework_runtime_state_t::stopped
           && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+          && relocation_ready_spot_t::source_relocated_count.load (std::memory_order_acquire) == 0
           && source_exit_code == 0 && target_exit_code == 0;
         std::cout << "accepted-source-shutdown readiness-accepted=" << readiness_accepted
                   << " relocating=" << relocating << " accepted=" << accepted << " held=" << held
@@ -647,6 +652,7 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
                   << " stopped=" << static_cast<int> (stopped.outcome)
                   << " termination-reason=" << static_cast<int> (stopped.reason)
                   << " ready-sent=" << source_service_view->ready_sent.load ()
+                  << " source-relocated=" << relocation_ready_spot_t::source_relocated_count.load ()
                   << " service-error=" << source_service_view->error << " passed=" << passed
                   << '\n';
         return passed;
@@ -667,6 +673,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
       && result.outcome == zlink::framework::relocation_outcome_t::relocated
       && relocation_ready_adapter_t::restored.load (std::memory_order_acquire)
       && relocation_ready_spot_t::completion_count.load (std::memory_order_acquire) == 1
+      && relocation_ready_spot_t::source_relocated_count.load (std::memory_order_acquire) == 0
+      && relocation_ready_spot_t::target_relocated_count.load (std::memory_order_acquire) == 1
       && relocation_ready_spot_t::last_outcome.load (std::memory_order_acquire)
            == static_cast<int> (zlink::framework::spot_relocation_ready_outcome_t::relocated)
       && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
@@ -679,6 +687,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
                   << " ready=" << source_service_view->ready_sent.load ()
                   << " restored=" << relocation_ready_adapter_t::restored.load ()
                   << " completions=" << relocation_ready_spot_t::completion_count.load ()
+                  << " source-relocated=" << relocation_ready_spot_t::source_relocated_count.load ()
+                  << " target-relocated=" << relocation_ready_spot_t::target_relocated_count.load ()
                   << " completion-outcome=" << relocation_ready_spot_t::last_outcome.load ()
                   << " service-error=" << source_service_view->error << '\n';
     }

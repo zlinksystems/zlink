@@ -68,10 +68,12 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeProjection;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
@@ -184,7 +186,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final Map<String, Integer> channelWeights = new ConcurrentHashMap<>();
     private final Map<Long, PeerIntent> peerIntents = new ConcurrentSkipListMap<>();
     private final Map<RoutingId, PeerAdmissionExpectation> peerAdmissionExpectations =
-            new ConcurrentHashMap<>();
+            new ConcurrentSkipListMap<>(
+                    (left, right) -> Arrays.compareUnsigned(left.toBytes(), right.toBytes()));
     final Map<RoutingId, Map<String, Integer>> knownPeerChannels = new ConcurrentHashMap<>();
     private final Set<RoutingId> notRequiredPeers = ConcurrentHashMap.newKeySet();
     final Set<RoutingId> rejectedPeers = ConcurrentHashMap.newKeySet();
@@ -265,7 +268,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         Set.copyOf(ready),
                         selectedRoutes,
                         current == null ? null : Map.copyOf(counts),
-                        Map.copyOf(peerAdmissionExpectations));
+                        java.util.Collections.unmodifiableMap(
+                                new java.util.LinkedHashMap<>(peerAdmissionExpectations)));
     }
 
     /** Owns the route's first outbound admission snapshot and HELLO submission until ADMIT. */
@@ -1635,13 +1639,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         port.stateLane()
                                 .runNowOrQueue(
                                         () -> {
-                                            peerAdmissionExpectations.put(
+                                            peerAdmissionExpectations.compute(
                                                     Objects.requireNonNull(peerRid, "peerRid"),
-                                                    new PeerAdmissionExpectation(
-                                                            endpoint,
-                                                            lifecycleGeneration,
-                                                            securityIdentity,
-                                                            objectRole));
+                                                    (rid, old) ->
+                                                            new PeerAdmissionExpectation(
+                                                                    endpoint,
+                                                                    lifecycleGeneration,
+                                                                    securityIdentity,
+                                                                    objectRole,
+                                                                    null,
+                                                                    0,
+                                                                    old != null
+                                                                                    && old
+                                                                                                    .lifecycleGeneration()
+                                                                                            == lifecycleGeneration
+                                                                            ? old.hostState()
+                                                                            : null));
                                             discardEndedAdmissionFromPreviousLifecycle(
                                                     peerRid, lifecycleGeneration);
                                             publishPeerObservation();
@@ -1680,7 +1693,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                             old.objectRole(),
                                                                             row.ownerId(),
                                                                             row
-                                                                                    .ownerLeaseGeneration());
+                                                                                    .ownerLeaseGeneration(),
+                                                                            row.generation()
+                                                                                            == old
+                                                                                                    .lifecycleGeneration()
+                                                                                    ? row
+                                                                                            .hostState()
+                                                                                    : null);
                                                                 });
                                                     }
                                                     publishPeerObservation();
@@ -1985,9 +2004,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public List<MeshPeerEntry> peers() {
         List<MeshPeerEntry> peers = new ArrayList<>();
+        PeerObservationRoot observation = peerObservation;
         visitPeers(
-                peerObservation,
-                (rid, peerState, descriptor, intentId, intent, automatic) -> {
+                observation,
+                (rid, peerState, descriptor, intentId, intent, automatic, expectation) -> {
                     if (descriptor != null) {
                         var matchingIntent = findExpectedPeer(rid, descriptor.advertisedEndpoint());
                         peers.add(
@@ -2019,7 +2039,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         0,
                                         0,
                                         intent.createdAtMs()));
-                    } else {
+                    } else if (automatic != null) {
                         peers.add(
                                 new MeshPeerEntry(
                                         rid,
@@ -2032,6 +2052,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         0,
                                         0,
                                         automatic.observedAtMs()));
+                    } else {
+                        peers.add(
+                                new MeshPeerEntry(
+                                        rid,
+                                        expectation.endpoint(),
+                                        0,
+                                        MeshPeerSource.DISCOVERY,
+                                        peerState,
+                                        expectation.lifecycleGeneration(),
+                                        0,
+                                        0,
+                                        0,
+                                        0));
                     }
                 });
         return List.copyOf(peers);
@@ -2048,7 +2081,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
         visitPeers(
                 peerObservation,
-                (rid, peerState, descriptor, ignoredId, ignoredIntent, ignoredAutomatic) -> {
+                (rid,
+                        peerState,
+                        descriptor,
+                        ignoredId,
+                        ignoredIntent,
+                        ignoredAutomatic,
+                        ignoredHostState) -> {
                     topology.addPeer(rid, peerState);
                     if (peerState == MeshPeerState.ADMITTED) {
                         var channels = descriptor.channels();
@@ -2077,37 +2116,68 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 ZLinkServiceNodeDescriptor descriptor,
                 long intentId,
                 PeerIntent intent,
-                AutomaticNotRequiredPeer automatic);
+                AutomaticNotRequiredPeer automatic,
+                PeerAdmissionExpectation expectation);
     }
 
     private void visitPeers(PeerObservationRoot observation, PeerVisitor visitor) {
+        var expectations = observation.expectations();
         for (var peer : observation.peers().values()) {
             var descriptor = peer.descriptor();
             var rid = descriptor.nodeRoutingId();
-            visitor.accept(
-                    rid,
-                    observation.ready().contains(rid)
-                            ? MeshPeerState.ADMITTED
-                            : MeshPeerState.CONNECTING,
-                    descriptor,
-                    0,
-                    null,
-                    null);
+            var expectation = expectations.get(rid);
+            MeshPeerState peerState =
+                    isDrainingHostState(expectation, descriptor.lifecycleGeneration())
+                            ? MeshPeerState.DRAINING
+                            : observation.ready().contains(rid)
+                                    ? MeshPeerState.ADMITTED
+                                    : MeshPeerState.CONNECTING;
+            visitor.accept(rid, peerState, descriptor, 0, null, null, expectation);
         }
-        // The intent and automatic maps retain the public list's existing sort orders.
+        // The intent, automatic and expectation maps retain deterministic sort orders.
         peerIntents.forEach(
                 (id, intent) -> {
                     var rid = intent.expectedRoutingId();
                     if (rid != null && !observation.peers().containsKey(rid)) {
-                        visitor.accept(rid, unadmittedPeerState(rid, id), null, id, intent, null);
+                        var expectation = expectations.get(rid);
+                        // Spec 01-runtime-monitoring §5: peers that do not require a connection
+                        // are always NOT_REQUIRED.
+                        MeshPeerState peerState =
+                                notRequiredPeers.contains(rid)
+                                        ? MeshPeerState.NOT_REQUIRED
+                                        : isDrainingHostState(
+                                                        expectation,
+                                                        intent.expectedLifecycleGeneration())
+                                                ? MeshPeerState.DRAINING
+                                                : unadmittedPeerState(rid, id);
+                        visitor.accept(rid, peerState, null, id, intent, null, expectation);
                     }
                 });
         automaticNotRequiredPeers.forEach(
                 (rid, peer) -> {
                     if (!observation.peers().containsKey(rid) && !hasExpectedPeer(rid)) {
-                        visitor.accept(rid, MeshPeerState.NOT_REQUIRED, null, 0, null, peer);
+                        visitor.accept(rid, MeshPeerState.NOT_REQUIRED, null, 0, null, peer, null);
                     }
                 });
+        expectations.forEach(
+                (rid, expectation) -> {
+                    if (!rid.equals(routingId)
+                            && !observation.peers().containsKey(rid)
+                            && !hasExpectedPeer(rid)
+                            && !automaticNotRequiredPeers.containsKey(rid)
+                            && ZLinkTopologyRuntimeProjection.isDraining(expectation.hostState())) {
+                        visitor.accept(
+                                rid, MeshPeerState.DRAINING, null, 0, null, null, expectation);
+                    }
+                });
+    }
+
+    private static boolean isDrainingHostState(
+            PeerAdmissionExpectation expectation, long lifecycleGeneration) {
+        return expectation != null
+                && ZLinkTopologyRuntimeProjection.isDraining(expectation.hostState())
+                && (lifecycleGeneration == 0
+                        || expectation.lifecycleGeneration() == lifecycleGeneration);
     }
 
     private MeshPeerState unadmittedPeerState(RoutingId rid, Long intentId) {
@@ -2266,14 +2336,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     @Override
     public long readyPeerCount() {
-        PeerObservationRoot observation = peerObservation;
-        return observation.peers().values().stream()
-                .filter(
-                        peer ->
-                                peer.descriptor().state()
-                                        == ZLinkServiceNodeDescriptor.State.SERVING)
-                .filter(peer -> observation.ready().contains(peer.descriptor().nodeRoutingId()))
-                .count();
+        int[] count = new int[1];
+        visitPeers(
+                peerObservation,
+                (rid,
+                        peerState,
+                        descriptor,
+                        ignoredId,
+                        ignoredIntent,
+                        ignoredAutomatic,
+                        ignoredHostState) -> {
+                    if (peerState == MeshPeerState.ADMITTED
+                            && descriptor.state() == ZLinkServiceNodeDescriptor.State.SERVING) {
+                        count[0]++;
+                    }
+                });
+        return count[0];
     }
 
     @Override
@@ -5273,9 +5351,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     @Override
     public CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure) {
         return ((ZLinkJavaRawSpotNode) spotNode())
-                .instanceActivationRecoveryCompleted(route, failure);
+                .instanceActivationRecoveryCompleted(route, committed, failure);
     }
 
     @Override
@@ -6263,7 +6343,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (acceptedCommand == CommandCase.COMMAND_NOT_SET) {
                 if (currentSource != null) {
                     rejectProtocolRecord(inbound, protocolSurface(wireRecord), wireRecord);
-                } else if (wireRecord == null) {
+                } else if (wireRecord == null && !isRouterProbe(inbound)) {
                     observeProtocolError(inbound);
                 }
             }
@@ -6329,6 +6409,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             inbound.close();
             throw failure;
         }
+    }
+
+    /**
+     * A ROUTER with {@code probe(true)} sends one empty part first on each new connection, so that
+     * the peer learns the route before {@code HELLO} arrives. It carries no service record.
+     */
+    private static boolean isRouterProbe(ZLinkJavaRawServicePort.Inbound inbound) {
+        if (inbound.requestSequence() != null) return false;
+        var parts = inbound.received().parts();
+        return parts.size() == 1 && parts.getFirst().size() == 0;
     }
 
     static CommandTransfer ingressTransfer(ServiceWireV1.ServiceRecord record) {

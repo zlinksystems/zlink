@@ -22,6 +22,22 @@ public record ZLinkAuthorityStored(
         Objects.requireNonNull(storeNow, "storeNow");
     }
 
+    /**
+     * The authority that a confirmed creation commit left in the Store. That commit reports no
+     * StoreVersion, so this still carries the one of the reservation.
+     */
+    public static ZLinkAuthorityStored created(ZLinkAuthoritySnapshot reserved, byte[] ready) {
+        return new ZLinkAuthorityStored(
+                reserved.storeVersion(),
+                ready,
+                reserved.objectGeneration(),
+                reserved.authorityOwnerGeneration(),
+                reserved.ownerId(),
+                reserved.ownerLeaseGeneration(),
+                reserved.allocation().withState(ZLinkPlacementAllocationState.ACTIVE),
+                reserved.storeNow());
+    }
+
     /** The authority that this confirmed write left in the Store under {@code key}. */
     public ZLinkAuthoritySnapshot snapshot(String key) {
         return new ZLinkAuthoritySnapshot(
