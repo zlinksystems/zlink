@@ -208,9 +208,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { group: owner-cpp, only: 'actor-destroy-(dotnet|java|node)-cpp' }
-          - { group: from-cpp, only: 'actor-destroy-cpp-.*' }
-          - { group: no-cpp, only: 'actor-destroy-(dotnet|java|node)-(dotnet|java|node)' }
+          - { group: from-dotnet, only: 'actor-destroy-dotnet-(cpp|java|node)' }
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
