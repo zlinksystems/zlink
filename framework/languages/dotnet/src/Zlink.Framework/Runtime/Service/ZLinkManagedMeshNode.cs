@@ -11014,6 +11014,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         _deadlineTimeProvider
                     );
                 RebuildChannelSelectionPlansUnderLock();
+                // A Hello can announce a draining host before the peer is admitted.
+                Publish(MeshMonitorEventKind.PeerConnecting, peerRid: sourceRid);
             }
             admissionCompleted = peer.Admitted;
         }
