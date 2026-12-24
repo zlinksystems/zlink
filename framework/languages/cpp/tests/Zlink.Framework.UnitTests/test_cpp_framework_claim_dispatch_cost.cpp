@@ -10,6 +10,7 @@
 #include "runtime_failure_fixture.hpp"
 #include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
 #include <future>
 
@@ -549,8 +550,7 @@ void measure_permit_ownership_cost ()
 
 void verify_inline_permit (bool bulk_release, bool enter_handler = true)
 {
-    runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    runtime::application_job_queue_t jobs (test::one_job_capacity ());
     mesh::service_mailbox_t mailbox;
     auto permit =
       jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
@@ -612,8 +612,7 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
 void verify_failure_permit ()
 {
     using queue_t = runtime::application_job_queue_t;
-    auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    auto jobs = std::make_shared<queue_t> (test::one_job_capacity ());
     auto target = make_host (jobs);
     auto &mailbox = target->transport ().mailbox ();
     enqueue (mailbox, true);
@@ -646,6 +645,7 @@ void verify_failure_permit ()
     auto next =
       jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (next.has_value (), "rejection terminal did not return admission capacity");
+    next->mark_queued (0);
     retained_reply = {};
     require (jobs->snapshot ().permits_in_use == 1,
              "routing metadata destruction returned another record's admission");
@@ -702,8 +702,7 @@ void verify_reply_source_snapshot ()
 void verify_multicast_admission (bool has_target)
 {
     using queue_t = runtime::application_job_queue_t;
-    auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    auto jobs = std::make_shared<queue_t> (test::one_job_capacity ());
     auto target = make_host (jobs);
     if (has_target)
         target->get_or_create_spot ("multicast-target").set_subscription ("c", "topic");

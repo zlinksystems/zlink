@@ -2783,7 +2783,7 @@ raw_mesh_node_owner_t::pump_one (service_liveness_registry_t::clock_t::time_poin
                                  bool accept_application_receive)
 {
     _last_pump_bytes.store (0, std::memory_order_relaxed);
-    const auto readiness = begin_receive_turn ({}, accept_application_receive);
+    const auto readiness = begin_receive_turn ({}, accept_application_receive, now);
     if (!readiness)
         co_return raw_mesh_pump_result_t::protocol_error;
     // The ROUTER carries every ordinary record, including control and
@@ -2809,7 +2809,8 @@ std::shared_ptr<detail::backend::raw_route_port_t> raw_mesh_node_owner_t::lease_
 
 raw_mesh_node_owner_t::receive_turn_t
 raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_t> waited,
-                                           bool accept_application_receive)
+                                           bool accept_application_receive,
+                                           service_liveness_registry_t::clock_t::time_point now)
 {
     auto port = lease_receive_port ();
     if (!port)
@@ -2827,6 +2828,11 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
     // POLLROUTE stays ready until a snapshot sees every change; the host
     // wakes on it and this observer reads the snapshot (Core ROUTER §10.1).
     (void) apply_route_snapshot (readiness);
+    // A wait without supply did not ask for POLLIN. While a peer still waits for
+    // its first read, the ROUTER itself answers whether it holds a record.
+    if (_liveness.begin_receive_turn (accept_application_receive, now)
+        && accept_application_receive)
+        readiness = readiness | zlink::poll_event_flag_t::pollin;
     return {std::move (port), readiness};
 }
 
@@ -3056,16 +3062,6 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
 
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     try {
-        const bool paused = !accept_application_receive;
-        if (_receive_paused.exchange (paused, std::memory_order_acq_rel) != paused) {
-            try {
-                _liveness.set_receive_paused (paused, service_liveness_registry_t::clock_t::now ());
-            }
-            catch (...) {
-                _receive_paused.store (!paused, std::memory_order_release);
-                throw;
-            }
-        }
         auto next_activity = _liveness.next_activity ();
         if (next_activity) {
             const auto now = foundation::operation_registry_t::clock_t::now ();

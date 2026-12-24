@@ -229,27 +229,13 @@ class application_job_queue_t
                 const auto charge = job_memory_charge (payload_bytes);
                 const auto credit_delta =
                   _kind == source_kind_t::unpausable ? (queued_credit - 1) : queued_credit;
-                if (auto *shared = std::get_if<std::shared_ptr<shared_permit_state_t>> (&_phase)) {
-                    std::lock_guard lock (owner->mutex);
-                    if ((*shared)->phase.load (std::memory_order_relaxed)
-                        != permit_phase_t::reserved)
-                        return;
-                    (*shared)->charged_bytes = charge;
-                    owner->memory_bytes.fetch_add (charge, std::memory_order_acq_rel);
-                    const auto before =
-                      owner->credits.fetch_add (credit_delta, std::memory_order_acq_rel);
-                    if (_kind == source_kind_t::pausable)
-                        update_peak (*owner, permits_in_use (before) + 1);
-                    (*shared)->phase.store (permit_phase_t::queued, std::memory_order_release);
-                } else {
-                    owner->memory_bytes.fetch_add (charge, std::memory_order_acq_rel);
-                    const auto before =
-                      owner->credits.fetch_add (credit_delta, std::memory_order_acq_rel);
-                    if (_kind == source_kind_t::pausable)
-                        update_peak (*owner, permits_in_use (before) + 1);
-                    _charged_bytes = charge;
-                    _phase = permit_phase_t::queued;
-                }
+                owner->memory_bytes.fetch_add (charge, std::memory_order_acq_rel);
+                const auto before =
+                  owner->credits.fetch_add (credit_delta, std::memory_order_acq_rel);
+                if (_kind == source_kind_t::pausable)
+                    update_peak (*owner, permits_in_use (before) + 1);
+                _charged_bytes = charge;
+                _phase = permit_phase_t::queued;
             }
         }
         void release_for_handler_entry () noexcept { release (); }
@@ -316,7 +302,8 @@ class application_job_queue_t
         permit_batch_t (permit_batch_t &&other) noexcept :
             _owner (std::move (other._owner)),
             _kind (other._kind),
-            _remaining (std::exchange (other._remaining, 0))
+            _remaining (std::exchange (other._remaining, 0)),
+            _job_charge (std::exchange (other._job_charge, 0))
         {
         }
         permit_batch_t &operator= (permit_batch_t &&other) noexcept
@@ -326,6 +313,7 @@ class application_job_queue_t
                 _owner = std::move (other._owner);
                 _kind = other._kind;
                 _remaining = std::exchange (other._remaining, 0);
+                _job_charge = std::exchange (other._job_charge, 0);
             }
             return *this;
         }
@@ -338,7 +326,7 @@ class application_job_queue_t
         {
             const auto count = std::min (requested, _remaining);
             _remaining -= count;
-            return permit_batch_t (_owner, _kind, count);
+            return permit_batch_t (_owner, _kind, count, _job_charge);
         }
         permit_t take () noexcept
         {
@@ -346,28 +334,37 @@ class application_job_queue_t
             if (!part)
                 return {};
             part._remaining = 0;
-            return permit_t (std::move (part._owner), part._kind, permit_phase_t::reserved, 0);
+            return permit_t (std::move (part._owner), part._kind, part.phase (), part._job_charge);
         }
         void release_without_handler () noexcept
         {
             const auto count = std::exchange (_remaining, 0);
             if (count != 0) {
                 if (auto owner = _owner.lock ())
-                    application_job_queue_t::release_accounting (
-                      std::move (owner), _kind, permit_phase_t::reserved, 0, count);
+                    application_job_queue_t::release_accounting (std::move (owner), _kind, phase (),
+                                                                 _job_charge, count);
             }
             _owner.reset ();
         }
 
       private:
         friend class application_job_queue_t;
-        permit_batch_t (std::weak_ptr<state_t> owner, source_kind_t kind, std::uint32_t count) :
-            _owner (std::move (owner)), _kind (kind), _remaining (count)
+        permit_batch_t (std::weak_ptr<state_t> owner,
+                        source_kind_t kind,
+                        std::uint32_t count,
+                        std::uint64_t job_charge = 0) :
+            _owner (std::move (owner)), _kind (kind), _remaining (count), _job_charge (job_charge)
         {
+        }
+        permit_phase_t phase () const noexcept
+        {
+            return _job_charge != 0 ? permit_phase_t::queued : permit_phase_t::reserved;
         }
         std::weak_ptr<state_t> _owner;
         source_kind_t _kind = source_kind_t::pausable;
         std::uint32_t _remaining = 0;
+        // Set when the grant counted its one job already.
+        std::uint64_t _job_charge = 0;
     };
 
     enum class origin_t
@@ -584,12 +581,29 @@ class application_job_queue_t
     permit_t acquire_without_waiting (source_kind_t kind, std::uint64_t payload_bytes)
     {
         const auto charge = job_memory_charge (payload_bytes);
-        _state->memory_bytes.fetch_add (charge, std::memory_order_acq_rel);
-        if (kind == source_kind_t::unpausable)
-            _state->unpausable_count.fetch_add (1, std::memory_order_acq_rel);
-        const auto before = _state->credits.fetch_add (queued_credit, std::memory_order_acq_rel);
-        update_peak (*_state, permits_in_use (before) + 1);
+        count_job (*_state, kind, charge);
         return permit_t (_state, kind, permit_phase_t::queued, charge);
+    }
+
+    // The same for a request. Cancelling the waiter returns the permit when the caller ends first.
+    std::pair<permit_t, waiter_t> acquire_request_without_waiting (source_kind_t kind,
+                                                                   std::uint64_t payload_bytes)
+    {
+        auto waiter = std::make_shared<waiter_state_t> (origin_t::local, kind, 1);
+        waiter->terminal = true;
+        waiter->grant = std::make_shared<shared_permit_state_t> ();
+        auto permit = acquire_without_waiting (kind, payload_bytes);
+        waiter->grant->phase = permit_phase_t::queued;
+        waiter->grant->charged_bytes = std::exchange (permit._charged_bytes, 0);
+        permit._phase = waiter->grant;
+        return {std::move (permit), waiter_t (_state, std::move (waiter))};
+    }
+
+    // Work that would take a permit after stop() is cancelled by its owner instead.
+    bool stopped () const
+    {
+        std::lock_guard lock (_state->mutex);
+        return _state->stopped;
     }
 
     // Publishes any pending PAUSED/RUNNING transition on the calling thread.
@@ -617,20 +631,33 @@ class application_job_queue_t
     supply_registration_t
     register_supply (supply_callback_t callback, origin_t origin, source_kind_t kind)
     {
-        return register_single_supply (std::move (callback), origin, kind, {});
+        return register_single_supply (std::move (callback), origin, kind, {}, 0);
     }
 
+    // A job of a call on this host has its payload already, so the grant counts the job in the
+    // same step. The next waiter sees that memory, and one job at most exceeds the limit.
+    // Cancelling the waiter of a request also returns a permit that was granted.
     supply_registration_t
-    register_request_supply (supply_callback_t callback, origin_t origin, source_kind_t kind)
+    register_job (supply_callback_t callback, std::uint64_t payload_bytes, bool request)
     {
-        return register_single_supply (std::move (callback), origin, kind,
-                                       std::make_shared<shared_permit_state_t> ());
+        return register_single_supply (
+          std::move (callback), origin_t::local, source_kind_t::pausable,
+          request ? std::make_shared<shared_permit_state_t> () : nullptr,
+          job_memory_charge (payload_bytes));
+    }
+
+    waiter_t wait_for_job (supply_callback_t callback, std::uint64_t payload_bytes)
+    {
+        auto registration = register_job (std::move (callback), payload_bytes, false);
+        deliver_immediate (registration, registration.waiter);
+        return std::move (registration.waiter);
     }
 
     supply_registration_t register_single_supply (supply_callback_t callback,
                                                   origin_t origin,
                                                   source_kind_t kind,
-                                                  std::shared_ptr<shared_permit_state_t> grant)
+                                                  std::shared_ptr<shared_permit_state_t> grant,
+                                                  std::uint64_t job_charge)
     {
         if (!callback)
             throw std::invalid_argument ("Application Job Queue waiter callback is required");
@@ -639,25 +666,29 @@ class application_job_queue_t
               std::optional<permit_t> permit;
               if (budget) {
                   permit.emplace (budget->take ());
-                  if (grant)
+                  if (grant) {
+                      permit->_charged_bytes = 0;
                       permit->_phase = grant;
+                  }
               }
               callback (std::move (permit));
           },
-          origin, 1, kind, grant);
+          origin, 1, kind, grant, job_charge);
     }
 
     supply_registration_t register_supply_batch (batch_supply_callback_t callback,
                                                  origin_t origin,
                                                  std::uint32_t requested,
                                                  source_kind_t kind,
-                                                 std::shared_ptr<shared_permit_state_t> grant = {})
+                                                 std::shared_ptr<shared_permit_state_t> grant = {},
+                                                 std::uint64_t job_charge = 0)
     {
         if (!callback || requested == 0)
             throw std::invalid_argument ("Application Job Queue waiter callback is required");
 
         auto waiter = std::make_shared<waiter_state_t> (origin, kind, requested);
         waiter->grant = std::move (grant);
+        waiter->job_charge = job_charge;
         waiter->callback = std::move (callback);
         std::optional<permit_batch_t> immediate;
         bool stopped = false;
@@ -674,11 +705,14 @@ class application_job_queue_t
                                                 std::memory_order_release);
                 waiter->terminal = true;
                 stopped = true;
-            } else if (is_eligible_locked (*_state, kind)
-                       && !has_eligible_waiter_locked (*_state)) {
+            } else if (const auto count = has_eligible_waiter_locked (*_state)
+                                            ? 0u
+                                            : grant_count_locked (*_state, kind, requested);
+                       count != 0) {
+                // Jobs that do not wait count without this lock, so only the count that is
+                // granted here tells whether room was left.
                 waiter->terminal = true;
-                immediate =
-                  reserve_locked (_state, kind, grant_count_locked (*_state, kind, requested));
+                immediate = grant_locked (_state, *waiter, count);
             } else {
                 waiter->started_at = std::chrono::steady_clock::now ();
                 waiter->measurement_epoch = _state->measurement_epoch;
@@ -890,6 +924,8 @@ class application_job_queue_t
         const source_kind_t kind;
         const std::uint32_t requested;
         std::shared_ptr<shared_permit_state_t> grant;
+        // The memory of the job that this waiter admits; zero when the source receives later.
+        std::uint64_t job_charge = 0;
         batch_supply_callback_t callback;
         std::chrono::steady_clock::time_point started_at{};
         std::uint64_t measurement_epoch = 0;
@@ -1190,6 +1226,29 @@ class application_job_queue_t
         return permit_batch_t (owner, kind, count);
     }
 
+    static void count_job (state_t &owner, source_kind_t kind, std::uint64_t charge) noexcept
+    {
+        owner.memory_bytes.fetch_add (charge, std::memory_order_acq_rel);
+        if (kind == source_kind_t::unpausable)
+            owner.unpausable_count.fetch_add (1, std::memory_order_acq_rel);
+        const auto before = owner.credits.fetch_add (queued_credit, std::memory_order_acq_rel);
+        update_peak (owner, permits_in_use (before) + 1);
+    }
+
+    static permit_batch_t grant_locked (const std::shared_ptr<state_t> &owner,
+                                        const waiter_state_t &waiter,
+                                        std::uint32_t count)
+    {
+        if (waiter.job_charge == 0)
+            return reserve_locked (owner, waiter.kind, count);
+        count_job (*owner, waiter.kind, waiter.job_charge);
+        if (waiter.grant) {
+            waiter.grant->charged_bytes = waiter.job_charge;
+            waiter.grant->phase.store (permit_phase_t::queued, std::memory_order_release);
+        }
+        return permit_batch_t (owner, waiter.kind, 1, waiter.job_charge);
+    }
+
     static std::optional<std::uint64_t>
     update_local_waiters_locked (state_t &owner, origin_t origin, int delta) noexcept
     {
@@ -1291,9 +1350,8 @@ class application_job_queue_t
                 waiter->terminal = true;
                 account_wait_locked (*owner, *waiter);
                 auto granted_waiter = take_waiter_locked (*owner, it);
-                const auto waiter_kind = granted_waiter->kind;
-                ready.push_back (
-                  {std::move (granted_waiter), reserve_locked (owner, waiter_kind, count)});
+                auto granted = grant_locked (owner, *granted_waiter, count);
+                ready.push_back ({std::move (granted_waiter), std::move (granted)});
                 if (!has_eligible_waiter_locked (*owner))
                     break;
             }
@@ -1575,6 +1633,13 @@ class handler_entry_t
                || needs_reacquisition ();
     }
     bool needs_reacquisition () const noexcept { return _permit.needs_reacquisition (); }
+    // The source that received this job, while the entry has a permit or lost it to a caller's end.
+    std::optional<application_job_queue_t::source_kind_t> source_kind () const noexcept
+    {
+        if (!_permit && !needs_reacquisition ())
+            return std::nullopt;
+        return _permit.source_kind ();
+    }
     void operator() ()
     {
         _permit.release_for_handler_entry ();

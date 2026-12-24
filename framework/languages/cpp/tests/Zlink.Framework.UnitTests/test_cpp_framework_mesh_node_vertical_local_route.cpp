@@ -176,9 +176,22 @@ void verify_local_node_submit_bridge ()
     };
 
     {
+        // One waiting job pauses the peers. They hear it on the submitting thread, with the
+        // header and the payload of this job counted.
+        std::vector<std::uint64_t> paused_memory;
+        auto flow = application_jobs->register_receive_flow_socket ([&] (auto state) {
+            if (state == zlink::framework::application_job_queue_pressure_state_t::paused)
+                paused_memory.push_back (application_jobs->memory_bytes_in_use ());
+            return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+        });
         auto parts = encode ("owned-after-return");
         assert (service.submit_local_node_send (node, parts.items ()).result ().value ()
                 == zlink::submit_result_t::ok);
+        flow.close ();
+        assert (paused_memory.size () == 1);
+        assert (paused_memory.front ()
+                == zlink::framework::runtime::application_job_memory_base_bytes
+                     + 2 * zlink::framework::runtime::sum_part_bytes (parts.items ()));
     }
     {
         std::unique_lock lock (probe->mutex);

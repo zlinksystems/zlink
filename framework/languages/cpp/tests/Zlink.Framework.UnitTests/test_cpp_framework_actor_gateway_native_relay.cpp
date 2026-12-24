@@ -473,9 +473,9 @@ int run_handoff_terminal_race (handoff_race_t race)
     const auto submitted_at = runtime::foundation::operation_registry_t::clock_t::now ();
     runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{});
     auto supply =
-      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::unpausable);
     if (!supply
-        || jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable))
+        || jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::unpausable))
         return 4;
     auto permit_returns = std::make_shared<std::atomic_uint> (0);
     bool dispatched = false;
@@ -556,13 +556,13 @@ int run_handoff_terminal_race (handoff_race_t race)
     const auto reply_count = terminal_calls->load (std::memory_order_relaxed);
     const auto permit_count = permit_returns->load (std::memory_order_relaxed);
     const auto reclaimed =
-      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::unpausable);
     std::cerr << "handoff_race=" << static_cast<int> (race) << " handlers=" << handler_count
               << " replies=" << reply_count << " permit_returns=" << permit_count << '\n';
     spots.release_native_handles ();
     return opened && *opened && opened->value () && reclaimed
                && !jobs.try_reserve_supply (
-                 runtime::application_job_queue_t::source_kind_t::pausable)
+                 runtime::application_job_queue_t::source_kind_t::unpausable)
                && handler_count == (race == handoff_race_t::cancel ? 0u : 1u) && reply_count == 1
                && permit_count == 1
              ? 0

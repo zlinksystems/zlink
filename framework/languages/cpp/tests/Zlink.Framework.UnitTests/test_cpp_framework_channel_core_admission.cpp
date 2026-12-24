@@ -21,6 +21,7 @@
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "../support/one_job_capacity.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -310,8 +311,7 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
       {.packet_name = request_t::packet_name});
 
     auto jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (
-      zlink::framework::runtime::application_job_queue_configuration_t{
-        zlink::framework::application_job_queue_profile_t::balanced, std::nullopt, 1, 1});
+      zlink::framework::test::one_job_capacity ());
     zlink::framework::runtime::channel_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
       builder.message_bus (), runtime.channel_snapshots (), handlers, serializers, {}, jobs);
@@ -340,11 +340,12 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
         };
         auto first = submit (1);
         ASSERT_TRUE (handler.wait_until_entered (2s));
-        // Request 1 returned its permit at handler entry; the test now holds
-        // the only permit, so request 2 waits for supply.
+        // Request 1 returned its permit at handler entry; the test now keeps one
+        // job waiting at the memory limit, so request 2 waits for supply.
         auto held = jobs->try_reserve_supply (
           zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
         ASSERT_TRUE (held.has_value ());
+        held->mark_queued (0);
         auto second = submit (2);
         std::this_thread::sleep_for (100ms);
         handler.release ();

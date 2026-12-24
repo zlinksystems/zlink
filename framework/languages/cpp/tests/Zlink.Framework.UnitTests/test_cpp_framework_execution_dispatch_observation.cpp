@@ -718,7 +718,7 @@ int verify_application_queue_limits_and_metrics ()
         queue_t queue (
           {zlink::framework::application_job_queue_profile_t::balanced, std::uint32_t{1}, 4, 1});
 
-        auto first = queue.try_reserve_supply (queue_t::source_kind_t::pausable);
+        auto first = queue.try_reserve_supply (queue_t::source_kind_t::unpausable);
         if (!first) {
             return 100;
         }
@@ -736,7 +736,7 @@ int verify_application_queue_limits_and_metrics ()
               }
           },
           zlink::framework::runtime::application_job_queue_t::origin_t::remote,
-          queue_t::source_kind_t::pausable);
+          queue_t::source_kind_t::unpausable);
         auto second_waiter = queue.wait_for_supply (
           [&] (std::optional<queue_t::permit_t> permit) {
               std::lock_guard lock (grants_mutex);
@@ -746,7 +746,7 @@ int verify_application_queue_limits_and_metrics ()
               }
           },
           zlink::framework::runtime::application_job_queue_t::origin_t::remote,
-          queue_t::source_kind_t::pausable);
+          queue_t::source_kind_t::unpausable);
         auto third_waiter = queue.wait_for_supply (
           [&] (std::optional<queue_t::permit_t> permit) {
               std::lock_guard lock (grants_mutex);
@@ -756,7 +756,7 @@ int verify_application_queue_limits_and_metrics ()
               }
           },
           zlink::framework::runtime::application_job_queue_t::origin_t::remote,
-          queue_t::source_kind_t::pausable);
+          queue_t::source_kind_t::unpausable);
         if (!cancelled.cancel ()) {
             return 101;
         }

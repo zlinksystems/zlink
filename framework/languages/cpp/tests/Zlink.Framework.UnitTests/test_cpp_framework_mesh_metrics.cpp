@@ -11,6 +11,7 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "../support/one_job_capacity.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -503,8 +504,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     source_options.metric_provider = provider.api ();
     source_options.metric_channel_names = {"work"};
     auto application_jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (
-      zlink::framework::runtime::application_job_queue_configuration_t{
-        zlink::framework::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+      zlink::framework::test::one_job_capacity ());
     source_options.application_jobs = application_jobs;
     mesh::raw_mesh_node_owner_t source (std::move (source_options));
     source.start ();
@@ -554,6 +554,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     auto held_permit = application_jobs->try_reserve_supply (
       zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     require (held_permit.has_value (), "source application permit was not reserved");
+    held_permit->mark_queued (0);
     require (!application_jobs->try_reserve_supply (
                zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable),
              "source application permits were not full");

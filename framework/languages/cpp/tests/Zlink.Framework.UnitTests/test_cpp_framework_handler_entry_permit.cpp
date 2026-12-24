@@ -14,6 +14,7 @@
 #include "scope_exit.hpp"
 #include "stateful_ingress_fixture.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <atomic>
 #include <barrier>
 #include <future>
@@ -64,9 +65,7 @@ struct permit_handler_t
 class HandlerEntryPermit : public ::testing::Test
 {
   protected:
-    HandlerEntryPermit () :
-        jobs (std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-          application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1}))
+    HandlerEntryPermit () : jobs (std::make_shared<queue_t> (test::one_job_capacity ()))
     {
         invocation->jobs = jobs;
         services.add_factory<permit_handler_state_t> (
@@ -118,6 +117,7 @@ class HandlerEntryPermit : public ::testing::Test
     {
         auto next = jobs->try_reserve_supply (queue_t::source_kind_t::pausable);
         ASSERT_TRUE (next);
+        next->mark_queued (0);
         before ();
         EXPECT_EQ (1u, jobs->snapshot ().permits_in_use);
         next.reset ();

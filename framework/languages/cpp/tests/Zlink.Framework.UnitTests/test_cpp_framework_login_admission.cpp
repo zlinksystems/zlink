@@ -331,7 +331,7 @@ void run_wire_rejection (const json &scenario, wire_transport_t transport)
         // A malformed header closes the reader if it is decoded. Holding
         // the only permit must make the reader wait for supply first.
         auto permit =
-          jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
+          jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable);
         require (permit.has_value (), "unable to reserve the only ingress permit");
         wire_peer_t invalid (
           fw::tests::listener_endpoint (*listeners, fw::listener_kind_t::stream, second_name));

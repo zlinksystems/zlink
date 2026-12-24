@@ -689,7 +689,8 @@ void fanout_location_runtime_t::pump (
     for (std::size_t offset = 0; offset < subscribers.size (); ++offset) {
         const auto &subscriber = subscribers[(start + offset) % subscribers.size ()];
         receive_batch_budget_t budget;
-        while (readable && budget.can_receive ()) {
+        while ((readable || (_subscriber_pollin_enabled && subscriber.owner->first_read_pending ()))
+               && budget.can_receive ()) {
             _application_supply->ensure_waiter ();
             auto reserved = _application_supply->take ();
             if (!reserved) {

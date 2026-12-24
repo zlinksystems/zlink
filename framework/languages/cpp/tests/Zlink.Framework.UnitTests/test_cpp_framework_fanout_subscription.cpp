@@ -40,6 +40,7 @@ namespace
 using namespace std::chrono_literals;
 namespace fanout = zlink::framework::runtime::fanout;
 namespace mesh = zlink::framework::runtime::mesh;
+namespace protocol = zlink::framework::runtime::protocol;
 
 struct gate_event_t
 {
@@ -354,6 +355,20 @@ void publish (fanout::raw_fanout_publisher_t &publisher, const std::string &topi
     publisher.publish ("events", topic, {"FanoutEvent", "application/json", bytes (topic)})
       .result ()
       .value ();
+}
+
+// Reads everything the publisher has sent: its marker comes after all its beacons.
+void read_all (fanout::raw_fanout_publisher_t &publisher,
+               fanout::raw_fanout_subscriber_t &subscriber,
+               std::chrono::steady_clock::time_point receive_now)
+{
+    publish (publisher, "order");
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    auto status = fanout::fanout_receive_status_t::no_data;
+    while (status != fanout::fanout_receive_status_t::application
+           && std::chrono::steady_clock::now () < deadline)
+        status = subscriber.try_receive (receive_now).first;
+    ASSERT_EQ (fanout::fanout_receive_status_t::application, status);
 }
 
 } // namespace
@@ -1013,6 +1028,7 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
           publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
         const auto t0 = std::chrono::steady_clock::now ();
         wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        read_all (publisher, *subscriber, t0);
         publisher.close ();
 
         const auto pause_at = t0 + 10s;
@@ -1022,6 +1038,9 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
 
         const auto resume_at = pause_at + 20s;
         subscriber->set_pollin_enabled (true, resume_at);
+        EXPECT_EQ (fanout::fanout_receive_status_t::no_data,
+                   subscriber->try_receive (resume_at).first);
+        EXPECT_FALSE (subscriber->first_read_pending ());
         EXPECT_TRUE (subscriber->tick (resume_at + 5s - 1ms).empty ());
         EXPECT_TRUE (subscriber->ready (publisher_id));
         EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
@@ -1040,6 +1059,7 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
           publisher_id, 2, publisher.endpoint (), mesh::service_node_state_t::serving}});
         const auto t0 = std::chrono::steady_clock::now ();
         wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        read_all (publisher, *subscriber, t0);
         publisher.close ();
 
         for (int i = 0; i < 4; ++i) {
@@ -1048,6 +1068,7 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
             subscriber->set_pollin_enabled (false, cycle_start + 3s);
             EXPECT_TRUE (subscriber->tick (cycle_start + 6s).empty ());
             subscriber->set_pollin_enabled (true, cycle_start + 6s);
+            (void) subscriber->try_receive (cycle_start + 6s);
             EXPECT_TRUE (subscriber->ready (publisher_id));
         }
         const auto after_cycles = t0 + 24s; // 12s active, 12s paused -> 3s remaining.
@@ -1101,4 +1122,126 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
         EXPECT_FALSE (subscriber->ready (publisher_id));
     }
     executor->drain ();
+}
+
+namespace
+{
+struct paused_pair_t
+{
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now ();
+    fanout::raw_fanout_publisher_t busy{
+      "tcp://127.0.0.1:0",
+      {},
+      false,
+      std::nullopt,
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+    fanout::raw_fanout_publisher_t quiet{
+      "tcp://127.0.0.1:0",
+      {},
+      false,
+      std::nullopt,
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+    // The poller and the connection map both see the busy publisher first.
+    const std::vector<std::uint8_t> busy_id = bytes ("a-busy");
+    const std::vector<std::uint8_t> quiet_id = bytes ("b-quiet");
+    fanout::raw_fanout_subscriber_t subscriber{
+      nullptr,
+      {"order"},
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+
+    void connect ()
+    {
+        busy.start ();
+        quiet.start ();
+        subscriber.reconcile_automatic (
+          {fanout::fanout_publisher_intent_t{busy_id, 1, busy.endpoint (),
+                                             mesh::service_node_state_t::serving},
+           fanout::fanout_publisher_intent_t{quiet_id, 1, quiet.endpoint (),
+                                             mesh::service_node_state_t::serving}});
+        wait_for_beacon (busy, subscriber, busy_id, start);
+        wait_for_beacon (quiet, subscriber, quiet_id, start);
+        // Both sockets are empty afterwards and the next read starts at the busy one.
+        for (auto *publisher : {&busy, &quiet})
+            read_all (*publisher, subscriber, start);
+    }
+};
+} // namespace
+
+// Transport liveness section 3: a pause ends for one publisher when that
+// publisher's socket is read, not when supply returns or another one is read.
+TEST (CppFrameworkFanoutSubscription, BacklogDoesNotExpirePausedPublisher)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    // 1ms remains for both when supply ends.
+    subscriber.set_pollin_enabled (false, pair.start + fanout::fanout_receive_deadline - 1ms);
+    for (int count = 0; count < 200; ++count)
+        publish (pair.busy, "order");
+
+    // No clock passes while the backlog is in flight: a publisher read as empty
+    // is paused again with the 1ms it had.
+    const auto resume_at = pair.start + 60s;
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    auto status = fanout::fanout_receive_status_t::no_data;
+    while (status != fanout::fanout_receive_status_t::application
+           && std::chrono::steady_clock::now () < deadline) {
+        subscriber.set_pollin_enabled (false, resume_at);
+        subscriber.set_pollin_enabled (true, resume_at);
+        ASSERT_TRUE (subscriber.first_read_pending ());
+        // Supply is back, nothing was read: neither publisher may expire.
+        ASSERT_TRUE (subscriber.tick (resume_at + 2ms).empty ());
+        status = subscriber.try_receive (resume_at).first;
+    }
+    ASSERT_EQ (fanout::fanout_receive_status_t::application, status);
+    // The busy publisher was read and the quiet one was not.
+    EXPECT_TRUE (subscriber.tick (resume_at + 2ms).empty ());
+    EXPECT_TRUE (subscriber.ready (pair.quiet_id));
+
+    // Its own turn comes next. With nothing to read it has 1ms left again.
+    (void) subscriber.try_receive (resume_at + 2ms);
+    EXPECT_TRUE (subscriber.tick (resume_at + 3ms - 1ns).empty ());
+    EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{pair.quiet_id},
+               subscriber.tick (resume_at + 3ms));
+    EXPECT_TRUE (subscriber.ready (pair.busy_id));
+}
+
+// A publisher that always has a record must not hide the others from the reader.
+TEST (CppFrameworkFanoutSubscription, BusyPublisherDoesNotStarveAnotherPublisher)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    const auto received_at = pair.start + 10s;
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    bool beacon = false;
+    int round = 0;
+    while (!beacon && std::chrono::steady_clock::now () < deadline) {
+        // More records than reads: the busy socket never empties.
+        for (int count = 0; count < 4; ++count)
+            publish (pair.busy, "order");
+        (void) pair.quiet.tick (pair.start + ++round * 1h);
+        for (int count = 0; count < 2; ++count)
+            beacon = beacon
+                     || subscriber.try_receive (received_at).first
+                          == fanout::fanout_receive_status_t::beacon;
+        std::this_thread::sleep_for (1ms);
+    }
+    EXPECT_TRUE (beacon);
+    EXPECT_TRUE (subscriber.tick (pair.start + fanout::fanout_receive_deadline).empty ());
+    EXPECT_TRUE (subscriber.ready (pair.quiet_id));
+}
+
+// A deadline that already passed when supply ends is an expiry, not a pause.
+TEST (CppFrameworkFanoutSubscription, ExpiredPublisherDoesNotPause)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    const auto expired_at = pair.start + fanout::fanout_receive_deadline;
+    subscriber.set_pollin_enabled (false, expired_at);
+    EXPECT_EQ ((std::vector<std::vector<std::uint8_t>>{pair.busy_id, pair.quiet_id}),
+               subscriber.tick (expired_at));
+    EXPECT_FALSE (subscriber.ready (pair.busy_id));
+    EXPECT_FALSE (subscriber.ready (pair.quiet_id));
 }
