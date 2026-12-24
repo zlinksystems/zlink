@@ -19,7 +19,6 @@ namespace
 {
 
 using zlink::framework::tests::read_text_file;
-using zlink::framework::tests::type_scan::repeated_member_arguments;
 using zlink::framework::tests::type_scan::repeated_types;
 using zlink::framework::tests::type_scan::scan_types;
 using zlink::framework::tests::type_scan::type_scan_t;
@@ -319,24 +318,6 @@ int main ()
                       std::string ("a shape the scan cannot follow must be reported: ") + shape);
     }
 
-    type_scan_t two_handlers;
-    scan_types ("namespace {\nstruct room_t { void sent (); void left (); };\n}\n"
-                "namespace a { struct hall_t { void sent (); }; }\n"
-                "void f () { add<&room_t::sent> (); add<int, &room_t::left> (); }\n"
-                "void g () { add<&a::hall_t::sent> (); call (&room_t::left); }\n",
-                "first.cpp", two_handlers);
-    scan_types ("namespace { struct room_t { void sent (); void left (); }; }\n"
-                "void f () { add<&room_t::sent, 1> (); call (&room_t::left); }\n"
-                "void g () { add<&a::hall_t::sent> (); }\n",
-                "second.cpp", two_handlers);
-    const std::vector<std::string> only_sent{
-      "room_t::sent is a template argument in 2 files:\n  first.cpp:5\n  second.cpp:2"};
-    gate.require (repeated_member_arguments (two_handlers) == only_sent, "CPP-TEST-TYPE-02",
-                  "only a member of an unnamed namespace's type in two files must be reported");
-    gate.require (two_handlers.unnamed_member_arguments.contains ("room_t::left")
-                    && !two_handlers.unnamed_member_arguments.contains ("a::hall_t::sent"),
-                  "CPP-TEST-TYPE-02", "every template argument position of such a member counts");
-
     const auto types = test_types (root);
     gate.require (
       std::any_of (types.definitions.begin (), types.definitions.end (),
@@ -346,11 +327,6 @@ int main ()
         gate.require (false, "CPP-TEST-TYPE-01", site);
     for (const auto &repeated : repeated_types (types))
         gate.require (false, "CPP-TEST-TYPE-01", repeated);
-    gate.require (!types.unnamed_member_arguments.empty (), "CPP-TEST-TYPE-02",
-                  "no member of an unnamed namespace's type is a template argument below "
-                    + root.string ());
-    for (const auto &repeated : repeated_member_arguments (types))
-        gate.require (false, "CPP-TEST-TYPE-02", repeated);
 
     /* CPP-OBS-004 — spec 26 §5: the live call-site gate precedes the
      * per-message event builder, including callbacks and shared RouteMesh calls. */

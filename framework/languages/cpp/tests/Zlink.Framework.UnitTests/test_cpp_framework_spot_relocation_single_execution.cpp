@@ -236,13 +236,13 @@ class member_factory_t final : public fw::actor_factory_t<member_t>
     scenario_t &_scenario;
 };
 
-class joining_entry_t final : public fw::entry_spot_t<member_t>
+class entry_t final : public fw::entry_spot_t<member_t>
 {
   public:
-    explicit joining_entry_t (fw::entry_spot_context_t context) : _context (std::move (context)) {}
+    explicit entry_t (fw::entry_spot_context_t context) : _context (std::move (context)) {}
     fw::entry_spot_context_t &context () noexcept override { return _context; }
     const fw::entry_spot_context_t &context () const noexcept override { return _context; }
-    void configure () override { _context.handlers ().add_actor_send<&joining_entry_t::enter> (); }
+    void configure () override { _context.handlers ().add_actor_send<&entry_t::enter> (); }
     void enter (member_t &actor, fw::message_context_t &, const enter_t &request)
     {
         actor.context ().join_spot (fw::spot_id_t (request.spot)).defer ();
@@ -436,8 +436,8 @@ class two_hosts_t
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<joining_entry_t> ([] (fw::entry_spot_context_t context) {
-              return std::make_shared<joining_entry_t> (std::move (context));
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
           })
           .add_actor_factory<member_t, member_factory_t> (
             actor_type, std::make_shared<member_factory_t> (_scenario),
