@@ -107,7 +107,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1749,24 +1748,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return packet.reply();
     }
 
-    private static void failHandoffPackets(List<ZLinkActorHandoffPacket> packets, Throwable error) {
-        packets.forEach(
-                packet -> {
-                    if (packet.fail(error)) {
-                        packet.close();
-                    }
-                });
-    }
-
-    private static Throwable unwrapTransferFailure(Throwable error) {
-        Throwable current = error;
-        while ((current instanceof CompletionException || current instanceof ExecutionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
     public boolean claimAcceptedHandoffOperation(
             ZLinkActor actor, long operationHigh, long operationLow) {
         DefaultActorContext context = requireContext(actor);
@@ -2357,7 +2338,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("actor is required");
         }
 
-        var caller = ZLinkActorDispatchSerials.Caller.current(false);
+        var caller = ZLinkActorDispatchSerials.Caller.current();
         return locations.destroy(
                 actor,
                 actorJoinCanonicalMeshNode,
@@ -2440,7 +2421,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
                                                 .thenRun(context.state::clearRetiredState);
-                                    })
+                                    },
+                                    failure ->
+                                            reportLifecycleFailure(
+                                                    actorId,
+                                                    failure,
+                                                    systems.zlink.framework.runtime.internal
+                                                            .diagnostics.ZLinkDispatchErrorReason
+                                                            .TARGET_CLOSED))
                             .thenApply(ignored -> true);
                 });
     }
@@ -4705,7 +4693,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 destroyLocal(
                                 new ActorRef(actorId, ref.generation(), meshName, entryNodeRid),
                                 actor,
-                                ZLinkActorDispatchSerials.Caller.current(true))
+                                ZLinkActorDispatchSerials.Caller.current())
                         .thenApply(ignored -> null));
     }
 

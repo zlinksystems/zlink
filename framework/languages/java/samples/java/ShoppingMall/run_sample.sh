@@ -115,7 +115,8 @@ json_number() {
 }
 post_json() {
   local url="$1" body="$2"
-  curl --fail --silent --show-error --max-time 40 \
+  # CommerceApi may request the workflow twice: 30 s + 1.5 s + 30 s.
+  curl --fail --silent --show-error --max-time 70 \
     -H 'content-type: application/json' --data "$body" "$url"
 }
 log_count() {
@@ -227,15 +228,36 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 [[ -n "$relocation_source" ]] || { echo 'Runner could not locate the relocation source workflow.' >&2; exit 1; }
+post_json "$api_a_http/self-check/projection/${success_order}/delete" '{}' >/dev/null
+# Orders keep starting on both APIs while one workflow drains, 0.1 s apart. They run in the
+# background so that they overlap the drain. This cart is out of stock, so they reserve nothing.
+drain_pids=()
+for number in 0 1 2 3 4 5; do
+  if (( number % 2 == 0 )); then drain_api_http="$api_a_http"; else drain_api_http="$api_b_http"; fi
+  { sleep "0.$number"; post_json "$drain_api_http/orders/start" \
+    "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-drain-${number}\"}"; } \
+    >"$RUN_DIR/drain-order-$number.json" &
+  drain_pids+=("$!")
+done
 relocation_json="$(post_json "$relocation_http/self-check/relocate" '{}')"
 grep -Fq '"outcome":"RELOCATED"' <<<"$relocation_json"
+# Right after the drain, api-b may still choose the drained workflow for this order.
+post_json "$api_b_http/self-check/projection/${success_order}/rebuild" '{}' | grep -Fq '"status":"Confirmed"'
+drain_order_ids=""
+for number in 0 1 2 3 4 5; do
+  wait "${drain_pids[number]}" || { echo "Order $number did not start during the drain." >&2; exit 1; }
+  drain_order="$(json_field orderId <"$RUN_DIR/drain-order-$number.json")"
+  [[ -n "$drain_order" ]] || { echo "Order $number started during the drain has no order ID." >&2; exit 1; }
+  drain_order_ids+="${drain_order_ids:+,}\"${drain_order}\""
+done
+# Each API logs a refused request when it requests again, so a second line means a second repeat.
+repeated="$(grep -oE 'requested-again order=[^ ]+ request=[^ ]+' "$LOG_DIR/api-a.log" "$LOG_DIR/api-b.log" | sort | uniq -d || true)"
+[[ -z "$repeated" ]] || { echo "A refused request was repeated more than once: $repeated" >&2; exit 1; }
 
 resume_json="$(post_json "$api_b_http/self-check/workflow/${checkpoint_order}/continue" '{}')"
 grep -Fq '"status":"Confirmed"' <<<"$resume_json"
 
-post_json "$api_a_http/self-check/projection/${success_order}/delete" '{}' >/dev/null
-post_json "$api_b_http/self-check/projection/${success_order}/rebuild" '{}' | grep -Fq '"status":"Confirmed"'
-assertion_json="$(post_json "$api_a_http/self-check/assert" "{\"successfulOrderId\":\"${success_order}\",\"pendingRecoveredOrderId\":\"${pending_order}\",\"concurrentOrderId\":\"${concurrent_order}\",\"resumedOrderId\":\"${checkpoint_order}\",\"inventoryFailureOrderId\":\"${inventory_failure_order}\",\"paymentFailureOrderId\":\"${payment_failure_order}\",\"scaleOutOrderId\":\"${scale_out_order}\"}")"
+assertion_json="$(post_json "$api_a_http/self-check/assert" "{\"successfulOrderId\":\"${success_order}\",\"pendingRecoveredOrderId\":\"${pending_order}\",\"concurrentOrderId\":\"${concurrent_order}\",\"resumedOrderId\":\"${checkpoint_order}\",\"inventoryFailureOrderId\":\"${inventory_failure_order}\",\"paymentFailureOrderId\":\"${payment_failure_order}\",\"scaleOutOrderId\":\"${scale_out_order}\",\"drainOrderIds\":[${drain_order_ids}]}")"
 grep -Fq '"passed":true' <<<"$assertion_json"
 wait_log_at_least 1 "shoppingmall-evidence order=${checkpoint_order} events=" "$LOG_DIR/api-a.log"
 wait_replay_exactly_once "shoppingmall-order replayed order=${checkpoint_order} generation=${checkpoint_generation}"

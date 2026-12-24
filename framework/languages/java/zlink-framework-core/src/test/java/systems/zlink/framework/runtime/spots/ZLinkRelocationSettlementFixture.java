@@ -734,6 +734,9 @@ final class ZLinkRelocationSettlementFixture {
         CompletableFuture<Void> relayCompletion = CompletableFuture.completedFuture(null);
         private final List<WireRecord> relayed = new CopyOnWriteArrayList<>();
 
+        /** While set, relayed records get the check of the production endpoint. */
+        final AtomicBoolean checkRelayed = new AtomicBoolean();
+
         List<WireRecord> relayed() {
             return new ArrayList<>(relayed);
         }
@@ -742,6 +745,13 @@ final class ZLinkRelocationSettlementFixture {
         public CompletionStage<Void> stage(ZLinkSpotRetireControl.StageRequest request) {
             stageEntered.complete(null);
             return stageCompletion.thenRun(() -> installed = true);
+        }
+
+        @Override
+        public void requireReplayable(
+                ZLinkCanonicalRelocationProtocol.ObjectFence unit, WireRecord frozenRecord) {
+            if (checkRelayed.get())
+                ZLinkAcceptedJournalReplayer.requireRelayReplayable(unit, frozenRecord);
         }
 
         @Override
