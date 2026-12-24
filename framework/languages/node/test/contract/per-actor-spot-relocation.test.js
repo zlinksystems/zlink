@@ -357,6 +357,9 @@ function relocationHosts(t, executionMode = PerActor) {
     actorSealed(host, actorId) {
       return running.get(host).host.actorManager.getState(actorId)?.isMoving === true;
     },
+    runtime(host) {
+      return running.get(host).host;
+    },
     source(host, spotId) {
       return running.get(host).host.spotManager.resolveRelocationActivation(mesh, spotId);
     },
@@ -721,5 +724,33 @@ test(
     source.commitActorDeparture('member');
     await hosts.disconnectMember('A', 'room', 'member');
     assert.deepEqual(hosts.disconnects, ['A member', 'A member']);
+  }
+);
+
+test(
+  'a relocated PerActor Spot closes once when its last member is lost',
+  { timeout },
+  async (t) => {
+    const hosts = await sourceWithActors(t, ['last']);
+    const source = hosts.source('A', 'room');
+    const runtime = hosts.runtime('A');
+    const settle = runtime.serviceRelocation.settleSourceAuthority.bind(runtime.serviceRelocation);
+    let lost = 0;
+    t.mock.method(runtime.serviceRelocation, 'settleSourceAuthority', async (...args) => {
+      const result = await settle(...args);
+      if (args[1].allocation.objectKind !== 'actor') return result;
+      assert.equal(typeof result, 'object');
+      assert.equal(source.isRelocated, true);
+      assert.ok(source.resolveJoinedActor('last'));
+      lost++;
+      return 'lost';
+    });
+
+    assert.equal(await hosts.relocate('A'), 'Blocked/RelocationFailed');
+    assert.equal(lost, 1);
+    assert.equal(runtime.actorManager.getState('last'), undefined);
+    await until(() => hosts.closingsOf('room').length > 0, 'the source Spot did not close');
+    assert.equal(await hosts.shutdown('A'), 'Stopped');
+    assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
   }
 );
