@@ -1,0 +1,352 @@
+'use strict';
+
+// One host stops while its handler ignores cancellation. argv[2]: the handler kind.
+// argv[3]: what the handler does after its host has stopped, 'reply' or 'throw'.
+// Prints one line of JSON.
+require('reflect-metadata');
+const net = require('node:net');
+const { setTimeout: delay } = require('node:timers/promises');
+const { Injectable, Module, Scope } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
+const { logs } = require('@opentelemetry/api-logs');
+const { LoggerProvider } = require('@opentelemetry/sdk-logs');
+const nestjs = require('../../../packages/nestjs/dist');
+const internal = require('../../../packages/framework/dist/internal');
+const {
+  ZLinkInMemoryProviderLocationStore
+} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+
+const [kind, late] = process.argv.slice(2);
+const MESH = 'held-handler-mesh';
+const CHANNEL = 'held-handler-channel';
+const TYPE = 'held-handler-object';
+const DEADLINE_MS = 500;
+const AFTER_DEADLINE_MS = 6_000;
+const SETUP_MS = 15_000;
+const PROCESS_MS = 40_000;
+const publisherLeaves = kind === 'fanoutPublisherLeaves';
+const remote =
+  publisherLeaves ||
+  kind.endsWith('Remote') ||
+  ['clientServer', 'meshNode', 'meshChannel', 'routeChannel'].includes(kind);
+
+// A held handler must not leave this process behind when its test is gone.
+setTimeout(() => process.exit(2), PROCESS_MS).unref();
+
+const facts = { unhandled: [], lateReports: [] };
+for (const event of ['unhandledRejection', 'uncaughtException'])
+  process.on(event, (error) => facts.unhandled.push(`${event}: ${error?.name}: ${error?.message}`));
+let stopped = false;
+logs.setGlobalLoggerProvider(
+  new LoggerProvider({
+    processors: [
+      {
+        onEmit(record) {
+          if (stopped) facts.lateReports.push([record.eventName, record.body, record.attributes]);
+        },
+        forceFlush: async () => {},
+        shutdown: async () => {}
+      }
+    ]
+  })
+);
+
+let entered = 0;
+let ended = 0;
+let release;
+const held = new Promise((resolve) => {
+  release = resolve;
+});
+async function hold() {
+  entered += 1;
+  await held;
+  ended += 1;
+  if (late === 'throw') throw new Error('late handler failure');
+  return { value: 'held' };
+}
+
+class Hold {
+  constructor(value) {
+    this.value = value;
+  }
+}
+class HoldHandler {
+  handle() {
+    return hold();
+  }
+}
+class HoldPublishHandler {
+  async handle() {
+    await hold();
+  }
+}
+class HoldActor {
+  constructor(context) {
+    this.context = context;
+  }
+}
+class HoldActorFactory {
+  async create(context) {
+    return new HoldActor(context);
+  }
+}
+class HoldEntrySpot {
+  async onCreateActor() {
+    return { accepted: true };
+  }
+  async onActorJoin() {
+    return { accepted: true };
+  }
+  async onJoinedActor() {}
+  async onLeaveActor() {}
+}
+class HoldSpot {
+  async onCreate() {
+    return { accepted: true };
+  }
+}
+class HoldSpotHandler extends HoldHandler {}
+class HoldActorHandler extends HoldHandler {}
+for (const type of [HoldHandler, HoldPublishHandler, HoldActorFactory, HoldEntrySpot, HoldSpot])
+  Injectable({ scope: Scope.TRANSIENT })(type);
+nestjs.zlinkSpotPacketHandler({ packetName: 'Hold', spot: () => HoldSpot })(HoldSpotHandler);
+nestjs.zlinkEntrySpotActorRequestHandler({
+  actor: () => HoldActor,
+  entrySpot: () => HoldEntrySpot,
+  packetName: 'Hold'
+})(HoldActorHandler);
+
+function app(builder, providers) {
+  class AppModule {}
+  Module({ imports: [nestjs.ZLinkModule.forRoot(builder.build())], providers })(AppModule);
+  return NestFactory.createApplicationContext(AppModule, { logger: false, abortOnError: false });
+}
+
+// The public builders do not create a route channel; its receive loop is reached from here only.
+async function routeHost(options) {
+  const registration = internal.createFrameworkRegistration({
+    routeChannels: [{ routerChannelId: CHANNEL, ...options }]
+  });
+  const host = new internal.ZLinkFrameworkRuntimeHost({ registration });
+  await host.start();
+  return {
+    get: (token) =>
+      token === nestjs.ZLINK_FRAMEWORK_RUNTIME
+        ? host
+        : new internal.DefaultZLinkRouteClient(registration, host.routeTransport)
+  };
+}
+
+function server(store, port, publisherPort) {
+  if (kind === 'routeChannel')
+    return routeHost({
+      bind: `tcp://127.0.0.1:${port}`,
+      routingId: 'held-handler-route-server',
+      requestHandlers: [{ packetName: 'Hold', handler: new HoldHandler() }]
+    });
+  const builder = nestjs.zlinkFramework();
+  const providers = [];
+  const endpoint = `tcp://127.0.0.1:${port}`;
+  if (kind === 'clientServer') {
+    builder
+      .addClientServerChannel(CHANNEL)
+      .server()
+      .listen(port)
+      .addRequestHandler('Hold', HoldHandler);
+    return app(builder, [HoldHandler]);
+  }
+  builder.addLocationStore(store);
+  if (kind.startsWith('fanout')) {
+    const sources = {
+      fanoutAutomatic: [],
+      fanoutManual: [endpoint],
+      fanoutPublisherLeaves: [`tcp://127.0.0.1:${publisherPort}`]
+    };
+    builder
+      .addFanoutChannel(CHANNEL)
+      .enablePublisher(endpoint)
+      .setRoutingIdPrefix('held-handler-publisher')
+      .enableSubscriber(...sources[kind])
+      .addPublishHandler('Hold', HoldPublishHandler);
+    return app(builder, [HoldPublishHandler]);
+  }
+  builder.configureLocations().pollingIntervalMs(20);
+  const mesh = builder
+    .addRouteMesh(MESH)
+    .listen(endpoint)
+    .setRoutingIdPrefix('held-handler-server');
+  if (kind === 'meshNode') {
+    mesh.addRequestHandler('Hold', HoldHandler);
+    providers.push(HoldHandler);
+  } else if (kind === 'meshChannel') {
+    mesh.channel(CHANNEL).server().addRequestHandler('Hold', HoldHandler);
+    providers.push(HoldHandler);
+  } else if (kind.startsWith('spot')) {
+    mesh
+      .objects()
+      .server()
+      .addSpotFactory(TYPE, HoldSpot, (factory) => factory.disableRelocation());
+    providers.push(HoldSpot, HoldSpotHandler);
+  } else {
+    mesh
+      .objects()
+      .server()
+      .addEntrySpot(HoldEntrySpot, TYPE)
+      .addActorFactory(TYPE, HoldActorFactory, (factory) => factory.disableRelocation());
+    providers.push(HoldEntrySpot, HoldActorFactory, HoldActorHandler);
+  }
+  return app(builder, providers);
+}
+
+function caller(store, port, publisherPort) {
+  if (publisherLeaves) {
+    const builder = nestjs.zlinkFramework();
+    builder
+      .addFanoutChannel(CHANNEL)
+      .enablePublisher(`tcp://127.0.0.1:${publisherPort}`)
+      .setRoutingIdPrefix('held-handler-publisher');
+    return app(builder, []);
+  }
+  if (kind === 'routeChannel')
+    return routeHost({
+      manualConnections: [`tcp://127.0.0.1:${port}`],
+      routingId: 'held-handler-route-caller'
+    });
+  const builder = nestjs.zlinkFramework();
+  if (kind === 'clientServer') {
+    builder.addClientServerChannel(CHANNEL).client().connect(`tcp://127.0.0.1:${port}`);
+    return app(builder, []);
+  }
+  builder.addLocationStore(store);
+  builder.configureLocations().pollingIntervalMs(20);
+  const mesh = builder
+    .addRouteMesh(MESH)
+    .listen('tcp://127.0.0.1:0')
+    .setRoutingIdPrefix('held-handler-caller');
+  if (kind === 'meshChannel') mesh.channel(CHANNEL).client();
+  else if (kind !== 'meshNode') mesh.objects().client();
+  return app(builder, []);
+}
+
+function send(from) {
+  const message = new Hold('hold');
+  switch (kind) {
+    case 'clientServer':
+      return from.get(nestjs.ZLINK_CHANNEL_CLIENT).requestToChannel(CHANNEL, message).submit();
+    case 'meshChannel':
+      return from.get(nestjs.ZLINK_CHANNEL_CLIENT).requestToChannel(CHANNEL, message).submit();
+    case 'routeChannel':
+      return from
+        .get(nestjs.ZLINK_ROUTE_CLIENT)
+        .requestToNode(CHANNEL, 'held-handler-route-server', message)
+        .submit();
+    case 'meshNode': {
+      const [peer] = from.get(nestjs.ZLINK_ROUTE_MESH_RUNTIME).snapshot(MESH).peers;
+      return from
+        .get(nestjs.ZLINK_ROUTE_CLIENT)
+        .requestToNode(MESH, peer.nodeRid, message)
+        .submit();
+    }
+    case 'fanoutAutomatic':
+    case 'fanoutManual':
+    case 'fanoutPublisherLeaves':
+      return from.get(nestjs.ZLINK_FANOUT_CLIENT).publish(CHANNEL, 'hold', message).submit();
+    case 'spotLocal':
+    case 'spotRemote':
+      return from.get(nestjs.ZLINK_SPOT_OUTBOUND).requestToSpot('held-spot', message).submit();
+    default:
+      return from.get(nestjs.ZLINK_ACTOR_CLIENT).requestToActor('held-actor', message).submit();
+  }
+}
+
+async function freePort() {
+  const listener = net.createServer();
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  return port;
+}
+
+async function within(promise, milliseconds) {
+  const started = performance.now();
+  const result = await Promise.race([
+    promise.then(
+      (value) => ({ done: true, value }),
+      (error) => ({ done: true, error: `${error?.name}: ${error?.message}` })
+    ),
+    delay(milliseconds, { done: false }, { ref: true })
+  ]);
+  return { ...result, ms: Math.round(performance.now() - started) };
+}
+
+async function main() {
+  const port = await freePort();
+  const store = new ZLinkInMemoryProviderLocationStore();
+  const publisherPort = publisherLeaves ? await freePort() : undefined;
+  const serverApp = await server(store, port, publisherPort);
+  const from = remote ? await caller(store, port, publisherPort) : serverApp;
+  if (kind.startsWith('spot'))
+    await serverApp
+      .get(nestjs.ZLINK_SPOT_MANAGER)
+      .getOrCreate('held-spot', TYPE)
+      .inMesh(MESH)
+      .submit();
+  if (kind.startsWith('actor'))
+    await serverApp
+      .get(nestjs.ZLINK_ACTOR_MANAGER)
+      .getOrCreate('held-actor', TYPE)
+      .inMesh(MESH)
+      .submit();
+  const setup = performance.now();
+  let request;
+  while (entered === 0) {
+    if (performance.now() - setup > SETUP_MS)
+      throw new Error(`setup: no handler ran. ${JSON.stringify(await request)}`);
+    request = Promise.resolve()
+      .then(() => send(from))
+      .then(
+        (reply) => ({ reply }),
+        (error) => ({ error: `${error?.kind ?? error?.name}: ${error?.message}` })
+      );
+    for (let turn = 0; turn < 50 && entered === 0; turn += 1) await delay(10);
+  }
+
+  if (publisherLeaves) {
+    // The subscriber sees the lost connection, closes it and waits for the handler to end.
+    // A manual connection has no public status, so give the event time to arrive.
+    await from.close();
+    await delay(500);
+  }
+  const runtime = serverApp.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+  const shutdown = await within(
+    Promise.resolve(runtime.shutdown({ deadlineMs: DEADLINE_MS })),
+    DEADLINE_MS + AFTER_DEADLINE_MS
+  );
+  facts.returned = shutdown.done;
+  facts.result = shutdown.value ?? shutdown.error;
+  facts.endedAtReturn = ended;
+  if (!shutdown.done) return;
+  const next = await within(
+    server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
+    5_000
+  );
+  facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';
+
+  stopped = true;
+  release();
+  // The caller may keep waiting for its own timeout; only an answer would be wrong.
+  facts.request = kind.startsWith('fanout') ? undefined : (await within(request, 1_000)).value;
+  await delay(200);
+  facts.ended = ended;
+}
+
+main()
+  .catch((error) => {
+    facts.failure = `${error?.name}: ${error?.message}`;
+  })
+  .finally(() => {
+    const line = JSON.stringify(facts, (_key, value) =>
+      typeof value === 'bigint' ? String(value) : value
+    );
+    process.stdout.write(`${line}\n`, () => process.exit(0));
+  });
