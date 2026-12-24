@@ -148,8 +148,8 @@ Submit 반환값과 대기 토큰을 언어 결과로 연결하는 기준은
 비동기 종결자가 돌려주는 결과 객체는 이 합류를 두 stage로 나눠 노출한다. `result`는 종결자 반환
 시점 스냅샷(`OK`|`BACKPRESSURED`)이며 바뀌지 않고, 그 뒤의 재제출 결과는 `admitted`로만 관측된다.
 `admitted`는 admission에서 완료되고(`OK`면 반환 시 이미 완료, `BACKPRESSURED`면 WRITABLE 재제출이
-admission된 뒤 완료), REQUEST의 `reply`는 `admitted` 성공 뒤에만 완료될 수 있다. `admitted`가
-실패하면 `reply`도 같은 원인으로 실패한다. 두 stage는 각각 정확히 한 번 끝나며, 같은 실패를 두 번
+admission된 뒤 완료), REQUEST의 `reply`는 `admitted` 성공 뒤에만 성공할 수 있다. `admitted`가
+실패하거나 [취소로 거둬지면](#6-caller-wait-cancellation) `reply`도 같은 원인으로 끝난다. 두 stage는 각각 정확히 한 번 끝나며, 같은 실패를 두 번
 보고하거나 한쪽만 끝나지 않는다 — 위 정확히 한 번·수명 결과가 stage 분리 뒤에도 그대로 성립한다.
 
 **언어별 재량** — 등록 시점과 자료구조는 구현이 정한다. Submit 반환 전 등록, drain과 등록의
@@ -168,12 +168,14 @@ cancellation 이후 관측으로 확인한다.
 - Successful submit 뒤 cancellation이나 Future drop이 먼저 확정되면 live waiter만 한 번
   canceled 또는 detached 상태로 끝낸다. Operation state는 late completion이나 socket/context
   lifecycle cleanup까지 유지한다.
-- **`BACKPRESSURED`로 재제출을 기다리는 REQUEST를 취소하면 전송도 거둔다.** 재제출의 시작과 취소 가운데 먼저 확정된 하나만
-  따른다.
-  - 취소가 먼저이면 binding은 다시 제출하지 않는다. Staging을 정리하고 `admitted`와 `reply`를 취소로 끝낸 뒤에 caller에게
-    결과를 준다. 그 대기 토큰의 WRITABLE이 뒤에 오면 꺼내서 버린다. Core는 그때까지
+- **`BACKPRESSURED`로 재제출을 기다리는 REQUEST를 취소하면 전송도 거둔다.** REQUEST의 취소는 reply를 기다리는 것을 그만두는
+  것이다. `admitted`의 대기만 그만두는 것은 취소가 아니다. 취소를 전달하는 방법은 언어별 binding 문서가 정한다.
+  - 취소가 확정되면 binding은 새 재제출을 시작하지 않는다. Staging을 정리하고 `admitted`와 `reply`를 취소로 끝낸 뒤에 caller에게
+    결과를 준다.
+  - 취소가 확정될 때 이미 시작한 재제출이 있으면 그 시도 하나의 결과까지는 허용한다. 받아들여졌으면 request는 전송되고 `admitted`는
+    성공으로, `reply`는 취소로 끝난다. 다시 `BACKPRESSURED`이면 위와 같이 거둔다.
+  - 거둔 request의 대기 토큰은 뒤에 WRITABLE을 꺼낼 때 버린다. Core는 그 record를 꺼내거나 socket이 닫힐 때까지
     [completion reservation](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission) 하나를 쥔다.
-  - 재제출이 먼저이면 그 결과를 따른다. Request는 전송될 수 있고, caller의 대기는 위의 규칙대로 취소로 끝난다.
   - SEND는 여기에 해당하지 않는다. 취소는 caller의 대기만 끝내고 전송은 계속된다.
 - Late completion은 native payload와 state를 정리하지만 public waiter를 다시 끝내지 않는다.
   Cancellation이 먼저 확정된 successful ID `0` send도 success로 다시 끝내지 않는다.
@@ -228,7 +230,8 @@ C의 raw completion 관측은
 
 - 호출 전에 취소한 send·request는 caller terminal에 취소를 반환하고 peer에 해당 message를 보내지 않는다.
 - `BACKPRESSURED`로 기다리는 REQUEST를 취소하면 자리가 난 뒤에도 peer가 그 request를 받지 않고, 뒤에 제출한 request는 전송된다.
-  같은 상태의 SEND를 취소하면 peer는 그 message를 받는다.
+  이때 `admitted`와 `reply`는 각각 한 번 취소로 끝난다. 같은 상태의 SEND를 취소하면 peer는 그 message를 받는다.
+- `admitted`의 대기만 그만둔 REQUEST는 자리가 난 뒤 전송되고 `reply`가 성공한다.
 - Successful submit 뒤 caller wait 취소가 먼저 확정되면 뒤의 reply가 caller의 취소 결과를
   성공 결과로 바꾸거나 terminal을 다시 완료하지 않는다.
 - Socket close는 live waiter를 해당 lifecycle error로 끝내고 Core token을 정리한다.

@@ -152,8 +152,8 @@ languages (user decision 2026-12-17).
 The result object returned by async terminals exposes this join as two stages. `result` is a snapshot
 taken at terminal return (`OK`|`BACKPRESSURED`) and does not change; any later resubmission result is
 observed only through `admitted`. `admitted` completes at admission (already complete at return when `OK`;
-after WRITABLE resubmission is admitted when `BACKPRESSURED`), and a REQUEST's `reply` can complete only
-after `admitted` succeeds. When `admitted` fails, `reply` fails with the same cause. Each stage completes
+after WRITABLE resubmission is admitted when `BACKPRESSURED`), and a REQUEST's `reply` can succeed only
+after `admitted` succeeds. When `admitted` fails or is [withdrawn by cancellation](#6-caller-wait-cancellation), `reply` ends with the same cause. Each stage completes
 exactly once — never reporting the same failure twice and never leaving one side unfinished — so the
 exactly-once and lifetime guarantees above still hold after the stages are split.
 
@@ -174,13 +174,17 @@ High-level cancellation cancels the caller's wait on a language terminal, not th
 - If cancellation or Future drop is decided first after successful submit, the binding completes only
   the live waiter once as canceled or detached. Operation state remains until a late completion or
   socket/context lifecycle cleanup.
-- **Cancelling a REQUEST that waits for resubmission as `BACKPRESSURED` also withdraws its transmission.** Only the one decided first,
-  the start of the resubmission or the cancellation, applies.
-  - If the cancellation is first, the binding does not submit again. It releases the staging, ends `admitted` and `reply` as cancelled,
-    and only then gives the caller the result. When the WRITABLE of that wait token arrives later, the binding takes it out and discards
-    it. Until then Core holds one
-    [completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission).
-  - If the resubmission is first, its result applies. The request can be sent, and the caller's wait ends as cancelled under the rules above.
+- **Cancelling a REQUEST that waits for resubmission as `BACKPRESSURED` also withdraws its transmission.** Cancelling a REQUEST means to
+  give up waiting for its reply. Giving up only the wait on `admitted` is not a cancellation. The binding document of each language
+  defines how a cancellation is passed.
+  - Once the cancellation is decided, the binding starts no new resubmission. It releases the staging, ends `admitted` and `reply` as
+    cancelled, and only then gives the caller the result.
+  - If a resubmission had already started when the cancellation was decided, the result of that one attempt is still allowed. If it was
+    admitted, the request is sent, `admitted` succeeds, and `reply` ends as cancelled. If it is `BACKPRESSURED` again, the request is
+    withdrawn as above.
+  - The wait token of a withdrawn request is discarded when its WRITABLE is taken out later. Core holds one
+    [completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission) until that record is
+    taken out or the socket closes.
   - This does not cover SEND. Cancellation ends only the caller's wait, and the transmission continues.
 - A late completion releases the native payload and state but does not complete the public waiter again.
   A successful ID `0` send whose cancellation was decided first is also not completed again as success.
@@ -233,7 +237,9 @@ Raw C completion observations follow the
 - A send/request canceled before invocation returns cancellation to the caller terminal and sends
   no corresponding message to the peer.
 - When a REQUEST that waits as `BACKPRESSURED` is cancelled, the peer does not receive it after room appears, and a request submitted
-  later is sent. When a SEND in the same state is cancelled, the peer receives the message.
+  later is sent. `admitted` and `reply` each end once as cancelled. When a SEND in the same state is cancelled, the peer receives the
+  message.
+- A REQUEST for which only the wait on `admitted` was given up is sent after room appears, and its `reply` succeeds.
 - If caller wait cancellation wins after successful submit, a later reply neither changes the caller's
   cancellation result to success nor completes the terminal again.
 - Socket close finishes live waiters with the corresponding lifecycle error and cleans up Core tokens.

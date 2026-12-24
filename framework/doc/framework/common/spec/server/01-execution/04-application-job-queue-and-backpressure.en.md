@@ -127,7 +127,7 @@ handshake/bind/unbind, and every other ordinary application job ingress follow t
 without exception.
 
 <a id="job-memory"></a>
-**Memory stops receiving. The number of jobs does not.** What the peer already sent keeps arriving after `PAUSED` goes
+**A source to which `PAUSED` can be applied stops receiving only by memory, not by the number of jobs.** What the peer already sent keeps arriving after `PAUSED` goes
 out. If the number stopped receiving, that work would stay in the Core queue, the host would announce `RUNNING` without
 knowing how far behind it is, and new requests would pile up behind it again. So the host receives and counts everything that
 arrives, and withholds a permit only when memory reaches its limit.
@@ -158,13 +158,15 @@ drops the message when the Core queue has filled for that reason is defined by t
 | STREAM, PUB/SUB, Classic fanout | job memory is at or above its limit, or the **combined number** of these three kinds is at or above the effective maximum (`MaxQueuedApplicationJobs`, or the number the profile sets when it is omitted) |
 
 - **The combined number** is the number of waiting jobs that came from the three kinds of source plus the number of permits that the
-  three kinds of source secured in advance. Permits secured in advance never raise it above the effective maximum. This is a
+  three kinds of source secured in advance. Permits secured in advance never raise it above the effective maximum. The permit of a
+  received record moves to the waiting jobs when the record enters an owner queue, and permits that a receive rotation did not use
+  are returned as soon as the rotation ends. This is a
   different calculation from the pressure count (§1), which does not count permits secured in advance.
 - Jobs from other sources are not part of the combined number. If they were, STREAM could receive nothing while jobs from another
   node are backed up.
 - When a Session [relays](../04-session/02-session-actor-binding.en.md#5-bind-and-relay) a packet it received from STREAM to an Actor on the same host, the job this creates counts
   as one that came from STREAM. If it did not, STREAM would not stop while the Actor falls behind. Any other send or publish that a
-  handler calls is a job created on the same host, and a relay to another node arrives there as a job from RouteMesh.
+  handler calls is a job created on the same host, and a relay to another host arrives there as a job from RouteMesh.
 
 **A permit needed for something already in memory does not wait.** The conditions above are checked only once, before a record is
 received or before a call on the same host creates its job. Withholding a permit that is needed after that frees no memory, so it is
@@ -174,12 +176,18 @@ given at once. There are three cases.
 - A job created when a Session relays a received packet to an Actor on the same host
 - A durable record that was held and can run again (later in this section)
 
-These jobs are also added to the number of waiting jobs, to job memory, and to the combined number. The three values can therefore
-exceed their limits, and no new permit is given while they do.
+These jobs are also added to the number of waiting jobs and to job memory, and to the combined number when the source that first
+received them is STREAM, PUB/SUB, or Classic fanout. These values can therefore exceed their limits. Whether a new permit is given is
+always decided only by the conditions in the table above. Only the permit does not wait; the order set by an Actor's gate, FIFO, and
+seal stays the same.
+
+The permit of the first job that a publish creates for a local target is waited for internally, after the
+[transaction has started](01-submit-and-completion.en.md#6-logical-multicast-and-classic-fanout). The wait therefore changes neither the caller's
+completion nor its cancellation.
 
 **A host has one waiting order.** A permit goes to the source that has waited longest among those that meet their conditions now. A
 source that does not meet its conditions keeps its place and does not hold back the others. While a waiter that meets its conditions
-exists, a new request does not go ahead of it.
+exists, a new request does not go ahead of it. Each call that creates a job on the same host counts as one source.
 
 Ordinary ingress follows this order.
 
@@ -451,8 +459,8 @@ state is retained. `M` is the number these thresholds are calculated from, not t
 jobs the host can receive. The pressure count can exceed `M`.
 
 - **The state is applied only to the sockets on which a request reaches this host.** `PAUSED`
-  says "stop sending to me", so it only means something toward a peer that sends requests. It
-  is the same set of sockets the permit-consuming ingress of §3 arrives on.
+  says "stop sending to me", so it only means something toward a peer that sends requests. These
+  are only the two ROUTER sockets in the table below.
 
   | Socket | Does a request reach this host here | Is `PAUSED` applied |
   |---|---|---|
@@ -494,9 +502,10 @@ jobs the host can receive. The pressure count can exceed `M`.
   queue, where the Core byte HWM of §1 and transport flow control carry backpressure back to
   the sender. Crossing the limit is never by itself a reason to drop or reject a record.
 
-Internal confirmation condition — the order in which a new socket applies the current
-host pressure state before publication in the receive-target registry, and close
-removes the socket from the registry first before proceeding, is a white-box invariant
+Internal confirmation condition — a new socket is first published in the registry of sockets that
+the state is applied to, applies the current host pressure state in its turn, and only then starts to receive. A
+transition that overlaps with the publication is therefore applied to that socket too. Close
+removes the socket from the registry first before proceeding. This order is a white-box invariant
 of the registry implementation. Binding calls run outside queue, registry, and
 user-callback locks. Configuration failures other than lifecycle results racing with
 close are recorded in diagnostics and metrics.
@@ -568,7 +577,8 @@ The public surface alone — send/publish/request result values, [Application jo
 queue](../00-foundation/02-glossary.en.md#application-job-queue) pressure-state queries, the socket
 receive-flow absolute state, and [Runtime metric](../06-observability/02-runtime-metrics.en.md)
 names — confirms the following. Each item leads to one contract test. The value of job memory and the combined number are not
-part of the public surface, so only the items about those values are checked by a test that reads the internal accounting.
+part of the public surface, so the items about those values are checked by a test that reads the internal accounting. The same holds for items marked as an
+internal confirmation condition.
 
 **Configuration of the two capacity authorities**
 
@@ -591,8 +601,8 @@ part of the public surface, so only the items about those values are checked by 
   receives the records that have already arrived for its other owners. The host is `PAUSED` then, so this does not check
   anything that peers send afterwards.
 - When job memory reaches its limit, every ordinary source stops receiving, and receiving starts again as soon as
-  it falls below. This is checked with small and with large payloads. Every record received with a permit given below the limit
-  reaches a handler.
+  it falls below. This is checked with small and with large payloads. Every valid application record received with a permit given below the
+  limit reaches a handler, unless it is cancelled or ends before its callback.
 - With STREAM, PUB/SUB, and Classic fanout in use together, when the combined number reaches the effective maximum only these three
   stop, and RouteMesh and the ClientServer Server keep receiving. The combined number does not exceed the effective maximum even when
   the three sources secure permits at the same time. While jobs from RouteMesh are backed up, STREAM still receives as long as the
@@ -601,7 +611,10 @@ part of the public surface, so only the items about those values are checked by 
 - While a source waits because of the combined number, a RouteMesh waiter that came later gets a permit. When two sources both meet
   their conditions, the one that waited longer gets it, and when a waiting source is closed or cancelled, the next source gets it.
 - While both job memory and the combined number are at their limits, the remaining 1:N jobs, a relay from STREAM, and a record that was
-  held enter their execution order without waiting, and are added to the number of waiting jobs, job memory, and the combined number.
+  held enter their execution order without waiting. Those that came from RouteMesh are added only to the number of waiting jobs and job
+  memory, and those that came from STREAM, PUB/SUB, or Classic fanout also to the combined number.
+- When a source that secured the last room in the combined number ends its rotation without a record to receive, or is closed, another
+  waiting source gets that room at once.
 - A send/request that failed a check does not change the owner queue's observed
   sequence values.
 - Ordinary ingress that waits for a permit waits cancellably, and terminal
@@ -622,6 +635,7 @@ part of the public surface, so only the items about those values are checked by 
 - The 80% pause, 60% resume, and hysteresis between the thresholds are precise.
 - New-socket synchronization, close races, and stale transitions do not break the
   latest absolute state. When a `PAUSED` and a `RUNNING` transition overlap, the value applied last equals the current state.
+  The same holds when a transition happens while a new socket is being published.
 - The execution flow that changed the state applies it to the sockets even while work queues and timers are blocked (internal
   confirmation condition).
 - Receive-flow state is applied only to the RouteMesh ROUTER-ROUTER socket and the

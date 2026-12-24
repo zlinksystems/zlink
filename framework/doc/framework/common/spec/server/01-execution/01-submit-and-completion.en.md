@@ -411,6 +411,7 @@ timeout.
 the waiting transmission.** A withdrawn request is not sent when room appears. Otherwise requests whose callers already left
 would go out first whenever room appears, and new requests would fall behind while the target runs them. The Framework
 withdraws through the [binding's request cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
+The caller gets its result only after the withdrawal is decided. That does not wait for Core's wait token to be taken out.
 
 Even so, a timeout or cancellation does not mean that the request was not sent — a resubmission that the binding had already
 started at the moment of withdrawal can still be sent, and a reply the binding discards on a closed correlation is not delivered to the Framework. The resubmission boundary for a request after timeout or connection failure is defined by
@@ -530,7 +531,7 @@ operation owner's deadline index.
 of reply, timeout, and disconnect came first. The Framework doesn't register this request in the pending entry table or
 the deadline index. Core's time doesn't run while the request waits as `BACKPRESSURED`, and the binding's later
 resubmission still uses the timeout it was first given. So in that case an entry is registered and kept until the request
-ends. When the original absolute deadline passes, the caller's wait ends and the waiting transmission is withdrawn
+ends. When the original absolute deadline passes, the waiting transmission is withdrawn and then the caller's wait ends
 ([§9](#9-request-completion--the-completion-race-and-timeout-budget)). Caller cancellation uses the binding's
 cancellation. The request ends with one Core request and doesn't go through relocation, so what the other rules of this
 section protect — bringing the results of several paths together under one `OperationId` — isn't needed.

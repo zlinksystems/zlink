@@ -374,6 +374,7 @@ socket send timeout과 결합하지 않는다.
 **Outbound admission을 기다리는 동안 timeout이나 cancellation이 먼저 확정되면 Framework는 기다리던 전송도 거둔다.** 거둔
 request는 자리가 나도 전송하지 않는다. 거두지 않으면 자리가 날 때마다 caller가 이미 떠난 request가 먼저 나가고, target이 그것을
 실행하느라 새 request가 밀린다. 거두는 방법은 [binding의 request 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)이며 Framework가 재제출을 대신하지 않는다.
+Caller에게 결과를 주는 것은 거두는 것이 확정된 뒤다. Core의 대기 토큰을 꺼내는 것은 기다리지 않는다.
 
 그래도 timeout이나 cancellation이 request가 전송되지 않았다는 뜻은 아니다 — 거두는 순간 binding이 이미 시작한 재제출은
 전송될 수 있고, binding이 닫힌 correlation에서 폐기한 reply는 Framework에 전달되지 않는다. Timeout·연결 실패 뒤 request의 재제출 경계는 [§5](#5-backpressure와-오류-분류)가 정의한다. §5의 연결 준비 대기는
@@ -483,8 +484,8 @@ deadline 인덱스가 확정한다.
 Core의 request timeout 하나가 만료를 정하고, reply·timeout·연결 끊김 가운데 무엇이 먼저인지도 Core와 binding이
 한 번만 정한다. Framework는 이 request를 pending entry나 deadline 인덱스에 등록하지 않는다. `BACKPRESSURED`로
 기다리는 동안에는 Core의 시간이 흐르지 않고, 그 뒤의 재제출에도 binding이 처음 받은 timeout을 그대로 쓴다. 그래서
-이때는 entry를 등록해 request가 끝날 때까지 두고, 원래의 절대 deadline이 지나면 caller의 대기를 끝내고 기다리던 전송을
-거둔다([§9](#9-request-completion--완료-경쟁과-timeout-budget)).
+이때는 entry를 등록해 request가 끝날 때까지 두고, 원래의 절대 deadline이 지나면 기다리던 전송을 거둔 뒤에 caller의 대기를
+끝낸다([§9](#9-request-completion--완료-경쟁과-timeout-budget)).
 Caller cancellation은 binding의 취소를 쓴다. Core request 하나로 끝나고 relocation을 거치지 않아서 이 절의
 나머지 규칙이 지키려는 것(`OperationId`로 여러 경로의 결과를 하나로 모으기)이 필요 없기 때문이다.
 

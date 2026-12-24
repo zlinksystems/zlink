@@ -256,6 +256,11 @@ A `not_required` peer is still left in the status's peer list. This lets an
 operator distinguish a normal connection omission from a connection
 failure. This state alone doesn't cause a RouteMesh to become `degraded`.
 
+**When the host of a RouteMesh peer has announced `relocating`, `relocated`, or `draining`, the state of that peer is `draining`
+regardless of its connection.** This is a normal state in which it accepts no new work. It is not part of the ready peer count, and this
+state alone neither makes the RouteMesh `degraded` nor makes `IsReady` `false`. Only the state of a peer that announced nothing is
+decided by its connection. This is the same rule as for a ClientServer target.
+
 When a RouteMesh would otherwise be `ready`, its overall state is `degraded` if a
 peer is `connecting` or `not_connected`, or if the Location Store is unavailable.
 A Channel having no ready target does not by itself change the RouteMesh's
@@ -596,6 +601,8 @@ or contract test.
 
 **Topology status**
 
+- While a host that is relocating or has relocated is still up, another host's RouteMesh status shows that peer as `draining`, and
+  `IsReady` is `true`.
 - RouteMesh, ClientServer, and automatic fanout each provide readiness and
   target state as one complete status.
 - Placement weight `0`, capacity exhaustion, and recovery match public

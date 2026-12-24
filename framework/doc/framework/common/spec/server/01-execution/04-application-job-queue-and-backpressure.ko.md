@@ -112,7 +112,7 @@ ClientServer에서 Server ROUTER는 Client DEALER에게 먼저 보내지 않는�
 unbind와 그 밖의 모든 일반 application job 유입도 예외 없이 이 순서를 따른다.
 
 <a id="job-memory"></a>
-**받기를 멈추는 것은 memory다. Job의 수로는 멈추지 않는다.** 상대가 이미 보낸 것은 `PAUSED`를 알린
+**`PAUSED`를 걸 수 있는 source는 memory로만 받기를 멈춘다. Job의 수로는 멈추지 않는다.** 상대가 이미 보낸 것은 `PAUSED`를 알린
 뒤에도 도착한다. 수로 멈추면 그것이 Core queue에 남아 host는 실제로 얼마나 밀렸는지 모른 채 `RUNNING`을
 알리고, 새 요청이 그 뒤에 다시 쌓인다. 그래서 도착한 것은 모두 받아 세고, memory가 상한에 닿을 때만
 permit을 주지 않는다.
@@ -140,11 +140,12 @@ permit을 주지 않는다.
 | STREAM, PUB/SUB, Classic fanout | job memory가 상한 이상. 또는 이 세 종류의 **합한 수**가 effective maximum(`MaxQueuedApplicationJobs`, 생략하면 profile이 정한 수) 이상 |
 
 - **합한 수**는 세 종류의 source에서 온 대기 job의 수와 세 종류의 source가 미리 확보한 permit의 수를 더한 값이다. 미리 확보하는
-  permit은 이 수를 effective maximum 위로 올리지 않는다. 미리 확보한 permit을 세지 않는 pressure count(§1)와는 다른 계산이다.
+  permit은 이 수를 effective maximum 위로 올리지 않는다. Receive한 record의 permit은 owner queue에 넣을 때 대기 job으로 옮겨 세고, 수신
+  회전이 끝나면 쓰지 않은 permit을 바로 반환한다. 미리 확보한 permit을 세지 않는 pressure count(§1)와는 다른 계산이다.
 - 다른 source에서 온 job은 합한 수에 넣지 않는다. 넣으면 다른 node에서 온 job이 밀린 동안 STREAM이 하나도 받지 못한다.
 - Session이 STREAM에서 받은 packet을 같은 host의 Actor로 [relay](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)해 만든 job은 STREAM에서 온 것으로
   센다. 세지 않으면 Actor가 밀려도 STREAM이 멈추지 않는다. Handler가 부른 그 밖의 send와 publish는 같은 host에서 만든 job이고,
-  다른 node로 간 relay는 그 node에서 RouteMesh로 온 job이다.
+  다른 host로 간 relay는 그 host에서 RouteMesh로 온 job이다.
 
 **이미 memory에 있는 것에 필요한 permit은 기다리지 않는다.** 위의 조건은 record를 받기 전이나 같은 host의 호출이 job을 만들기 전에
 한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 셋이다.
@@ -153,11 +154,16 @@ permit을 주지 않는다.
 - Session이 받은 packet을 같은 host의 Actor로 relay해 만든 job
 - 보관했다가 다시 실행할 수 있게 된 durable record(이 절의 뒤)
 
-이 job도 대기 job의 수, job memory와 합한 수에 그대로 더한다. 그래서 세 값은 상한을 넘을 수 있고, 넘은 동안에는 새 permit을 주지
-않는다.
+이 job도 대기 job의 수와 job memory에 그대로 더하고, 처음 받은 source가 STREAM·PUB/SUB·Classic fanout이면 합한 수에도 더한다. 그래서
+이 값들은 상한을 넘을 수 있다. 새 permit은 언제나 위 표의 조건만으로 정한다. 기다리지 않는 것은 permit뿐이며, Actor의 gate, FIFO와
+seal이 정하는 순서는 그대로 지킨다.
+
+Publish가 local target에게 만드는 첫 job의 permit은 [transaction이 시작된 뒤](01-submit-and-completion.ko.md#6-logical-multicast와-classic-fanout) 내부에서 기다린다.
+그래서 이 대기는 caller의 완료와 취소를 바꾸지 않는다.
 
 **기다리는 순서는 host에 하나다.** Permit을 줄 때는 지금 조건을 만족하는 source 가운데 가장 오래 기다린 것에 준다. 조건을 만족하지
-못한 source는 차례를 잃지 않고 다른 source를 막지도 않는다. 조건을 만족하는 waiter가 있으면 새 요청이 앞지르지 않는다.
+못한 source는 차례를 잃지 않고 다른 source를 막지도 않는다. 조건을 만족하는 waiter가 있으면 새 요청이 앞지르지 않는다. 같은 host에서
+job을 만드는 호출은 호출마다 source 하나로 본다.
 
 Ordinary ingress는 다음 순서를 지킨다.
 
@@ -392,8 +398,7 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
 수이며 받을 수 있는 job의 최대 수가 아니다. Pressure count는 `M`을 넘을 수 있다.
 
 - **상태를 거는 대상은 이 host에게 요청이 들어오는 socket뿐이다.** `PAUSED`는 "나에게 그만
-  보내라"는 말이므로, 보낼 상대가 요청을 보내는 쪽일 때만 뜻이 있다. §3에서 permit을 사용하는
-  유입이 들어오는 socket과 같은 집합이다.
+  보내라"는 말이므로, 보낼 상대가 요청을 보내는 쪽일 때만 뜻이 있다. 아래 표의 두 ROUTER뿐이다.
 
   | socket | 이 host에게 요청이 오나 | `PAUSED`를 거나 |
   |---|---|---|
@@ -430,8 +435,8 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   Job memory가 상한에 닿으면 더 받지 않는다([§3](#job-memory)). 받지 않은 것은 이쪽 Core queue에
   그대로 쌓인다. 그러면 Core가 byte 상한에 걸리고, 보내는 쪽이 거기서 막힌다(§1).
 
-내부 확인 조건 — 새 socket은 현재 host pressure 상태를 적용한 뒤 receive 대상 registry에
-게시하고, close는 먼저 registry에서 socket을 제거한 뒤 진행한다는 순서는 registry 구현의
+내부 확인 조건 — 새 socket은 상태를 적용할 대상 registry에 먼저 게시하고, 자기 차례에 현재 host pressure 상태를
+적용한 뒤에 receive를 시작한다. 그래서 게시와 겹친 전이도 그 socket에 적용된다. Close는 먼저 registry에서 socket을 제거한 뒤 진행한다는 순서는 registry 구현의
 white-box 불변 조건이다. Binding 호출은 queue, registry와 user callback lock 밖에서
 수행한다. Close와 경쟁한 lifecycle 결과 외의 설정 실패는 진단과 metric에 기록한다.
 
@@ -495,7 +500,7 @@ server→client outbound에는 적용하지 않는다.
 공개 표면(send·publish·request 결과 값, [Application job queue](../00-foundation/02-glossary.ko.md#application-job-queue)
 pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../06-observability/02-runtime-metrics.ko.md)
 이름)만으로 다음을 확인한다. 각 항목은 contract test 하나로 이어진다. Job memory의 값과 합한 수는 공개 표면에 없으므로, 그
-값을 보는 항목만 내부 계상값을 읽는 시험으로 확인한다.
+값을 보는 항목은 내부 계상값을 읽는 시험으로 확인한다. "내부 확인 조건"이라고 적은 항목도 같다.
 
 **두 capacity authority의 설정**
 
@@ -516,7 +521,8 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - 답을 기다리는 handler 뒤에 `MaxQueuedApplicationJobs`보다 많은 job이 쌓여도, 같은 host의 다른 owner로 이미 도착한 record를 받는다. 이때 host는
   `PAUSED`이므로 상대가 새로 보내는 것은 확인하지 않는다.
 - Job memory가 상한에 닿으면 모든 ordinary source가 받기를 멈추고, 내려가면 바로 다시 받는다. 작은 payload와 큰 payload에서
-  모두 확인한다. 상한을 넘기 전에 얻은 permit으로 받은 record는 모두 handler로 간다.
+  모두 확인한다. 상한을 넘기 전에 얻은 permit으로 받은 유효한 application record는, callback 전에 취소되거나 끝난 것이
+  아니면 모두 handler로 간다.
 - STREAM·PUB/SUB·Classic fanout을 함께 쓸 때 합한 수가 effective maximum에 닿으면 이 셋만 멈추고 RouteMesh와
   ClientServer Server는 계속 받는다. 세 source가 동시에 permit을 확보해도 합한 수가 effective maximum을 넘지 않는다. RouteMesh에서 온
   job이 밀려 있어도 STREAM은 합한 수가 effective maximum 아래이면 받는다.
@@ -524,7 +530,8 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - 합한 수 때문에 기다리는 source가 있어도 뒤에 온 RouteMesh의 waiter가 permit을 얻는다. 두 source가 모두 조건을 만족하면 먼저 기다린
   쪽이 얻고, 기다리던 source를 닫거나 취소하면 다음 source가 얻는다.
 - Job memory와 합한 수가 모두 상한에 닿아 있어도 1:N의 나머지 job, STREAM에서 온 relay와 보관했던 record는 기다리지 않고 실행 순서에
-  들어가며, 대기 job의 수, job memory와 합한 수에 더해진다.
+  들어간다. RouteMesh에서 온 것은 대기 job의 수와 job memory에만, STREAM·PUB/SUB·Classic fanout에서 온 것은 합한 수에도 더해진다.
+- 합한 수의 마지막 자리를 확보한 source가 받을 record 없이 회전을 끝내거나 닫히면, 기다리던 다른 source가 바로 그 자리를 얻는다.
 - 확인에 실패한 send·request는 owner queue의 sequence 관측값을 바꾸지 않는다.
 - Permit을 기다리는 ordinary ingress는 cancellable하게 기다리고, 그동안에도 terminal
   reply·error completion은 계속 진행한다.
@@ -542,7 +549,7 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 
 - 80% pause, 60% resume과 경계 사이 hysteresis가 정확하다.
 - 새 socket 동기화, close 경쟁과 stale transition이 최신 절대 상태를 깨지 않는다. `PAUSED`와 `RUNNING` 전이가 겹쳐도 마지막에 적용된
-  값이 현재 상태와 같다.
+  값이 현재 상태와 같다. 새 socket을 게시하는 도중에 전이가 일어나도 같다.
 - 작업 queue와 timer를 막아 둔 채로도 상태를 바꾼 실행 흐름이 socket에 적용한다(내부 확인 조건).
 - RouteMesh ROUTER-ROUTER socket과 ClientServer Server ROUTER에만 receive-flow state를
   적용하고, ClientServer Client DEALER에는 어떤 상태도 적용하지 않는다.

@@ -217,6 +217,10 @@ Peer state는 연결이 없는 두 경우를 구분한다.
 연결 생략과 연결 장애를 구분할 수 있다. 이 상태 하나만으로 RouteMesh를 `degraded`로
 바꾸지 않는다.
 
+**RouteMesh peer의 host가 `relocating`·`relocated`·`draining`을 알렸으면 그 peer의 state는 연결과 관계없이 `draining`이다.**
+새 작업을 받지 않는 정상 상태이므로 ready peer 수에 넣지 않고, 이 상태 하나만으로 RouteMesh를 `degraded`로 바꾸거나 `IsReady`를
+`false`로 만들지 않는다. 알리지 않은 peer의 state만 연결 상태로 정한다. ClientServer target과 같은 규칙이다.
+
 RouteMesh가 그 밖의 조건에서 `ready`일 때, peer가 `connecting`·`not_connected`이거나 Location
 Store를 사용할 수 없으면 전체 state는 `degraded`다. Channel에 ready target이 없더라도 그 사실만으로
 RouteMesh 전체 state를 바꾸지 않는다.
@@ -502,6 +506,7 @@ permit을 얻기 전에 receive하지 않으므로 이 수를 늘리지 않는�
 - RouteMesh, ClientServer와 automatic fanout은 각각 하나의 완전한 status로
   readiness와 target 상태를 제공한다.
 - Placement weight `0`, capacity exhaustion과 recovery가 public status와 일치한다.
+- 이동 중이거나 이동을 마친 host가 떠 있으면, 다른 host의 RouteMesh status에서 그 peer는 `draining`이고 `IsReady`는 `true`다.
 - Automatic fanout의 15초 record timeout은 해당 publisher만 unavailable로 바꾼다.
 
 **변화 관찰**

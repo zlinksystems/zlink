@@ -814,14 +814,15 @@ tied to the receiving side's processing speed
 owns local/remote error classification; [§9 of that document](../00-foundation/07-framework-error-model.en.md#9-verification-requirements)
 owns the public observations.
 
-Work handled by the Spot control claim **doesn't share** the application queue
-limit. If join/leave and lifecycle control failed due to business-payload backlog,
+Work handled by the Spot control claim **does not fail** because business payload is backed up.
+If join/leave and lifecycle control failed for that reason,
 there would be no way left to clear the backlog.
 
 **The control claim has no limit of its own.** It is kept separate from the application queue
-only to order the work; how much has piled up is counted in one place per host, as the
-number of jobs and their memory. As control keeps arriving that number rises and `PAUSED` goes out, and the consecutive cap in the
-priority rule below still gives application payload its turn.
+only to order the work. Control that ends inside the Framework returns its permit right after it is handled, so it does not
+stay as a waiting job. A job that runs a callback, such as join or leave, is counted like any other callback in one place per host, as the
+number of jobs and their memory ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory)).
+The consecutive cap in the priority rule below still gives application payload its turn.
 
 ### 5.4 Spot Turn and Callback Order
 
