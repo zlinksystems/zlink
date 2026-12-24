@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.Zlink;
@@ -13,6 +12,7 @@ import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.eventing.ZlinkTimer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitor;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -32,7 +32,7 @@ final class ZLinkJavaSocketMonitorTest {
         verifyCloseWakesWait(true);
     }
 
-    @RepeatedTest(value = 200, failureThreshold = 1)
+    @RepeatTest(value = 200, failureThreshold = 1)
     void closeWakesPollWhenSourceCloseDoesNot() throws Exception {
         var entered = new CountDownLatch(1);
         try (var context = Zlink.createContext();

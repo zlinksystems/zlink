@@ -39,6 +39,7 @@
 #include <latch>
 #include <stop_token>
 #include <thread>
+#include <vector>
 #include "../support/location_runtime_pending_renew_fixture.hpp"
 #include "../support/location_runtime_lease_timing.hpp"
 
@@ -72,6 +73,16 @@ class advancing_claim_store_t : public in_memory_location_repository_t
         return in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
                                                                   cancellation);
     }
+
+    zlink::framework::task_t<zlink::framework::owner_lease_renew_result_t>
+    renew_owner_lease (zlink::framework::location_owner_token_t token,
+                       std::chrono::milliseconds ttl) override
+    {
+        ++renew_calls;
+        return in_memory_location_repository_t::renew_owner_lease (std::move (token), ttl);
+    }
+
+    int renew_calls = 0;
 
   private:
     std::chrono::steady_clock::time_point &_now;
@@ -194,6 +205,12 @@ TEST (ZLinkFrameworkLocationRuntime, RejectsLeaseRenewalWindowOverflow)
 class timed_renew_repository_t final : public in_memory_location_repository_t
 {
   public:
+    timed_renew_repository_t (std::chrono::steady_clock::time_point &now,
+                              std::chrono::milliseconds renew_duration) :
+        _now (now), _renew_duration (renew_duration)
+    {
+    }
+
     std::future<std::chrono::steady_clock::time_point> second_renew_called ()
     {
         return _second_renew_called.get_future ();
@@ -204,76 +221,53 @@ class timed_renew_repository_t final : public in_memory_location_repository_t
                        std::chrono::milliseconds ttl) override
     {
         if (++_calls == 2)
-            _second_renew_called.set_value (std::chrono::steady_clock::now ());
+            _second_renew_called.set_value (_now);
+        _now += _renew_duration;
         return in_memory_location_repository_t::renew_owner_lease (std::move (token), ttl);
     }
 
   private:
+    std::chrono::steady_clock::time_point &_now;
+    std::chrono::milliseconds _renew_duration;
     int _calls = 0;
     std::promise<std::chrono::steady_clock::time_point> _second_renew_called;
 };
 
 TEST (ZLinkFrameworkLocationRuntime, CompletedHeartbeatWaitsUntilPreviousStartPlusInterval)
 {
-    timed_renew_repository_t store;
+    using access_t = zlink::framework::runtime::location_runtime_test_access_t;
+    auto now = std::chrono::steady_clock::now ();
+    timed_renew_repository_t store (now, std::chrono::milliseconds (50));
     const auto interval = std::chrono::milliseconds (400);
     location_runtime_t runtime (store,
                                 location_options_t{.owner_lease_renew_interval = interval,
                                                    .owner_lease_renew_timeout = interval / 4},
                                 "owner-spacing");
     auto second_renew_called = store.second_renew_called ();
-    // The runtime starts a renewal before its state lane hands the request to the store, so a
-    // store call time is later than the runtime's start time by a scheduling delay that differs
-    // per renewal. Only a time taken before startup bounds the runtime's start times from below:
-    // the first heartbeat starts one interval after startup, and the second starts one interval
-    // after the first started.
-    const auto start_requested_at = std::chrono::steady_clock::now ();
-    runtime.start (zlink::routing_id_t::from ("node-spacing"));
-    ASSERT_EQ (std::future_status::ready, second_renew_called.wait_for (std::chrono::seconds (5)));
-    EXPECT_GE (second_renew_called.get () - start_requested_at, 2 * interval);
-    runtime.stop ();
+    const auto start_requested_at = now;
+    int waits = 0;
+    access_t::run_heartbeat (
+      runtime, [&] { return now; },
+      [&] (std::chrono::milliseconds remaining) {
+          now += remaining;
+          return ++waits <= 2;
+      });
+    ASSERT_EQ (std::future_status::ready, second_renew_called.wait_for (std::chrono::seconds (0)));
+    // The time a renewal takes does not move the next start.
+    EXPECT_EQ (second_renew_called.get () - start_requested_at, 2 * interval);
+    EXPECT_TRUE (runtime.cleanup_owner ());
 }
-
-class slow_claim_repository_t final : public in_memory_location_repository_t
-{
-  public:
-    explicit slow_claim_repository_t (std::chrono::milliseconds claim_delay) :
-        _claim_delay (claim_delay)
-    {
-    }
-
-    std::future<void> first_renew_called () { return _first_renew_called.get_future (); }
-
-    zlink::framework::task_t<zlink::framework::owner_lease_claim_result_t>
-    claim_owner_lease (std::string owner_id, std::chrono::milliseconds ttl) override
-    {
-        std::this_thread::sleep_for (_claim_delay);
-        return in_memory_location_repository_t::claim_owner_lease (std::move (owner_id), ttl);
-    }
-
-    zlink::framework::task_t<zlink::framework::owner_lease_renew_result_t>
-    renew_owner_lease (zlink::framework::location_owner_token_t token,
-                       std::chrono::milliseconds ttl) override
-    {
-        if (++_renew_calls == 1)
-            _first_renew_called.set_value ();
-        return in_memory_location_repository_t::renew_owner_lease (std::move (token), ttl);
-    }
-
-  private:
-    std::chrono::milliseconds _claim_delay;
-    std::atomic_int _renew_calls = 0;
-    std::promise<void> _first_renew_called;
-};
 
 TEST (ZLinkFrameworkLocationRuntime, RenewLatenessIsMeasuredFromTheHeartbeatSchedule)
 {
     // Lateness compares the renewal start with the scheduled deadline (the initial lease
     // operation start plus one interval), rather than with the claim start itself. A slow claim
     // must not be reported in full as heartbeat lateness.
+    using access_t = zlink::framework::runtime::location_runtime_test_access_t;
     metric_test::provider_t metrics;
     const auto claim_delay = std::chrono::milliseconds (300);
-    slow_claim_repository_t store (claim_delay);
+    auto now = std::chrono::steady_clock::now ();
+    advancing_claim_store_t store (now, claim_delay, false);
     location_runtime_t runtime (
       store,
       location_options_t{.owner_lease_renew_interval = std::chrono::milliseconds (100),
@@ -281,9 +275,14 @@ TEST (ZLinkFrameworkLocationRuntime, RenewLatenessIsMeasuredFromTheHeartbeatSche
       "owner-lateness");
     runtime.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
     runtime.register_metric_scope ("mesh", "lateness-mesh").result ().value ();
-    auto first_renew_called = store.first_renew_called ();
-    runtime.start (zlink::routing_id_t::from ("node-lateness"));
-    ASSERT_EQ (std::future_status::ready, first_renew_called.wait_for (std::chrono::seconds (5)));
+    int waits = 0;
+    access_t::run_heartbeat (
+      runtime, [&] { return now; },
+      [&] (std::chrono::milliseconds remaining) {
+          now += remaining;
+          return ++waits <= 1;
+      });
+    EXPECT_EQ (1, store.renew_calls);
 
     std::optional<metric_test::sdk::HistogramPointData> lateness;
     const auto data = metrics.collect ();
@@ -302,7 +301,7 @@ TEST (ZLinkFrameworkLocationRuntime, RenewLatenessIsMeasuredFromTheHeartbeatSche
                 lateness = *histogram;
         }
     }
-    runtime.stop ();
+    EXPECT_TRUE (runtime.cleanup_owner ());
     ASSERT_TRUE (lateness.has_value ());
     EXPECT_LT (opentelemetry::nostd::get<double> (lateness->max_),
                std::chrono::duration<double> (claim_delay).count ());
@@ -310,21 +309,38 @@ TEST (ZLinkFrameworkLocationRuntime, RenewLatenessIsMeasuredFromTheHeartbeatSche
 
 TEST (ZLinkFrameworkLocationRuntime, PendingHeartbeatDoesNotOverlapAndCompletionWakesNextRenewal)
 {
+    using access_t = zlink::framework::runtime::location_runtime_test_access_t;
     pending_renew_repository_t store;
     const auto interval = std::chrono::milliseconds (400);
     location_runtime_t runtime (store, location_options_t{.owner_lease_renew_interval = interval},
                                 "owner-pending");
     auto started = store.renew_started ();
     auto next = store.next_renew_started ();
-    runtime.start (zlink::routing_id_t::from ("node-pending"));
+    std::atomic<std::chrono::steady_clock::time_point> now{std::chrono::steady_clock::now ()};
+    std::vector<std::chrono::milliseconds> waits;
+    auto heartbeat = std::async (std::launch::async, [&] {
+        access_t::run_heartbeat (
+          runtime, [&] { return now.load (); },
+          [&] (std::chrono::milliseconds remaining) {
+              waits.push_back (remaining);
+              now.store (now.load () + remaining);
+              return store.renew_calls () < 2 && waits.size () < 5;
+          });
+    });
     ASSERT_EQ (std::future_status::ready, started.wait_for (std::chrono::seconds (5)));
-    EXPECT_EQ (std::future_status::timeout, next.wait_for (interval + interval / 4));
+    // The next renewal is due from here on, so only the pending one holds it back.
+    now.store (now.load () + interval);
+    EXPECT_EQ (std::future_status::timeout, next.wait_for (std::chrono::milliseconds (100)));
     const auto lease = store.read_owner_lease ("owner-pending").result ().value ();
     const auto &found = std::get<zlink::framework::owner_lease_found_t> (lease);
     store.complete_renew (
       zlink::framework::owner_lease_renewed_t{found.lease_expires_at, found.store_now});
     EXPECT_EQ (std::future_status::ready, next.wait_for (interval / 4));
-    runtime.stop ();
+    heartbeat.get ();
+    ASSERT_GE (waits.size (), 2u);
+    EXPECT_EQ (waits[0], interval);
+    EXPECT_EQ (waits[1], std::chrono::milliseconds::zero ());
+    EXPECT_TRUE (runtime.cleanup_owner ());
 }
 
 TEST (ZLinkFrameworkLocationRuntime, HeartbeatContinuesWhenRenewCompletesAsynchronously)

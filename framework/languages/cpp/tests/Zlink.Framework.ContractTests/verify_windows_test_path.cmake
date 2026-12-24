@@ -35,7 +35,10 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
     "project(windows_test_path NONE)\n"
     "enable_testing()\n"
     "set(WIN32 TRUE)\n"
-    "set(ZLINK_FRAMEWORK_CPP_DIR [==[${fixture_root}/cpp]==])\n"
+    "set(ZLINK_FRAMEWORK_CPP_REPO_ROOT [==[${fixture_root}/repo/a/..]==])\n"
+    "set(zlink_framework_cpp_SOURCE_DIR [==[${fixture_root}/cpp]==])\n"
+    "set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR [==[${fixture_root}/runtime]==])\n"
+    "set(zlink_framework_cpp_BINARY_DIR [==[${fixture_root}/build]==])\n"
     "set(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX [==[${fixture_root}/core]==])\n"
     "set(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX [==[${fixture_root}/binding]==])\n"
     "${vcpkg_setup}${registration}\n"
@@ -59,12 +62,17 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
   endif()
   list(GET test_environment 1 custom_environment)
   list(LENGTH test_environment environment_count)
-  list(GET test_environment 2 source_root_environment)
-  if(NOT environment_count EQUAL 3 OR NOT custom_environment STREQUAL "PROBE=value")
+  list(SUBLIST test_environment 2 -1 directory_environment)
+  if(NOT environment_count EQUAL 6 OR NOT custom_environment STREQUAL "PROBE=value")
     message(FATAL_ERROR "${case}: custom test environment was not preserved")
   endif()
-  if(NOT source_root_environment STREQUAL "ZLINK_CPP_SOURCE_ROOT=${fixture_root}/cpp")
-    message(FATAL_ERROR "${case}: unexpected ZLINK_CPP_SOURCE_ROOT: ${source_root_environment}")
+  set(expected_directories
+    "ZLINK_CPP_REPOSITORY_ROOT=${fixture_root}/repo"
+    "ZLINK_CPP_SOURCE_ROOT=${fixture_root}/cpp"
+    "ZLINK_CPP_RUNTIME_ROOT=${fixture_root}/runtime"
+    "ZLINK_CPP_BUILD_ROOT=${fixture_root}/build")
+  if(NOT directory_environment STREQUAL expected_directories)
+    message(FATAL_ERROR "${case}: unexpected test directories: ${directory_environment}")
   endif()
   message(STATUS "${case}: Windows test PATH passed (configure only)")
 endforeach()

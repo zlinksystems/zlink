@@ -1116,8 +1116,10 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     [Fact]
     public async Task Hung_AutoConnect_Read_Enters_FailStatic_At_The_Lease_Renew_Bound()
     {
+        // The first tick has to finish within this bound too, also when it is the first code of
+        // the process to run and pays for its compilation.
         var fixture = await FixtureAsync(options =>
-            options.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25)
+            options.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(250)
         );
         await fixture.PublishPeerAsync("r1", "tcp://r:1");
         await fixture.Reconciler.TickAsync();

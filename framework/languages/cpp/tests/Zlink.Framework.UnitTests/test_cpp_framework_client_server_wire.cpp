@@ -3,6 +3,7 @@
 #include "runtime/protocol/record_envelope.hpp"
 #include "service-wire-v1.pb.h"
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/service_control_fixture.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "service_wire_validator.generated.hpp"
@@ -136,7 +137,7 @@ void record_envelope_contract (const std::vector<std::uint8_t> &hello)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
         const protocol::client_server_client_admission_t descriptor{"alpha", "none", 1048576};
@@ -213,7 +214,8 @@ int main ()
             reject (decode_service_control (mesh_head), 1, "payload-descriptor-frame");
         }
 
-        std::ifstream stream (ZLINK_SERVICE_WIRE_GOLDEN_DIR "/service-decoder-fixtures-v2.json");
+        std::ifstream stream (
+          zlink::framework::test::wire_golden ("service-decoder-fixtures-v2.json"));
         const auto fixture = nlohmann::json::parse (stream);
         std::size_t liveness_cases = 0;
         for (const auto &item : fixture.at ("canonical")) {
@@ -247,4 +249,5 @@ int main ()
         std::cerr << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

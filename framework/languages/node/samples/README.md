@@ -24,7 +24,8 @@ reachable from inside the repository; not needed to run the samples).
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **Node.js 22 or newer.** `@zlink-systems/zlink` declares `"engines": { "node": ">=22" }`.
   Check with `node --version`. Starting at `@zlink-systems/framework` 0.18.1, it pins
@@ -46,7 +47,7 @@ That directory contains `Bingo.Ts/`, `TicTacToe.Ts/`, … the seven samples. Eac
 `@zlink-systems/*` from the npm registry at the version that sample pins. Samples are not an npm
 workspace, so install each one separately.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 cd Bingo.Ts
@@ -115,7 +116,7 @@ Linux/WSL has no separate build step — `run_sample.sh` in "Run" below builds i
 Each sample has a `run_sample.sh` (Linux/WSL) and `run_sample.ps1` (Windows); one invocation runs
 one sample. Call it from this directory as-is.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./TicTacToe.Ts/run_sample.sh

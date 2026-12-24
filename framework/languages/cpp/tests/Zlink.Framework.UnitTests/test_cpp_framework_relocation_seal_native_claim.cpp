@@ -36,7 +36,7 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
-#include "../support/relocation_seal_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 
@@ -469,7 +469,7 @@ TEST (FrameworkRelocationSealContract, native_public_requester_terminal_uses_reg
     // The production source registration uses this completion port. Native originals
     // have no raw pending entry; their original public operation owns the reply.
     const bool completed =
-      host::public_host_runtime_test_access_t::dispatch (*host)
+      host::public_host_runtime_test_access_t::stateful_dispatch (*host)
         .complete_relocated_source_async (spot, saved.front ().sequence, relay,
                                           protocol::application_payload_t::from_parts (response))
         .result ()

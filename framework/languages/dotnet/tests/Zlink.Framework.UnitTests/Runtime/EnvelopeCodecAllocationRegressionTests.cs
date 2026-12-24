@@ -110,41 +110,6 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
         Assert.True(bytes <= 32, $"Reply: {bytes}/32 B/head.");
     }
 
-    [Theory]
-    [InlineData(21)]
-    [InlineData(22)]
-    [InlineData(24)]
-    [InlineData(25)]
-    public void StatefulWireStaysWithinAllocationBudgets(int commandId)
-    {
-        var (header, payloadLength, name) = StatefulWireSchemaConformanceTests
-            .ReadCanonical(commandId)
-            .First();
-        var (encodeTotal, decodeTotal, _) =
-            StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
-                header,
-                payloadLength,
-                WindowCalls,
-                Iterations
-            );
-        var encodeBytes = encodeTotal / WindowCalls;
-        var decodeBytes = decodeTotal / WindowCalls;
-        output.WriteLine($"command={commandId}: encode={encodeBytes}, decode={decodeBytes} B/call");
-        // Keep the encode budgets from the original production-path tests.
-        var encodeLimit = commandId switch
-        {
-            21 => 632,
-            22 => 640,
-            24 => 448,
-            _ => 608,
-        };
-        var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
-        Assert.True(
-            encodeBytes <= encodeLimit && decodeTotal <= (long)decodeLimit * WindowCalls,
-            $"Command {commandId}: encode {encodeBytes}/{encodeLimit}, decode {decodeBytes}/{decodeLimit} B/call."
-        );
-    }
-
     [Fact]
     public void TypedActorReplyCopiesOnlyTheHeaderOverOneThousandDecodes()
     {

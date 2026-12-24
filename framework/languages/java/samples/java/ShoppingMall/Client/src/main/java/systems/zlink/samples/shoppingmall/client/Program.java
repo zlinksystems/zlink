@@ -52,16 +52,8 @@ public final class Program {
                                             "cart-success",
                                             "pm-ok",
                                             "concurrent-order"));
-            Messages.StartOrderRes concurrentA =
-                    firstConcurrent.exceptionally(failure -> null).get();
-            Messages.StartOrderRes concurrentB =
-                    secondConcurrent.exceptionally(failure -> null).get();
-            ensure(concurrentA != null || concurrentB != null);
-            Messages.StartOrderRes concurrent = concurrentA != null ? concurrentA : concurrentB;
-            ensure(
-                    concurrentA == null
-                            || concurrentB == null
-                            || concurrentA.orderId().equals(concurrentB.orderId()));
+            Messages.StartOrderRes concurrent = firstConcurrent.get();
+            ensure(concurrent.orderId().equals(secondConcurrent.get().orderId()));
             waitForStatus(concurrent.orderId(), Messages.OrderStatuses.Confirmed);
             emitOrder("concurrent", concurrent);
 
@@ -133,7 +125,8 @@ public final class Program {
         }
 
         private <T> T post(String base, String path, Object body, Class<T> type) throws Exception {
-            var request = ZLinkHttpClient.create(base).post(path);
+            var request =
+                    ZLinkHttpClient.create(base).post(path).timeout(SampleTimings.HttpTimeout);
             if (!(body instanceof String value) || !value.isEmpty()) {
                 request.body(body);
             }

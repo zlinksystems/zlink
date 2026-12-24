@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "runtime_context_hooks_environment.hpp"
+#include "../support/serial_execution_queue_test_access.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -709,30 +710,8 @@ TEST (ZLinkFrameworkSharedSerialTurn, ActiveFailureRemainsOwnedByHandlerTerminal
 }
 
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_node_runtime_test_access.hpp"
 #include "runtime/dispatch/blocking_task.hpp"
-
-namespace zlink::framework::detail
-{
-struct spot_node_runtime_test_access_t
-{
-    template <typename Node>
-    static task_t<void> create (Node &node,
-                                std::shared_ptr<spot_serial_executor_t::preparation_t> preparation,
-                                std::shared_ptr<runtime::serial_execution_queue_t> queue)
-    {
-        if constexpr (std::is_same_v<decltype (node.create_spot_context (
-                                       "preparing", spot_id_t ("cancelled"), {}, 1, {}, {}, 1,
-                                       queue, nullptr, preparation)),
-                                     local_spot_create_result_t>)
-            (void) node.create_spot_context ("preparing", spot_id_t ("cancelled"), {}, 1, {}, {}, 1,
-                                             queue, nullptr, preparation);
-        else
-            (void) co_await node.create_spot_context ("preparing", spot_id_t ("cancelled"), {}, 1,
-                                                      {}, {}, 1, queue, nullptr, preparation);
-        co_return;
-    }
-};
-}
 
 #ifdef __linux__
 #include <sched.h>
@@ -832,15 +811,6 @@ TEST (SpotPreparationDeathTest, CancelledCreationReleasesBlockingWorkerWhileDisc
       ::testing::ExitedWithCode (0), "cancelled=1");
 }
 #endif
-
-namespace zlink::framework::runtime
-{
-// Reaches the producer boundary of an Actor mailbox from a test thread.
-struct serial_execution_queue_test_access_t
-{
-    static std::mutex &producer_boundary (serial_execution_queue_t &queue) { return queue._mutex; }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {

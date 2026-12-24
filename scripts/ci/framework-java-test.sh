@@ -1,44 +1,174 @@
 #!/usr/bin/env bash
+# Runs the Framework Java tests one CI machine is responsible for.
+#   framework-java-test.sh <platform> [group]         run the group's test tasks (default: all)
+#   framework-java-test.sh --plan <platform> [group]  print the workflow steps the group needs
+#   framework-java-test.sh --tasks <platform> [group] print "<group> <task>" for the test tasks of the
+#                                                     group (default: of every group in the layout)
 set -eo pipefail
-worker_count=2
+
+core_test=:zlink-framework-core:test
+
+# Every test task of a platform.
+test_tasks() {
+  cat <<'EOF_TASKS'
+:zlink-framework-core:test
+:zlink-framework-core:integrationTest
+:zlink-framework-kotlin:test
+:zlink-framework-spring-boot-starter:test
+:zlink-framework-spring-boot-starter:integrationTest
+:zlink-framework-locations-redis:test
+:zlink-framework-locations-etcd:test
+:zlink-framework-locations-postgresql:test
+:zlink-framework-locations-etcd:contractTest
+:zlink-framework-testkit:test
+:zlink-framework-testkit:contractTest
+:zlink-framework-testkit:fakeBackendTest
+:zlink-framework-core:contractTest
+:zlink-framework-kotlin:contractTest
+:zlink-framework-kotlin:integrationTest
+:zlink-framework-locations-etcd:integrationTest
+:zlink-framework-provider-abstractions:contractTest
+:zlink-framework-codec-protobuf:test
+:zlink-framework-codec-msgpack:test
+:zlink-http-client:test
+:zlink-http-client-kotlin:test
+EOF_TASKS
+  if [[ "${platform}" == linux-* ]]; then
+    echo :zlink-stream-connector:test
+  fi
+}
+
+# The only place that assigns work to CI machines: platform, group, then what the group runs.
+#   core:<i>   shard i of the core test task; the shard count is the platform's number of core
+#              entries (the class rule is in framework/languages/java/build.gradle.kts)
+#   :<task>    that Gradle task
+#   rest       every task no group of the platform names; its group also saves the Gradle cache
+#   checks, contracts, samples   workflow steps other than the test tasks
+# The group "all" is not listed: it is everything of the platform on one machine.
+# Balanced with the times of run 51404105041 in seconds (Linux / Windows): core shards
+# 113, 135, 57 / 146, 174; core integrationTest 47 / 46; Spring integrationTest 123 / 4;
+# contracts 159 / none; samples 59 / 91; the Node packages of the stream connector test 69 / none.
+layout() {
+  cat <<'EOF_LAYOUT'
+linux-x64 a core:0 :zlink-framework-spring-boot-starter:integrationTest checks samples
+linux-x64 b core:1 :zlink-framework-core:integrationTest rest
+linux-x64 c core:2 :zlink-framework-spring-boot-starter:test :zlink-stream-connector:test contracts
+win-x64   a core:0 rest
+win-x64   b core:1 :zlink-framework-core:integrationTest :zlink-framework-spring-boot-starter:test samples checks
+EOF_LAYOUT
+}
+
+# Sets tasks, steps and shard for ${platform} and ${group}.
+select_group() {
+  local row_platform row_group items item task shard_count=0 found=false rest=false named=" "
+  tasks=()
+  steps=" "
+  shard=""
+  while read -r row_platform row_group items; do
+    [[ "${row_platform}" == "${platform}" ]] || continue
+    for item in ${items}; do
+      case "${item}" in
+        core:*) shard_count=$((shard_count + 1)) ;;
+        :*) named+="${item} " ;;
+      esac
+      [[ "${group}" == "${row_group}" || "${group}" == all ]] || continue
+      found=true
+      case "${item}" in
+        core:*) shard="${item#core:}"; tasks+=("${core_test}") ;;
+        rest) rest=true ;;
+        :*) tasks+=("${item}") ;;
+        *) steps+="${item} " ;;
+      esac
+    done
+  done < <(layout)
+  if [[ "${found}" != true ]]; then
+    echo "unknown Framework Java test group: '${platform}' '${group}'" >&2
+    exit 2
+  fi
+  if [[ "${group}" == all ]]; then
+    mapfile -t tasks < <(test_tasks)
+    shard=""
+  elif [[ "${rest}" == true ]]; then
+    while read -r task; do
+      if [[ "${task}" != "${core_test}" && "${named}" != *" ${task} "* ]]; then
+        tasks+=("${task}")
+      fi
+    done < <(test_tasks)
+  fi
+  if [[ -n "${shard}" ]]; then
+    shard="${shard}/${shard_count}"
+  fi
+  if [[ "${rest}" == true ]]; then
+    steps+="save-cache "
+  fi
+  # Services only some test tasks use. Every group runs core tests, which use Redis and the UDP
+  # issuer, so the workflow prepares those on every Linux machine.
+  if [[ "${platform}" == linux-* ]]; then
+    for task in "${tasks[@]}"; do
+      case "${task}" in
+        :zlink-stream-connector:test) steps+="node " ;;
+        :zlink-framework-locations-postgresql:test | :zlink-framework-kotlin:contractTest) steps+="postgres " ;;
+      esac
+    done
+  fi
+}
+
+mode=run
+if [[ "${1}" == --* ]]; then
+  mode="${1#--}"
+  shift
+fi
+platform="${1}"
+
+if [[ "${mode}" == tasks ]]; then
+  for group in ${2:-$(layout | awk -v platform="${platform}" '$1 == platform { print $2 }')}; do
+    select_group
+    printf "${group} %s\n" "${tasks[@]}"
+  done
+  exit 0
+fi
+
+group="${2:-all}"
+select_group
+
+case "${mode}" in
+  run) ;;
+  plan)
+    echo "shard=${shard}"
+    for step in checks contracts samples node postgres save-cache; do
+      if [[ "${steps}" == *" ${step} "* ]]; then echo "${step}=true"; else echo "${step}=false"; fi
+    done
+    exit 0
+    ;;
+  *)
+    echo "unknown mode: --${mode}" >&2
+    exit 2
+    ;;
+esac
+
+worker_count=$(nproc)
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   worker_count=1
 fi
-dump_dir="${RUNNER_TEMP}/framework-java-thread-dumps/${1}"
-mkdir -p "${dump_dir}"
-bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 3600 600 "${dump_dir}" &
-watchdog_pid=$!
-stop_watchdog() {
-  kill "${watchdog_pid}" 2>/dev/null || true
-  wait "${watchdog_pid}" 2>/dev/null || true
-}
-trap stop_watchdog EXIT
-extra_tasks=()
-if [[ "${1}" == linux-* ]]; then
-  extra_tasks+=( :zlink-stream-connector:test )
+gradle_args=(--no-daemon --max-workers="${worker_count}" -Pzlink.includeSamples=false)
+if [[ -n "${shard}" ]]; then
+  gradle_args+=("-Pzlink.testShard=${shard}")
+fi
+if [[ "${platform}" == linux-* ]]; then
   export ZLINK_REQUIRE_PG=1
 fi
-./gradlew --no-daemon --max-workers="${worker_count}" \
-  :zlink-framework-core:test \
-  :zlink-framework-core:integrationTest \
-  :zlink-framework-kotlin:test \
-  :zlink-framework-spring-boot-starter:test \
-  :zlink-framework-spring-boot-starter:integrationTest \
-  :zlink-framework-locations-redis:test \
-  :zlink-framework-locations-etcd:test \
-  :zlink-framework-locations-postgresql:test \
-  :zlink-framework-locations-etcd:contractTest \
-  :zlink-framework-testkit:test \
-  :zlink-framework-testkit:contractTest \
-  :zlink-framework-testkit:fakeBackendTest \
-  :zlink-framework-core:contractTest \
-  :zlink-framework-kotlin:contractTest \
-  :zlink-framework-kotlin:integrationTest \
-  :zlink-framework-locations-etcd:integrationTest \
-  :zlink-framework-provider-abstractions:contractTest \
-  :zlink-framework-codec-protobuf:test \
-  :zlink-framework-codec-msgpack:test \
-  :zlink-http-client:test \
-  :zlink-http-client-kotlin:test \
-  "${extra_tasks[@]}" \
-  -Pzlink.includeSamples=false
+# --continue: a failing task must not hide the results of the others. The longest test takes about a minute, so
+# ten minutes without a test event are a hang.
+status=0
+bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 600 \
+  "${RUNNER_TEMP}/framework-java-thread-dumps/${platform}" \
+  ./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
+# A task has results only when it compiled and got everything it downloads, so the Gradle home is
+# complete once every task has some, also when a test failed.
+ran_all=true
+for task in "${tasks[@]}"; do
+  IFS=: read -r _ module name <<<"${task}"
+  compgen -G "${module}/build/test-results/${name}/*.xml" > /dev/null || ran_all=false
+done
+echo "ran-all=${ran_all}" >> "${GITHUB_OUTPUT:-/dev/null}"
+exit "${status}"

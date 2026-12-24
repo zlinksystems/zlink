@@ -73,31 +73,6 @@ final class ZLinkActorSpotAdmission {
         return requireActors().destroyFromEntrySpot(nodeRid, actor);
     }
 
-    CompletionStage<Void> leaveRoutedActorToLocalEntry(
-            ZLinkActor actor,
-            RoutingId entryNodeRid,
-            String entrySpotId,
-            long entrySpotGeneration,
-            Function<String, CompletionStage<ZLinkSpotActorJoinResult>> admissionCallback,
-            Function<ZLinkActor, CompletionStage<Void>> joinedCallback) {
-        ZLinkActorRuntime runtime = requireActors();
-        return invokeAdmissionCallback(admissionCallback, actor.context().actorId())
-                .thenCompose(
-                        response ->
-                                effectiveResponse(response).accepted()
-                                        ? runtime.leaveSourceForLocalMove(actor)
-                                        : CompletableFuture.failedFuture(
-                                                new ZLinkConfigurationException(
-                                                        "actor Entry Spot join was rejected: "
-                                                                + actor.context().actorId())))
-                .thenCompose(
-                        ignored ->
-                                runtime.commitEntryLocation(
-                                        actor, entryNodeRid, entrySpotId, entrySpotGeneration))
-                .thenRun(() -> runtime.completeRemoteMove(actor))
-                .thenCompose(ignored -> joinedCallback.apply(actor));
-    }
-
     CompletionStage<ZLinkSpotActorJoinResult> prepareCanonicalRoutedActor(
             ZLinkActorSpotRoutePackets.TransferRequest request,
             String targetSpotId,
@@ -246,9 +221,5 @@ final class ZLinkActorSpotAdmission {
         return actors == null
                 ? CompletableFuture.completedFuture(null)
                 : actors.discardTargetJoins(spot);
-    }
-
-    ZLinkActorRuntime runtime() {
-        return requireActors();
     }
 }

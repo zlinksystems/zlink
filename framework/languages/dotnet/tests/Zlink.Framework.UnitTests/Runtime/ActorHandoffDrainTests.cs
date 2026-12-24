@@ -305,11 +305,14 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
         bool accepted
     ) => new(accepted, "application/json", [42], request.DeadlineUnixTimeMilliseconds);
 
+    public static IEnumerable<object[]> RejectedJoinRuns() =>
+        Enumerable
+            .Range(1, TestRepeat.Count(3))
+            .Select(run => new object[] { run, true })
+            .Append(new object[] { 0, false });
+
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(3, true)]
-    [InlineData(0, false)]
+    [MemberData(nameof(RejectedJoinRuns))]
     public async Task RejectedJoin_ShutdownDoesNotWaitForReplyCache(int run, bool remote)
     {
         var traceDirectory = Environment.GetEnvironmentVariable("ZLINK_TEST_FLOW_DIRECTORY");

@@ -522,7 +522,7 @@ extern "C" ZLINK_OBSERVER_EXPORT int zlink_request_observer_verify ()
     }
 }
 #else
-int main ()
+int main (int, char **)
 {
     // Asynchronous completions require a live owner (#1867); it exists before any
     // allocation is measured.
@@ -530,5 +530,6 @@ int main ()
     const auto measured = verify_all (1000);
     std::cout << "public-request-submit iterations=1000 allocations=" << measured.allocations
               << '\n';
+    return 0;
 }
 #endif

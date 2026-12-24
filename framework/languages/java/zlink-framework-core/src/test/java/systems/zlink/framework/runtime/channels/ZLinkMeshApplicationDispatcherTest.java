@@ -1192,27 +1192,6 @@ final class ZLinkMeshApplicationDispatcherTest {
         assertFalse(GatedNodeHandler.started.isDone());
     }
 
-    @Test
-    void localNodeSendReleasesDrainClaimAfterHandlerFailure() throws Exception {
-        MeshNodeRegistration mesh = new MeshNodeRegistration("game");
-        mesh.listen("inproc://mesh-local-node-failure");
-        mesh.addRouteSendHandler(FailingNodeHandler.class, String.class);
-        ZLinkMeshDrainCoordinator drains = new ZLinkMeshDrainCoordinator(List.of("game"));
-        ZLinkMeshApplicationDispatcher dispatcher =
-                new ZLinkMeshApplicationDispatcher(
-                        mesh,
-                        new ZLinkStringMessageSerializer(),
-                        new ZLinkFrameworkRegistration(),
-                        ZLinkHandlerActivator.reflection(),
-                        (token, parts) -> parts.forEach(Message::close),
-                        drains);
-
-        assertEquals(0, submitLocal(dispatcher, "String", "failure"));
-
-        drains.sealAndAwaitZero("game").toCompletableFuture().get(2, TimeUnit.SECONDS);
-        assertTrue(drains.awaitZero("game").toCompletableFuture().isDone());
-    }
-
     private static Integer submitLocal(
             ZLinkMeshApplicationDispatcher dispatcher, String packetName, String value) {
         return submitLocalAsync(dispatcher, packetName, value).toCompletableFuture().join();

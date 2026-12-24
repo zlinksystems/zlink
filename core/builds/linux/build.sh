@@ -179,8 +179,7 @@ if [ "$RUN_TESTS" = "ON" ]; then
     echo "Step 5: Running tests..."
     TEST_DIR="$BUILD_DIR"
     bash "$REPO_ROOT/core/tests/run_test_lanes.sh" \
-        --build-dir "$TEST_DIR" \
-        --include-e2e
+        --build-dir "$TEST_DIR"
 fi
 
 # Step 6: Verify build

@@ -471,6 +471,8 @@ bool verify_relocation_reject_reports_requested_target ()
                         .target_application_version = requested_target,
                         .deadline = std::chrono::milliseconds (4000)});
     const auto rejected_result = rejected.result ().value ();
+    // The running operation is no longer needed; let its Spot move instead of expiring.
+    submit_ready->store (true, std::memory_order_release);
     const auto first_result = first.result ().value ();
 
     source_services.close ();

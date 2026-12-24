@@ -48,9 +48,9 @@ connector는 endpoint와 timeout을 담은 option으로 만든다. 연결이 끝
 --8<-- "framework/languages/cpp/tutorial/StreamClient/main.cpp:stream-client"
 ```
 
-!!! warning "브라우저 계열 client는 `ws://`로 붙는다"
+!!! warning "브라우저 계열과 React Native client는 `ws://`로 붙는다"
 
-    네이티브 빌드는 `tcp://`·`tls://`·`ws://`·`wss://`를 모두 사용한다. 브라우저 계열은
+    `.NET`·C++·Java connector는 `tcp://`·`tls://`·`ws://`·`wss://`를 모두 사용한다. 브라우저 계열과 React Native는
     OS 소켓을 열 수 없으므로 `ws://`나 `wss://`만 사용하며, 서버 쪽 endpoint도 같은 scheme이어야
     한다.
 

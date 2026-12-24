@@ -46,10 +46,10 @@ until the server's answer arrives and then returns the answer payload.
 --8<-- "framework/languages/java/tutorial/java/StreamClient/src/main/java/systems/zlink/tutorial/streamclient/StreamClientProgram.java:stream-client"
 ```
 
-!!! warning "A browser client connects over `ws://`"
+!!! warning "A browser or React Native client connects over `ws://`"
 
-    Native builds use `tcp://`, `tls://`, `ws://`, and `wss://`. A browser runtime cannot open an
-    OS socket, so it uses `ws://` or `wss://` only, and the server endpoint carries the same
+    The .NET, C++, and Java connectors use `tcp://`, `tls://`, `ws://`, and `wss://`. A browser runtime and React Native
+    cannot open an OS socket, so they use `ws://` or `wss://` only, and the server endpoint carries the same
     scheme.
 
 ## 3. What You See

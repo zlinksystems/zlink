@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
@@ -707,7 +708,7 @@ final class ZLinkChannelMessageDispatcherTest {
                 Map.of(
                         "Send",
                         new ChannelSendHandlerRegistration(
-                                AllocationSendHandler.class, String.class, "Send", List.of())),
+                                RecordingSendHandler.class, String.class, "Send", List.of())),
                 Map.of(
                         "Request",
                         new ChannelRequestHandlerRegistration(
@@ -722,7 +723,7 @@ final class ZLinkChannelMessageDispatcherTest {
                         invoker(),
                         new ZLinkChannelDispatchReporter(errors, null),
                         errors.flow());
-        AllocationSendHandler.calls = 0;
+        RecordingSendHandler.messages.clear();
 
         java.nio.file.Path jfrFile = java.nio.file.Files.createTempFile("zlink-rid-exc-", ".jfr");
         long malformedExceptions = 0L;
@@ -748,6 +749,10 @@ final class ZLinkChannelMessageDispatcherTest {
                                         () -> {});
                         dispatcher.dispatchClientServerRaw(
                                 "orders", ZLinkTestReceived.fromBackend(send), null);
+                        // A send has no reply, so its handler is the only sign that it ran.
+                        assertEquals(
+                                "send-" + index,
+                                RecordingSendHandler.messages.poll(10, TimeUnit.SECONDS));
 
                         CompletableFuture<Boolean> replied = new CompletableFuture<>();
                         ZLinkBackendReceived request =
@@ -768,6 +773,8 @@ final class ZLinkChannelMessageDispatcherTest {
                                 "orders", ZLinkTestReceived.fromBackend(request), null);
                         assertTrue(replied.get(2, TimeUnit.SECONDS));
                     }
+                    // A dispatch still has work left after its handler or its reply.
+                    registry.awaitQuiescence().toCompletableFuture().get(10, TimeUnit.SECONDS);
                 } finally {
                     recording.stop();
                     recording.dump(jfrFile);
@@ -793,7 +800,7 @@ final class ZLinkChannelMessageDispatcherTest {
                 0L,
                 malformedExceptions,
                 "binary RoutingId must not trigger MalformedInputException on happy path");
-        assertEquals(50, AllocationSendHandler.calls);
+        assertTrue(RecordingSendHandler.messages.isEmpty(), "each send runs its handler once");
     }
 
     @Test
@@ -893,6 +900,16 @@ final class ZLinkChannelMessageDispatcherTest {
             assertTrue(allocated > 0L);
             System.out.println(
                     "Off typed Channel invoker allocation: " + allocated + " bytes / 20000 sends.");
+        }
+    }
+
+    public static final class RecordingSendHandler implements ZLinkSendHandler<String> {
+        private static final LinkedBlockingQueue<String> messages = new LinkedBlockingQueue<>();
+
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            messages.add(message);
+            return CompletableFuture.completedFuture(null);
         }
     }
 

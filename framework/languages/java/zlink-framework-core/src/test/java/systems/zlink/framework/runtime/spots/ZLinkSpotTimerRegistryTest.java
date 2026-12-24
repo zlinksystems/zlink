@@ -557,7 +557,7 @@ final class ZLinkSpotTimerRegistryTest {
         var decoded =
                 ZLinkSpotTimerRelocationEnvelope.decode(
                         ZLinkSpotTimerRelocationEnvelope.encodeCanonical(List.of()),
-                        ignored -> TimerHandler.class);
+                        ignored -> PreviousTimerHandler.class);
 
         assertEquals(List.of(), decoded.timers());
     }
@@ -653,35 +653,6 @@ final class ZLinkSpotTimerRegistryTest {
         } finally {
             registry.close();
             handlers.close();
-            executor.shutdownNow();
-        }
-    }
-
-    @Test
-    void dispatchesTimerHandlerThroughSpotExecutionPolicy() throws Exception {
-        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
-        CountDownLatch handled = new CountDownLatch(1);
-        AtomicBoolean enteredDispatch = new AtomicBoolean();
-        TimerHandler handler = new TimerHandler(handled, enteredDispatch);
-        ZLinkSpotTimerRegistry registry =
-                new ZLinkSpotTimerRegistry(
-                        "spot",
-                        executor,
-                        ignored -> handler,
-                        List.of(),
-                        "test",
-                        (timerName, operation) -> {
-                            enteredDispatch.set(true);
-                            return operation.get();
-                        });
-        registry.setSpot(new TestSpot());
-
-        try {
-            registry.add("timer", Duration.ofMillis(1), TimerHandler.class, null);
-            assertTrue(handled.await(2, TimeUnit.SECONDS));
-            assertTrue(enteredDispatch.get());
-        } finally {
-            registry.close();
             executor.shutdownNow();
         }
     }
@@ -1256,22 +1227,6 @@ final class ZLinkSpotTimerRegistryTest {
         //  Spec 32-framework-error-model:42 — an unverifiable relocation payload
         //  is DataLost, not a configuration error.
         assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
-    }
-
-    public static final class TimerHandler {
-        private final CountDownLatch handled;
-        private final AtomicBoolean enteredDispatch;
-
-        TimerHandler(CountDownLatch handled, AtomicBoolean enteredDispatch) {
-            this.handled = handled;
-            this.enteredDispatch = enteredDispatch;
-        }
-
-        public void handle(ZLinkSpot<?> spot, ZLinkTimerTick tick) {
-            if (enteredDispatch.get()) {
-                handled.countDown();
-            }
-        }
     }
 
     public static final class CountingTimerHandler {

@@ -50,15 +50,6 @@ class ZLinkMessageFlowTracerTest {
 
     @Test
     void blockedLoggerDoesNotBlockProducer() throws Exception {
-        blockedLoggerProducer(false);
-    }
-
-    @Test
-    void blockedLoggerRunsOnDedicatedThread() throws Exception {
-        blockedLoggerProducer(true);
-    }
-
-    private static void blockedLoggerProducer(boolean checkThread) throws Exception {
         Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -96,13 +87,10 @@ class ZLinkMessageFlowTracerTest {
         try {
             producer.start();
             assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            if (checkThread) {
-                assertTrue(delivered.get() != producer, "provider must use dedicated worker");
-            } else {
-                assertTrue(
-                        returned.await(1, java.util.concurrent.TimeUnit.SECONDS),
-                        "producer must return while provider remains blocked");
-            }
+            assertTrue(delivered.get() != producer, "provider must use dedicated worker");
+            assertTrue(
+                    returned.await(1, java.util.concurrent.TimeUnit.SECONDS),
+                    "producer must return while provider remains blocked");
         } finally {
             release.countDown();
             producer.join(5000);

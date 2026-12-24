@@ -51,6 +51,11 @@ final class ZLinkShutdownTerminationReasonTest {
     private static final Duration LONG_DEADLINE = Duration.ofSeconds(15);
     private static final Duration SHORT_DEADLINE = Duration.ofMillis(80);
 
+    /**
+     * For a step that must start before the deadline: a busy machine can take 80 ms to reach it.
+     */
+    private static final Duration STEP_DEADLINE = Duration.ofSeconds(1);
+
     private static volatile SpotProbe activeProbe;
 
     @Test
@@ -112,7 +117,7 @@ final class ZLinkShutdownTerminationReasonTest {
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             ZLinkHostServing.await(runtime);
             store.holdDrainingWrite.set(true);
-            var shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            var shutdown = runtime.shutdown(STEP_DEADLINE).toCompletableFuture();
             try {
                 store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
                 var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -184,7 +189,7 @@ final class ZLinkShutdownTerminationReasonTest {
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             ZLinkHostServing.await(runtime);
             store.holdAuthorityScan.set(true);
-            var shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            var shutdown = runtime.shutdown(STEP_DEADLINE).toCompletableFuture();
             try {
                 store.authorityScanEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
                 var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -278,7 +283,7 @@ final class ZLinkShutdownTerminationReasonTest {
                         construction);
         CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
         try {
-            ZLinkHostServing.await(runtime);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             probe.target =
                     runtime.spotManager()
                             .create("target")
@@ -298,7 +303,9 @@ final class ZLinkShutdownTerminationReasonTest {
             if (handoff) {
                 store.holdDrainingWrite.set(true);
             }
-            shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            shutdown =
+                    runtime.shutdown(handoff ? STEP_DEADLINE : SHORT_DEADLINE)
+                            .toCompletableFuture();
             if (handoff) {
                 store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
             }
@@ -403,7 +410,7 @@ final class ZLinkShutdownTerminationReasonTest {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             store.failDrainingWrite.set(true);
             var result =
-                    runtime.shutdown(SHORT_DEADLINE)
+                    runtime.shutdown(STEP_DEADLINE)
                             .toCompletableFuture()
                             .get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());

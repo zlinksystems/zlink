@@ -185,9 +185,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
-docker rm -f zlink-tutorial-node-redis 2>$null | Out-Null
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
-$global:LASTEXITCODE = 0
+docker rm -f zlink-tutorial-node-redis *>$null || $null
 ```
 
 ## IDE에서 실행

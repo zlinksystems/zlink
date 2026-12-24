@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -137,8 +138,8 @@ class play_peer_route_readiness_service_t final : public hosted_service_t
                                              });
         if (!peer_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "bingo-ready kind=peer-route node=" << node_name << " peer=" << peer_node_name
-                  << std::endl;
+        std::osyncstream (std::cout) << "bingo-ready kind=peer-route node=" << node_name
+                                     << " peer=" << peer_node_name << std::endl;
     }
 
     std::string _mesh_name;
@@ -215,8 +216,8 @@ class route_mesh_readiness_service_t final : public hosted_service_t
           });
         if (!targets_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "bingo-ready kind=mesh-route node=" << node_name << " mesh=" << label
-                  << std::endl;
+        std::osyncstream (std::cout)
+          << "bingo-ready kind=mesh-route node=" << node_name << " mesh=" << label << std::endl;
     }
 
     std::string _node_name;

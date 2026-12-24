@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <zlink/json_profile.hpp>
 
+namespace
+{
 struct base
 {
     int member;
@@ -17,13 +19,17 @@ enum class state
     Alias = Ready,
     Closed
 };
+} // namespace
 #if CASE == 0
+namespace
+{
 void to_json (nlohmann::json &, const dto &)
 {
 }
 void from_json (const nlohmann::json &, dto &)
 {
 }
+} // namespace
 #elif CASE == 1
 template <> struct zlink::json::dto_traits<dto>
 {

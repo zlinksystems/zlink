@@ -71,7 +71,7 @@ int check (const char *label,
 }
 }
 
-int main ()
+int main (int, char **)
 {
     if (const int rc =
           check ("poll tick 1ms", std::chrono::microseconds (1000), millisecond_tick_budget, 1))

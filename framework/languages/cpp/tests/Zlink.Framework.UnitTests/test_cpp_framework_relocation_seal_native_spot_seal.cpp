@@ -34,7 +34,7 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
-#include "../support/relocation_seal_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 

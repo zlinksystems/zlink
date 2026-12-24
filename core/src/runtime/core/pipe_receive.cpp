@@ -304,7 +304,7 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
                     get_ctx ()->_physical_queue_registry.release_committed_frame (
                       _in_physical_queue, frame_bytes, counted_messages);
                 }
-                account_inbound_frame (msg_, prefetched_batch_exhausted);
+                account_inbound_frame (msg_, prefetched_batch_exhausted, state);
                 if (admission_failed_out_)
                     *admission_failed_out_ = true;
                 if (admission_consumed_out_)
@@ -323,7 +323,7 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
                 get_ctx ()->_physical_queue_registry.release_committed_frame (
                   _in_physical_queue, frame_accounted_bytes (msg_),
                   counted_pending_message_ref (*msg_));
-            account_inbound_frame (msg_, prefetched_batch_exhausted);
+            account_inbound_frame (msg_, prefetched_batch_exhausted, state);
             if (DeferControl)
                 return true;
             const int rc = msg_->close ();
@@ -346,9 +346,67 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
         get_ctx ()->_physical_queue_registry.release_committed_frame (
           _in_physical_queue, frame_bytes, counted_messages);
     }
-    account_inbound_frame (msg_, prefetched_batch_exhausted);
+    account_inbound_frame (msg_, prefetched_batch_exhausted, state);
 
     return true;
+}
+
+namespace
+{
+struct record_tail_probe_t
+{
+    size_t part_count;
+    bool metadata;
+};
+
+bool visit_record_tail_part (const zlink::msg_t &msg_, void *userdata_)
+{
+    record_tail_probe_t *const probe =
+      static_cast<record_tail_probe_t *> (userdata_);
+    ++probe->part_count;
+    if (msg_.get_request_reply_metadata (NULL, NULL))
+        probe->metadata = true;
+    return (msg_.flags () & zlink::msg_t::more) != 0;
+}
+}
+
+bool zlink::pipe_t::inspect_record_tail (size_t *part_count_out_)
+{
+    record_tail_probe_t probe = {0, false};
+    const bool record_end_prefetched =
+      _in_pipe->visit_prefetched (&visit_record_tail_part, &probe);
+    zlink_assert (record_end_prefetched);
+    *part_count_out_ = probe.part_count;
+    return !probe.metadata;
+}
+
+void zlink::pipe_t::read_record_tail (msg_t *parts_out_, size_t part_count_)
+{
+    uint64_t tail_bytes = 0;
+    bool prefetched_batch_exhausted = false;
+    for (size_t i = 0; i != part_count_; ++i) {
+        msg_t dropped;
+        msg_t *const part = parts_out_ ? &parts_out_[i] : &dropped;
+        const bool read = _in_pipe->read (part, &prefetched_batch_exhausted);
+        zlink_assert (read);
+        const uint64_t frame_bytes = frame_accounted_bytes (part);
+        tail_bytes = UINT64_MAX - tail_bytes < frame_bytes
+                       ? UINT64_MAX
+                       : tail_bytes + frame_bytes;
+        if (_registry_accounting)
+            get_ctx ()->_physical_queue_registry.release_committed_frame (
+              _in_physical_queue, frame_bytes,
+              counted_pending_message_ref (*part));
+        if (!parts_out_) {
+            const int rc = dropped.close ();
+            errno_assert (rc == 0);
+        }
+    }
+    add_inbound_incomplete_bytes (tail_bytes);
+    // The first part may have been taken before the peer ended, so unlike
+    // read_internal this read also completes on a retired pipe.
+    complete_inbound_record (true, prefetched_batch_exhausted,
+                             _state.load (std::memory_order_acquire));
 }
 
 int zlink::pipe_t::reserve_inbound_decoder_frame (
@@ -788,15 +846,18 @@ void zlink::pipe_t::release_request_correlation (uint64_t accounted_bytes_)
 }
 
 
-void zlink::pipe_t::account_inbound_frame (
-  const msg_t *msg_, bool prefetched_batch_exhausted_)
+void zlink::pipe_t::add_inbound_incomplete_bytes (uint64_t bytes_)
 {
-    const bool completes_multipart = _in_incomplete_bytes != 0;
-    const uint64_t frame_bytes = frame_accounted_bytes (msg_);
-    _in_incomplete_bytes =
-      frame_bytes == UINT64_MAX || UINT64_MAX - _in_incomplete_bytes < frame_bytes
-        ? UINT64_MAX
-        : _in_incomplete_bytes + frame_bytes;
+    _in_incomplete_bytes = UINT64_MAX - _in_incomplete_bytes < bytes_
+                             ? UINT64_MAX
+                             : _in_incomplete_bytes + bytes_;
+}
+
+void zlink::pipe_t::account_inbound_frame (
+  const msg_t *msg_, bool prefetched_batch_exhausted_,
+  lifecycle_state_t state_)
+{
+    add_inbound_incomplete_bytes (frame_accounted_bytes (msg_));
 
     if ((msg_->flags () & msg_t::more) != 0) {
         // A snapshot may observe a multipart while its reader has consumed
@@ -806,12 +867,20 @@ void zlink::pipe_t::account_inbound_frame (
                                                 std::memory_order_release);
         return;
     }
+    complete_inbound_record (!msg_->is_routing_id () && !msg_->is_credential (),
+                             prefetched_batch_exhausted_, state_);
+}
 
+// _in_incomplete_bytes holds every byte of the record whose last part was read.
+void zlink::pipe_t::complete_inbound_record (bool counted_message_,
+                                             bool prefetched_batch_exhausted_,
+                                             lifecycle_state_t state_)
+{
     _bytes_read =
       UINT64_MAX - _bytes_read < _in_incomplete_bytes
         ? UINT64_MAX
         : _bytes_read + _in_incomplete_bytes;
-    if (!msg_->is_routing_id () && !msg_->is_credential ())
+    if (counted_message_)
         ++_msgs_read;
     _in_incomplete_bytes = 0;
     // Publish a reset only when a multipart prefix was visible. Single-frame
@@ -819,7 +888,7 @@ void zlink::pipe_t::account_inbound_frame (
     // receive adds coherence traffic without changing observable state. Keep
     // the reset before the completed total so a sampler that observes the
     // latter cannot combine it with an old multipart prefix.
-    if (completes_multipart)
+    if (_published_incomplete_bytes_read.load (std::memory_order_relaxed) != 0)
         _published_incomplete_bytes_read.store (0, std::memory_order_release);
     publish_ledger_unlocked (&_inbound_ledger_sequence,
                              &_published_msgs_read, &_published_bytes_read,
@@ -835,7 +904,9 @@ void zlink::pipe_t::account_inbound_frame (
     bool blocked_writer_drained = false;
     bool record_credit_reached = false;
     uint64_t required = credit_wait_none;
-    pipe_t *const peer = get_peer ();
+    // Credit goes to a writer that still exists.
+    pipe_t *const peer =
+      peer_termination_acknowledged (state_) ? NULL : get_peer ();
     if (credit_delta > 0 && peer) {
         // A record can become admissible on any read. Pair the publication
         // above with the waiter observation even below the LWM.

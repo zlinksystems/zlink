@@ -223,6 +223,8 @@ void test_multi_stream_server_reassembles_complete_frames_per_connection ()
     TEST_ASSERT_EQUAL_MEMORY (&frame_b[0], &echo_b[0], frame_b.size ());
     TEST_ASSERT_TRUE (recv_should_timeout (client_a));
 
+    // From here the frame is complete. One that is not reassembled never comes back.
+    TEST_ASSERT_EQUAL_INT (0, set_raw_fd_timeout (client_a, 2000));
     TEST_ASSERT_EQUAL_INT (0, send_all (client_a, &frame_a[6], frame_a.size () - 6));
 
     std::vector<unsigned char> echo_a (frame_a.size ());

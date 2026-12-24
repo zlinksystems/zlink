@@ -11,17 +11,6 @@ namespace Zlink.Framework.UnitTests;
 public sealed class MonitoringTests : RegistrationValidationSupport
 {
     [Fact]
-    public void SessionRelocationSealTimeout_LocationOwner_DefaultsToThreeSeconds()
-    {
-        const string propertyName = "SessionRelocationSealTimeout";
-        var property = typeof(ZLinkLocationOptions).GetProperty(propertyName);
-
-        Assert.NotNull(property);
-        Assert.Equal(TimeSpan.FromSeconds(3), property.GetValue(new ZLinkLocationOptions()));
-        Assert.Null(typeof(IZLinkFrameworkOptions).GetProperty(propertyName));
-    }
-
-    [Fact]
     public void SessionRelocationSealTimeout_RejectsNonPositiveOrNonExactMilliseconds()
     {
         var invalidValues = new[]

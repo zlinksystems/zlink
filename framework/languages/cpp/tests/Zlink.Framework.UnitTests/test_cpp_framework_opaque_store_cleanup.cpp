@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/manual_deadlines.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -128,10 +129,6 @@ void expect_cleanup3462_capacity_returned (bool active)
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ForceStop2646SweepDeletesAuthorityAndPreservesDescriptors)
-{
-    expect_cleanup3462_capacity_returned (false);
-}
-TEST (ZLinkFrameworkOpaqueStoreProviders, Cleanup3462ReservedSweepReturnsCapacity)
 {
     expect_cleanup3462_capacity_returned (false);
 }
@@ -333,6 +330,8 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerClean
         probe->armed = true;
         auto shutdown = app.shutdown (500ms);
         ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
+        detail::deadline_scheduler_test_access_t::advance_to (std::chrono::steady_clock::now ()
+                                                              + 500ms);
         const auto terminal = shutdown.result_for (10s);
         ASSERT_TRUE (terminal.has_value ()) << "Shutdown still waits for the Store terminal";
         ASSERT_TRUE (*terminal);
@@ -563,6 +562,8 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         // shutdown thread time to enter the Store.
         auto shutdown = app.shutdown (1s);
         ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
+        detail::deadline_scheduler_test_access_t::advance_to (std::chrono::steady_clock::now ()
+                                                              + 1s);
         const auto terminal = shutdown.result_for (3s);
         ASSERT_TRUE (terminal.has_value ());
         ASSERT_TRUE (*terminal);
