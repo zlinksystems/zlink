@@ -77,7 +77,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDea
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectTypeMismatch;
-import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
@@ -1692,19 +1691,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             CompletionStage<Boolean> release;
                             if (active) {
                                 release =
-                                        locations
-                                                .readOwnerLease(snapshot.ownerId())
+                                        snapshot.hasLiveOwner(locations)
                                                 .thenCompose(
-                                                        owner ->
-                                                                owner
-                                                                                        instanceof
-                                                                                        ZLinkOwnerLeaseFound
-                                                                                                found
-                                                                                && found.isLiveFor(
-                                                                                        snapshot
-                                                                                                .ownerId(),
-                                                                                        snapshot
-                                                                                                .ownerLeaseGeneration())
+                                                        live ->
+                                                                live
                                                                         ? CompletableFuture
                                                                                 .completedFuture(
                                                                                         false)
