@@ -140,6 +140,18 @@ final class ZLinkClassicFanoutLivenessTest {
     }
 
     @Test
+    void aDeadlineThatHasAlreadyPassedIsNotPaused() {
+        var liveness =
+                new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);
+        RoutingId publisher = RoutingId.from("fanout-a");
+        liveness.connect(publisher, "pipe-a", 0);
+
+        long s = Duration.ofSeconds(1).toNanos();
+        assertFalse(liveness.pause(publisher, "pipe-a", 15 * s));
+        assertEquals(List.of(publisher), liveness.expire(15 * s));
+    }
+
+    @Test
     void pauseTwentySecondsThenReceiveResetsFullTimeout() {
         var liveness =
                 new ZLinkClassicFanoutLiveness(Duration.ofSeconds(5), Duration.ofSeconds(15), 0);

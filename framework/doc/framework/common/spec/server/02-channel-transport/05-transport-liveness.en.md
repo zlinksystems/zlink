@@ -135,13 +135,17 @@ doesn't reset it.
 the host itself stops reading, and probes and ACKs pile up on the same connection too. That silence says
 nothing about the peer.
 
-- Each target stops separately. A RouteMesh peer stops only when no lane of its pair can be read, and a Classic
-  fanout publisher only when its SUB socket can't be read. When a permit is granted at once, nothing stopped.
-- The stop ends **when the host first gets to read that target** after it resumes: a readable lane of that pair for
+- Each target stops separately. A RouteMesh peer stops only when the Application lane of its pair can't be read, and a
+  Classic fanout publisher only when its SUB socket can't be read. The Completion lane is always read without a permit,
+  so it doesn't decide the stop. When a permit is granted at once, nothing stopped.
+- If the deadline has already passed when the stop would begin, it doesn't stop and is handled as expired.
+- The stop ends **when the host first gets to read that target** after it resumes: the Application lane of that pair for
   RouteMesh, and the SUB socket of that publisher for fanout. Reading another target, or reaching the cap of a
   receive rotation, is not that target's turn. If the host receives a record on that turn, it resets the deadline to
-  15 seconds. If there is nothing, it continues with the time that was left before the stop. Repeated stops add no
-  time, so a peer that doesn't respond is closed in the end.
+  15 seconds. If there is nothing, it continues with the time that was left. Repeated stops add no time, so a peer
+  that doesn't respond is closed in the end.
+- A record received on the Completion lane while stopped sets the time left back to 15 seconds. The stop goes on, and
+  those 15 seconds are measured from the end of the stop.
 - It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
   the same rule to its own receiving.
 - A disconnect event and a change of the selected route are handled at once even while stopped.

@@ -37,6 +37,19 @@ final class ZLinkServiceLivenessRegistryPauseTest {
     }
 
     @Test
+    void aDeadlineThatHasAlreadyPassedIsNotPaused() {
+        var registry =
+                new ZLinkServiceLivenessRegistry(Duration.ofSeconds(5), Duration.ofSeconds(15));
+        RoutingId peer = RoutingId.from("peer-a");
+        var state = registry.admit(peer, "conn-1", 0);
+
+        registry.pauseAll(15 * SEC);
+
+        assertFalse(state.isReceivePaused());
+        assertEquals(List.of(peer), registry.tick(15 * SEC).timedOutNodes());
+    }
+
+    @Test
     void pauseTwentySecondsThenReceiveResetsFullTimeout() {
         var registry =
                 new ZLinkServiceLivenessRegistry(Duration.ofSeconds(5), Duration.ofSeconds(15));

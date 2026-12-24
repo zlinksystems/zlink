@@ -148,11 +148,12 @@ permit을 주지 않는다.
   다른 host로 간 relay는 그 host에서 RouteMesh로 온 job이다.
 
 **이미 memory에 있는 것에 필요한 permit은 기다리지 않는다.** 위의 조건은 record를 받기 전이나 같은 host의 호출이 job을 만들기 전에
-한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 셋이다.
+한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 넷이다.
 
 - Record나 publish 하나가 만드는 1:N job 가운데 둘째부터
 - Session이 받은 packet을 같은 host의 Actor로 relay해 만든 job
 - 보관했다가 다시 실행할 수 있게 된 durable record(이 절의 뒤)
+- Instance Spot을 만들게 한 첫 요청이 Spot이 열린 뒤 실행되는 job
 
 이 job도 대기 job의 수와 job memory에 그대로 더하고, 처음 받은 source가 STREAM·PUB/SUB·Classic fanout이면 합한 수에도 더한다. 그래서
 이 값들은 상한을 넘을 수 있다. 새 permit은 언제나 위 표의 조건만으로 정한다. 기다리지 않는 것은 permit뿐이며, Actor의 gate, FIFO와
