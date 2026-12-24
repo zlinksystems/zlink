@@ -2870,7 +2870,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ).NativeNode;
             Assert.Empty(node._sessionRelocationSealReplyTerminals);
             Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
-            Assert.False(targetState.TryGetBoundSessionForInbound(out _));
+            Assert.False(targetState.TryGetBoundSession(out _));
             // Release the one notification retained with the removed binding.
             // Message Follow carries it to the target without a Session route.
             await sessionOwner.Runtime.NotifyActorDisconnectedAsync(
@@ -4754,7 +4754,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         TimeProvider? locationTimeProvider = null,
         bool registerCaptureInstanceSpot = false,
         SealStageHandler? streamHandler = null,
-        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null
+        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null,
+        Action<IServiceProvider>? beforeStart = null
     )
     {
         var services = new ServiceCollection();
@@ -4919,6 +4920,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             .Single(static service => service is ZLinkFrameworkHostedService);
         try
         {
+            beforeStart?.Invoke(provider);
             await hosted.StartAsync(CancellationToken.None);
             if (fixedRidTime is not null)
             {

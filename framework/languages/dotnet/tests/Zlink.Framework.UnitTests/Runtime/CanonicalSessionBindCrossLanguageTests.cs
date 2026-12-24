@@ -142,15 +142,11 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             filter.Visible = true;
             var first = await node.CommandAsync(Bind("node-session-first"));
             Assert.Equal(0, first.GetProperty("result").GetProperty("terminalResult").GetInt32());
-            Assert.True(
-                host.Runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var original)
-            );
+            Assert.True(host.Runtime.TryGetActorBoundSession(actor.ActorId, out var original));
             Assert.Equal(RoutingId.From("node-session-first"), original.SessionRid);
             var second = await node.CommandAsync(Bind("node-session-second"));
             Assert.Equal(0, second.GetProperty("result").GetProperty("terminalResult").GetInt32());
-            Assert.True(
-                host.Runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var replacement)
-            );
+            Assert.True(host.Runtime.TryGetActorBoundSession(actor.ActorId, out var replacement));
             Assert.Equal(RoutingId.From("node-session-second"), replacement.SessionRid);
             foreach (
                 var (session, generation, success) in new[]
@@ -189,9 +185,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                         tail.GetProperty("authorityOwnerGeneration").GetString()
                     );
                 }
-                Assert.True(
-                    host.Runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var retained)
-                );
+                Assert.True(host.Runtime.TryGetActorBoundSession(actor.ActorId, out var retained));
                 Assert.Equal(replacement, retained);
             }
             var retired = await node.CommandAsync(
@@ -209,9 +203,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 }
             );
             Assert.Equal(0, retired.GetProperty("result").GetProperty("terminalResult").GetInt32());
-            Assert.True(
-                host.Runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var surviving)
-            );
+            Assert.True(host.Runtime.TryGetActorBoundSession(actor.ActorId, out var surviving));
             Assert.Equal(replacement.BindingGeneration, surviving.BindingGeneration);
             Assert.Equal(replacement.SessionRid, surviving.SessionRid);
         }

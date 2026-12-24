@@ -1431,6 +1431,8 @@ export class ZLinkFrameworkRuntimeHost
   ): ZLinkFrameworkRelocationResult {
     this.runtimeRelocationResult = result;
     this.runtimeDeadline = undefined;
+    this.relocationOperation = undefined;
+    this.relocationOperationKey = undefined;
     this.recordRelocationResult(result);
     this.setRuntimeState(
       result.outcome === ZLinkFrameworkRelocationOutcome.Relocated
