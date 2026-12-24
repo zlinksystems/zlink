@@ -1,0 +1,549 @@
+require('reflect-metadata');
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { Injectable, Module, Scope } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
+const protobuf = require('protobufjs');
+const framework = require('../../packages/framework/dist/internal');
+const payloadCodec = require('../../packages/framework/dist/runtime/messaging/payload-codec');
+const nodeJson = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
+const {
+  createCodecRegistry
+} = require('../../packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');
+const nestjs = require('../../packages/nestjs/dist');
+const {
+  decodeChannelReply,
+  ZLinkChannelMessageKind
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const {
+  ZLinkSourceSpotRouter
+} = require('../../packages/framework/dist/runtime/channels/source-spot-router');
+const {
+  SPOT_DIRECT_ENVELOPE
+} = require('../../packages/framework/dist/runtime/channels/spot-direct-envelope');
+const {
+  ZLinkSpotRoutePacketDispatch
+} = require('../../packages/framework/dist/runtime/spots/spot-route-packet-dispatch');
+const connector = require('../../packages/stream-connector/dist');
+const portableJson = require('@zlink-systems/stream-wire/internal/json');
+const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
+const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
+
+const registry = createCodecRegistry(undefined).registeredSerializers;
+const ReflectionKept = protobuf
+  .parse(
+    `
+    syntax = "proto3";
+    message Kept {
+      repeated uint32 ids = 1;
+      oneof choice { string text = 2; uint32 number = 3; }
+    }
+  `
+  )
+  .root.lookupType('Kept').ctor;
+const fields = { ids: [1, 2], text: 'kept' };
+const refusal =
+  /framework-json-v1 does not accept Protobuf message '(?:zlink\.codec\.generated\.)?Kept'\. If it is inside another value, send it as the message itself\. If it is the whole value, send it with the Protobuf codec\./;
+const decodeRefusal =
+  /framework-json-v1 cannot decode Protobuf message 'Kept'\. The payload or reply arrived as JSON; its sender must send the message itself with the Protobuf codec\./;
+
+const shapes = {
+  'value itself': (message) => message,
+  field: (message) => ({ body: message }),
+  'list value': (message) => [message],
+  'list field': (message) => ({ items: [null, message] }),
+  map: (message) => ({ items: { key: message } }),
+  'two levels deep': (message) => ({ outer: { inner: { body: message } } })
+};
+
+test('Framework and Connector JSON refuse every generated class in every position', (t) => {
+  const generate = createPbjsFixture(t);
+  const staticKept = (name, options) => require(generate(name, options)).zlink.codec.generated.Kept;
+  const classes = {
+    reflection: ReflectionKept,
+    'static with toJSON': staticKept('kept.js', []),
+    'static without toJSON': staticKept('kept-no-convert.js', ['--no-convert'])
+  };
+  const encoders = {
+    'Framework payload': (value) => payloadCodec.encodeFrameworkPayload(value, new Map()),
+    'Framework JSON': (value) => nodeJson.stringifyFrameworkJsonV1(value),
+    'Framework JSON with a replacer': (value) =>
+      nodeJson.stringifyFrameworkJsonV1(value, undefined, (_key, item) => item),
+    'Connector JSON': (value) => connector.toJson(value),
+    'Connector JSON with a replacer': (value) =>
+      portableJson.stringifyFrameworkJsonV1(value, undefined, (_key, item) => item)
+  };
+
+  for (const [className, Kept] of Object.entries(classes)) {
+    for (const [shape, wrap] of Object.entries(shapes)) {
+      for (const [encoder, encode] of Object.entries(encoders)) {
+        assert.throws(
+          () => encode(wrap(new Kept(fields))),
+          (error) => error instanceof TypeError && refusal.test(error.message),
+          `${className} / ${shape} / ${encoder}`
+        );
+      }
+    }
+  }
+});
+
+test('a schema does not hide a Protobuf message from the encoder', () => {
+  const schema = {
+    type: 'object',
+    properties: { body: { type: 'object', properties: {}, required: [] } },
+    required: ['body']
+  };
+  for (const json of [nodeJson, portableJson]) {
+    assert.throws(
+      () => json.stringifyFrameworkJsonV1({ body: new ReflectionKept(fields) }, schema),
+      refusal
+    );
+  }
+});
+
+test('plain objects and explicit conversions keep their JSON', () => {
+  const plain = { body: fields, items: [fields] };
+  const expected = JSON.stringify(plain);
+  assert.equal(nodeJson.stringifyFrameworkJsonV1(plain), expected);
+  assert.equal(portableJson.stringifyFrameworkJsonV1(plain), expected);
+
+  class Ordinary {
+    constructor() {
+      this.text = 'ordinary';
+    }
+  }
+  assert.equal(
+    nodeJson.stringifyFrameworkJsonV1({ body: new Ordinary() }),
+    '{"body":{"text":"ordinary"}}'
+  );
+
+  function convert(key, item) {
+    return this[key] instanceof ReflectionKept ? { ...fields } : item;
+  }
+  const converted = { body: new ReflectionKept(fields) };
+  assert.equal(
+    portableJson.stringifyFrameworkJsonV1(converted, undefined, convert),
+    JSON.stringify({ body: fields })
+  );
+});
+
+test('JSON decode refuses a Protobuf class for payloads, replies and the Connector', () => {
+  const json = Buffer.from('{"ids":[1]}');
+  for (const [part, source] of [
+    ['payload', undefined],
+    ['reply', 'channel'],
+    ['reply', 'actor']
+  ]) {
+    assert.throws(
+      () =>
+        payloadCodec.decodeFrameworkPayloadMessage(
+          json,
+          registry,
+          ReflectionKept,
+          'application/json',
+          'Kept',
+          part,
+          source
+        ),
+      decodeRefusal
+    );
+  }
+  assert.throws(
+    () =>
+      connector.fromJson({
+        codec: connector.ZlinkStreamCodec.Json,
+        payload: json,
+        messageType: ReflectionKept
+      }),
+    decodeRefusal
+  );
+});
+
+test('a top-level Protobuf message keeps the Protobuf codec', () => {
+  const encoded = payloadCodec.encodeFrameworkPayload(new ReflectionKept(fields), registry);
+  assert.equal(encoded.contentType, 'application/x-protobuf');
+  assert.deepEqual([...encoded.message.data()], [...ReflectionKept.encode(fields).finish()]);
+});
+
+test('Connector send and request end with ValidationFailed and write nothing', async () => {
+  const frames = [];
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory: {
+      async connect() {
+        return {
+          async write(frame) {
+            frames.push(frame);
+          },
+          async read() {},
+          async close() {}
+        };
+      }
+    }
+  });
+  await client.connect();
+  for (const wrap of Object.values(shapes)) {
+    for (const operation of ['send', 'request']) {
+      assert.throws(
+        () => client[operation](wrap(new ReflectionKept(fields))),
+        (failure) =>
+          failure instanceof connector.ZlinkStreamException &&
+          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+          refusal.test(failure.message)
+      );
+    }
+  }
+  assert.equal(frames.length, 0);
+  await client.close();
+});
+
+test('channel send and request reach nobody and a refused reply ends as an error reply', async () => {
+  const received = [];
+  const serverRegistration = framework.createFrameworkRegistration({
+    channels: {
+      work: {
+        server: { bind: 'tcp://127.0.0.1:0' },
+        sendHandlers: [
+          { packetName: 'Carrier', handler: { handle: (value) => received.push(value) } }
+        ],
+        requestHandlers: [
+          {
+            packetName: 'Carrier',
+            handler: {
+              handle(value) {
+                received.push(value);
+                return value.text === 'refused reply'
+                  ? { body: new ReflectionKept(fields) }
+                  : { text: value.text };
+              }
+            }
+          }
+        ]
+      }
+    }
+  });
+  const server = new framework.ZLinkFrameworkRuntimeHost({ registration: serverRegistration });
+  await server.start();
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: {
+      work: {
+        client: { manualConnections: [server.getListenerStatus('clientServer', 'work').endpoint] }
+      }
+    }
+  });
+  const client = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
+  try {
+    await client.start();
+    const channel = new framework.DefaultZLinkChannelClient(
+      clientRegistration,
+      client.channelTransport
+    );
+    await waitForClientServerTargets(client.clientServerRuntime, 'work', 1);
+    const refused = new Carrier('refused', new ReflectionKept(fields));
+
+    await assert.rejects(async () => channel.sendToChannel('work', refused).submit(), refusal);
+    await assert.rejects(async () => channel.requestToChannel('work', refused).submit(), refusal);
+    await assert.rejects(
+      async () => channel.requestToChannel('work', new Carrier('refused reply')).submit(),
+      (error) => error instanceof framework.ZLinkFrameworkException
+    );
+    assert.deepEqual(await channel.requestToChannel('work', new Carrier('valid')).submit(), {
+      text: 'valid'
+    });
+    assert.deepEqual(
+      received.map((value) => value.text),
+      ['refused reply', 'valid']
+    );
+  } finally {
+    await client.stop();
+    await server.stop();
+  }
+});
+
+test('Node direct send and request fail the caller before submission', async () => {
+  let submissions = 0;
+  const node = {
+    isObjectClientNodeDirectTarget: () => false,
+    routingId: 'self',
+    sendToNode: () => submissions++,
+    requestToNode: () => submissions++
+  };
+  const transport = new framework.ZLinkRuntimeRouteTransport(
+    () => undefined,
+    undefined,
+    () => ({ meshNode: () => node, meshCompletionTable: () => undefined })
+  );
+  const client = new framework.DefaultZLinkRouteClient(
+    framework.createFrameworkRegistration({
+      spotNodes: { mesh: { router: { bind: 'inproc://protobuf-in-json' } } }
+    }),
+    transport
+  );
+  const refused = new Carrier('refused', new ReflectionKept(fields));
+  await assert.rejects(async () => client.sendToNode('mesh', 'peer', refused).submit(), refusal);
+  await assert.rejects(async () => client.requestToNode('mesh', 'peer', refused).submit(), refusal);
+  assert.equal(submissions, 0);
+});
+
+test(
+  'Logical Multicast refuses a nested Protobuf message and delivers a top-level one',
+  { timeout: 30000 },
+  async (t) => {
+    const hostClock = fixedRidHostClock(t);
+    const received = [];
+    let deliver;
+    const delivered = new Promise((resolve) => (deliver = resolve));
+    class Subscription {
+      static messageType = () => ReflectionKept;
+      handle(_spot, event) {
+        received.push(event);
+        deliver();
+      }
+    }
+    class Room {
+      configure() {
+        this.context.handlers.addSubscribe(Subscription, 'events', 'changed');
+      }
+    }
+    Injectable({ scope: Scope.TRANSIENT })(Subscription);
+    Injectable({ scope: Scope.TRANSIENT })(Room);
+    const builder = nestjs.zlinkFramework().options({
+      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    });
+    const mesh = builder
+      .addRouteMesh('protobuf-multicast')
+      .listen('tcp://127.0.0.1:0')
+      .routingId('protobuf-multicast-node');
+    mesh.channel('events').server();
+    mesh
+      .objects()
+      .server()
+      .addSpotFactory('room', Room, (factory) => factory.disableRelocation());
+    class App {}
+    Module({
+      imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+      providers: [Room, Subscription]
+    })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    try {
+      await finishFixedRidHostStartup(
+        app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME),
+        hostClock,
+        framework.ZLinkFrameworkRuntimeState.Preparing
+      );
+      await app.get(nestjs.ZLINK_SPOT_MANAGER).create('room').inMesh('protobuf-multicast').submit();
+      const publisher = app.get(nestjs.ZLINK_SPOT_PUBLISHER_CLIENT);
+      const publish = async (event) =>
+        publisher.publish('protobuf-multicast', 'events', 'changed', event).submit();
+
+      await assert.rejects(publish(new Carrier('refused', new ReflectionKept(fields))), refusal);
+      await publish(new ReflectionKept(fields));
+      await delivered;
+      assert.equal(received.length, 1);
+      assert.ok(received[0] instanceof ReflectionKept);
+      assert.deepEqual([...received[0].ids], fields.ids);
+      assert.equal(received[0].text, fields.text);
+    } finally {
+      await app.close();
+    }
+  }
+);
+
+test('source Spot send and request keep their JSON bytes and carry Protobuf by its codec', async () => {
+  const codecs = { serializers: registry };
+  const target = { routerChannelId: 'mesh', targetNodeRid: 'peer', spotId: 'target' };
+  const router = new ZLinkSourceSpotRouter(1000);
+  const submitted = [];
+  const part = (bytes) => ({
+    data: () => Buffer.from(bytes),
+    size: () => bytes.length,
+    close() {}
+  });
+  const copy = (parts) => parts.map((value) => part(Buffer.isBuffer(value) ? value : value.data()));
+  const sourceSpot = {
+    async sendToSpot(_node, _spot, parts) {
+      submitted.push(copy(parts));
+    },
+    requestToSpot(_node, _spot, parts) {
+      submitted.push(copy(parts));
+      throw new Error('captured');
+    }
+  };
+  const call = {
+    send: (value, metadata) => router.send(sourceSpot, target, 'Ask', value, metadata, codecs),
+    request: (value) =>
+      router.request(
+        sourceSpot,
+        target,
+        'Ask',
+        value,
+        1000,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        codecs
+      )
+  };
+
+  const value = { text: 'é"\n', list: [1, null, { deep: true }], omitted: undefined };
+  const metadata = new Map([['trace', 'a"b']]);
+  await call.send(value, metadata);
+  await assert.rejects(call.request(value), /captured/);
+  for (const [index, kind, sent] of [
+    [0, ZLinkChannelMessageKind.Command, metadata],
+    [1, ZLinkChannelMessageKind.Request, new Map()]
+  ]) {
+    assert.equal(submitted[index].length, 1);
+    const bytes = submitted[index][0].data();
+    const { correlationId } = JSON.parse(bytes.toString());
+    // The bytes that JSON.stringify of the whole envelope wrote before the shared encoder.
+    assert.equal(
+      bytes.toString(),
+      JSON.stringify({
+        marker: SPOT_DIRECT_ENVELOPE,
+        kind,
+        channelName: 'mesh',
+        packetName: 'Ask',
+        correlationId,
+        payload: value,
+        metadata: Object.fromEntries(sent)
+      })
+    );
+    assert.equal(typeof correlationId, index === 0 ? 'undefined' : 'string');
+  }
+
+  submitted.length = 0;
+  const refused = new Carrier('refused', new ReflectionKept(fields));
+  await assert.rejects(async () => call.send(refused), refusal);
+  await assert.rejects(async () => call.request(refused), refusal);
+  assert.equal(submitted.length, 0);
+
+  const message = new ReflectionKept(fields);
+  await call.send(message);
+  await assert.rejects(call.request(message), /captured/);
+  assert.equal(submitted.length, 2);
+  for (const [index, parts] of submitted.entries()) {
+    const received = [];
+    class AskHandler {
+      handle(_spot, payload) {
+        received.push(payload);
+        return new ReflectionKept({ ids: [3], text: 'reply' });
+      }
+    }
+    const replies = [];
+    const reply = {
+      message(replied) {
+        replies.push(...copy([replied]));
+        return reply;
+      },
+      submit() {}
+    };
+    const dispatch = new ZLinkSpotRoutePacketDispatch({
+      packetHandlers: new Map([
+        ['Ask', [{ handlerType: AskHandler, messageType: { type: ReflectionKept } }]]
+      ]),
+      nativeSpotId: 'target',
+      serial: { execute: async (work) => work() },
+      getTarget: () => ({}),
+      messageSerializers: registry
+    });
+    const request = index === 1;
+    assert.equal(
+      await dispatch.dispatch({
+        parts,
+        routingId: 'source',
+        requestSeq: request ? 7n : undefined,
+        replyToken: request ? 7n : undefined,
+        reply: () => reply
+      }),
+      true
+    );
+    assert.equal(received.length, 1);
+    assert.ok(received[0] instanceof ReflectionKept);
+    assert.deepEqual([...received[0].ids], fields.ids);
+    if (request) {
+      const answer = decodeChannelReply(replies, codecs, ReflectionKept, 'Ask');
+      assert.ok(answer instanceof ReflectionKept);
+      assert.equal(answer.text, 'reply');
+    } else assert.equal(replies.length, 0);
+  }
+});
+
+test(
+  'session push sends nothing and a refused session reply ends as an error reply',
+  { timeout: 30000 },
+  async () => {
+    const pushFailures = [];
+    class SessionFactory {
+      async create(context) {
+        return {
+          context,
+          async onDispatch() {
+            try {
+              await context.client
+                .send(new Carrier('refused', new ReflectionKept(fields)))
+                .submit();
+              pushFailures.push(undefined);
+            } catch (error) {
+              pushFailures.push(error);
+            }
+            await context.client.send(new Carrier('valid')).submit();
+            await context.client.reply(new Carrier('refused', new ReflectionKept(fields))).submit();
+          }
+        };
+      }
+    }
+    const builder = nestjs.zlinkFramework();
+    builder.addStreamNode('protobuf-json').bind('ws://127.0.0.1:*').registerSession(SessionFactory);
+    class App {}
+    Module({
+      imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+      providers: [SessionFactory]
+    })(App);
+    const app = await createBrowserSafeStreamApp(
+      () => NestFactory.createApplicationContext(App, { logger: false, abortOnError: false }),
+      'protobuf-json'
+    );
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'protobuf-json')
+        .endpoint,
+      reconnect: { enabled: false },
+      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
+    });
+    try {
+      const pushes = [];
+      client.on(
+        'Carrier',
+        (message) => {
+          pushes.push(message.payload);
+        },
+        Carrier
+      );
+      await client.connect();
+      await assert.rejects(
+        client.request(new Carrier('request')).timeout(10000).submit(),
+        (error) => error.error?.code === connector.ZlinkStreamErrorCode.RemoteError
+      );
+      assert.equal(pushFailures.length, 1);
+      assert.match(pushFailures[0]?.message ?? 'push succeeded', refusal);
+      assert.deepEqual(pushes, [{ text: 'valid' }]);
+    } finally {
+      await client.close();
+      await app.close();
+    }
+  }
+);
+
+class Carrier {
+  constructor(text, body) {
+    this.text = text;
+    if (body !== undefined) this.body = body;
+  }
+}
