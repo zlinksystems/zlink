@@ -120,12 +120,15 @@ pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 
 
 - 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 어느 lane도 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을 읽지 못할
   때만 멈춘다. Permit을 바로 얻었으면 멈춘 적이 없다.
-- Permit을 얻으면 deadline을 판정하기 전에 먼저 한 번 읽는다. Record를 받으면 15초로 다시 설정하고, 비어 있으면 멈추기 전에 남아 있던
-  시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는 상대는 결국 닫힌다.
+- 멈춤은 다시 읽게 된 뒤 **그 대상을 처음 읽는 차례**에 끝난다. RouteMesh는 그 pair의 읽을 수 있는 lane, fanout은 그 publisher의
+  SUB socket이다. 다른 대상을 읽었거나 수신 회전의 한도에 닿은 것은 그 대상의 차례가 아니다. 그 차례에 record를 받으면 deadline을
+  15초로 다시 설정하고, 비어 있으면 멈추기 전에 남아 있던 시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는
+  상대는 결국 닫힌다.
 - 멈춘 동안에도 자기 probe는 5초마다 보낸다. 상대의 deadline은 상대가 자기 수신에 같은 규칙을 적용해 잰다.
 - Disconnect event와 선택 route의 변화는 멈춘 동안에도 바로 처리한다.
 
-이 문서가 적은 15초는 모두 이 규칙으로 잰 시간이다.
+이 문서에서 RouteMesh peer와 Classic fanout publisher의 수신 deadline 15초는 모두 이 규칙으로 잰다. Core의 TCP 값([§3.1](#31-clientserver는-core의-연결-관리를-쓴다))에는
+적용하지 않는다.
 
 
 | 받은 입력 | 현재 connection에 미치는 영향 |
@@ -237,8 +240,8 @@ ready로 표시한다.
 
 Beacon은 application record와 같은 PUB socket을 사용하므로 그 socket의 Classic fanout 손실
 규칙([Channel messaging](02-channel-messaging.ko.md))을 함께 따른다. 기본값에서는 subscriber의
-수신 queue가 가득 찬 동안 발행된 beacon은 버려지고 나중에 다시 도착하지 않는다. Queue에 남은 record를
-받으면 마지막 수신 시각이 갱신되므로, 버려진 beacon만으로 publisher가 not-ready가 되지는 않는다.
+수신 queue가 가득 찬 동안 발행된 beacon은 버려지고 나중에 다시 도착하지 않는다. 읽기를 멈춘
+동안 queue에 남아 있던 record를 받으면 그때부터 15초를 다시 재고, 남은 record가 없으면 남아 있던 시간을 이어서 잰다.
 
 Publisher가 `NoDrop`을 켠 socket에서는 beacon topic과 일치하는 pipe 하나라도 준비되지 않은
 주기의 beacon은 어느 subscriber에도 전달되지 않는다. 그 beacon을 포함해 15초 동안 beacon과

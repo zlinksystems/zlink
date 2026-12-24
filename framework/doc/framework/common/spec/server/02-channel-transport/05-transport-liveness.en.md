@@ -137,14 +137,17 @@ nothing about the peer.
 
 - Each target stops separately. A RouteMesh peer stops only when no lane of its pair can be read, and a Classic
   fanout publisher only when its SUB socket can't be read. When a permit is granted at once, nothing stopped.
-- Once a permit is granted, the host reads once before it judges the deadline. If it receives a record, it resets
-  the deadline to 15 seconds. If there is nothing, it continues with the time that was left before the stop.
-  Repeated stops add no time, so a peer that doesn't respond is closed in the end.
+- The stop ends **when the host first gets to read that target** after it resumes: a readable lane of that pair for
+  RouteMesh, and the SUB socket of that publisher for fanout. Reading another target, or reaching the cap of a
+  receive rotation, is not that target's turn. If the host receives a record on that turn, it resets the deadline to
+  15 seconds. If there is nothing, it continues with the time that was left before the stop. Repeated stops add no
+  time, so a peer that doesn't respond is closed in the end.
 - It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
   the same rule to its own receiving.
 - A disconnect event and a change of the selected route are handled at once even while stopped.
 
-Every 15 seconds in this document is measured by this rule.
+The 15-second receive deadlines for RouteMesh peers and Classic fanout publishers in this document are all measured
+by this rule. It doesn't apply to the TCP values of Core ([§3.1](#31-clientserver-uses-cores-connection-management)).
 
 
 | Input received | Effect on the current connection |
@@ -267,9 +270,9 @@ because a new socket would lose the records that had already arrived at the old 
 Since the beacon uses the same PUB socket as application records, it also follows that
 socket's Classic fanout loss rule
 ([Channel messaging](02-channel-messaging.en.md)). By default, a beacon published while a
-subscriber's receive queue is full is dropped and doesn't arrive again later. Receiving the records
-left in the queue updates the last-receive time, so dropped beacons alone don't make a publisher
-not-ready.
+subscriber's receive queue is full is dropped and doesn't arrive again later. When the host
+receives a record that was left in the queue while it had stopped reading, 15 seconds are measured anew from
+that moment. When no record was left, the remaining time continues.
 
 On a socket where the publisher has enabled `NoDrop`, if even one pipe matching the beacon
 topic isn't ready during a beacon cycle, that beacon isn't delivered to any subscriber. A
