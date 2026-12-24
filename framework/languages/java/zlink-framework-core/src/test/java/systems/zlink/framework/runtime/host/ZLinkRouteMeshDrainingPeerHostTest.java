@@ -146,23 +146,8 @@ final class ZLinkRouteMeshDrainingPeerHostTest {
                         "observer did not observe transport disconnect");
             }
 
-            // Wait for any subsequent status notification and verify RouteMesh remains READY and
-            // reports the peer as DRAINING without degrading.
+            // The announcement decides the state whether or not the peer is connected.
             var afterDisconnect = observer.routeMeshRuntime().snapshot(MESH);
-            if (peerState(afterDisconnect, relocatingRid) != ZLinkPeerState.DRAINING
-                    || afterDisconnect.state() != ZLinkTopologyState.READY
-                    || !afterDisconnect.isReady()
-                    || afterDisconnect.readyPeerCount() != 0) {
-                afterDisconnect =
-                        awaitStatus(
-                                observed,
-                                status ->
-                                        peerState(status, relocatingRid) == ZLinkPeerState.DRAINING
-                                                && status.readyPeerCount() == 0
-                                                && status.state() == ZLinkTopologyState.READY
-                                                && status.isReady(),
-                                "DRAINING after disconnect");
-            }
             var disconnectedPeer = findPeer(afterDisconnect, relocatingRid);
             assertEquals(ZLinkPeerState.DRAINING, disconnectedPeer.state());
             assertEquals(
