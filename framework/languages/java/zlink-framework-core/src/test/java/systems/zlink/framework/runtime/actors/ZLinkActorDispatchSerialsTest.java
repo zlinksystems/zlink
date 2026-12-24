@@ -1260,7 +1260,7 @@ final class ZLinkActorDispatchSerialsTest {
                                                                 "actor-1",
                                                                 null,
                                                                 ZLinkActorDispatchSerials.Caller
-                                                                        .current(false),
+                                                                        .current(),
                                                                 () -> {
                                                                     throw new AssertionError(
                                                                             "joined teardown");
@@ -1273,7 +1273,8 @@ final class ZLinkActorDispatchSerialsTest {
                                                                 () ->
                                                                         CompletableFuture
                                                                                 .completedFuture(
-                                                                                        null))));
+                                                                                        null),
+                                                                failure -> {})));
         var teardown =
                 dispatches.beginTeardown("actor-1", () -> CompletableFuture.completedFuture(null));
         assertFalse(teardown.toCompletableFuture().isDone());
@@ -1282,6 +1283,81 @@ final class ZLinkActorDispatchSerialsTest {
 
         CompletableFuture.allOf(active.toCompletableFuture(), teardown.toCompletableFuture())
                 .get(3, TimeUnit.SECONDS);
+    }
+
+    /** Actor model §6.8: only the destroy call returns on the Closing CAS. */
+    @Test
+    void stopThatJoinsADestroyWaitsForItsTerminal() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var cleanup = new CompletableFuture<Void>();
+        var destroy =
+                dispatches.destroy(
+                        "actor-1",
+                        "actor-1",
+                        null,
+                        ZLinkActorDispatchSerials.Caller.current(),
+                        () -> CompletableFuture.completedFuture(null),
+                        java.util.function.BooleanSupplier::getAsBoolean,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> cleanup,
+                        failure -> {});
+        var stop =
+                dispatches.beginTeardown(
+                        "actor-1",
+                        "actor-1",
+                        () -> {
+                            throw new AssertionError("joined teardown");
+                        });
+        try {
+            destroy.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertFalse(stop.toCompletableFuture().isDone(), "the destroy has not ended");
+        } finally {
+            cleanup.complete(null);
+        }
+        stop.toCompletableFuture().get(3, TimeUnit.SECONDS);
+    }
+
+    /** Actor model §6.8: a refused Closing CAS leaves the Actor as it was; the stop ends it. */
+    @Test
+    void stopThatJoinedADestroyRunsItsOwnCleanupWhenTheClosingCasFails() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var closing = new CompletableFuture<Void>();
+        var failure = new IllegalStateException("injected Actor Closing CAS failure");
+        var cleanups = new AtomicInteger();
+        var destroy =
+                dispatches.destroy(
+                        "actor-1",
+                        "actor-1",
+                        null,
+                        ZLinkActorDispatchSerials.Caller.current(),
+                        () -> closing,
+                        java.util.function.BooleanSupplier::getAsBoolean,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> {
+                            throw new AssertionError("refused destroy");
+                        },
+                        refused -> {
+                            throw new AssertionError("the caller received this failure", refused);
+                        });
+        var stop =
+                dispatches.beginTeardown(
+                        "actor-1",
+                        "actor-1",
+                        () -> {
+                            cleanups.incrementAndGet();
+                            return CompletableFuture.completedFuture(null);
+                        });
+        assertFalse(stop.toCompletableFuture().isDone(), "the Closing CAS has not completed");
+
+        closing.completeExceptionally(failure);
+
+        stop.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(1, cleanups.get());
+        var refused =
+                assertThrows(CompletionException.class, () -> destroy.toCompletableFuture().join());
+        assertSame(failure, refused.getCause());
     }
 
     @Test

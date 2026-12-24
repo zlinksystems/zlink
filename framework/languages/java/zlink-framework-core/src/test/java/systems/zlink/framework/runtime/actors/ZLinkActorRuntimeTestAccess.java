@@ -55,6 +55,15 @@ public final class ZLinkActorRuntimeTestAccess {
                 + (context.execution != null && context.execution.paused());
     }
 
+    /**
+     * Ends with the running destroy or teardown of a local Actor, or at once when there is none. A
+     * destroy returns before that, on its Closing CAS (Actor model §6.8). A failed destroy stays
+     * registered and gives its failure.
+     */
+    public static CompletionStage<Void> awaitTeardown(ZLinkActorRuntime runtime, String actorId) {
+        return runtime.dispatches.awaitTeardown(actorId);
+    }
+
     public static ZLinkStateLane dispatchLane(ZLinkActorRuntime runtime) {
         return runtime.dispatches.stateLane;
     }

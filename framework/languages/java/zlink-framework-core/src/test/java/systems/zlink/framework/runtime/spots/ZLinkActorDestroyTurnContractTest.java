@@ -24,9 +24,12 @@ import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.actors.ZLinkSessionDisconnected;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
@@ -57,9 +60,11 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +72,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 /** Actor destroy called in a handler turn (Actor model §6.5 and §6.8, handler turn §2). */
@@ -122,17 +130,17 @@ final class ZLinkActorDestroyTurnContractTest {
                         host.disconnect(host.target);
                         return report(call.destroy(host), returned).thenCompose(value -> endTurn);
                     });
-            CompletableFuture<Boolean> terminal;
+            CompletableFuture<Void> terminal;
             try {
                 await(returned);
                 assertFalse(targetDisconnected.isDone(), "the callback waits for the Spot gate");
-                terminal = host.manager.destroy(host.targetRef).toCompletableFuture();
+                terminal = host.teardown();
                 assertFalse(terminal.isDone());
             } finally {
                 endTurn.complete(null);
             }
             await(targetDisconnected);
-            assertTrue(await(terminal));
+            await(terminal);
             assertTrue(await(host.manager.find(TARGET)).isEmpty());
         }
     }
@@ -187,9 +195,11 @@ final class ZLinkActorDestroyTurnContractTest {
                 assertFalse(returned.isDone(), "the Closing CAS has not completed");
                 closing.complete(null);
                 await(returned);
-                assertFalse(started.isDone(), "the destroy has not ended");
+                assertTrue(await(started));
+                var terminal = host.teardown();
+                assertFalse(terminal.isDone(), "the destroy has not ended");
                 deletion.complete(null);
-                assertTrue(await(started), "the joining turn has not ended");
+                await(terminal); // The joining turn has not ended.
                 assertEquals(1, host.store.closingWrites.get(), "both calls share one Closing CAS");
             } finally {
                 closing.complete(null);
@@ -295,7 +305,7 @@ final class ZLinkActorDestroyTurnContractTest {
                                                 rejected)
                                         .handle((value, failure) -> null));
                 assertDestroyedInThisTurn(getOrCreate, failureOf(rejected));
-                assertFalse(started.isDone());
+                assertFalse(host.teardown().isDone());
             } finally {
                 deletion.complete(null);
             }
@@ -359,27 +369,13 @@ final class ZLinkActorDestroyTurnContractTest {
         }
     }
 
-    @Test
-    void managerDestroyInNoTurnWaitsForTheTerminal() throws Exception {
-        try (var host = new Host()) {
-            var deletion = host.store.holdDelete();
-            var destroy = host.manager.destroy(host.targetRef).toCompletableFuture();
-            try {
-                await(host.store.deleteReached);
-                assertThrows(TimeoutException.class, () -> destroy.get(100, TimeUnit.MILLISECONDS));
-            } finally {
-                deletion.complete(null);
-            }
-            assertTrue(await(destroy));
-        }
-    }
-
-    @Test
-    void contextDestroyInNoTurnReturnsOnClosingAndTheRestFollowsAtOnce() throws Exception {
+    @ParameterizedTest
+    @EnumSource(DestroyCall.class)
+    void destroyInNoTurnReturnsOnClosingAndTheRestFollowsAtOnce(DestroyCall call) throws Exception {
         try (var host = new Host()) {
             var closing = host.store.holdClosing();
             var deletion = host.store.holdDelete();
-            var destroy = host.entry.destroyActor(host.target).toCompletableFuture();
+            var destroy = call.destroy(host).toCompletableFuture();
             try {
                 await(host.store.closingReached);
                 assertFalse(destroy.isDone(), "the Closing CAS has not completed");
@@ -387,6 +383,10 @@ final class ZLinkActorDestroyTurnContractTest {
                 await(destroy);
                 assertTrue(host.store.targetRecord().actorClosing());
                 await(host.store.deleteReached);
+                // A call that joins after the Closing CAS returns too.
+                await(call.destroy(host));
+                assertFalse(host.teardown().isDone(), "the destroy has not ended");
+                assertEquals(1, host.store.closingWrites.get(), "both calls share one Closing CAS");
             } finally {
                 closing.complete(null);
                 deletion.complete(null);
@@ -395,16 +395,55 @@ final class ZLinkActorDestroyTurnContractTest {
         }
     }
 
-    @Test
-    void getOrCreateAfterAContextDestroyInTheTurnOfAnotherActorWaitsForTheNextIncarnation()
+    @ParameterizedTest
+    @EnumSource(DestroyCall.class)
+    void failureAfterClosingIsReportedOnceAndReachesNoDestroyCall(DestroyCall call)
+            throws Exception {
+        var failure = new IllegalStateException("injected-actor-delete-failure");
+        try (var reports = new FailureReports()) {
+            var host = new Host();
+            boolean destroyFailed = false;
+            try {
+                var deletion = host.store.holdDelete();
+                await(call.destroy(host));
+                var terminal = host.teardown();
+                deletion.completeExceptionally(failure);
+                assertSame(failure, rootCause(failureOf(terminal)));
+                destroyFailed = true;
+
+                // The destroy was accepted, so a later call returns too.
+                await(call.destroy(host));
+                assertTrue(host.store.targetRecord().actorClosing());
+                assertTrue(await(host.manager.find(TARGET)).isEmpty());
+                await(reports.first);
+            } finally {
+                host.store.delete.completeExceptionally(failure);
+                if (destroyFailed) {
+                    // The stop joins the destroy and waits for its terminal.
+                    var stop = assertThrows(RuntimeException.class, host::close);
+                    assertSame(failure, stop.getCause());
+                } else {
+                    host.close();
+                }
+            }
+            ZLinkTelemetryTestFence.awaitIdle();
+            assertEquals(1, reports.lines.size(), reports.lines::toString);
+            var report = reports.lines.getFirst();
+            assertTrue(report.contains("error_type=IllegalStateException"), report);
+            assertTrue(report.contains(failure.getMessage()), report);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(DestroyCall.class)
+    void getOrCreateAfterADestroyInTheTurnOfAnotherActorWaitsForTheNextIncarnation(DestroyCall call)
             throws Exception {
         try (var host = new Host()) {
             var created = new CompletableFuture<Object>();
             WORK.set(
                     () ->
                             report(
-                                            host.entry
-                                                    .destroyActor(host.target)
+                                            call.destroy(host)
                                                     .thenCompose(value -> host.create(true)),
                                             created)
                                     .handle((value, failure) -> null));
@@ -413,12 +452,13 @@ final class ZLinkActorDestroyTurnContractTest {
         }
     }
 
-    @Test
-    void contextDestroyInNoTurnGetsTheClosingFailure() throws Exception {
+    @ParameterizedTest
+    @EnumSource(DestroyCall.class)
+    void destroyInNoTurnGetsTheClosingFailure(DestroyCall call) throws Exception {
         try (var host = new Host()) {
             var closing = host.store.holdClosing();
             var failure = new IllegalStateException("injected Actor Closing CAS failure");
-            var destroy = host.entry.destroyActor(host.target).toCompletableFuture();
+            var destroy = call.destroy(host).toCompletableFuture();
             await(host.store.closingReached);
             closing.completeExceptionally(failure);
             assertSame(failure, rootCause(failureOf(destroy)));
@@ -426,8 +466,32 @@ final class ZLinkActorDestroyTurnContractTest {
     }
 
     @ParameterizedTest
-    @EnumSource(Turn.class)
-    void handlerThatAwaitsAContextDestroyAfterAnOutsideCompletionEnds(Turn turn) throws Exception {
+    @EnumSource(DestroyCall.class)
+    void stopDuringADestroyWhoseClosingFailsStillEndsTheActor(DestroyCall call) throws Exception {
+        try (var host = new Host()) {
+            var closing = host.store.holdClosing();
+            var failure = new IllegalStateException("injected Actor Closing CAS failure");
+            var actors = host.spots.actorSessions().runtime();
+            var destroy = call.destroy(host).toCompletableFuture();
+            CompletableFuture<Void> stop;
+            try {
+                await(host.store.closingReached);
+                stop = actors.closeAsync().toCompletableFuture();
+                assertFalse(stop.isDone(), "the Closing CAS has not completed");
+            } finally {
+                closing.completeExceptionally(failure);
+            }
+            await(stop);
+            assertTrue(actors.localActor(TARGET).isEmpty());
+            assertSame(failure, rootCause(failureOf(destroy)));
+            assertFalse(host.store.deleteReached.isDone(), "the stop does not write the authority");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("allTurnsAndCalls")
+    void handlerThatAwaitsADestroyAfterAnOutsideCompletionEnds(Turn turn, DestroyCall call)
+            throws Exception {
         try (var host = new Host();
                 var outside = Executors.newSingleThreadExecutor()) {
             var result = new CompletableFuture<Void>();
@@ -440,7 +504,8 @@ final class ZLinkActorDestroyTurnContractTest {
                                 .ended()
                                 .thenAccept(ended::complete);
                         var destroy =
-                                result.thenCompose(value -> host.entry.destroyActor(host.target));
+                                result.thenCompose(
+                                        value -> call.destroy(host).thenAccept(returned -> {}));
                         attached.complete(null);
                         return destroy;
                     });
@@ -448,37 +513,6 @@ final class ZLinkActorDestroyTurnContractTest {
             outside.execute(() -> result.complete(null));
             await(ended);
             assertInstanceOf(ZLinkActorCreateResult.Created.class, await(host.create(true)));
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(Turn.class)
-    void managerDestroyAfterAnOutsideCompletionWaitsForTheTerminal(Turn turn) throws Exception {
-        try (var host = new Host();
-                var outside = Executors.newSingleThreadExecutor()) {
-            var deletion = host.store.holdDelete();
-            var result = new CompletableFuture<Void>();
-            var attached = new CompletableFuture<Void>();
-            var returned = new CompletableFuture<Object>();
-            turn.run(
-                    host,
-                    () -> {
-                        report(
-                                result.thenCompose(value -> host.manager.destroy(host.targetRef)),
-                                returned);
-                        attached.complete(null);
-                        return CompletableFuture.completedFuture(null);
-                    });
-            try {
-                await(attached);
-                outside.execute(() -> result.complete(null));
-                await(host.store.deleteReached);
-                assertThrows(
-                        TimeoutException.class, () -> returned.get(100, TimeUnit.MILLISECONDS));
-            } finally {
-                deletion.complete(null);
-            }
-            await(returned);
         }
     }
 
@@ -568,26 +602,28 @@ final class ZLinkActorDestroyTurnContractTest {
             var context = await(left);
             await(ended);
             var deletion = host.store.holdDelete();
-            CompletableFuture<?> destroy;
-            var outside = ZLinkSuspendInvocationContext.snapshot();
-            ZLinkSuspendInvocationContext.restore(context);
             try {
-                destroy = call.destroy(host).toCompletableFuture();
-            } finally {
-                ZLinkSuspendInvocationContext.restore(outside);
-            }
-            try {
+                CompletionStage<?> destroy = inContext(context, () -> call.destroy(host));
+                await(destroy);
                 await(host.store.deleteReached);
-                if (call == DestroyCall.ENTRY_CONTEXT) {
-                    await(destroy);
-                } else {
-                    assertThrows(
-                            TimeoutException.class, () -> destroy.get(100, TimeUnit.MILLISECONDS));
-                }
+                // A create call of the turn that destroyed the Actor would be rejected.
+                var created = inContext(context, () -> host.create(true)).toCompletableFuture();
+                deletion.complete(null);
+                assertInstanceOf(ZLinkActorCreateResult.Created.class, await(created));
             } finally {
                 deletion.complete(null);
             }
-            await(destroy);
+        }
+    }
+
+    private static <T> T inContext(
+            ZLinkSuspendInvocationContext.Snapshot context, Supplier<T> call) {
+        var outside = ZLinkSuspendInvocationContext.snapshot();
+        ZLinkSuspendInvocationContext.restore(context);
+        try {
+            return call.get();
+        } finally {
+            ZLinkSuspendInvocationContext.restore(outside);
         }
     }
 
@@ -821,6 +857,13 @@ final class ZLinkActorDestroyTurnContractTest {
                     : manager.create(TARGET, ACTOR_TYPE).submit();
         }
 
+        /** The end of the target's running destroy. */
+        CompletableFuture<Void> teardown() {
+            return ZLinkActorRuntimeTestAccess.awaitTeardown(
+                            spots.actorSessions().runtime(), TARGET)
+                    .toCompletableFuture();
+        }
+
         void disconnect(Player actor) {
             spots.actorSessions()
                     .runtime()
@@ -836,6 +879,37 @@ final class ZLinkActorDestroyTurnContractTest {
         @Override
         public void close() {
             runtime.close();
+        }
+    }
+
+    /** The dispatch error records that name the target Actor. */
+    private static final class FailureReports extends Handler implements AutoCloseable {
+        final List<String> lines = new CopyOnWriteArrayList<>();
+        final CompletableFuture<Void> first = new CompletableFuture<>();
+        private final Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+
+        FailureReports() {
+            ZLinkTelemetryTestFence.awaitIdle();
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            String line = record.getMessage();
+            if (line != null
+                    && line.contains("event_id=zlink.dispatch_error")
+                    && line.contains("actor=" + TARGET)) {
+                lines.add(line);
+                first.complete(null);
+            }
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
         }
     }
 
