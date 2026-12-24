@@ -10,11 +10,9 @@ Common behavior follows
 [Redis Location Store](../../05-location-relocation/02-location-store-redis.en.md). The
 Location provider stores the Framework's opaque record as a
 version-conditional atomic batch, and the Relocation Store separately
-stores an immutable blob at a Framework-issued reference. The state
-handoff payload of an Actor/Spot relocation isn't stored in this Store —
-it is transferred as chunks directly from source to target — and the
-Relocation Store owns the Instance Spot cold activation record and the
-terminal record of a pending request completed after relocation.
+stores an immutable blob at a Framework-issued reference. The Framework stores nothing in the Relocation Store. The state handoff payload of an Actor/Spot relocation is
+transferred as chunks directly from source to target, and the result of a request completed after relocation is stored
+in the Location Store.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->

@@ -77,7 +77,7 @@ Location Store SPI는 다음 세 operation군만 제공한다.
 | Snapshot scan | 첫 page에서 고정한 [snapshot](../00-foundation/02-glossary.ko.md#snapshot)을 정해진 page 크기와 opaque cursor로 이어 읽는다. |
 
 SPI type과 interface가 따르는 provider abstraction package 경계는
-[Location runtime §2.1](01-location-runtime.ko.md#21-두-spi가-공유하는-provider-package-원칙)이
+[Location runtime §2.1](01-location-runtime.ko.md#21-provider-package-원칙)이
 정의한다. 공개 SPI에는 descriptor, authority, reservation, capacity, aggregate, lease와
 change-stamp별 public method나 DTO를 추가하지 않는다. Redis command, key layout, script와
 private record encoding도 공개 SPI에 노출하지 않는다.

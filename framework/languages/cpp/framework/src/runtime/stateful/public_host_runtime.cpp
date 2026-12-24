@@ -1167,7 +1167,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 auto previous = std::move (accepted);
                 accepted = std::make_shared<runtime::serial_application_record_t> ();
                 accepted->admission = std::move (previous->admission);
-                accepted->native_reply = std::move (previous->native_reply);
+                accepted->native_reply = std::exchange (previous->native_reply, {});
                 accepted->actor_handoff_identity = std::move (previous->actor_handoff_identity);
                 previous->admission.reservation
                   .emplace<serial_application_admission_t::initial_t> ();
@@ -2397,7 +2397,7 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
           target.key, target.object_generation, local.node_routing_id, local.lifecycle_generation,
           target.authority_owner_generation};
         record.metadata = metadata;
-        record.before_application_handler = std::move (before_application_handler);
+        record.before_application_handler = std::exchange (before_application_handler, {});
         auto completion = _options.mesh.application_jobs
                             ? std::make_shared<task_completion_source_t<void>> ()
                             : std::shared_ptr<task_completion_source_t<void>>{};
