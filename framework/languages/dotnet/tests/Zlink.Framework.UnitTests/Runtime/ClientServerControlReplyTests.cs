@@ -336,7 +336,9 @@ public sealed class ClientServerControlReplyTests
             await WaitUntilAsync(() =>
                 ValueTask.FromResult(server.Failures.Failures.Count == peer + 1)
             );
-            Assert.DoesNotContain(server.Routes, route => route.RoutingId == client.Rid);
+            await WaitUntilAsync(() =>
+                ValueTask.FromResult(server.Routes.All(route => route.RoutingId != client.Rid))
+            );
             server.Drop(client);
         }
         Assert.All(
