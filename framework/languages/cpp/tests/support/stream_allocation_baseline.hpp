@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 namespace zlink::framework::detail
 {

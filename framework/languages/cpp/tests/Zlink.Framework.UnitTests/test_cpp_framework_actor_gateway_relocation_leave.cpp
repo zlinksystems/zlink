@@ -9,6 +9,7 @@
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_internal_dispatcher.hpp"

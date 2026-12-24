@@ -17,6 +17,7 @@
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include <algorithm>
 #include <cassert>
@@ -397,6 +398,55 @@ void verify_snapshot_location_order ()
       static_cast<unsigned long long> (first->sequence),
       static_cast<unsigned long long> (changed->sequence));
     runtime.stop ();
+    node->stop ();
+}
+
+// Runtime monitoring §5: a connected peer whose host relocates, has relocated or drains is draining
+// and leaves the RouteMesh ready. The record of another lifecycle generation says nothing: such a
+// peer is as its connection is.
+void verify_snapshot_peer_host_state ()
+{
+    namespace fw = zlink::framework;
+    namespace mesh = fw::runtime::mesh;
+    using state = fw::framework_runtime_state_t;
+    auto registration = make_node ("tcp://127.0.0.1:0", "host-state-local");
+    registration->object_role = fw::object_role_t::client;
+    registration->channels.clear ();
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    auto &topology = node->native_node ().transport ().topology ();
+    auto peer = topology.local_descriptor ();
+    peer.node_routing_id = zlink::routing_id_t::from ("host-state-peer").to_bytes ();
+    peer.advertised_endpoint = "tcp://127.0.0.1:12345";
+    peer.object_role = mesh::service_object_role_t::server;
+    assert (topology.admit (peer, peer.node_routing_id) == mesh::peer_admission_result_t::admitted);
+
+    const auto check = [&] (state host, std::uint64_t generation, fw::peer_state_t expected,
+                            fw::topology_state_t expected_mesh) {
+        fw::mesh_node_descriptor_t entry;
+        entry.mesh_name = "vertical-mesh";
+        entry.rid = zlink::routing_id_t::from (peer.node_routing_id);
+        entry.lifecycle_generation = generation;
+        entry.state = host;
+        entry.object_role = fw::object_role_t::server;
+        monitoring_mesh_store_t store;
+        store.set_remotes ({entry});
+        fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr, &store);
+        runtime.start ();
+        const auto snapshot = runtime.snapshot ("vertical-mesh");
+        assert (snapshot->peers.size () == 1);
+        assert (snapshot->peers.front ().state == expected);
+        assert (snapshot->ready_peer_count == (expected == fw::peer_state_t::ready ? 1u : 0u));
+        assert (snapshot->state == expected_mesh);
+        runtime.stop ();
+    };
+    const auto own = peer.lifecycle_generation;
+    check (state::serving, own, fw::peer_state_t::ready, fw::topology_state_t::ready);
+    check (state::serving, own + 1, fw::peer_state_t::ready, fw::topology_state_t::ready);
+    for (const auto host : {state::relocating, state::relocated, state::draining}) {
+        check (host, own, fw::peer_state_t::draining, fw::topology_state_t::ready);
+        check (host, own + 1, fw::peer_state_t::ready, fw::topology_state_t::ready);
+    }
     node->stop ();
 }
 

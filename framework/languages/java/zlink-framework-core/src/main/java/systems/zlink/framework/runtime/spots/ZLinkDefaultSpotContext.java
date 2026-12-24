@@ -958,6 +958,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.executeLifecycle(() -> runLifecycleExecution(operation));
     }
 
+    CompletionStage<Void> runClosing(Supplier<CompletionStage<Void>> operation) {
+        return serials.executeClosing(() -> runLifecycleExecution(operation));
+    }
+
     @Override
     public CompletionStage<Void> postLifecycle(Supplier<CompletionStage<Void>> operation) {
         return serials.requestLifecycle(() -> runLifecycleExecution(operation));
@@ -1045,6 +1049,14 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     CompletionStage<Map<String, ZLinkSerialExecutionQueue>> relocationLanesAsync(
             List<String> participantActorIds) {
         return serials.relocationLanesAsync(participantActorIds);
+    }
+
+    CompletionStage<CompletableFuture<Void>> timerTurns() {
+        return serials.timerTurns();
+    }
+
+    CompletionStage<Void> resumeTimerQueues() {
+        return serials.resumeTimerQueues();
     }
 
     Optional<ZLinkSerialExecutionQueue.ActiveTurnSealHandle> captureSpotActiveTurnSealHandle() {

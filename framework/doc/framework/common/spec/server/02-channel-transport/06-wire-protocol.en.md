@@ -418,6 +418,7 @@ applies only a record matching the retired identity. When the previous session i
 
 - Only `DescriptorRevision` has strictly increasing ordering within the same lifecycle.
 - An identical descriptor value at the same revision is idempotent; a different value at the same revision, or a lower revision, is a protocol error. Whether two values are identical is decided by comparing parsed values.
+- The same ordering applies to `hello`, `admit`, and `update`. A revision higher than the one already accepted is accepted whichever command carries it; it is not rejected for arriving in a `hello` or `admit`, because a sender that has raised its revision can send an `admit` before the `update`. Only the values that `update` can change may differ here as well.
 - `update` can only change the existing channel weight, runtime state, placement capacity, and maintenance wave.
 - RID, topology, security identity, capability, and application version only change by re-admitting the connection.
 
@@ -912,6 +913,7 @@ The generated-output comparison check and the golden-fixture results (parse, val
 - A record that fails to parse, or whose required fields, ranges and bounds, UTF-8, closed enum value, or topology direction break a validator rule, is rejected as a protocol error before application dispatch and never reaches the application.
 - A `Hello` with a different `wire_major` is rejected.
 - An `update` with a lower `DescriptorRevision` within the same lifecycle, or with a different value at the same revision, is rejected as a protocol error; resending the same revision with the same value leaves state unchanged (idempotent).
+- When an `admit` with a higher revision within the same lifecycle arrives before the `update` with that revision, the peer stays admitted, and the later `update` does not change state.
 - [Transport liveness §3](05-transport-liveness.en.md#3-routemesh-and-clientserver) owns how the peer deadline is refreshed.
 
 **Relocation Transfer and CAS**
