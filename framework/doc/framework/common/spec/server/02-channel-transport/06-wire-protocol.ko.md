@@ -382,6 +382,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
 - 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
+- `hello`·`admit`·`update`에 같은 ordering을 적용한다. 이미 받아들인 것보다 큰 revision은 어느 command로 와도 받아들이며, `hello`나 `admit`에 담겨 왔다는 이유로 거절하지 않는다. 보내는 쪽이 revision을 올린 뒤 `update`보다 `admit`을 먼저 보낼 수 있기 때문이다. 이때도 바뀔 수 있는 값은 `update`와 같다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
 - RID, topology, security identity, capability와 application version은 connection을 다시 admit해야 바뀐다.
 
@@ -831,6 +832,7 @@ Wire command 자체는 우회 권한이 아니며 ordinary control·malformed re
 - `Hello`의 `wire_major`가 다르면 reject된다.
 - 같은 lifecycle에서 낮은 `DescriptorRevision`이나 같은 revision에 다른 값을 담은 `update`는
   protocol error로 거부되고, 같은 revision·같은 값을 다시 보내면 상태가 그대로 유지된다(idempotent).
+- 같은 lifecycle에서 revision이 커진 `admit`이 같은 revision의 `update`보다 먼저 도착해도 peer는 admitted 상태를 유지하고, 뒤에 온 `update`는 상태를 바꾸지 않는다.
 - Peer deadline의 갱신은 [Transport liveness §3](05-transport-liveness.ko.md#3-routemesh와-clientserver)이 정한다.
 
 **Relocation 전송과 CAS**
