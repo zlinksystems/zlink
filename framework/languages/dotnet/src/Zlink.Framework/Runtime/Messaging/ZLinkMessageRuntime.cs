@@ -40,10 +40,15 @@ public sealed partial class ZLinkMessage
     {
         if (_declaredType is not null)
         {
-            var resolution = ResolvePayloadSerializer(_declaredType, codecs);
+            var serializer = ZLinkEnvelopeCodec.ResolveBodySerializer(
+                _value,
+                _declaredType,
+                codecs,
+                out var contentType
+            );
             return new EncodedZLinkMessage(
-                resolution.ContentType,
-                EncodeValue(_value, _declaredType, resolution.Serializer)
+                contentType,
+                EncodeValue(_value, _declaredType, serializer)
             );
         }
 
@@ -100,16 +105,13 @@ public sealed partial class ZLinkMessage
     {
         if (_declaredType is not null)
         {
-            var resolution = ResolvePayloadSerializer(
-                _declaredType,
-                (IZLinkMessageCodecResolver?)codecs ?? ZLinkCodecRegistrySnapshot.Empty
-            );
-            contentType = resolution.ContentType;
-            return ZLinkEnvelopeCodec.EncodeSerializedPart(
+            var serializer = ZLinkEnvelopeCodec.ResolveBodySerializer(
                 _value,
                 _declaredType,
-                resolution.Serializer
+                (IZLinkMessageCodecResolver?)codecs ?? ZLinkCodecRegistrySnapshot.Empty,
+                out contentType
             );
+            return ZLinkEnvelopeCodec.EncodeSerializedPart(_value, _declaredType, serializer);
         }
         contentType = ContentType ?? DefaultContentType;
         return Message.From(_payload.Span);
@@ -197,9 +199,6 @@ public sealed partial class ZLinkMessage
         if (StreamCodec == ZlinkStreamCodec.Raw && targetType == typeof(string))
             return Encoding.UTF8.GetString(_payload.Span);
 
-        if (_payload.Length == 0)
-            return targetType.IsValueType ? Activator.CreateInstance(targetType) : null;
-
         // Canonical Actor Join recovery retains the fixed multipart profile
         // while the saved sole reply part remains raw. For that profile, its
         // declared type selects a serializer; an exact application/json registry
@@ -275,17 +274,6 @@ public sealed partial class ZLinkMessage
         return ZLinkEncodedPayload.FromOwned(
             ZLinkFrameworkJsonPayloadCodec.Serialize(value, declaredType)
         );
-    }
-
-    private static (
-        string ContentType,
-        IZLinkMessageSerializer? Serializer
-    ) ResolvePayloadSerializer(Type declaredType, IZLinkMessageCodecResolver codecs)
-    {
-        if (codecs.TryResolveSerializer(declaredType, out var contentType, out var serializer))
-            return (contentType, serializer);
-
-        return (DefaultContentType, null);
     }
 }
 
