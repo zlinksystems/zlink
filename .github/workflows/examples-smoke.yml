@@ -439,11 +439,17 @@ jobs:
 
       # MSBuild reads RestoreConfigFile from the environment, so every build that a README or a sample
       # runner starts restores with this file instead of the nuget.config next to the examples.
-      # The mapping allows Zlink.* only from this run; the binding (Zlink) is already published.
+      # Map Zlink.* and the binding, when present, only to this run's packages.
       - name: Make the examples restore the packages this run built
         if: inputs.packages_artifact != ''
         run: |
-          cat > unpublished.nuget.config <<'XML'
+          shopt -s nullglob
+          bindings=(packages/Zlink.[0-9]*.nupkg)
+          binding_mapping=
+          if [ "${#bindings[@]}" -gt 0 ]; then
+            binding_mapping='<package pattern="Zlink" />'
+          fi
+          cat > unpublished.nuget.config <<XML
           <configuration>
             <packageSources>
               <clear />
@@ -452,7 +458,7 @@ jobs:
             </packageSources>
             <packageSourceMapping>
               <packageSource key="nuget.org"><package pattern="*" /></packageSource>
-              <packageSource key="this-run"><package pattern="Zlink.*" /></packageSource>
+              <packageSource key="this-run"><package pattern="Zlink.*" />${binding_mapping}</packageSource>
             </packageSourceMapping>
           </configuration>
           XML
@@ -531,6 +537,14 @@ jobs:
           restored=(~/.nuget/packages/zlink.*/*/*.nupkg)
           if [ "${#restored[@]}" -eq 0 ]; then
             echo "::error::the examples restored no Zlink.* package"; exit 1
+          fi
+          bindings=(packages/Zlink.[0-9]*.nupkg)
+          if [ "${#bindings[@]}" -gt 0 ]; then
+            restored_bindings=(~/.nuget/packages/zlink/*/*.nupkg)
+            if [ "${#restored_bindings[@]}" -eq 0 ]; then
+              echo "::error::the examples restored no Zlink binding"; exit 1
+            fi
+            restored+=("${restored_bindings[@]}")
           fi
           for package in "${restored[@]}"; do
             built="$(find packages -iname "${package##*/}")"
@@ -686,15 +700,21 @@ jobs:
           const fs = require('node:fs');
           const hashes = new Map(fs.readdirSync('packages').map((file) =>
             [`sha512-${crypto.createHash('sha512').update(fs.readFileSync(`packages/${file}`)).digest('base64')}`, file]));
+          const hasBinding = [...hashes.values()].some((file) => /^zlink-systems-zlink-\d+\.\d+\.\d+\.tgz$/.test(file));
           const root = 'examples/zlink-node-examples';
           const samples = fs.readdirSync(`${root}/samples`).map((name) => `samples/${name}`)
             .filter((example) => fs.existsSync(`${root}/${example}/package.json`));
           let failed = samples.length === 0;
           for (const example of ['quickstart', 'tutorial', ...samples]) {
             const { packages } = JSON.parse(fs.readFileSync(`${root}/${example}/node_modules/.package-lock.json`, 'utf8'));
-            // The binding, @zlink-systems/zlink, is already published.
-            const ours = Object.entries(packages).filter(([location]) => /node_modules\/@zlink-systems\/(?!zlink$)[^/]+$/.test(location));
+            const binding = '/@zlink-systems/zlink';
+            const ours = Object.entries(packages).filter(([location]) =>
+              /node_modules\/@zlink-systems\/[^/]+$/.test(location) && (hasBinding || !location.endsWith(binding)));
             if (ours.length === 0) failed = true;
+            if (hasBinding && !ours.some(([location]) => location.endsWith(binding))) {
+              console.log(`::error::${example} installed no @zlink-systems/zlink binding`);
+              failed = true;
+            }
             console.log(`${example}: ${ours.length} packages`);
             for (const [location, { integrity, resolved }] of ours) {
               const file = hashes.get(integrity);
