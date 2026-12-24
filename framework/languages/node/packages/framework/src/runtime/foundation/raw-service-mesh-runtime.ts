@@ -235,6 +235,7 @@ export class RawServiceMeshRuntime {
       readonly endpoint?: string;
       readonly securityIdentity?: string;
       readonly lifecycleGeneration?: bigint;
+      monitoringState?: string;
     }
   >();
   private readonly endpointOnlyPeers = new Set<string>();
@@ -372,7 +373,8 @@ export class RawServiceMeshRuntime {
     endpoint: string,
     nodeRoutingId: string,
     securityIdentity?: string,
-    lifecycleGeneration?: bigint
+    lifecycleGeneration?: bigint,
+    monitoringState?: string
   ): void {
     this.expectedPeers.set(
       nodeRoutingId,
@@ -381,6 +383,7 @@ export class RawServiceMeshRuntime {
         nodeRoutingId,
         endpoint,
         securityIdentity,
+        monitoringState,
         lifecycleGeneration
       })
     );
