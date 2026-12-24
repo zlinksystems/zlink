@@ -212,7 +212,7 @@ export function decodeFrameworkPayloadMessage<T>(
 
   const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
-    rejectProtobufDecode(frameworkProtobufMessageTypes.ofDeclaredType(type));
+    validateJsonDecodeType(type);
     const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
     return materializeZLinkMessageValue(
       parseFrameworkJsonV1(
@@ -462,4 +462,8 @@ export function encodedPayloadFromOwned(bytes: Uint8Array): ZLinkEncodedPayload 
 function rememberContentType(message: Message, contentType: string): Message {
   encodedContentTypes.set(message as object, contentType);
   return message;
+}
+
+export function validateJsonDecodeType(type?: Type): void {
+  rejectProtobufDecode(frameworkProtobufMessageTypes.ofDeclaredType(type));
 }

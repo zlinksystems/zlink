@@ -1,3 +1,4 @@
+import { validateJsonDecodeType } from '../messaging/payload-codec';
 import {
   type Type,
   type ZLinkMessageSerializer,
@@ -293,6 +294,7 @@ export class ZLinkSpotRoutePacketDispatch {
               receivedAt
             };
             releaseApplicationJobPermitBeforeHandler();
+            validateJsonDecodeType(resolveMessageTypeForDecode(registration.messageType));
             response = await handler.handle(spot, envelope.payload, handlerContext);
           }
         })

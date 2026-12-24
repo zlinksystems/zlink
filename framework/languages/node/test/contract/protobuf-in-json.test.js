@@ -183,20 +183,23 @@ test('Connector send and request end with ValidationFailed and write nothing', a
       }
     }
   });
-  await client.connect();
-  for (const wrap of Object.values(shapes)) {
-    for (const operation of ['send', 'request']) {
-      assert.throws(
-        () => client[operation](wrap(new ReflectionKept(fields))),
-        (failure) =>
-          failure instanceof connector.ZlinkStreamException &&
-          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
-          refusal.test(failure.message)
-      );
+  try {
+    await client.connect();
+    for (const wrap of Object.values(shapes)) {
+      for (const operation of ['send', 'request']) {
+        assert.throws(
+          () => client[operation](wrap(new ReflectionKept(fields))),
+          (failure) =>
+            failure instanceof connector.ZlinkStreamException &&
+            failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+            refusal.test(failure.message)
+        );
+      }
     }
+    assert.equal(frames.length, 0);
+  } finally {
+    await client.close();
   }
-  assert.equal(frames.length, 0);
-  await client.close();
 });
 
 test('channel send and request reach nobody and a refused reply ends as an error reply', async () => {
@@ -247,7 +250,10 @@ test('channel send and request reach nobody and a refused reply ends as an error
     await assert.rejects(async () => channel.requestToChannel('work', refused).submit(), refusal);
     await assert.rejects(
       async () => channel.requestToChannel('work', new Carrier('refused reply')).submit(),
-      (error) => error instanceof framework.ZLinkFrameworkException
+      (error) =>
+        error instanceof framework.ZLinkFrameworkException &&
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        refusal.test(error.message)
     );
     assert.deepEqual(await channel.requestToChannel('work', new Carrier('valid')).submit(), {
       text: 'valid'
@@ -346,7 +352,12 @@ test(
 
       await assert.rejects(publish(new Carrier('refused', new Kept(fields))), refusal);
       await publish(new Kept(fields));
-      await delivered;
+      await Promise.race([
+        delivered,
+        require('node:timers/promises').setTimeout(5000, undefined, { ref: false }).then(() => {
+          throw new Error('Multicast delivery timed out');
+        })
+      ]);
       assert.equal(received.length, 1);
       assert.ok(received[0] instanceof Kept);
       assert.deepEqual([...received[0].ids], fields.ids);
@@ -548,4 +559,150 @@ class Carrier {
     this.text = text;
     if (body !== undefined) this.body = body;
   }
+}
+
+test('Channel JSON request rejects a declared Protobuf handler before invocation', async () => {
+  const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const {
+    ZLinkChannelDispatchPipeline
+  } = require('../../packages/framework/dist/runtime/channels/channel-dispatch-pipeline');
+  const pipeline = new ZLinkChannelDispatchPipeline({
+    dispatchErrors: { flow: { begin() {}, flowCreationEnabled: () => false }, report() {} }
+  });
+  const parts = wire.encodeChannelEnvelopeParts(
+    1,
+    'work',
+    'Ask',
+    { text: 'json' },
+    1000,
+    undefined,
+    undefined,
+    wire.newChannelCorrelationId()
+  );
+  const envelope = wire.decodeChannelEnvelope(parts);
+  let calls = 0;
+  let failure;
+  await pipeline.dispatchRequest({
+    fields: { packetName: 'Ask' },
+    envelope,
+    context: {},
+    messageType: { type: ReflectionKept },
+    handler: {
+      handle() {
+        calls++;
+      }
+    },
+    writeReply() {},
+    writeError(error) {
+      failure = error;
+    }
+  });
+  assert.equal(calls, 0);
+  assert.equal(failure.kind, framework.ZLinkFrameworkErrorKind.ProtocolError);
+  assert.match(failure.cause.message, decodeRefusal);
+});
+
+test('direct Spot JSON request rejects a declared Protobuf handler before invocation', async () => {
+  let calls = 0;
+  class AskHandler {
+    handle() {
+      calls++;
+    }
+  }
+  const dispatch = new ZLinkSpotRoutePacketDispatch({
+    packetHandlers: new Map([
+      ['Ask', [{ handlerType: AskHandler, messageType: { type: ReflectionKept } }]]
+    ]),
+    nativeSpotId: 'target',
+    serial: { execute: async (work) => work() },
+    getTarget: () => ({})
+  });
+  const replies = [];
+  const reply = {
+    message(part) {
+      const bytes = Buffer.from(part.data());
+      replies.push({ data: () => bytes, size: () => bytes.length, close() {} });
+      return reply;
+    },
+    submit() {}
+  };
+  const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const bytes = Buffer.from(
+    JSON.stringify({
+      marker: SPOT_DIRECT_ENVELOPE,
+      kind: 1,
+      channelName: 'mesh',
+      packetName: 'Ask',
+      correlationId: wire.newChannelCorrelationId(),
+      payload: fields
+    })
+  );
+  await dispatch.dispatch({
+    parts: [{ data: () => bytes }],
+    routingId: 'source',
+    replyToken: 7n,
+    requestSeq: 7n,
+    reply: () => reply
+  });
+  assert.equal(calls, 0);
+  assert.throws(() => decodeChannelReply(replies), decodeRefusal);
+});
+
+for (const errorFirst of [true, false]) {
+  test(`session overlapping replies write one frame when ${errorFirst ? 'error' : 'response'} wins`, {
+    timeout: 5000
+  }, async () => {
+    const streams = '../../packages/framework/dist/runtime/streams/';
+    const { DefaultZLinkSessionContext } = require(streams + 'session-context');
+    const { DefaultZLinkSessionReplyCall } = require(streams + 'session-calls');
+    const { ZLinkStreamSessionRuntime } = require(streams + 'stream-session-runtime');
+    const { ZLinkStreamBindingRuntime } = require(streams + 'index');
+    const context = Object.create(DefaultZLinkSessionContext.prototype);
+    const header = { requestSeq: 7n, name: 'Ask' };
+    context.enterDispatch(header);
+    const frames = [];
+    const errors = [];
+    const binding = Object.create(ZLinkStreamBindingRuntime.prototype);
+    binding.frameMessages = {
+      createJsonReplyFrameMessage(request, kind, metadata, compressed, payload) {
+        nodeJson.stringifyFrameworkJsonV1(payload);
+        return { kind, close() {} };
+      }
+    };
+    let release;
+    const sending = new Promise((resolve) => (release = resolve));
+    binding.routes = { submitReply: (session, request, send) => send(request) };
+    context.stream = {
+      async submitRaw(frame) {
+        frames.push(frame.kind);
+        await sending;
+        return { status: 'submitted' };
+      }
+    };
+    let resume;
+    const compression = new Promise((resolve) => (resume = resolve));
+    context.runtime = {
+      async submitReply(...args) {
+        if (!errorFirst && args[4] === false && args[5]?.code) await compression;
+        return binding.submitReply(...args);
+      }
+    };
+    const session = Object.create(ZLinkStreamSessionRuntime.prototype);
+    session.context = context;
+    session.options = { onError: (error) => errors.push(error) };
+    session.traceFrameWritten = () => {};
+    context.traceFrameWritten = () => {};
+    const reply = (value) => new DefaultZLinkSessionReplyCall(context, value).submit();
+    const failure = await reply({ body: new ReflectionKept(fields) }).catch((error) => error);
+    assert.match(failure.message, refusal);
+    const terminal = session.replyDispatchError(header, failure);
+    const second = reply({ ok: true });
+    resume();
+    release();
+    if (errorFirst) await assert.rejects(second, /already has a reply submission/);
+    else await second;
+    await terminal;
+    assert.deepEqual(errors, []);
+    assert.equal(frames.length, 1);
+  });
 }
