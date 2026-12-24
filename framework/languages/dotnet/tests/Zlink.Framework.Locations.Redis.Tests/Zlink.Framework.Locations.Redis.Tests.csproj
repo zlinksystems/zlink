@@ -31,5 +31,6 @@
         <Compile Include="../Common/LocationCreationContentionContract.cs" Link="Common/LocationCreationContentionContract.cs"/>
         <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="../Zlink.Framework.UnitTests/Runtime/ActorDestroyTerminal.cs" Link="Common/ActorDestroyTerminal.cs"/>
     </ItemGroup>
 </Project>

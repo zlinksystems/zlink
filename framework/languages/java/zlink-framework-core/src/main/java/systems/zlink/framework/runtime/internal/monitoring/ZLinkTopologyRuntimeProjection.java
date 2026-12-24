@@ -22,15 +22,19 @@ public final class ZLinkTopologyRuntimeProjection {
         };
     }
 
+    public static boolean isDraining(ZLinkFrameworkRuntimeState hostState) {
+        return hostState == ZLinkFrameworkRuntimeState.RELOCATING
+                || hostState == ZLinkFrameworkRuntimeState.RELOCATED
+                || hostState == ZLinkFrameworkRuntimeState.DRAINING;
+    }
+
     public static ZLinkMeshPeerSnapshot snapshot(
             RoutingId nodeRid,
             ZLinkFrameworkRuntimeState hostState,
             boolean ready,
             boolean connecting,
             ZLinkTopologyReason unavailableReason) {
-        if (hostState == ZLinkFrameworkRuntimeState.RELOCATING
-                || hostState == ZLinkFrameworkRuntimeState.RELOCATED
-                || hostState == ZLinkFrameworkRuntimeState.DRAINING) {
+        if (isDraining(hostState)) {
             return new ZLinkMeshPeerSnapshot(
                     nodeRid, ZLinkPeerState.DRAINING, Optional.of(ZLinkTopologyReason.DRAINING));
         }

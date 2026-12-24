@@ -156,6 +156,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                 );
 
             socket.ApplySocketConfig(streamNodeRegistration.SocketConfig);
+            // Core does not replay monitor events, so the monitor is open before the first address:
+            // a connection made the moment the address opens still reports ConnectionReady.
+            runtime.AttachMonitor(monitoringAdapter.OpenSocketMonitor(socket));
             var boundEndpoint = BindEndpoints(
                 socket,
                 streamNodeRegistration,
@@ -170,7 +173,6 @@ internal sealed class ZLinkStreamRuntimeManager(
                     registration.NetworkOptions
                 )
             );
-            runtime.AttachMonitor(monitoringAdapter.OpenSocketMonitor(socket));
             runtime.Start();
             await state
                 .ListenerRecords.RecordAsync(

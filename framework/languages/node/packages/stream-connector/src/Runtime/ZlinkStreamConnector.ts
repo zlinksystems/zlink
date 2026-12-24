@@ -476,7 +476,17 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
       return payload;
     }
     const codec = this.options.codec ?? zlinkStreamJsonCodec;
-    return codec.encode(payload, messageType);
+    try {
+      return codec.encode(payload, messageType);
+    } catch (cause) {
+      // A custom codec's failure stays as the application threw it.
+      if (codec !== zlinkStreamJsonCodec) throw cause;
+      throw connectorError(
+        ZlinkStreamErrorCode.ValidationFailed,
+        cause instanceof Error ? cause.message : String(cause),
+        cause
+      );
+    }
   }
 
   private decodePayload<TPayload>(

@@ -50,7 +50,8 @@ export interface ZLinkSessionCallContext {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult>;
   claimReply(requestHeader: ZLinkStreamFrameHeader): void;
   /**
@@ -207,13 +208,15 @@ export class DefaultZLinkSessionReplyCall implements ZLinkSessionReplyCall {
     if (requestHeader?.requestSeq === undefined) {
       throw new Error('Reply is only available while handling a request packet.');
     }
-    this.context.claimReply(requestHeader);
+    // Claim after the encode: a reply that cannot be encoded must leave the request
+    // open for the error reply.
     const result = await this.context.submitReply(
       requestHeader,
       ZLinkStreamMessageKind.Response,
       new Map<string, string>(),
       this.compressionEnabled,
-      this.message
+      this.message,
+      () => this.context.claimReply(requestHeader)
     );
     requireOneWayCompletion(result, 'STREAM session reply');
     this.context.traceFrameWritten?.(

@@ -1,4 +1,10 @@
 import type { zlink } from '../protocol/generated/service-wire-v1';
+import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
+import {
+  ZLinkMessageMetadataEmpty,
+  zlinkMessageMetadata,
+  type ZLinkMessageMetadata
+} from '../../contracts/Common/ZLinkMessageMetadata';
 import {
   BOUNDS,
   validators,
@@ -17,9 +23,19 @@ export function createServiceMetadata(
   if (entries.size === 0) return undefined;
   const items = Array.from(entries, ([key, value]) => ({ key, value }));
   if (applicationMetadataInvalid(items)) {
-    throw new RangeError(`Invalid application metadata (maximum ${BOUNDS.metadataBytes} bytes).`);
+    throw new ZLinkConfigurationException(
+      `Invalid application metadata (maximum ${BOUNDS.metadataBytes} bytes).`
+    );
   }
   return { items };
+}
+
+export function projectServiceMetadata(
+  frame: ServiceMetadataWire | null | undefined
+): ZLinkMessageMetadata {
+  return frame == null
+    ? ZLinkMessageMetadataEmpty
+    : zlinkMessageMetadata(new Map(frame.items.map(({ key, value }) => [key!, value!])));
 }
 
 export function applicationMetadataInvalid(items: Readonly<MetadataItems>): boolean {

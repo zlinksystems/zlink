@@ -16,7 +16,9 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     private readonly SemaphoreSlim _drainGate = new(1, 1);
     private readonly ZLinkBoundSessionDispatchScope? _previous;
     private bool _drained;
-    private int _disposed;
+    private readonly TaskCompletionSource _disposed = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
     private ZLinkBoundSessionDispatchScope(string actorId)
     {
@@ -34,7 +36,7 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         finally
         {
             CurrentScope.Value = _previous;
-            Volatile.Write(ref _disposed, 1);
+            _disposed.TrySetResult();
             await _lane.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -43,6 +45,12 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     {
         return new ZLinkBoundSessionDispatchScope(actorId);
     }
+
+    internal static Task? CurrentEnd(string actorId) =>
+        CurrentScope.Value is { } scope
+        && string.Equals(scope._actorId, actorId, StringComparison.Ordinal)
+            ? scope._disposed.Task
+            : null;
 
     public static bool TryDefer(
         string actorId,
@@ -65,14 +73,14 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         var scope = CurrentScope.Value;
         if (scope is null || !string.Equals(scope._actorId, actorId, StringComparison.Ordinal))
             return null;
-        if (Volatile.Read(ref scope._disposed) != 0)
+        if (scope._disposed.Task.IsCompleted)
             return null;
 
         try
         {
             return AwaitStateLane(scope._lane.RunAsync(() => scope.Defer(operationAsync)));
         }
-        catch (ObjectDisposedException) when (Volatile.Read(ref scope._disposed) != 0)
+        catch (ObjectDisposedException) when (scope._disposed.Task.IsCompleted)
         {
             return null;
         }
