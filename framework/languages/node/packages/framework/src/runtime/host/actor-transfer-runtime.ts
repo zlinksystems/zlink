@@ -707,12 +707,23 @@ export class ZLinkActorTransferRuntime {
             this.options.actorHandoff.failPending(actor.context.actorId, reason);
             return;
           }
+          const failures: unknown[] = [];
           try {
             await leaveSourceMembership();
-          } finally {
-            const retirement = retireSource();
-            this.options.actorHandoff.cancel(actor.context.actorId, reason);
+          } catch (error) {
+            failures.push(error);
+          }
+          const retirement = retireSource();
+          this.options.actorHandoff.cancel(actor.context.actorId, reason);
+          try {
             await retirement;
+          } catch (error) {
+            failures.push(error);
+          }
+          if (failures.length > 0) {
+            throw failures.length === 1
+              ? failures[0]
+              : new AggregateError(failures, 'Actor source retirement failed.');
           }
         },
         rollback: async () => {

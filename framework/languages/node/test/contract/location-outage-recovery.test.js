@@ -2832,7 +2832,7 @@ for (const sessionHost of ['node', 'gateway'])
       });
     }
 
-for (const operation of ['request', 'return', 'create', 'stop']) {
+for (const operation of ['request', 'return', 'create', 'cleanup-failure', 'stop']) {
   test(
     `Actor relocation follows location runtime section 10: ${operation}`,
     { timeout: 15_000 },
@@ -2899,6 +2899,13 @@ for (const operation of ['request', 'return', 'create', 'stop']) {
         if (operation === 'request') {
           heldRequest = await submitToSource();
           assert.equal(heldRequest.held, true);
+        } else if (operation === 'cleanup-failure') {
+          const actors = source.host.actorManager;
+          const complete = actors.completeRelocationSource.bind(actors);
+          t.mock.method(actors, 'completeRelocationSource', async (state) => {
+            await complete(state);
+            throw new Error('source cleanup failed');
+          });
         }
       } finally {
         release.resolve();
@@ -2948,6 +2955,10 @@ for (const operation of ['request', 'return', 'create', 'stop']) {
         await source.host.actorManager.completeRelocationSource(sourceState);
         assert.equal(source.host.actorManager.getState('entry') === replacement, true);
         assert.notEqual((await hosts.countActor(source, 'entry')).object, before.object);
+      } else if (operation === 'cleanup-failure') {
+        // The lost outcome stands: `settled` saw the authority error, not the cleanup error.
+        assert.equal(source.host.actorManager.getState('entry'), undefined);
+        assert.equal(sourceState.isMoving, false);
       } else {
         const late = await submitToSource();
         const results = await Promise.all(

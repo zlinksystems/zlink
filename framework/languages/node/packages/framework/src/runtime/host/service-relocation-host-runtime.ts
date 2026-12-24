@@ -3156,8 +3156,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           `Relocation '${relayAuthorityId}' source authority ended (source owner lease expired, authority Missing, or owner changed).`,
           true
         );
-        await captured.discardSource(unavailable);
-        throw new ServiceRelocationAuthorityError(unavailable.message, { cause: unavailable });
+        let cause: unknown = unavailable;
+        try {
+          await captured.discardSource(unavailable);
+        } catch (cleanupError) {
+          // The authority is gone whether or not the local cleanup succeeds.
+          cause = new AggregateError([unavailable, cleanupError], unavailable.message);
+        }
+        throw new ServiceRelocationAuthorityError(unavailable.message, { cause });
       }
       for (const session of sessions) session.prepared.setReplayResults([]);
       await captured.commitSource(settlement.followAuthorities);
