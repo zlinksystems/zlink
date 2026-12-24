@@ -1492,10 +1492,10 @@ void zlink::socket_base_t::process_bind (pipe_t *pipe_)
 
 void zlink::socket_base_t::process_term (int linger_)
 {
-    //  Closing the socket ends every paired transport. Disable reconnect
+    //  Closing the socket ends every paired transport. Retire the intents
     //  before either lane's pipe termination can reach session recovery and
     //  recreate an endpoint that the socket is already tearing down.
-    endpoint_runtime ().disable_transport_pair_reconnects ();
+    endpoint_runtime ().retire_transport_pair_intents ();
 
     //  The bound inproc endpoints were already released on the caller thread
     //  by finish_close_reap(), so no new inproc pipe can reach this socket.
@@ -1531,7 +1531,7 @@ void zlink::socket_base_t::process_term_endpoint (std::string *endpoint_, uint64
             || entry.connection_attempt->row.intent_id != intent_id_)
             continue;
         if (entry.transport_pair_state)
-            entry.transport_pair_state->disable_reconnect ();
+            entry.transport_pair_state->retire_intent ();
         if (entry.pipe)
             entry.pipe->terminate (false);
         if (entry.endpoint)

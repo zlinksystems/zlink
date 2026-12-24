@@ -7,6 +7,7 @@
 #include "testutil_zmp_wire.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <errno.h>
@@ -1611,6 +1612,136 @@ void test_sl_wire_old_peer_without_lane_count_rejected ()
     close (old_completion);
     close (old_application);
     close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close_zero_linger (router);
+}
+
+// A listening peer whose READY carries no lane count, so that every attempt
+// fails, except while compatible is set: then it keeps a DEALER connected. It
+// serves one connection at a time until it is stopped.
+struct incompatible_peer_t
+{
+    incompatible_peer_t () :
+        listener (bind_socket_resolve_port ("127.0.0.1", "0", endpoint)), stop (false)
+    {
+        TEST_ASSERT_NOT_EQUAL (retired_fd, listener);
+        server = std::thread ([this] { serve (); });
+    }
+    ~incompatible_peer_t ()
+    {
+        stop.store (true);
+        server.join ();
+        close (listener);
+    }
+    void serve ()
+    {
+        const unsigned char lane = 0;
+        while (!stop.load ()) {
+            fd_t connection = accept_eventually (listener, 20);
+            if (connection == retired_fd)
+                continue;
+            attempts.fetch_add (1);
+            set_raw_recv_timeout (connection, contract_wait_ms);
+            // The connection may end at any step: the caller decides that.
+            if (send_hello (connection, test_zmp_wire::socket_router, "sl-incompatible")
+                && read_control_eventually (connection, test_zmp_wire::zmp_control_ready, NULL)) {
+                if (compatible.load ()) {
+                    (void) send_valid_ready (connection, test_zmp_wire::socket_router,
+                                             "sl-incompatible", 1, lane);
+                    while (compatible.load () && !stop.load ())
+                        msleep (1);
+                } else if (send_ready (connection, test_zmp_wire::socket_router, "sl-incompatible",
+                                       false, NULL, 0, true, &lane, 1))
+                    (void) wait_for_raw_close (connection);
+            }
+            close (connection);
+        }
+    }
+    char endpoint[MAX_SOCKET_STRING];
+    fd_t listener;
+    std::atomic<bool> stop;
+    std::atomic<bool> compatible{false};
+    std::atomic<int> attempts{0};
+    std::thread server;
+};
+
+void set_reconnect_interval (void *socket_, int interval_, int maximum_)
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (socket_, ZLINK_OPT_RECONNECT_IVL,
+                                                              &interval_, sizeof (interval_)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (socket_, ZLINK_OPT_RECONNECT_IVL_MAX,
+                                                              &maximum_, sizeof (maximum_)));
+}
+
+std::vector<uint64_t> retry_intervals (test_monitor_probe_t *probe_)
+{
+    std::vector<uint64_t> intervals;
+    const int size = test_monitor_probe_count (probe_);
+    for (int index = 0; index != size; ++index)
+        if (test_monitor_probe_event_at (probe_, index) == ZLINK_EVENT_CONNECT_RETRIED)
+            intervals.push_back (test_monitor_probe_record_at (probe_, index).value);
+    return intervals;
+}
+
+void assert_next_retry_intervals (test_monitor_probe_t *probe_,
+                                  size_t start_,
+                                  const std::vector<uint64_t> &expected_)
+{
+    TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
+        return retry_intervals (probe_).size () >= start_ + expected_.size ();
+    }));
+    const std::vector<uint64_t> intervals = retry_intervals (probe_);
+    for (size_t i = 0; i != expected_.size (); ++i)
+        TEST_ASSERT_EQUAL_UINT64 (expected_[i], intervals[start_ + i]);
+}
+
+// Every rejected attempt is retried, and the interval grows up to its maximum
+// although each attempt gets a TCP connection. A ready connection restarts it.
+void test_sl_wire_rejected_dealer_retry_backs_off ()
+{
+    incompatible_peer_t peer;
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_socket (dealer);
+    set_reconnect_interval (dealer, 1, 16);
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      dealer, ZLINK_EVENT_CONNECT_RETRIED | ZLINK_EVENT_CONNECTION_READY, &probe);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, peer.endpoint));
+    assert_next_retry_intervals (&probe, 0, {1, 2, 4, 8, 16, 16, 16});
+
+    peer.compatible.store (true);
+    TEST_ASSERT_TRUE (
+      zlink_test_wait_until (contract_wait_ms, [&] { return count_ready_edges (&probe) == 1; }));
+    const size_t retried = retry_intervals (&probe).size ();
+    peer.compatible.store (false);
+    assert_next_retry_intervals (&probe, retried, {1, 2, 4});
+
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close_zero_linger (dealer);
+}
+
+// Removing the endpoint is what ends the retries. A second endpoint retried at
+// the same interval shows that the time for further attempts has passed.
+void test_sl_wire_rejected_router_retry_ends_with_disconnect ()
+{
+    incompatible_peer_t removed, reference;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    configure_socket (router);
+    set_reconnect_interval (router, 10, 10);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (router, removed.endpoint));
+    TEST_ASSERT_TRUE (
+      zlink_test_wait_until (contract_wait_ms, [&] { return removed.attempts.load () >= 6; }));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (router, removed.endpoint));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (router, reference.endpoint));
+    // An attempt under way during the disconnect can still reach the listener.
+    TEST_ASSERT_TRUE (
+      zlink_test_wait_until (contract_wait_ms, [&] { return reference.attempts.load () >= 6; }));
+    const int settled = removed.attempts.load ();
+    const int reference_settled = reference.attempts.load ();
+    TEST_ASSERT_TRUE (zlink_test_wait_until (
+      contract_wait_ms, [&] { return reference.attempts.load () >= reference_settled + 10; }));
+    TEST_ASSERT_EQUAL_INT (settled, removed.attempts.load ());
+
     test_context_socket_close_zero_linger (router);
 }
 
@@ -3509,6 +3640,8 @@ int main ()
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_symmetric_direction_and_inproc_order);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_mandatory_lane_count_rejections);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_old_peer_without_lane_count_rejected);
+    RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_rejected_dealer_retry_backs_off);
+    RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_rejected_router_retry_ends_with_disconnect);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_wire_transport_matrix_counts);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_request_reply_at_head_completion_only);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_request_multipart_data_before_reply_fifo);
