@@ -12,15 +12,12 @@ title: "Python Binding Guide"
 > covers it. This chapter shows that contract as working sample code.
 
 This document explains how to use Core raw messaging through the `zlink` Python
-package. It supports Python 3.9 and later; the native runtime target for the
-current Core 0.9.0 wheel is Linux x86_64. Other operating systems or CPU
-architectures aren't treated as a supported target until a separate Core 0.9.0
-candidate and clean-consumer verification are complete.
+package. It supports Python 3.9 and later, and the native Core in the package is
+for Linux x86_64.
 
 ## Installation And A First Round Trip
 
-> **Not published yet.** This binding is not on PyPI yet; it ships after performance work.
-> The commands below show how it will install. Do not run `pip install zlink` now: the `zlink` package on PyPI belongs to a different project.
+> **Not published yet.** This binding is not on PyPI. The `zlink` package on PyPI belongs to a different project, so do not run `pip install zlink`.
 
 ```python
 import zlink

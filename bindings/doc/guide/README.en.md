@@ -35,12 +35,12 @@ release package, follow [building bindings against a local Core](local-core-runt
 | Language | Usage guide | Generated API reference | Package |
 |------|------------|------------------|--------|
 | .NET | [dotnet/](dotnet/index.en.md) | docfx | `Zlink` |
-| C++ | [cpp/](cpp/index.en.md) | doxygen | `zlink::cpp` (CMake) |
+| C++ | [cpp/](cpp/index.en.md) | doxygen | `zlink_cpp` (CMake) |
 | Java | [java/](java/index.en.md) | javadoc | `systems.zlink:zlink` |
 | Node | [node/](node/index.en.md) | typedoc | `@zlink-systems/zlink` |
-| Python | [python/](python/index.en.md) | sphinx | `zlink` (PyPI) — not published yet |
+| Python | [python/](python/index.en.md) | sphinx | `zlink` — not published to PyPI yet |
 | Go | [go/](go/index.en.md) | godoc | `zlink.systems/zlink` — not published yet |
-| Rust | [rust/](rust/index.en.md) | rustdoc | `zlink` (crates.io) — not published yet |
+| Rust | [rust/](rust/index.en.md) | rustdoc | `zlink` — not published to crates.io yet |
 | Kotlin | [java/ §Kotlin](java/index.en.md#kotlin) | (shared with java) | `systems.zlink:zlink` |
 | JavaScript | [node/ §JavaScript](node/index.en.md#javascript) | (shared with node) | `@zlink-systems/zlink` |
 
