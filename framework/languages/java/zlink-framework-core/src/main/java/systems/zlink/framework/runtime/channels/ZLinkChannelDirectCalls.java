@@ -120,8 +120,10 @@ final class PublishCall implements ZLinkFanoutPublishCall, Runnable {
                             payload,
                             contentType);
             try {
-                publisher.publish(topic, publishParts, SendFlags.NONE);
-                return ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.SUBMITTED);
+                return ZLinkOneWayCalls.oneWayStatus(
+                        runtime.publish(publisher, topic, publishParts, SendFlags.NONE)
+                                ? ZLinkOneWayCalls.SUBMITTED
+                                : ZLinkOneWayCalls.SHUTDOWN);
             } catch (ZlinkSubmitException failure) {
                 if (failure.getResult()
                         == systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED) {

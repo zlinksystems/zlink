@@ -1,8 +1,10 @@
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using ProtobufExtension = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -114,6 +116,100 @@ public sealed class ActorSpotJoinRelocationPolicyTests(Xunit.Abstractions.ITestO
                     EnabledActorType,
                     static factory => factory.RecreateOnRelocation()
                 );
+        }
+    }
+
+    [Theory]
+    [InlineData("local", false)]
+    [InlineData("local", true)]
+    [InlineData("deferred", false)]
+    [InlineData("deferred", true)]
+    [InlineData("remote-rejected", false)]
+    [InlineData("remote-rejected", true)]
+    [InlineData("remote-saved", false)]
+    [InlineData("remote-saved", true)]
+    public async Task ActorJoin_Preserves_Empty_Protobuf_Reply(string path, bool hasReply)
+    {
+        var local = path is "local" or "deferred";
+        await using var source = await SpotCloseHost.StartAsync(
+            registerUserSpotFactory: local,
+            actorRelocationEnabled: true,
+            configureCodecs: static codecs => codecs.Use(ProtobufExtension.Default)
+        );
+        // Create the Actor while there is only one eligible entry node.
+        var actorId = await source.CreateActorAsync();
+        var actor = await AssertLocalActorAsync(source, actorId);
+        await using var peer = local
+            ? null
+            : await SpotCloseHost.StartAsync(
+                source.Store,
+                actorRelocationEnabled: true,
+                configureCodecs: static codecs => codecs.Use(ProtobufExtension.Default)
+            );
+        var target = peer ?? source;
+        var spot = await target.CreateSpotAsync();
+        var reply = hasReply
+            ? ZLinkMessage.From(new StringValue()).Snapshot(target.Runtime.Registration.Codecs)
+            : null;
+        target.State.OnJoin = _ =>
+            path == "remote-rejected"
+                ? ZLinkSpotActorJoinResult.Reject(reply)
+                : ZLinkSpotActorJoinResult.Accept(reply);
+
+        if (local)
+        {
+            if (path == "local")
+            {
+                var accepted = Assert.IsType<ZLinkActorJoinResult.Accepted>(
+                    await target.Runtime.JoinActorAsync(spot.SpotId, actor, ZLinkMessage.Empty)
+                );
+                AssertReply(
+                    ReferenceEquals(accepted.Reply, ZLinkMessage.Empty) ? null : accepted.Reply
+                );
+                return;
+            }
+
+            await target.JoinActorAsync(spot.SpotId, actorId);
+            var completion = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await target.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(completion.Reply);
+            return;
+        }
+
+        using var peerDeadline = new CancellationTokenSource(Wait);
+        await Task.WhenAll(
+            source.WaitForPeerAsync(target, peerDeadline.Token),
+            target.WaitForPeerAsync(source, peerDeadline.Token)
+        );
+        await source.JoinActorAsync(spot.SpotId, actorId);
+
+        if (path == "remote-rejected")
+        {
+            var rejected = Assert.IsType<ZLinkActorJoinCompletion.Rejected>(
+                await source.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(rejected.Reply);
+        }
+        else
+        {
+            var accepted = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await target.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(accepted.Reply);
+        }
+
+        void AssertReply(ZLinkMessage? received)
+        {
+            if (hasReply)
+            {
+                Assert.NotNull(received);
+                Assert.Equal(new StringValue(), received.Decode<StringValue>());
+            }
+            else
+            {
+                Assert.Null(received);
+            }
         }
     }
 
