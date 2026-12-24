@@ -199,6 +199,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var deadline = new CancellationTokenSource();
         var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replyGate = new ZLinkChannelReplyGate();
         var queue = new ZLinkChannelApplicationDispatchQueue<int>(
             "deadline-test",
             new AuditRuntimeFailureReporter(),
@@ -210,7 +211,8 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
                 await release.Task;
                 terminal.TrySetResult();
             },
-            _ => rejected.TrySetResult()
+            _ => rejected.TrySetResult(),
+            replyGate: replyGate
         );
 
         queue.TryEnqueue(1, CancellationToken.None);
@@ -221,6 +223,8 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         Assert.False(dispose.IsCompleted);
         deadline.Cancel();
         await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+        // The handler still runs. Its reply must not use the router that closes next.
+        Assert.False(replyGate.TryInvoke(static () => Assert.Fail("Reply gate stayed open")));
         release.SetResult();
         await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
