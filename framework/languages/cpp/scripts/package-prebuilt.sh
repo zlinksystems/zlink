@@ -429,27 +429,30 @@ done
 cp -a "$core_input/." "$staged_core_prefix/"
 cp -aL "$cpp_input/." "$staged_cpp_prefix/"
 
-cmake -S "$source_dir" -B "$build_dir" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=OFF \
-  "${compiler_args[@]}" \
-  -DCMAKE_CXX_STANDARD=20 \
-  -DCMAKE_CXX_STANDARD_REQUIRED=ON \
-  -DCMAKE_TOOLCHAIN_FILE="$conan_generators/conan_toolchain.cmake" \
+configure_args=(
+  -G Ninja
+  -DCMAKE_BUILD_TYPE=Release
+  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=OFF
+  "${compiler_args[@]}"
+  -DCMAKE_CXX_STANDARD=20
+  -DCMAKE_CXX_STANDARD_REQUIRED=ON
+  -DCMAKE_TOOLCHAIN_FILE="$conan_generators/conan_toolchain.cmake"
+  -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON
+  -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX="$staged_core_prefix"
+  -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX="$staged_cpp_prefix"
+  -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF
+  -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF
+  -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF
+  -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
+  -DZLINK_STREAM_CONNECTOR_BUILD_E2E_CLIENT=ON
+  -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF
+  -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF
+  -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF
+)
+cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
   -DZLINK_FRAMEWORK_CPP_SHARED=ON \
-  -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON \
-  -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX="$staged_core_prefix" \
-  -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX="$staged_cpp_prefix" \
-  ${issuer_args[@]+"${issuer_args[@]}"} \
-  -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF \
-  -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF \
-  -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
-  -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF \
-  -DZLINK_STREAM_CONNECTOR_BUILD_E2E_CLIENT=ON \
-  -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF \
-  -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF \
-  -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF
+  ${issuer_args[@]+"${issuer_args[@]}"}
 "$python_command" "$script_dir/verify-conan-protoc.py" \
   "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
 cmake --build "$build_dir" --parallel "$build_jobs"
@@ -707,9 +710,16 @@ cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_CXX_COMPILER="$cxx_compiler" \
   -DCMAKE_PREFIX_PATH="$archive_prefix"
 cmake --build "$quickstart_build" --parallel "$build_jobs"
-"$quickstart_build/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
+# Windows also looks for DLLs on PATH, where the build machine has an OpenSSL of its own. The user's
+# machine has none, so the programs run with the DLLs that the build copied beside them.
+quickstart_path="$PATH"
+if [[ "$platform" == windows-x64 ]]; then
+  windows_dir="$(cygpath -u "$SYSTEMROOT")"
+  quickstart_path="$windows_dir/System32:$windows_dir"
+fi
+PATH="$quickstart_path" "$quickstart_build/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
 quickstart_pids+=($!)
-"$quickstart_build/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
+PATH="$quickstart_path" "$quickstart_build/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
 quickstart_pids+=($!)
 quickstart_ok=0
 for _ in $(seq 1 60); do
@@ -724,8 +734,24 @@ done
 end_quickstart
 if ((!quickstart_ok)); then
   cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
-  echo "quickstart failed against the unpacked $platform archive" >&2
+  echo "quickstart failed against the unpacked $platform archive (PATH=$quickstart_path)" >&2
   exit 1
+fi
+# An application can also add the source archive to its own build, where the library is static. Apple's
+# linker rejects some inline definitions that GNU ld folds, so link and run such an application here.
+if [[ "$platform" == macos-arm64 ]]; then
+  # package-source.py checks the generated wire files with ajv and protoc.
+  npm ci --prefix "$source_dir/../../runtime/wire/gen" --ignore-scripts
+  PROTOC="$("$python_command" -c 'import json, sys; print(json.load(open(sys.argv[1]))["protoc"])' \
+    "$conan_generators/zlink-conan-protobuf.json")" \
+    "$python_command" "$script_dir/package-source.py" "$work_dir"
+  "$tar_command" -xzf "$work_dir/zlink-framework-cpp-$version.tar.gz" -C "$work_dir"
+  static_build="$work_dir/static-consumer-build"
+  cmake -S "$source_dir/tests/Zlink.Framework.PackageTests/static_framework_consumer" \
+    -B "$static_build" "${configure_args[@]}" \
+    -DZLINK_FRAMEWORK_SOURCE_DIR="$work_dir/zlink-framework-cpp-$version"
+  cmake --build "$static_build" --parallel "$build_jobs"
+  "$static_build/static_framework_consumer"
 fi
 (
   cd "$output_dir"

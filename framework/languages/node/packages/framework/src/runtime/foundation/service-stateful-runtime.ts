@@ -1403,7 +1403,8 @@ export class ServiceStatefulRuntime {
    */
   private acceptRequestSource(
     ingress: RawServiceIngressRecord,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reportRequestFailure = true
   ): Promise<void> | undefined {
     if (ingress.requestSource !== undefined) return undefined;
     const acceptance = this.requestSourceAcceptance;
@@ -1428,6 +1429,7 @@ export class ServiceStatefulRuntime {
         (read) => this.recordRequestSource(ingress, read),
         (error: unknown) => {
           if (
+            reportRequestFailure &&
             error instanceof ZLinkFrameworkException &&
             error.kind === ZLinkFrameworkErrorKind.Unavailable &&
             this.dispatchErrors?.captureEnabled() === true
@@ -1648,9 +1650,10 @@ export class ServiceStatefulRuntime {
     channelName: string,
     topic: string,
     payload: ServiceApplicationPayload,
-    sourceSpotId = this.nodeRid
+    sourceSpotId = this.nodeRid,
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
-    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload);
+    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload, metadataFrame);
     const targets = this.raw.topology
       .peers()
       .filter(
@@ -1659,7 +1662,13 @@ export class ServiceStatefulRuntime {
             (channel) => channel.name === channelName && channel.weight > 0
           ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
       );
-    const header = encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload);
+    const header = encodeLogicalMulticastHeader(
+      channelName,
+      topic,
+      sourceSpotId,
+      payload,
+      metadataFrame
+    );
     const payloadFrame = payloadView(payload.payload);
     const reporter = this.dispatchErrors;
     const captureFailures = reporter?.captureEnabled() === true;
@@ -4653,16 +4662,34 @@ export class ServiceStatefulRuntime {
     stateful: ServiceStatefulMailboxData,
     signal: AbortSignal
   ): boolean | Promise<boolean> {
+    const spotSend = stateful.receiveKind === ReceiveKind.SpotSend;
     const reject = (error: unknown): false => {
       if (signal.aborted) return false;
       if (!(error instanceof ZLinkFrameworkException)) throw error;
-      const result = failure(error);
-      stateful.reply?.(result.terminalResult, result.failureCode);
+      if (spotSend) {
+        const reporter = this.dispatchErrors;
+        if (reporter?.captureEnabled() === true) {
+          reporter.report({
+            surface: ZLinkDispatchErrorSurface.SpotRoute,
+            messageKind: ZLinkDispatchMessageKind.Send,
+            reason: ZLinkDispatchErrorReason.StaleTarget,
+            action: ZLinkDispatchErrorAction.Drop,
+            meshName: this.dispatchErrorMeshName,
+            sourceRid: ingress.sourceRoutingId,
+            spotId: stateful.targetSpot?.spotId,
+            packetName: stateful.payloadDescriptor?.packetName,
+            error
+          });
+        }
+      } else if (stateful.reply !== undefined) {
+        const result = failure(error);
+        stateful.reply(result.terminalResult, result.failureCode);
+      }
       return false;
     };
     if (signal.aborted) return false;
     try {
-      const pending = this.acceptRequestSource(ingress, signal);
+      const pending = this.acceptRequestSource(ingress, signal, !spotSend);
       return pending === undefined
         ? true
         : awaitWithAbort(pending, signal).then(() => true, reject);
@@ -4760,7 +4787,7 @@ export class ServiceStatefulRuntime {
     topic: string,
     sourceSpotId: string,
     payload: ServiceApplicationPayload,
-    sourceNodeRid = this.nodeRid
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     const applicationJobOwner = await this.raw.reserveLocalIngress();
     try {
@@ -4769,8 +4796,9 @@ export class ServiceStatefulRuntime {
         topic,
         sourceSpotId,
         payload,
-        sourceNodeRid,
-        applicationJobOwner
+        this.nodeRid,
+        applicationJobOwner,
+        metadataFrame
       );
     } finally {
       applicationJobOwner.close();
@@ -4806,7 +4834,7 @@ export class ServiceStatefulRuntime {
         owner: `spot:${spotId}`,
         domain: 'application',
         parts: [
-          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload),
+          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload, metadataFrame),
           payloadView(payload.payload)
         ],
         sourceRoutingId: sourceNodeRid,

@@ -1018,7 +1018,8 @@ export class ZLinkStreamBindingRuntime {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult> {
     const frame = this.frameMessages.createJsonReplyFrameMessage(
       requestHeader,
@@ -1028,6 +1029,7 @@ export class ZLinkStreamBindingRuntime {
       payload
     );
     try {
+      onEncoded?.();
       return await this.routes.submitReply(context, requestHeader, async (header) => {
         if (header === requestHeader) return await context.stream.submitRaw(frame);
         const encoded = decodeStreamFrame(messageToBytes(frame));

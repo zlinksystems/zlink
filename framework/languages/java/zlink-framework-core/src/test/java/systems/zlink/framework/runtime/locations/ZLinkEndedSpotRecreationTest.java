@@ -23,7 +23,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -620,9 +619,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                         ZLinkAuthorityKeyCodec.spot(
                                                                 "non-membership-creation"),
                                                         "room",
-                                                        "intent",
-                                                        new byte[32],
-                                                        1,
+                                                        new byte[0],
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh",
                                                                 fixture.newDescriptor.rid()),
@@ -880,10 +877,6 @@ final class ZLinkEndedSpotRecreationTest {
                         requestedKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                                 ? new byte[0]
                                 : new byte[1],
-                        requestedKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                ? new ZLinkObjectReservationRequest.InstanceActivationContent(
-                                        "intent", new byte[32], 1)
-                                : null,
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
                         original.targetOwner(),
@@ -1033,46 +1026,6 @@ final class ZLinkEndedSpotRecreationTest {
                                 () -> false)
                         .toCompletableFuture()
                         .join());
-    }
-
-    @ParameterizedTest
-    @CsvSource({"provider", "memory"})
-    void instanceRecoveryPointerDoesNotPermitRecreation(String backend) {
-        var fixture =
-                fixture(
-                        backend,
-                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
-                        ZLinkServiceAuthorityPayloadCodec.State.READY);
-        var before =
-                (ZLinkAuthoritySnapshot)
-                        fixture.store.read(fixture.key, () -> false).toCompletableFuture().join();
-        byte[] payload =
-                new ZLinkServiceAuthorityPayloadCodec()
-                        .encodeInstance(
-                                ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                "room",
-                                "ended-spot",
-                                fixture.oldOwner.ownerId(),
-                                fixture.oldOwner.leaseGeneration(),
-                                "mesh",
-                                fixture.oldDescriptor.rid(),
-                                1,
-                                Optional.of(
-                                        new ZLinkServiceAuthorityPayloadCodec
-                                                .ActivationRecoveryState(
-                                                "root", new byte[32], 1, 1, 0)));
-        assertInstanceOf(
-                ZLinkAuthorityStored.class,
-                fixture.store
-                        .compareExchange(
-                                fixture.key,
-                                new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                new ZLinkAuthorityPut(payload),
-                                () -> false)
-                        .toCompletableFuture()
-                        .join());
-        fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
-        assertUnavailableAndUnchanged(fixture);
     }
 
     @ParameterizedTest
@@ -2308,10 +2261,6 @@ final class ZLinkEndedSpotRecreationTest {
                 fixture.key,
                 "room",
                 fixture.kind == ZLinkPlacementObjectKind.INSTANCE_SPOT ? new byte[0] : new byte[1],
-                fixture.kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                        ? new ZLinkObjectReservationRequest.InstanceActivationContent(
-                                "intent", new byte[32], 1)
-                        : null,
                 new ZLinkMeshNodeDescriptorKey("mesh", descriptor.rid()),
                 1,
                 owner,

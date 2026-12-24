@@ -496,16 +496,23 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
         }
 
         List<ZLinkApplicationJobQueue.Permit> exhaustCapacity() {
-            var permits = new ArrayList<ZLinkApplicationJobQueue.Permit>();
-            for (; ; ) {
-                var claim =
-                        jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
-                if (!claim.isDone()) {
-                    claim.cancel(false);
-                    return permits;
-                }
-                permits.add(claim.join());
-            }
+            // Spec §3: pausable sources (REMOTE/LOCAL) wait only when job memory >= limit.
+            // Acquire two permits before queueing them at the memory limit so both closes release
+            // the test fixture's held backlog without allocating real payload buffers.
+            long limit = jobs.jobMemoryLimitBytes();
+            var first =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var second =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            first.setPayloadBytes(limit);
+            second.setPayloadBytes(limit);
+            first.queued();
+            second.queued();
+            return new ArrayList<>(List.of(first, second));
         }
 
         @Override

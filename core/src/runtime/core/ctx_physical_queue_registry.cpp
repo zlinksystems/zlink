@@ -327,9 +327,7 @@ uint64_t apply_physical_queue_lwm_hint (uint64_t hwm_, uint64_t lwm_, uint64_t l
 
 zlink::decoder_frame_reservation_request_t::decoder_frame_reservation_request_t () :
     payload_bytes (0),
-    msg_flags (0),
-    multipart_started_empty (false),
-    qualify_multipart_from_queue_state (false)
+    msg_flags (0)
 {
 }
 
@@ -339,7 +337,6 @@ zlink::decoder_frame_reservation_t::decoder_frame_reservation_t () :
     frame_bytes (0),
     payload_bytes (0),
     msg_flags (0),
-    multipart_started_empty (false),
     active (false)
 {
 }
@@ -351,7 +348,6 @@ void zlink::decoder_frame_reservation_t::reset ()
     frame_bytes = 0;
     payload_bytes = 0;
     msg_flags = 0;
-    multipart_started_empty = false;
     active = false;
 }
 }
@@ -718,35 +714,13 @@ int zlink::ctx_physical_queue_registry_t::reserve_decoder_frame (
         errno = ETERM;
         return -1;
     }
-    const bool multipart_started_empty =
-      request_.multipart_started_empty
-      || (request_.qualify_multipart_from_queue_state
-          && current_queue_bytes (*direction_) == 0);
+    //  The writing pipe owns byte admission. A reservation only fixes the exact
+    //  queue and generation that the frame will be charged to.
     const int lane = accounting_lane (*direction_);
-    if (lane != physical_queue_lane_application) {
-        if (lane != physical_queue_lane_completion) {
-            errno = EINVAL;
-            return -1;
-        }
-    }
-
-    if (lane == physical_queue_lane_application) {
-        const uint64_t used = current_queue_bytes (*direction_);
-        const bool more = (request_.msg_flags & msg_t::more) != 0;
-        const uint64_t hwm = direction_->planned_hwm.load (std::memory_order_acquire);
-        const bool fits = hwm == 0
-                          || (used != UINT64_MAX
-                              && UINT64_MAX - used >= frame_bytes
-                              && used + frame_bytes <= hwm);
-        //  The pipe freezes this qualification immediately before its first
-        //  data frame. MORE frames never use the exception; only the final
-        //  frame may complete the one message that began on an empty origin.
-        const bool final_oversize =
-          !more && multipart_started_empty;
-        if (!fits && !final_oversize) {
-            errno = EAGAIN;
-            return -1;
-        }
+    if (lane != physical_queue_lane_application
+        && lane != physical_queue_lane_completion) {
+        errno = EINVAL;
+        return -1;
     }
 
     decoder_frame_reservation_t *const reservation = reservation_storage_;
@@ -756,7 +730,6 @@ int zlink::ctx_physical_queue_registry_t::reserve_decoder_frame (
     reservation->frame_bytes = frame_bytes;
     reservation->payload_bytes = request_.payload_bytes;
     reservation->msg_flags = request_.msg_flags;
-    reservation->multipart_started_empty = multipart_started_empty;
     reservation->active = true;
     *reservation_out_ = reservation;
     return 0;

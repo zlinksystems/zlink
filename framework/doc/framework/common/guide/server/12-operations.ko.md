@@ -157,9 +157,9 @@ Framework의 계기와 message-flow 기록은 언어별 collector에 연결한�
 | `zlink.host.core_hwm.accounted` | 현재 또는 epoch peak Core accounted byte (`state=current|peak`) |
 | `zlink.host.core_hwm.completion_accounted` | 현재 또는 epoch peak completion accounted byte (`state=current|peak`) |
 | `zlink.host.core_hwm.blocked_ratio` | ppm 단위 Core blocked ratio |
-| `zlink.host.application_job_queue.limit` | 시작 시 고정한 유효 Application Job Queue permit limit |
+| `zlink.host.application_job_queue.limit` | 시작 시 고정한 유효 job 수. pressure 경계를 계산하는 수이며 `queued`가 이보다 클 수 있다 |
 | `zlink.host.application_job_queue.jobs` | 예약·대기·사용 중·peak permit (`state=reserved|queued|in_use|peak`) |
-| `zlink.host.application_job_queue.capacity_waiters` | 현재 permit capacity waiter 수 |
+| `zlink.host.application_job_queue.capacity_waiters` | job memory나 합한 수의 상한 때문에 지금 받기를 기다리는 source 수 |
 | `zlink.host.application_job_queue.capacity_waits` | 현재 measurement epoch의 permit capacity wait 누계 |
 | `zlink.host.application_job_queue.capacity_wait_duration` | 현재 epoch의 permit capacity wait 누적 시간 |
 | `zlink.host.application_job_queue.pressure_state` | 현재 `running`·`paused` 상태 (`state`) |

@@ -111,6 +111,8 @@ public final class ZLinkChannelRuntime
     private final List<Class<? extends ZLinkHandlerFilter>> filterTypes;
     private final ZLinkChannelHandlerInvoker channelHandlerInvoker;
     private final ZLinkChannelReceiveLoops receiveLoops;
+    private final systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+            applicationJobQueue;
     private final Duration defaultRequestTimeout;
     final ZLinkChannelCallRuntime callRuntime;
     final SpotTransportAddressResolver spotAddressResolver;
@@ -652,7 +654,8 @@ public final class ZLinkChannelRuntime
                         this.handlerFactory,
                         this.handlerExecutor,
                         filterTypes);
-        this.receiveLoops = new ZLinkChannelReceiveLoops(registration.applicationJobQueue());
+        this.applicationJobQueue = registration.applicationJobQueue();
+        this.receiveLoops = new ZLinkChannelReceiveLoops(this.applicationJobQueue);
         this.defaultRequestTimeout = registration.defaultRequestTimeout();
         this.spotRouteBridgeDrainer = new ZLinkSpotRouteBridgeDrainer(sockets.spotRouteBridges());
         this.backendFactory = backendFactory;
@@ -672,7 +675,9 @@ public final class ZLinkChannelRuntime
                         this::requestToSpotViaRouterChannel,
                         actualNanoTime,
                         sockets.operationLane());
-        this.dispatchReporter = new ZLinkChannelDispatchReporter(dispatchErrors, codecs);
+        this.dispatchReporter =
+                new ZLinkChannelDispatchReporter(
+                        dispatchErrors, codecs, callRuntime.socketSubmissions);
         this.messageDispatcher =
                 new ZLinkChannelMessageDispatcher(
                         dispatchRegistry,
@@ -734,7 +739,6 @@ public final class ZLinkChannelRuntime
                         channelHandlers,
                         this::startRequestLoop,
                         this::startRouteLoop,
-                        this::startSubscribeLoop,
                         (channelName, failure) ->
                                 reportReceiveFailure(
                                         ZLinkDispatchErrorSurface.CHANNEL,
@@ -864,7 +868,8 @@ public final class ZLinkChannelRuntime
                         configuration.options().pollingInterval(),
                         DESCRIPTOR_SCAN_PAGE_SIZE,
                         messageDispatcher::dispatchPublish,
-                        fanoutApplicationTopics);
+                        fanoutApplicationTopics,
+                        applicationJobQueue);
         fanoutLocationRuntime = runtime;
         List<AutoConnectSurface> surfaces = autoConnectSurfaces();
         configuration.install(
@@ -926,7 +931,8 @@ public final class ZLinkChannelRuntime
                         infrastructureExecutor,
                         messageDispatcher::dispatchPublish,
                         fanoutApplicationTopics,
-                        sockets::signalTopologyChanged);
+                        sockets::signalTopologyChanged,
+                        applicationJobQueue);
         manualFanoutRuntime = runtime;
         for (ChannelRegistration channel : manualChannels) {
             channel.subscriberConnections().attach(runtime.connections(channel.name()));
@@ -941,7 +947,8 @@ public final class ZLinkChannelRuntime
             ZLinkBackendPublisherSocket publisher = sockets.publisher(channelName);
             if (publisher == null) continue;
             try (Message payload = Message.from(record.get(1))) {
-                publisher.publish(topic, List.of(payload), SendFlags.DONT_WAIT);
+                if (!callRuntime.publish(publisher, topic, List.of(payload), SendFlags.DONT_WAIT))
+                    return;
             } catch (RuntimeException failure) {
                 LOGGER.log(
                         Level.WARNING,
@@ -1338,7 +1345,7 @@ public final class ZLinkChannelRuntime
     @Override
     public void close() {
         try {
-            closeCore(null);
+            closeCore(null, null);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new CompletionException(failure);
@@ -1359,11 +1366,16 @@ public final class ZLinkChannelRuntime
 
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
+        return closeAsync(deadline, null);
+    }
+
+    /** Runs the callback if binding submissions are still pending when the deadline expires. */
+    public CompletionStage<Void> closeAsync(long deadline, Runnable onSubmissionDeadline) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
         ZLinkTeardownExecutor.execute(
                 () -> {
                     try {
-                        closeCore(deadline);
+                        closeCore(deadline, onSubmissionDeadline);
                         completion.complete(null);
                     } catch (Throwable failure) {
                         completion.completeExceptionally(failure);
@@ -1405,7 +1417,12 @@ public final class ZLinkChannelRuntime
         return dispatchRegistry.awaitQuiescence();
     }
 
-    private void closeCore(Long deadline)
+    /** Completes when every ClientServer request that left this host has its result. */
+    public CompletionStage<Void> awaitSentRequests() {
+        return sockets.awaitSentRequests();
+    }
+
+    private void closeCore(Long deadline, Runnable onSubmissionDeadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         boolean terminatedWithinDeadline = true;
         try {
@@ -1458,12 +1475,29 @@ public final class ZLinkChannelRuntime
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
-            // The deadline ends the wait for handlers, not a reply submit already in the binding.
-            dispatchReporter.closeReplies().toCompletableFuture().join();
-            closeSpotRouteBridges();
-            sockets.closeAll(deadline);
-            if (ownsContext) {
-                context.close();
+            // Close sockets after all submissions inside the binding have returned.
+            var submissions =
+                    callRuntime
+                            .socketSubmissions
+                            .sealAndAwaitZero(ZLinkChannelCallRuntime.SOCKET_SUBMISSIONS)
+                            .toCompletableFuture();
+            try {
+                if (onSubmissionDeadline != null) {
+                    submissions.get(
+                            Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                }
+            } catch (TimeoutException expired) {
+                onSubmissionDeadline.run();
+            } catch (InterruptedException interrupted) {
+                onSubmissionDeadline.run();
+                throw interrupted;
+            } finally {
+                submissions.join();
+                closeSpotRouteBridges();
+                sockets.closeAll(deadline);
+                if (ownsContext) {
+                    context.close();
+                }
             }
             if (!terminatedWithinDeadline) {
                 throw new TimeoutException(
@@ -1744,18 +1778,6 @@ public final class ZLinkChannelRuntime
             current = current.getCause();
         }
         return false;
-    }
-
-    private void startSubscribeLoop(String channelName, ZLinkBackendSubscriberSocket subscriber) {
-        receiveLoops.startSubscribe(
-                subscriber,
-                received -> messageDispatcher.dispatchPublish(channelName, received),
-                error ->
-                        reportReceiveFailure(
-                                ZLinkDispatchErrorSurface.CHANNEL,
-                                ZLinkDispatchMessageKind.PUBLISH,
-                                channelName,
-                                error));
     }
 
     static String requestErrorSummary(Throwable error) {

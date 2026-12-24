@@ -197,7 +197,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                 ?? throw new ZLinkConfigurationException(
                     "User Spot creation requires the live MeshNode resolver."
                 );
-            var excluded = new HashSet<(RoutingId Rid, ulong Generation)>();
+            var excluded = new ZLinkPlacementExclusions();
             ZLinkMeshNodeDescriptor target;
             ZLinkLocationOwnerToken owner;
             ZLinkObjectReservation snapshot;
@@ -298,14 +298,14 @@ internal sealed class ZLinkSpotRuntimeManager(
                 }
                 if (reserved is ZLinkObjectReserveResult.TypeMismatch)
                     throw SpotTypeMismatch(requestedSpotId, stableType);
-                if (
-                    reserved
-                    is ZLinkObjectReserveResult.PlacementCapacityExhausted
-                        or ZLinkObjectReserveResult.Conflict
-                        (ZLinkAuthorityReadResult.Missing)
-                )
+                if (reserved is ZLinkObjectReserveResult.PlacementCapacityExhausted)
                 {
-                    excluded.Add((target.Rid, target.LifecycleGeneration));
+                    excluded.ExcludeNode(target);
+                    continue;
+                }
+                if (reserved is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
+                {
+                    excluded.ExcludeRecord(target);
                     continue;
                 }
                 if (

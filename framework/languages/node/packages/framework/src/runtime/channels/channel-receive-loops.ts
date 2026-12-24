@@ -231,11 +231,13 @@ class PendingDispatchCounter {
     }
   }
 
-  waitForZero(): Promise<void> {
+  /** Rejects when `signal` ends the wait before the last handler ends. */
+  waitForZero(signal?: AbortSignal): Promise<void> {
     if (this.count === 0) return COMPLETED_IDLE;
-    return new Promise<void>((resolve) => {
+    const zero = new Promise<void>((resolve) => {
       this.waiters.push(resolve);
     });
+    return awaitWithAbort(zero, signal);
   }
 }
 
@@ -477,15 +479,15 @@ export class ZLinkChannelReceiveLoop {
   }
 
   waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
-    return awaitWithAbort(this.pending.waitForZero(), signal);
+    return this.pending.waitForZero(signal);
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await this.pending.waitForZero(signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -663,12 +665,12 @@ export class ZLinkSubscriberReceiveLoop {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await this.pending.waitForZero(signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -875,12 +877,12 @@ export class ZLinkRouteReceiveLoop {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await this.pending.waitForZero(signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();

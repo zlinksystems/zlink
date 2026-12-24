@@ -3,7 +3,7 @@ package systems.zlink.framework.runtime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRoute;
 
 import java.lang.reflect.InvocationTargetException;
@@ -15,15 +15,16 @@ import java.util.function.Function;
 /** Observes Instance Spot envelopes at the target activation validator. */
 public final class InstanceActivationObserverBackend implements ZLinkBackendAdapterProvider {
     private final ZLinkJavaBackendAdapterFactory delegate = new ZLinkJavaBackendAdapterFactory();
-    private final Consumer<RecoveryEnvelope> observer;
+    private final Consumer<ZLinkInstanceActivationRequest> observer;
     private final Consumer<InstanceRoute> requestObserver;
 
-    public InstanceActivationObserverBackend(Consumer<RecoveryEnvelope> observer) {
+    public InstanceActivationObserverBackend(Consumer<ZLinkInstanceActivationRequest> observer) {
         this(observer, ignored -> {});
     }
 
     public InstanceActivationObserverBackend(
-            Consumer<RecoveryEnvelope> observer, Consumer<InstanceRoute> requestObserver) {
+            Consumer<ZLinkInstanceActivationRequest> observer,
+            Consumer<InstanceRoute> requestObserver) {
         this.observer = observer;
         this.requestObserver = requestObserver;
     }
@@ -58,13 +59,13 @@ public final class InstanceActivationObserverBackend implements ZLinkBackendAdap
                                 if (method.getName().equals("setInstanceSpotActivationValidator")) {
                                     var original =
                                             (Function<
-                                                            RecoveryEnvelope,
+                                                            ZLinkInstanceActivationRequest,
                                                             CompletionStage<
                                                                     ZLinkAuthorityReadResult>>)
                                                     arguments[0];
                                     arguments[0] =
                                             (Function<
-                                                            RecoveryEnvelope,
+                                                            ZLinkInstanceActivationRequest,
                                                             CompletionStage<
                                                                     ZLinkAuthorityReadResult>>)
                                                     envelope -> {

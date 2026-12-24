@@ -158,6 +158,12 @@ public final class ZLinkSerialExecutionQueue {
                         queue.requireExecution(application);
                     }
 
+                    public CompletionStage<Void> enqueueClosing(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<CompletionStage<Void>> operation) {
+                        return queue.enqueueClosing(operation);
+                    }
+
                     public boolean relocating(ZLinkSerialExecutionQueue queue) {
                         return queue.relocating();
                     }
@@ -899,14 +905,14 @@ public final class ZLinkSerialExecutionQueue {
 
         private void rewritePending(Throwable failure) {
             if (!committed.getAsBoolean()) return;
+            if (failure != null) {
+                failPendingApplications(failure);
+                return;
+            }
             synchronized (ZLinkSerialExecutionQueue.this) {
                 materializePublished();
-                if (failure != null) {
-                    failPendingApplications(failure);
-                } else {
-                    for (Entry entry : applicationPending) {
-                        entry.operation = () -> dispatchPending(entry);
-                    }
+                for (Entry entry : applicationPending) {
+                    entry.operation = () -> dispatchPending(entry);
                 }
             }
         }
@@ -953,16 +959,32 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
+    /**
+     * Reports a failure to accepted work that will never run. It starts no handler, so it needs
+     * neither an application turn nor an execution that is open.
+     */
     private void failPendingApplications(Throwable failure) {
-        closingAdmissionSeal = CLOSING_SEAL;
-        materializePublished();
-        for (Entry entry : applicationPending) {
-            entry.operation =
-                    () -> {
-                        entry.relocationRelease.run();
-                        return CompletableFuture.failedFuture(failure);
-                    };
+        List<Entry> pending;
+        List<CompletableFuture<Void>> quiescent;
+        synchronized (this) {
+            closingAdmissionSeal = CLOSING_SEAL;
+            materializePublished();
+            pending = new ArrayList<>(applicationPending);
+            applicationPending.clear();
+            updatePendingApplicationTailDurable();
+            pending.forEach(entry -> decrementOutstanding());
+            quiescent = takeQuiescenceWaitersIfReady();
         }
+        rejectDiscarded(pending, failure, quiescent);
+    }
+
+    private void rejectDiscarded(
+            List<Entry> discarded, Throwable failure, List<CompletableFuture<Void>> quiescent) {
+        for (Entry entry : discarded) {
+            release(entry);
+            rejectUnstarted(entry, failure);
+        }
+        quiescent.forEach(waiter -> waiter.complete(null));
     }
 
     public CompletionStage<Void> commitLifecycleTransition() {
@@ -1215,11 +1237,7 @@ public final class ZLinkSerialExecutionQueue {
             discarded.forEach(entry -> decrementOutstanding());
             quiescent = takeQuiescenceWaitersIfReady();
         }
-        for (Entry entry : discarded) {
-            release(entry);
-            rejectUnstarted(entry, sessionShutdownFailure());
-        }
-        quiescent.forEach(waiter -> waiter.complete(null));
+        rejectDiscarded(discarded, sessionShutdownFailure(), quiescent);
     }
 
     private static RuntimeException sessionShutdownFailure() {
@@ -1434,7 +1452,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> finishActivationPreparation() {
-        return completePreparation(null, null, () -> CompletableFuture.completedFuture(null));
+        return completePreparation(() -> CompletableFuture.completedFuture(null));
     }
 
     /** Resumes initialization within the preparation's existing lifecycle item. */
@@ -1457,86 +1475,54 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> discardActivationPreparation() {
+        return discardActivationPreparation(
+                new IllegalStateException("Spot activation was discarded"));
+    }
+
+    public CompletionStage<Void> discardActivationPreparation(Throwable failure) {
         return completePreparation(
-                null,
-                null,
                 () ->
                         underSharedSpotGateAsync(
                                 () -> {
-                                    synchronized (this) {
-                                        failPendingApplications(
-                                                new IllegalStateException(
-                                                        "Spot activation was discarded"));
-                                    }
+                                    failPendingApplications(failure);
                                     return null;
                                 }));
     }
 
-    public CompletionStage<Void> completeActivationPreparation(
-            Predicate<Object> firstRecord,
-            Throwable failure,
-            Supplier<CompletionStage<Void>> discard) {
-        return completePreparation(
-                firstRecord,
-                failure,
-                failure == null ? () -> CompletableFuture.completedFuture(null) : discard);
-    }
-
     private CompletionStage<Void> completePreparation(
-            Predicate<Object> firstRecord,
-            Throwable failure,
             Supplier<CompletionStage<Void>> cleanupAction) {
-        return underSharedSpotGateAsync(
-                        () -> {
-                            ActivationPreparation<?> preparation = activationPreparation;
-                            Entry first =
-                                    preparation == null ? null : preparation.admission.getNow(null);
-                            return firstRecord == null
-                                            || first != null && firstRecord.test(first.message)
-                                    ? preparation
-                                    : null;
-                        })
+        return underSharedSpotGateAsync(() -> activationPreparation)
                 .thenCompose(
                         preparation -> {
                             if (preparation == null) return CompletableFuture.completedFuture(null);
-                            CompletionStage<Void> cleanup = cleanupAction.get();
-                            return cleanup.handle(
-                                            (ignored, cleanupFailure) -> {
-                                                if (failure == null) return cleanupFailure;
-                                                if (cleanupFailure != null
-                                                        && failure != cleanupFailure)
-                                                    failure.addSuppressed(cleanupFailure);
-                                                return failure;
-                                            })
+                            return cleanupAction
+                                    .get()
+                                    .handle((ignored, cleanupFailure) -> cleanupFailure)
                                     .thenCompose(
                                             terminalFailure ->
                                                     underSharedSpotGateAsync(
                                                             () -> {
                                                                 synchronized (this) {
                                                                     if (activationPreparation
-                                                                            == preparation) {
-                                                                        if (terminalFailure
-                                                                                != null) {
-                                                                            failPendingApplications(
-                                                                                    terminalFailure);
-                                                                        }
-                                                                        activationPreparation =
-                                                                                null;
-                                                                        preparation.continuation
-                                                                                .complete(
-                                                                                        () ->
-                                                                                                CompletableFuture
-                                                                                                        .completedFuture(
-                                                                                                                null));
-                                                                        if (terminalFailure == null)
-                                                                            preparation.terminal
-                                                                                    .complete(null);
-                                                                        else
-                                                                            preparation.terminal
-                                                                                    .completeExceptionally(
-                                                                                            terminalFailure);
-                                                                    }
+                                                                            != preparation)
+                                                                        return null;
+                                                                    activationPreparation = null;
                                                                 }
+                                                                if (terminalFailure != null)
+                                                                    failPendingApplications(
+                                                                            terminalFailure);
+                                                                preparation.continuation.complete(
+                                                                        () ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null));
+                                                                if (terminalFailure == null)
+                                                                    preparation.terminal.complete(
+                                                                            null);
+                                                                else
+                                                                    preparation.terminal
+                                                                            .completeExceptionally(
+                                                                                    terminalFailure);
                                                                 return null;
                                                             }));
                         });
@@ -1580,8 +1566,8 @@ public final class ZLinkSerialExecutionQueue {
                                 }
                                 return null;
                             })
-                    // The callback keeps its turn; publication and durable recovery are
-                    // infrastructure waits within the same lifecycle item (execution gate §7).
+                    // Ready publication and the first terminal share this lifecycle item (execution
+                    // gate §7).
                     .thenCompose(ignored -> yieldCurrent(continuation))
                     .thenCompose(
                             operation -> {
@@ -1677,26 +1663,52 @@ public final class ZLinkSerialExecutionQueue {
                 return CompletableFuture.failedFuture(
                         new IllegalStateException("queue relocation is in progress"));
             }
-            if (nextSequence == Long.MAX_VALUE) {
-                throw new IllegalStateException("queue sequence exhausted");
-            }
-            Entry entry =
-                    new Entry(
-                            nextSequence++,
-                            (WireRecord) null,
-                            operation,
-                            () -> {},
-                            new CompletableFuture<>(),
-                            ZLinkFlowContext.current(),
-                            null,
-                            Lane.LIFECYCLE,
-                            false);
-            incrementOutstanding();
-            publish(entry);
-            result = new EnqueueResult(entry, requestDrainLocked(entry));
+            result = enqueueLifecycleBarrierLocked(operation);
         }
         scheduleDrainIfNeeded(result);
         return result.result();
+    }
+
+    /**
+     * Enqueues OnClosing (host relocation §14). A sealed queue holds an empty entry that ends with
+     * the seal, whether the queue kept or lost its work, and OnClosing follows that entry.
+     */
+    CompletionStage<Void> enqueueClosing(Supplier<CompletionStage<Void>> operation) {
+        EnqueueResult result;
+        boolean sealed;
+        synchronized (this) {
+            sealed = relocation != null;
+            result =
+                    sealed
+                            ? enqueueAccepted(null, () -> CompletableFuture.completedFuture(null))
+                            : enqueueLifecycleBarrierLocked(operation);
+        }
+        scheduleDrainIfNeeded(result);
+        return sealed
+                ? result.result()
+                        .handle((ignored, failure) -> enqueueClosing(operation))
+                        .thenCompose(closing -> closing)
+                : result.result();
+    }
+
+    private EnqueueResult enqueueLifecycleBarrierLocked(Supplier<CompletionStage<Void>> operation) {
+        if (nextSequence == Long.MAX_VALUE) {
+            throw new IllegalStateException("queue sequence exhausted");
+        }
+        Entry entry =
+                new Entry(
+                        nextSequence++,
+                        (WireRecord) null,
+                        operation,
+                        () -> {},
+                        new CompletableFuture<>(),
+                        ZLinkFlowContext.current(),
+                        null,
+                        Lane.LIFECYCLE,
+                        false);
+        incrementOutstanding();
+        publish(entry);
+        return new EnqueueResult(entry, requestDrainLocked(entry));
     }
 
     /** Atomically transfers a non-executing relocation prefix into its existing owner FIFO. */
@@ -1734,8 +1746,10 @@ public final class ZLinkSerialExecutionQueue {
                             for (int index = 0; index < records.size(); index++) {
                                 var record = records.get(index);
                                 EnqueueResult accepted;
-                                try (var scope = ZLinkApplicationJobContext.enterDurable(jobs)) {
-                                    WireRecord payload = record.payload();
+                                WireRecord payload = record.payload();
+                                try (var scope =
+                                        ZLinkApplicationJobContext.enterDurable(
+                                                jobs, false, payload.payload().length)) {
                                     accepted =
                                             enqueueAccepted(
                                                     payload,
@@ -2838,11 +2852,7 @@ public final class ZLinkSerialExecutionQueue {
             return Optional.empty();
         }
         relocation.frozen = true;
-        return Optional.of(
-                relocation.held.stream()
-                        .filter(Entry::canCaptureRelocationRecord)
-                        .map(Entry::queuedRecord)
-                        .toList());
+        return Optional.of(heldRecordsLocked());
     }
 
     public CompletionStage<Optional<List<QueuedRecord>>> commitRelocation(RelocationSeal seal) {
@@ -2863,43 +2873,33 @@ public final class ZLinkSerialExecutionQueue {
 
     private Optional<List<ZLinkQueuedWireRecord>> commitRelocationOnGateWire(
             ZLinkQueuedWireRecord.Seal seal) {
-        Optional<RetainedCommit> retained = retainRelocationCommit(seal);
-        if (retained.isEmpty()) {
-            return Optional.empty();
-        }
-        RetainedCommit commit = retained.orElseThrow();
-        if (!ZLinkRetainedSerialQueueCommit.capture(commit.records(), commit)) {
-            ZLinkRetainedSerialQueueCommit.Cut cut = commit.cut();
-            synchronized (this) {
-                if (!commit.matches(cut)) {
-                    throw new IllegalStateException(
-                            "serial queue relocation cut changed during commit");
-                }
-                commit.establish(cut);
-                commit.finish(cut);
+        RetainedCommit commit = new RetainedCommit(this);
+        List<ZLinkQueuedWireRecord> records;
+        synchronized (this) {
+            if (!matches(seal) || relocation.retained != null) {
+                return Optional.empty();
             }
-            commit.complete();
+            //  A retained commit reads its records when they leave for the target, so work whose
+            //  record cannot be read is still owned and can be freed or restored.
+            if (ZLinkRetainedSerialQueueCommit.capture(commit)) {
+                relocation.retained = commit;
+                return Optional.of(List.of());
+            }
+            records = heldRecordsLocked();
+            relocation.retained = commit;
+            ZLinkRetainedSerialQueueCommit.Cut cut = commit.cut();
+            commit.establish(cut);
+            commit.finish(cut);
         }
-        return Optional.of(commit.records());
+        commit.complete();
+        return Optional.of(records);
     }
 
-    /**
-     * Detaches a committed relocation while retaining source resources until the target has durably
-     * replayed the returned ingress records.
-     */
-    private synchronized Optional<RetainedCommit> retainRelocationCommit(
-            ZLinkQueuedWireRecord.Seal seal) {
-        if (!matches(seal) || relocation.retained != null) {
-            return Optional.empty();
-        }
-        List<ZLinkQueuedWireRecord> held =
-                relocation.held.stream()
-                        .filter(Entry::canCaptureRelocationRecord)
-                        .map(Entry::queuedRecord)
-                        .toList();
-        RetainedCommit retained = new RetainedCommit(this, held);
-        relocation.retained = retained;
-        return Optional.of(retained);
+    private List<ZLinkQueuedWireRecord> heldRecordsLocked() {
+        return relocation.held.stream()
+                .filter(Entry::canCaptureRelocationRecord)
+                .map(Entry::queuedRecord)
+                .toList();
     }
 
     private void completeRelocationCommit(RetainedCommit commit) {
@@ -3519,18 +3519,11 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class RetainedCommit implements ZLinkRetainedSerialQueueCommit.Owner {
         private final ZLinkSerialExecutionQueue owner;
-        private final List<ZLinkQueuedWireRecord> records;
         private List<Entry> entries;
         private final AtomicBoolean completed = new AtomicBoolean();
 
-        private RetainedCommit(
-                ZLinkSerialExecutionQueue owner, List<ZLinkQueuedWireRecord> records) {
+        private RetainedCommit(ZLinkSerialExecutionQueue owner) {
             this.owner = owner;
-            this.records = List.copyOf(records);
-        }
-
-        private List<ZLinkQueuedWireRecord> records() {
-            return records;
         }
 
         @Override
@@ -3550,13 +3543,8 @@ public final class ZLinkSerialExecutionQueue {
                     throw new IllegalStateException(
                             "serial queue retained relocation is not active");
                 }
-                List<ZLinkQueuedWireRecord> current =
-                        owner.relocation.held.stream()
-                                .filter(Entry::canCaptureRelocationRecord)
-                                .map(Entry::queuedRecord)
-                                .toList();
                 return ZLinkRetainedSerialQueueCommit.cut(
-                        this, owner.relocation.acceptanceEpoch, current);
+                        this, owner.relocation.acceptanceEpoch, owner.heldRecordsLocked());
             }
         }
 
@@ -3592,6 +3580,14 @@ public final class ZLinkSerialExecutionQueue {
                 if (!durableCut) {
                     throw new IllegalStateException("serial queue durable cut is not established");
                 }
+                detach();
+            }
+        }
+
+        @Override
+        public void detach() {
+            synchronized (owner) {
+                if (owner.relocation == null || owner.relocation.retained != this) return;
                 List<Entry> released =
                         new ArrayList<>(
                                 owner.relocation.captured.size() + owner.relocation.held.size());
