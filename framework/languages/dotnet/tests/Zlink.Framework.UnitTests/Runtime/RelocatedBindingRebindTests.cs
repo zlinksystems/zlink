@@ -3,9 +3,9 @@ using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-// #866: a Session can bind an Actor on its new node before the relocation has completed the
-// route of the binding that moved with it. The later binding is the current one everywhere.
-public sealed class RelocatedBindingRebindTests
+// #866: an Actor has one binding. The one that moved with it is current from the target commit
+// on, whether or not its route update (command 44) has reached the old Session owner.
+public sealed class RelocatedBindingRebindTests : IAsyncLifetime
 {
     private const string Handoff = "handoff";
     private const ulong ObjectGeneration = 7;
@@ -14,6 +14,13 @@ public sealed class RelocatedBindingRebindTests
     private static readonly RoutingId SessionNode = RoutingId.From("session-node");
     private static readonly RoutingId OtherSessionNode = RoutingId.From("other-session-node");
     private static readonly RoutingId TargetNode = RoutingId.From("target-node");
+    private static readonly TimeSpan TombstoneRetention = TimeSpan.FromMinutes(2);
+    private readonly ActorStateLifetime _states = new();
+    private readonly ControllableTimeProvider _time = new();
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync() => await _states.DisposeAsync();
 
     public enum Rebind
     {
@@ -48,7 +55,7 @@ public sealed class RelocatedBindingRebindTests
 
         if (rebind == Rebind.BeforeRouteUpdate)
             Bind();
-        AssertCurrent(state, expected);
+        Assert.Equal(expected, CurrentToken(state));
 
         // The old Session owner still gets the update of the binding it sealed.
         Assert.True(state.TryGetCommittedRelocationSessionRoute(Handoff, out _));
@@ -58,73 +65,112 @@ public sealed class RelocatedBindingRebindTests
 
         if (rebind == Rebind.DuringRouteUpdate)
             Bind();
-        AssertCurrent(state, expected);
+        Assert.Equal(expected, CurrentToken(state));
 
         state.CompleteRelocationSessionRoute(Handoff);
 
-        AssertCurrent(state, expected);
-        Assert.True(state.TryGetBoundSession(out var completed));
-        Assert.Equal(expected, completed.BindingToken);
+        Assert.Equal(expected, CurrentToken(state));
         Assert.False(state.TryGetCommittedRelocationSessionRoute(Handoff, out _));
     }
 
-    [Fact]
-    public void Frames_of_the_later_bind_do_not_use_the_relocated_sequence()
-    {
-        var state = CreateRelocatedState();
-        // Two Session owners can give their Sessions the same routing id.
-        BindOnTarget(state, "rebound", otherOwner: true, sessionRid: "session");
-
-        Assert.True(
-            state.RecordRelocatedSessionAccepted(RoutingId.From("session"), acceptedHighWater: 1)
-        );
-        state.RecordRelocatedSessionAccepted(RoutingId.From("session"));
-
-        Assert.True(state.TryGetBoundSessionForInbound(out var current));
-        Assert.Equal(2UL, current.AcceptedHighWater);
-        Assert.True(state.TryGetCommittedRelocationSessionRoute(Handoff, out var pending));
-        Assert.Equal(9UL, pending.Route.AcceptedHighWater);
-    }
-
+    // The route update can stay unsent when the old Session owner is gone.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Relocated_binding_does_not_return_after_the_later_bind_ends(bool otherOwner)
+    public void Relocated_binding_does_not_return_after_the_later_bind_ends(
+        bool pastTombstoneRetention
+    )
     {
         var state = CreateRelocatedState();
-        BindOnTarget(state, "rebound", otherOwner);
+        var rebound = BindOnTarget(state, "rebound", otherOwner: false).Replacement;
+        if (pastTombstoneRetention)
+            _time.Advance(TombstoneRetention + TimeSpan.FromSeconds(1));
 
-        state.UnbindSession("rebound");
-        AssertNoBinding(state);
+        state.TombstoneSession(rebound);
 
+        Assert.Null(CurrentToken(state));
         state.CompleteRelocationSessionRoute(Handoff);
-        AssertNoBinding(state);
+        Assert.Null(CurrentToken(state));
+    }
+
+    // The Actor was on this node before, bound to "earlier", and comes back bound to "relocated".
+    [Theory]
+    [InlineData("earlier")]
+    [InlineData("relocated")]
+    public void Binding_of_an_earlier_stay_does_not_return_after_the_relocated_one_ends(
+        string earlierToken
+    )
+    {
+        var state = CreateState();
+        Bind(state, OtherSessionNode, "session", earlierToken, generation: 50, authority: 9);
+        Stage(state, Handoff);
+        Commit(state, Handoff);
+        Assert.Equal("relocated", CurrentToken(state));
+
+        state.UnbindSession("relocated");
+
+        Assert.Null(CurrentToken(state));
+        state.CompleteRelocationSessionRoute(Handoff);
+        Assert.Null(CurrentToken(state));
     }
 
     [Fact]
-    public void Relocated_binding_does_not_return_after_its_own_tombstone()
+    public void Actor_that_returns_without_a_binding_has_none()
     {
-        var state = CreateRelocatedState();
-        Assert.True(state.TryGetBoundSessionForInbound(out var relocated));
-
-        state.TombstoneSession(relocated);
-        AssertNoBinding(state);
-
-        state.CompleteRelocationSessionRoute(Handoff);
-        AssertNoBinding(state);
-    }
-
-    [Fact]
-    public void Relocated_binding_replaces_one_left_from_an_earlier_stay_on_the_node()
-    {
-        var state = new ZLinkActorRuntimeState("actor-1");
+        var state = CreateState();
         Bind(state, OtherSessionNode, "session", "earlier", generation: 50, authority: 9);
-        Stage(state);
-        AssertCurrent(state, "relocated");
 
-        state.CompleteRelocationSessionRoute(Handoff);
+        Commit(state, Handoff);
 
-        AssertCurrent(state, "relocated");
+        Assert.Null(CurrentToken(state));
+    }
+
+    [Fact]
+    public void Close_before_the_route_completes_names_the_relocated_session()
+    {
+        var state = CreateState();
+        Bind(state, OtherSessionNode, "session", "earlier", generation: 50, authority: 9);
+        Stage(state, Handoff);
+        Commit(state, Handoff);
+
+        Assert.Equal("relocated", state.ResolveBoundSessionPush(close: true).Route?.BindingToken);
+    }
+
+    // Two Session owners can give their Sessions the same routing id.
+    [Fact]
+    public void Sequence_of_a_checked_frame_does_not_advance_a_binding_made_since()
+    {
+        var state = CreateRelocatedState();
+        var accepted = CurrentToken(state)!;
+        BindOnTarget(state, "rebound", otherOwner: true, sessionRid: "session");
+
+        Assert.False(state.RecordRelocatedSessionAccepted(accepted, acceptedHighWater: 30));
+
+        Assert.True(state.RecordRelocatedSessionAccepted("rebound", acceptedHighWater: 1));
+    }
+
+    [Fact]
+    public void Repeated_commit_keeps_the_accepted_sequence()
+    {
+        var state = CreateRelocatedState();
+        Assert.True(state.RecordRelocatedSessionAccepted("relocated", acceptedHighWater: 10));
+
+        Commit(state, Handoff);
+
+        Assert.False(state.RecordRelocatedSessionAccepted("relocated", acceptedHighWater: 10));
+    }
+
+    [Fact]
+    public void Unsent_route_update_does_not_block_the_next_relocation_to_the_node()
+    {
+        var state = CreateRelocatedState();
+
+        Stage(state, "next");
+        Assert.Throws<ZLinkFrameworkException>(() => Stage(state, "conflict"));
+        Commit(state, "next");
+
+        Assert.Equal("relocated", CurrentToken(state));
+        Assert.True(state.TryGetCommittedRelocationSessionRoute("next", out _));
     }
 
     [Fact]
@@ -137,20 +183,37 @@ public sealed class RelocatedBindingRebindTests
         );
 
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        AssertCurrent(state, "relocated");
+        Assert.Equal("relocated", CurrentToken(state));
     }
 
-    private static ZLinkActorRuntimeState CreateRelocatedState()
+    // Requests, disconnects and pushes all use the bound Session.
+    private static string? CurrentToken(ZLinkActorRuntimeState state)
     {
-        var state = new ZLinkActorRuntimeState("actor-1");
-        Stage(state);
+        var token = state.TryGetBoundSession(out var bound) ? bound.BindingToken : null;
+        Assert.Equal(token, state.ResolveBoundSessionPush(close: false).Route?.BindingToken);
+        return token;
+    }
+
+    private ZLinkActorRuntimeState CreateState() =>
+        _states.Track(
+            new ZLinkActorRuntimeState(
+                "actor-1",
+                timeProvider: _time,
+                sessionBindingTombstoneRetention: TombstoneRetention
+            )
+        );
+
+    private ZLinkActorRuntimeState CreateRelocatedState()
+    {
+        var state = CreateState();
+        Stage(state, Handoff);
+        Commit(state, Handoff);
         return state;
     }
 
-    private static void Stage(ZLinkActorRuntimeState state)
-    {
+    private static void Stage(ZLinkActorRuntimeState state, string handoff) =>
         state.StageRelocationSessionRoute(
-            Handoff,
+            handoff,
             new ZLinkRemoteActorBoundSessionRoute(
                 SessionNode,
                 RoutingId.From("session"),
@@ -175,15 +238,16 @@ public sealed class RelocatedBindingRebindTests
                 "store-version"
             )
         );
+
+    private static void Commit(ZLinkActorRuntimeState state, string handoff) =>
         state.MarkRelocationSessionAuthorityCommitted(
-            Handoff,
+            handoff,
             new ZLinkBackendActorRef(TargetNode, "actor-1", ObjectGeneration),
             TargetAuthority,
             ZLinkMeshName.FromBoundary("play", "targetMeshName"),
             targetNodeGeneration: 5,
             targetOwnerLeaseGeneration: 9
         );
-    }
 
     private static ZLinkActorSessionBindingTransition BindOnTarget(
         ZLinkActorRuntimeState state,
@@ -221,20 +285,4 @@ public sealed class RelocatedBindingRebindTests
             sessionOwnerNodeGeneration: 3,
             acceptedHighWater: 0
         );
-
-    // Inbound frames, disconnects and duplicate binds compare with the first, pushes go to the second.
-    private static void AssertCurrent(ZLinkActorRuntimeState state, string token)
-    {
-        Assert.True(state.TryGetBoundSessionForInbound(out var inbound));
-        Assert.Equal(token, inbound.BindingToken);
-        Assert.True(state.TryGetBoundSessionForOutbound(out var outbound));
-        Assert.Equal(inbound, outbound);
-    }
-
-    private static void AssertNoBinding(ZLinkActorRuntimeState state)
-    {
-        Assert.False(state.TryGetBoundSessionForInbound(out _));
-        Assert.False(state.TryGetBoundSessionForOutbound(out _));
-        Assert.False(state.TryGetBoundSession(out _));
-    }
 }

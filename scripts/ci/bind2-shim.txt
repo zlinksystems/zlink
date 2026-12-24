@@ -1,0 +1,8 @@
+namespace Zlink.Framework.UnitTests;
+
+// Only for the build of the previous fix: its product passed the checked frame's Session RID.
+internal static class HeadShim
+{
+    internal static bool RecordRelocatedSessionAccepted(this ZLinkActorRuntimeState state, string token, ulong acceptedHighWater) =>
+        state.RecordRelocatedSessionAccepted(RoutingId.From(token == "binding-1" ? "session-rid" : token == "binding-a" ? "session-a" : "session"), acceptedHighWater);
+}
