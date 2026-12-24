@@ -1032,8 +1032,8 @@ internal sealed class ZLinkActorRuntimeState(
         RunState(() =>
         {
             // From the commit on, the binding that relocated with the Actor is the bound Session,
-            // and one left from an earlier stay on this node is not. The dispatch opens later, so
-            // no Session has bound here yet.
+            // and one left from an earlier stay on this node is not. The local authority of
+            // the Actor opens after this, so no Session has bound here yet.
             if (_pendingSessionRoute is not { } pending)
             {
                 _boundSession = null;

@@ -1799,10 +1799,9 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             targetOwnerLeaseGeneration: 9
         );
 
-        Assert.Equal(
-            state.ResolveBoundSessionPush(close: false).Route,
-            state.ResolveBoundSessionPush(close: true).Route
-        );
+        var pushRoute = state.ResolveBoundSessionPush(close: false).Route;
+        Assert.NotNull(pushRoute);
+        Assert.Equal(pushRoute, state.ResolveBoundSessionPush(close: true).Route);
         Assert.True(state.TryGetBoundSession(out var outbound));
         Assert.Equal(sessionNode, outbound.SessionNodeRid);
         Assert.Equal(sessionRid, outbound.SessionRid);
