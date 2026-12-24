@@ -150,6 +150,8 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
                                            std::string (header.packet_name ()), timeout);
     envelope.content_type = std::string (stream_content_type (header.codec ()));
     envelope.metadata = header.metadata ().values ();
+    envelope.payload_compressed =
+      (header.flags () & stream_header_flags_t::payload_compressed) != stream_header_flags_t::none;
     if (const auto correlation = header.correlation_id ())
         envelope.correlation_id = std::string (*correlation);
     if (const auto flow = header.flow_id ())

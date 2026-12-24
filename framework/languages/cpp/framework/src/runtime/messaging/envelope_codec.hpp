@@ -235,6 +235,7 @@ struct envelope_header_t
     std::optional<flow_origin_t> flow_origin;
     bool can_correlate_reply () const noexcept;
     envelope_header_storage_t retained_header;
+    bool payload_compressed = false;
 };
 
 std::string encode_request_channel_header_fields (std::string_view channel_name);

@@ -605,7 +605,9 @@ encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink:
     stream_header_view_t wire{
       {header.kind == message_kind_t::command ? stream_message_kind_t::send
                                               : stream_message_kind_t::request,
-       stream_codec_from_content_type (header.content_type), stream_header_flags_t::none,
+       stream_codec_from_content_type (header.content_type),
+       header.payload_compressed ? stream_header_flags_t::payload_compressed
+                                 : stream_header_flags_t::none,
        header.kind == message_kind_t::command ? std::nullopt
                                               : std::make_optional (actor_wire_request_sequence),
        header.message_name,
