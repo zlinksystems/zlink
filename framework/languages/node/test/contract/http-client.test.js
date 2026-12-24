@@ -954,6 +954,7 @@ test('typed HTTP body refuses every generated Protobuf class before sending', { 
     'value itself': (message) => message,
     field: (message) => ({ body: message }),
     'list value': (message) => [message],
+    map: (message) => ({ items: { key: message } }),
     'two levels deep': (message) => ({ outer: { items: [null, { body: message }] } }),
     'result of toJSON': (message) => ({ body: { toJSON: () => message } })
   };
