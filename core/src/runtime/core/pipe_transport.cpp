@@ -181,7 +181,6 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         //  had accepted for the message in progress.
         _out_owner_message_started = false;
         _out_owner_message_start_pending = false;
-        _decoder_multipart_started_empty = false;
         // A deferred command belongs to the discarded transport generation.
         // The session owner resynchronizes the current absolute policy after
         // publishing the replacement connection id.
