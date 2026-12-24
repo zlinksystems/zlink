@@ -7,7 +7,6 @@
 #include "engine/asio/asio_poller.hpp"
 #include "engine/asio/asio_zmp_engine.hpp"
 #include "transports/ipc/ipc_transport.hpp"
-#include "transports/asio/asio_reconnect_interval.hpp"
 #include "transports/asio/asio_socket_lifecycle.hpp"
 #include "transports/asio/asio_timer_flag.hpp"
 #include "core/address.hpp"
@@ -85,8 +84,7 @@ zlink::asio_ipc_connecter_t::asio_ipc_connecter_t (io_thread_t *io_thread_,
     _delayed_start (delayed_start_),
     _reconnect_timer_started (false),
     _connect_timer_started (false),
-    _connecting (false),
-    _current_reconnect_ivl (-1)
+    _connecting (false)
 {
     zlink_assert (_addr);
     zlink_assert (_addr->protocol == protocol_name::ipc);
@@ -233,17 +231,12 @@ void zlink::asio_ipc_connecter_t::add_connect_timer ()
 
 void zlink::asio_ipc_connecter_t::add_reconnect_timer ()
 {
-    const int interval = options.reconnect_ivl > 0 ? get_new_reconnect_ivl () : 0;
+    const int interval = options.reconnect_ivl > 0 ? _session->next_reconnect_ivl () : 0;
     start_asio_timer_if_positive (interval, &_reconnect_timer_started, [this] (int interval) {
         IPC_CONNECTER_DBG ("add_reconnect_timer: interval=%d", interval);
         add_timer (interval, reconnect_timer_id);
         _socket_ptr->event_connect_retried (_attempt_endpoint_pair, interval);
     });
-}
-
-int zlink::asio_ipc_connecter_t::get_new_reconnect_ivl ()
-{
-    return next_asio_reconnect_interval (options, &_current_reconnect_ivl);
 }
 
 void zlink::asio_ipc_connecter_t::create_engine (fd_t fd_, const std::string &local_address_)
