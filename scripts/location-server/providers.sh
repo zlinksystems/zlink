@@ -9,10 +9,21 @@ logs="$root/provider-logs"
 mkdir -p "$logs"
 tmp=$(mktemp -d)
 server=
+stop_server() {
+  local result=0
+  kill -TERM "$server" || result=1
+  if ! timeout 30 tail --pid="$server" -f /dev/null; then
+    kill -KILL "$server" || true
+    result=1
+  fi
+  wait "$server" || result=1
+  server=
+  return "$result"
+}
+
 cleanup() {
-  if [[ -n $server ]]; then
-    kill -TERM "$server" 2>/dev/null || true
-    wait "$server" || true
+  if [[ -n $server ]] && kill -0 "$server" 2>/dev/null; then
+    stop_server || true
   fi
   rm -rf "$tmp"
 }
@@ -82,5 +93,5 @@ case $language in
 esac
 status=0
 ( "$suite" ) 2>&1 | tee "$logs/$language.log" || status=$?
-kill -0 "$server" || status=1
+stop_server || status=1
 exit "$status"

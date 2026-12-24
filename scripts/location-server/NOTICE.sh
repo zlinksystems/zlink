@@ -12,7 +12,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
   IFS=/ read -r os arch <<< "$target"
-  GOOS=$os GOARCH=$arch go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' \
+  GOOS=$os GOARCH=$arch go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}} {{$.Dir}}{{end}}{{end}}' \
     ./cmd/zlink-location >> "$tmp/modules"
 done
 LC_ALL=C sort -u "$tmp/modules" > "$tmp/sorted"
@@ -27,23 +27,45 @@ append() {
 {
   printf 'Third-party notices for zlink-location\n'
   append 'Go standard library / LICENSE' "$(go env GOROOT)/LICENSE"
+  append 'Go standard library / PATENTS' "$(go env GOROOT)/PATENTS"
+  declare -A visited=() missing=()
+  previous=
   shopt -s nullglob
-  while read -r module version dir; do
+  while read -r module version dir package; do
     [[ -n $module ]] || continue
     if [[ ! -d $dir ]]; then
       printf 'Missing source for %s %s\n' "$module" "$version" >&2
       exit 1
     fi
-    found=false
-    for file in "$dir"/LICENSE "$dir"/LICENSE.* "$dir"/LICENSE-* "$dir"/NOTICE "$dir"/NOTICE.* "$dir"/NOTICE-*; do
-      [[ -f $file ]] || continue
-      if [[ ${file##*/} == LICENSE* ]]; then found=true; fi
-      append "$module $version / ${file##*/}" "$file"
+    # Go prints Windows paths with backslashes.
+    dir=${dir//\\//}
+    package=${package//\\//}
+    if [[ $module != "$previous" ]]; then
+      found=false
+      previous=$module
+    fi
+    while [[ $package == "$dir" || $package == "$dir/"* ]]; do
+      if [[ -n ${visited[$package]:-} ]]; then break; fi
+      visited[$package]=1
+      files=("$package"/LICENSE* "$package"/NOTICE* "$package"/PATENTS* "$package"/COPYING*)
+      if [[ $package == "$dir" ]]; then files+=("$dir"/COPYRIGHT*); fi
+      for file in "${files[@]}"; do
+        [[ -f $file ]] || continue
+        if [[ ${file##*/} == LICENSE* ]]; then found=true; fi
+        append "$module $version / ${file#"$dir"/}" "$file"
+      done
+      if [[ $package == "$dir" ]]; then break; fi
+      package=${package%/*}
     done
     if [[ $found != true ]]; then
-      printf 'Missing LICENSE for %s %s\n' "$module" "$version" >&2
-      exit 1
+      missing[$module]=1
+    else
+      unset 'missing[$module]'
     fi
   done < "$tmp/sorted"
+  if ((${#missing[@]})); then
+    printf 'Missing LICENSE for %s\n' "${!missing[@]}" >&2
+    exit 1
+  fi
 } > "$tmp/notices"
 cp "$tmp/notices" "$out"

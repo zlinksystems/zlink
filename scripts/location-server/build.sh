@@ -31,7 +31,7 @@ for target in linux-x64:linux/amd64 linux-arm64:linux/arm64 win-x64:windows/amd6
   mkdir -p "$dist/$name"
   GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${LOCATION_SERVER_VERSION:-dev}" \
     -o "$dist/$name/zlink-location$suffix" ./cmd/zlink-location
-  cp "$root/LICENSE" "$dist/$name/LICENSE"
+  cp "$root/framework/LICENSE" "$dist/$name/LICENSE"
   cp "$dist/THIRD-PARTY-NOTICES.txt" "$dist/$name/"
 done
 rm "$dist/THIRD-PARTY-NOTICES.txt"

@@ -24,6 +24,7 @@ env:
 
 jobs:
   build:
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -41,6 +42,7 @@ jobs:
           if-no-files-found: error
 
   test:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +61,7 @@ jobs:
         run: bash scripts/location-server/test-summary.sh
 
   image:
+    timeout-minutes: 20
     needs: build
     strategy:
       fail-fast: false

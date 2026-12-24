@@ -35,13 +35,18 @@ def summarize(language, directory, status):
     counts = Counter()
     skipped = []
     # A mocked client test can pass even if the integration fixture skipped.
-    live = {
-        "cpp": "EtcdLive.Conditions",
-        "dotnet": "Real_cluster_",
-        "java": "ZLinkEtcdLiveTest.",
-        "node": "etcd ",
+    required = {
+        "cpp": ("EtcdLive.", "Etcd/"),
+        "dotnet": ("EtcdIntegrationTests.", "AuthorityIsolationContracts.Etcd"),
+        "java": ("ZLinkEtcdLiveTest.", "ZLinkAuthorityIsolationProviderTest.etcd"),
+        "node": (
+            "etcd spi.",
+            "1 MiB creation request authority record: etcd provider",
+            "etcd counter condition ",
+            "through the etcd Location Store",
+        ),
     }
-    live_passed = False
+    missing = set(required[language])
     for report in sorted(directory.glob("*.*")):
         if report.suffix not in (".trx", ".xml"):
             continue
@@ -53,8 +58,8 @@ def summarize(language, directory, status):
             continue
         for name, outcome in results:
             counts[outcome] += 1
-            if outcome == "passed" and live[language] in name:
-                live_passed = True
+            if outcome == "passed":
+                missing.difference_update([group for group in missing if group in name])
             if outcome == "skipped":
                 skipped.append(name)
     summary = (
@@ -64,8 +69,8 @@ def summarize(language, directory, status):
     )
     for name in skipped:
         summary += f"- Skipped: `{name}`\n"
-    if not live_passed:
-        summary += f"\nNo passing live test matching `{live[language]}`.\n"
+    for group in sorted(missing):
+        summary += f"\nNo passing live test matching `{group}`.\n"
         status = 1
     print(summary)
     if os.getenv("GITHUB_STEP_SUMMARY"):

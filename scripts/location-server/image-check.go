@@ -24,8 +24,10 @@ func check(endpoint string) error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := client.Put(ctx, key, value); err != nil {
-		return fmt.Errorf("put: %w", err)
+	if len(os.Args) == 2 {
+		if _, err := client.Put(ctx, key, value); err != nil {
+			return fmt.Errorf("put: %w", err)
+		}
 	}
 	result, err := client.Get(ctx, key)
 	if err != nil {
@@ -38,11 +40,11 @@ func check(endpoint string) error {
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: image-check ENDPOINT")
+	if len(os.Args) != 2 && (len(os.Args) != 3 || os.Args[2] != "read") {
+		log.Fatal("usage: image-check ENDPOINT [read]")
 	}
 	if err := check(os.Args[1]); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Location Server write and read succeeded")
+	fmt.Println("Location Server value verified")
 }
