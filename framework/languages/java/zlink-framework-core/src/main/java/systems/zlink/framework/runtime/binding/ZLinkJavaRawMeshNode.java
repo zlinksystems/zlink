@@ -1763,6 +1763,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return CompletableFuture.completedStage(null);
         }
         knownPeerChannels.remove(target);
+        // Only requests already waiting at this removal end with it (submit-and-completion §5).
+        // Retirement can finish after a later request has started to wait.
+        var waiting = observersOf(target);
         return port.stateLane()
                 .runNowOrQueue(
                         () -> {
@@ -1774,7 +1777,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         absent ->
                                 runDescriptorTurn(
                                         () -> {
-                                            if (absent) signalLifecycleEnded(target);
+                                            if (absent) signalLifecycleEnded(waiting);
                                             return CompletableFuture.completedStage(null);
                                         }));
     }
@@ -1826,18 +1829,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private void signalLifecycleEnded() {
-        signalLifecycleEnded(null);
+        signalLifecycleEnded((RoutingId) null);
     }
 
     CompletionStage<Void> signalLifecycleEnded(RoutingId target) {
-        var observers =
-                stateListeners.stream()
-                        .filter(
-                                observer ->
-                                        target == null
-                                                || observer.target() == null
-                                                || observer.target().equals(target))
-                        .toList();
+        return signalLifecycleEnded(observersOf(target));
+    }
+
+    private List<StateObserver> observersOf(RoutingId target) {
+        return stateListeners.stream()
+                .filter(
+                        observer ->
+                                target == null
+                                        || observer.target() == null
+                                        || observer.target().equals(target))
+                .toList();
+    }
+
+    private CompletionStage<Void> signalLifecycleEnded(List<StateObserver> observers) {
         if (observers.isEmpty()) return CompletableFuture.completedFuture(null);
         return deliverStateSignal(
                 () ->
