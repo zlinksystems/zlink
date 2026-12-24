@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -66,6 +68,26 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             fixture.admitRoute();
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
             fixture.assertAnswered(waiting);
+        }
+    }
+
+    /** A HELLO that Core refused never reached the peer, so an ADMIT cannot be its answer. */
+    @Test
+    void admitAfterARefusedHelloDoesNotReadyTheRoute() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            var admit = fixture.receive(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.router.disconnect(fixture.remote.advertisedEndpoint());
+            Fixture.awaitRouteEnd(fixture.port, fixture.router);
+
+            fixture.node.tickLiveness(System.nanoTime());
+            var refused = fixture.node.helloExchanges.get(fixture.peerRid).submission();
+            assertThrows(ExecutionException.class, () -> refused.get(5, TimeUnit.SECONDS));
+
+            fixture.node.dispatch(admit);
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            assertEquals(0, fixture.node.readyPeerCount());
         }
     }
 

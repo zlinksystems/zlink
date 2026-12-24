@@ -1625,18 +1625,20 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             router.disconnect(removed.endpoint());
         }
         // Core reports the removal later. A request that starts now must not wait on this intent.
-        port.stateLane()
-                .runNowOrQueue(
-                        () -> {
-                            connectionAttempts =
-                                    connectionAttempts.stream()
-                                            .filter(
-                                                    attempt ->
-                                                            !attempt.endpoint()
-                                                                    .equals(removed.endpoint()))
-                                            .toList();
-                            return null;
-                        });
+        // This turn ends before a connection to the same endpoint can be made again.
+        if (router != null) {
+            port.inStateLane(
+                    () -> {
+                        connectionAttempts =
+                                connectionAttempts.stream()
+                                        .filter(
+                                                attempt ->
+                                                        !attempt.endpoint()
+                                                                .equals(removed.endpoint()))
+                                        .toList();
+                        return null;
+                    });
+        }
         retireUnownedPeer(target);
     }
 
@@ -9232,9 +9234,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         admissionSnapshot(exchange.target, exchange.routeGeneration()));
         return port.inStateLane(
                 () -> {
+                    boolean first = !exchange.helloSubmitted;
+                    // Before the submit: its ADMIT can arrive before Core's answer to it.
                     exchange.helloSubmitted = true;
-                    return trySendAdmissionControl(exchange.target, List.of(hello));
+                    var submitted = trySendAdmissionControl(exchange.target, List.of(hello));
+                    if (!first) return submitted;
+                    return submitted.whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) retractHello(exchange);
+                            });
                 });
+    }
+
+    private void retractHello(HelloExchange exchange) {
+        port.stateLane()
+                .runNowOrQueue(
+                        () -> {
+                            exchange.helloSubmitted = false;
+                            return null;
+                        });
     }
 
     /**
