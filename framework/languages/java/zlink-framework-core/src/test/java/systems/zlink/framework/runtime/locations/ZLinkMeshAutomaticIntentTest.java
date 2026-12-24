@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
@@ -65,7 +66,7 @@ final class ZLinkMeshAutomaticIntentTest {
                         ZLinkLocationRole.ROUTER,
                         ENDPOINT,
                         100,
-                        false,
+                        ZLinkFrameworkRuntimeState.SERVING,
                         1,
                         Map.of(),
                         List.of(),
