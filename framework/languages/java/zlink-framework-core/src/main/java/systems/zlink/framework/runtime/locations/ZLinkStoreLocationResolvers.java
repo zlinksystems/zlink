@@ -228,9 +228,7 @@ public final class ZLinkStoreLocationResolvers
                                                                         : role,
                                                                 node.endpoint(),
                                                                 node.placementWeight(),
-                                                                node.state()
-                                                                        != ZLinkFrameworkRuntimeState
-                                                                                .SERVING,
+                                                                node.state(),
                                                                 node.lifecycleGeneration(),
                                                                 Map.of(
                                                                         ZLinkAutoConnectPlanner
