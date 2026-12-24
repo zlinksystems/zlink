@@ -111,6 +111,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_release_result.py
 
+      - name: .NET native package script
+        if: ${{ !cancelled() }}
+        run: python3 bindings/dotnet/scripts/test_native_package.py
+
       - name: Maven Central signing script
         if: ${{ !cancelled() }}
         run: bash scripts/dev/tests/upload-central-bundle-test.sh

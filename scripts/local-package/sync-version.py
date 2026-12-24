@@ -1561,12 +1561,6 @@ def synchronize(
         )
     binding_version = bindings["dotnet"]
     sync.regex(
-        "bindings/dotnet/src/Zlink/Zlink.csproj",
-        rf"Core {SEMVER} package",
-        f"Core {core_version} package",
-        7,
-    )
-    sync.regex(
         "bindings/dotnet/src/Zlink/Runtime/Native/NativeLibraryLoader.cs",
         rf"(?<![0-9.]){SEMVER}(?![0-9.])",
         core_version,
