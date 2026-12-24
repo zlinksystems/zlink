@@ -271,7 +271,9 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             using var releaseHeldReply = new ManualResetEventSlim(false);
-            using var closeStarted = new ManualResetEventSlim(false);
+            var closeInvoked = new TaskCompletionSource<Task>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
 
             var held = Task.Run(() =>
                 gate.TryInvoke(() =>
@@ -279,21 +281,20 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
                     Interlocked.Increment(ref entered);
                     Interlocked.Increment(ref active);
                     firstReplyEntered.TrySetResult();
-                    releaseHeldReply.Wait(TimeSpan.FromSeconds(5));
+                    releaseHeldReply.Wait();
                     Interlocked.Decrement(ref active);
                     Interlocked.Increment(ref finished);
                     if (Volatile.Read(ref closeReturned) != 0)
                         Interlocked.Exchange(ref ranAfterCloseReturned, 1);
                 })
             );
-            await firstReplyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             var workers = Enumerable
                 .Range(0, 4)
                 .Select(_ =>
-                    Task.Run(() =>
+                    Task.Run(async () =>
                     {
-                        closeStarted.Wait(TimeSpan.FromSeconds(5));
+                        await firstReplyEntered.Task;
                         for (var i = 0; i < 64; i++)
                         {
                             gate.TryInvoke(() =>
@@ -313,19 +314,25 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
 
             var closeTask = Task.Run(async () =>
             {
-                closeStarted.Set();
-                await gate.CloseAsync();
+                await firstReplyEntered.Task;
+                var drained = gate.CloseAsync().AsTask();
+                closeInvoked.SetResult(drained);
+                await drained;
                 Volatile.Write(ref closeReturned, 1);
             });
 
-            // CloseAsync must wait until the in-flight held reply finishes.
-            await Task.Yield();
-            Assert.False(closeTask.IsCompleted);
-            Assert.Equal(0, Volatile.Read(ref closeReturned));
-
-            releaseHeldReply.Set();
-            await Task.WhenAll(workers.Append(held).Append(closeTask))
-                .WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                // Check the gate's own completion while the first reply is still held.
+                var drained = await closeInvoked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(drained.IsCompleted);
+            }
+            finally
+            {
+                releaseHeldReply.Set();
+                await Task.WhenAll(workers.Append(held).Append(closeTask))
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+            }
 
             Assert.Equal(0, Volatile.Read(ref active));
             Assert.Equal(Volatile.Read(ref entered), Volatile.Read(ref finished));
