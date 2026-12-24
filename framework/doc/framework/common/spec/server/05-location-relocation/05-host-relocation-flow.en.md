@@ -834,8 +834,8 @@ completes within a fixed time, in this order.
    teardown.
 
 Calling the public API that closes the host (`close()` in Java and Kotlin) without `Shutdown`
-doesn't wait for replies to the requests this host has sent. Those requests end with
-`ShuttingDown`.
+doesn't wait for replies to the requests this host has sent and not yet received a result for.
+Those requests end with `ShuttingDown`.
 
 Store cleanup uses the single absolute Shutdown deadline. No new Store operation starts
 after it expires. At expiry the runtime requests cancellation of in-flight Store calls. A
