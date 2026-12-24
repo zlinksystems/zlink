@@ -23,7 +23,6 @@ import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionDisconnected;
-import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -38,12 +37,17 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -185,6 +189,14 @@ final class ZLinkActorDisconnectDuringDestroyTest {
             await(closed);
             assertTrue(host.spots.actorSessions().localActor(ACTOR_ID).isEmpty());
             await(host.receiveDisconnect());
+            await(host.receiveDisconnectRequest());
+            try (var reply = await(host.reply)) {
+                var frame = ZLinkStreamFrameCodec.tryDecode(reply.toByteArray()).orElseThrow();
+                assertEquals(
+                        ZLinkStreamMessageKind.RESPONSE,
+                        ZLinkStreamHeaderCodec.decodeOrPlain(frame.header()).kind());
+                assertEquals(0, frame.body().length);
+            }
             await(host.actors.notifyDisconnected(host.actor, identity()));
 
             assertEquals(1, host.entry.callbacks.get());
@@ -215,6 +227,9 @@ final class ZLinkActorDisconnectDuringDestroyTest {
         /** Ends the Actor turn of a test that holds one. */
         final CompletableFuture<Void> turn = new CompletableFuture<>();
 
+        /** The reply to a disconnect that another node requested. */
+        final CompletableFuture<Message> reply = new CompletableFuture<>();
+
         final ZLinkFrameworkRuntime runtime;
         final ZLinkSpotRuntime spots;
         final ZLinkActorRuntime actors;
@@ -243,7 +258,7 @@ final class ZLinkActorDisconnectDuringDestroyTest {
             runtime =
                     ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                             options,
-                            new ZLinkJavaBackendAdapterFactory(),
+                            ZLinkActorDisconnectIngressTest.captureActorReply(reply),
                             ZLinkHandlerActivator.reflection(),
                             null,
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -290,28 +305,42 @@ final class ZLinkActorDisconnectDuringDestroyTest {
 
         /** Dispatches the packet that another node sends for the disconnect. */
         CompletableFuture<Void> receiveDisconnect() {
+            return receiveDisconnect(Optional.empty());
+        }
+
+        CompletableFuture<Void> receiveDisconnectRequest() {
+            return receiveDisconnect(Optional.of(42L));
+        }
+
+        private CompletableFuture<Void> receiveDisconnect(Optional<Long> request) {
             var header =
                     ZLinkStreamHeaderCodec.encode(
                             new ZLinkStreamHeader(
+                                    request.isPresent()
+                                            ? ZLinkStreamMessageKind.REQUEST
+                                            : ZLinkStreamMessageKind.SEND,
+                                    ZLinkStreamCodec.RAW,
+                                    EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                                    request,
                                     ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME,
-                                    Map.of(),
-                                    Optional.empty()));
+                                    Map.of()));
             return spots.entrySpotActivationFor(entry.context().spotId())
                     .admitActor(
                             List.of(
-                                    received(Message.from(header), true),
-                                    received(Message.from(identity().encode()), false)))
+                                    received(request, Message.from(header), true),
+                                    received(request, Message.from(identity().encode()), false)))
                     .toCompletableFuture();
         }
 
-        private ZLinkBackendActorReceived received(Message part, boolean more) {
+        private ZLinkBackendActorReceived received(
+                Optional<Long> request, Message part, boolean more) {
             return new ZLinkBackendActorReceived(
                     ref,
                     RoutingId.from("session-owner-node"),
                     null,
-                    Optional.empty(),
-                    0,
-                    0,
+                    request,
+                    request.orElse(0L),
+                    request.isPresent() ? 1 : 0,
                     part,
                     more);
         }

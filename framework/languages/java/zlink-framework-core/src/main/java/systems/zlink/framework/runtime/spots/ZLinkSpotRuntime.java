@@ -5665,8 +5665,44 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorReceived headerPart,
             String actorId,
             Throwable error) {
+        replyActorDispatch(
+                dispatchLine,
+                packetHeader,
+                headerPart,
+                actorId,
+                () -> ActorPacketFrames.encodeError(packetHeader, error));
+    }
+
+    /** A dropped disconnect notification still succeeds, with no body (binding §7). */
+    void replyDroppedActorDisconnect(
+            SpotDispatchLine dispatchLine,
+            ActorPacketFrames.Header packetHeader,
+            ZLinkBackendActorReceived headerPart,
+            String actorId) {
+        replyActorDispatch(
+                dispatchLine,
+                packetHeader,
+                headerPart,
+                actorId,
+                () -> {
+                    try (Message payload = Message.from(new byte[0])) {
+                        return ActorPacketFrames.encodeReply(
+                                packetHeader,
+                                payload,
+                                packetHeader.packetName(),
+                                ZLinkStreamCodec.RAW);
+                    }
+                });
+    }
+
+    private void replyActorDispatch(
+            SpotDispatchLine dispatchLine,
+            ActorPacketFrames.Header packetHeader,
+            ZLinkBackendActorReceived headerPart,
+            String actorId,
+            Supplier<Message> reply) {
         byte[] frameBytes;
-        try (Message frame = ActorPacketFrames.encodeError(packetHeader, error)) {
+        try (Message frame = reply.get()) {
             frameBytes = frame.toByteArray();
         } catch (RuntimeException ex) {
             headerPart.close();

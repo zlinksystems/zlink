@@ -374,14 +374,22 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         if (packetHeader.requestSeq().isPresent()) {
                             ZLinkBackendActorReceived headerCopy =
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
-                            host.replyActorDispatchError(
-                                    context,
-                                    packetHeader,
-                                    headerCopy,
-                                    headerPart.actor().actorId(),
-                                    new ZLinkConfigurationException(
-                                            "SPOT actor is not registered locally: "
-                                                    + headerPart.actor().actorId()));
+                            if (endedWithRuntime) {
+                                host.replyDroppedActorDisconnect(
+                                        context,
+                                        packetHeader,
+                                        headerCopy,
+                                        headerPart.actor().actorId());
+                            } else {
+                                host.replyActorDispatchError(
+                                        context,
+                                        packetHeader,
+                                        headerCopy,
+                                        headerPart.actor().actorId(),
+                                        new ZLinkConfigurationException(
+                                                "SPOT actor is not registered locally: "
+                                                        + headerPart.actor().actorId()));
+                            }
                         } else {
                             host.closePendingActorHeader(headerPart, pendingHeader);
                         }
