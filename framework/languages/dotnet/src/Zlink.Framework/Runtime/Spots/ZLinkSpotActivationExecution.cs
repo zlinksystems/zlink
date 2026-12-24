@@ -593,8 +593,12 @@ internal abstract partial class ZLinkSpotActivation
     private ValueTask DrainFinalizingNativeRoutesAsync(CancellationToken generationShutdown) =>
         _serial.RunIngressAsync(() =>
         {
+            // A Spot that never opened leaves its routes to the pump, which ends them as for an
+            // absent Spot.
             if (!generationShutdown.IsCancellationRequested)
-                return AdmitPendingNativeRoutesOnLaneAsync();
+                return Volatile.Read(ref _nativeDispatchAttached) != 0
+                    ? AdmitPendingNativeRoutesOnLaneAsync()
+                    : ValueTask.CompletedTask;
 
             // After the generation stops, the peer observes the transport closing.
             while (NativeSpot.RecvRoute(RecvFlags.DontWait) is { } received)

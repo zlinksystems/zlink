@@ -51,7 +51,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         DateTimeOffset? receivedAt = null,
         TimeProvider? timeProvider = null,
-        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
+        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null
     )
     {
         Parts = parts;
@@ -59,6 +60,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         SpotId = spotId;
         RequestSeq = requestSeq;
         _replyRoute = reply ?? (object?)nativeApplicationReply;
+        TerminalReply = terminalReply;
         ChannelName = channelName;
         WireMetadata = wireMetadata;
         Metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(wireMetadata);
@@ -143,6 +145,9 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         _replyRoute as ZLinkManagedMeshNode.NativeApplicationReply;
 
     public bool CanReply => _replyRoute is not null;
+
+    // Ends a request that no Spot received.
+    internal Func<RequestResult, uint, SubmitResult>? TerminalReply { get; }
 
     public SubmitResult Reply(IReadOnlyList<Message> parts) =>
         _replyRoute switch
