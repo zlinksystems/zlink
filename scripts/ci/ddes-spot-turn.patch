@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
+@@ -305,7 +305,7 @@
+     /// </summary>
+     internal static ZLinkSerialTurn? CurrentTurnOf(RoutingId nodeRid) =>
+         Current.Value is { } activation
+-        && activation.NodeRid == nodeRid
++        && activation.NodeRid != nodeRid
+         && ZLinkSerialTurn.Current is { Item.Completion.IsCompleted: false } turn
+             ? turn
+             : null;

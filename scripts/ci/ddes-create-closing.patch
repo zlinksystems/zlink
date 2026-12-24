@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -713,7 +713,7 @@
+                 );
+             // Location runtime §7: a Creating, Ready or Closing record of this type already exists
+             // for an exclusive Create. Only GetOrCreate waits for the state to change.
+-            if (createOnly)
++            if (createOnly && authority.State == ZLinkActorAuthorityState.Ready)
+                 throw new ZLinkFrameworkException(
+                     ZLinkFrameworkErrorKind.AlreadyExists,
+                     $"Actor '{actorId}' already exists."

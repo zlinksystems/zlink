@@ -296,37 +296,22 @@ internal sealed partial class ZLinkEntrySpotActivation
     {
         ArgumentNullException.ThrowIfNull(actor);
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (
-            ZLinkBoundSessionDispatchScope.TryDefer(
-                actor.Context.ActorId,
-                ct => DestroyActorCoreAsync(actor, ct)
-            )
-        )
-            return ValueTask.CompletedTask;
-
-        if (ZLinkSerialTurn.Current is { } turn)
-        {
-            return turn.YieldFrameworkCallAsync(
-                ct => DestroyActorCoreAsync(actor, ct),
-                cancellationToken
-            );
-        }
-
-        return DestroyActorCoreAsync(actor, cancellationToken);
+        return _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken);
     }
+
+    /// <summary>
+    /// The running Spot turn that the current call runs in, when it belongs to the Entry Spot of
+    /// <paramref name="nodeRid"/>. An Actor handler of that Entry Spot runs outside a Spot turn.
+    /// </summary>
+    internal static ZLinkSerialTurn? CurrentTurnOf(RoutingId nodeRid) =>
+        Current.Value is { } activation
+        && activation.NodeRid == nodeRid
+        && ZLinkSerialTurn.Current is { Item.Completion.IsCompleted: false } turn
+            ? turn
+            : null;
 
     internal void ForgetDiscardedActorMembership(IZLinkActor actor) =>
         _actors.RemoveIfCurrent(actor);
-
-    private async ValueTask DestroyActorCoreAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        await _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken).ConfigureAwait(false);
-        _actors.RemoveIfCurrent(actor);
-    }
 
     public IZLinkWorkerCall<TResult> RunCpuWorker<TResult>(Func<CancellationToken, TResult> work)
     {

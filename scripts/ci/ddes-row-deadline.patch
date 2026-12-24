@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -287,7 +287,7 @@
+             when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+         {
+             throw new ZLinkFrameworkException(
+-                ZLinkFrameworkErrorKind.DeadlineExceeded,
++                ZLinkFrameworkErrorKind.Unavailable,
+                 $"Remote Actor destroy exceeded its deadline for '{actor.ActorId}'.",
+                 ZLinkRetryAdvice.RetryAfterBackoff,
+                 failure

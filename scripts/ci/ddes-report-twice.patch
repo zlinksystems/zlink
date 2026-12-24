@@ -1,0 +1,15 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -84,6 +84,12 @@
+                 transaction.Operation,
+                 CallerTurnEnd(state, callerTurn)
+             );
++        _ = ObserveActorTeardownAsync(
++            state,
++            transaction.Actor,
++            transaction.Operation.Completion,
++            reconcile: false
++        );
+         if (
+             transaction.Operation.Closing is { } closing
+             && await closing.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure

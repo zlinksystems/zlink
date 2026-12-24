@@ -1051,10 +1051,8 @@ public sealed partial class EntrySpotActorDispatchTests
             _output.WriteLine(
                 $"Winner Created, contender {outcome}, factory calls 1, generation {native.Generation}, waited for Ready: {waiting}"
             );
-            Assert.True(
-                waiting,
-                $"The contender completed with {outcome} while authority was Creating."
-            );
+            // Location runtime §7: only GetOrCreate waits for the creation in progress.
+            Assert.Equal(getOrCreate, waiting);
         }
         finally
         {

@@ -1,0 +1,345 @@
+using Xunit;
+using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Errors;
+
+namespace Zlink.Framework.UnitTests.ActorDestroyAcceptance;
+
+/// <summary>
+/// Actor model §6.8, §6.5 and §9 on the owner node: every destroy returns the result of its
+/// Closing CAS, and the remaining steps belong to the one destroy that runs them.
+/// </summary>
+public sealed class ActorDestroyAcceptanceTests
+{
+    public static TheoryData<string, string> SpotTurns => Combine("callback", "handler", "timer");
+
+    public static TheoryData<string, string> OtherPlaces =>
+        Combine("other-actor", "room", "outside");
+
+    [Theory]
+    [MemberData(nameof(SpotTurns))]
+    public async Task Destroy_from_an_Entry_Spot_turn_returns_after_Closing(string turn, string api)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        var delete = host.Store.Delete = new StoreStep();
+        Task? disconnected = null;
+
+        await host.RunInTurnAsync(
+                turn,
+                async () =>
+                {
+                    disconnected = await host.DisconnectAsync(DestroyHost.Target);
+                    await Bounded(host.DestroyAsync(api, target));
+                    Assert.Equal("closing", await host.AuthorityAsync());
+                    Assert.Empty(host.Probe.Disconnected);
+                    Assert.False(delete.Started.Task.IsCompleted);
+                }
+            )
+            .WaitAsync(DestroyHost.Limit);
+
+        await Bounded(disconnected!);
+        Assert.Equal(DestroyHost.Target, Assert.Single(host.Probe.Disconnected));
+        await Bounded(delete.Started.Task);
+        delete.Release.SetResult();
+        await host.WaitForDestroyEndAsync();
+        Assert.Equal("missing", await host.AuthorityAsync());
+        Assert.Empty(host.Failures);
+    }
+
+    [Theory]
+    [InlineData("callback")]
+    [InlineData("handler")]
+    [InlineData("timer")]
+    [InlineData("own")]
+    public async Task Remaining_steps_run_after_the_turn_that_started_the_destroy(string turn)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        var other = await host.CreateAsync(DestroyHost.Other);
+        var delete = host.Store.Delete = new StoreStep();
+
+        await Bounded(
+            host.RunInTurnAsync(
+                turn,
+                async () =>
+                {
+                    await Bounded(host.DestroyAsync("manager", target));
+                    // A later destroy from outside runs every step while this turn is still open.
+                    await Outside(async () =>
+                    {
+                        await host.DestroyAsync("manager", other);
+                        await host.WaitForDestroyEndAsync(DestroyHost.Other);
+                    });
+                    Assert.Equal("missing", await host.AuthorityAsync(DestroyHost.Other));
+                    Assert.False(delete.Started.Task.IsCompleted);
+                }
+            )
+        );
+
+        await Bounded(delete.Started.Task);
+        delete.Release.SetResult();
+        await host.WaitForDestroyEndAsync();
+        Assert.Equal("missing", await host.AuthorityAsync());
+    }
+
+    [Theory]
+    [InlineData("callback", false)]
+    [InlineData("handler", false)]
+    [InlineData("timer", false)]
+    [InlineData("own", false)]
+    [InlineData("callback", true)]
+    [InlineData("handler", true)]
+    [InlineData("timer", true)]
+    [InlineData("own", true)]
+    public async Task The_turn_that_called_destroy_cannot_create_the_ActorId(string turn, bool join)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        var delete = host.Store.Delete = new StoreStep();
+        Task<ZLinkActorCreateResult>? waiting = null;
+
+        await Bounded(
+            host.RunInTurnAsync(
+                turn,
+                async () =>
+                {
+                    if (join)
+                        await Outside(() => host.DestroyAsync("manager", target));
+                    // Outside the Actor's own turn, that destroy continues to its last step.
+                    if (join && turn != "own")
+                        await Bounded(delete.Started.Task);
+                    await Bounded(host.DestroyAsync("context", target));
+
+                    host.Store.LaterReads = null;
+                    var create = await Refused(host.CreateOnlyAsync());
+                    var getOrCreate = await Refused(host.GetOrCreateAsync());
+                    Assert.Equal(0, host.Store.Reads);
+                    Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, create.Kind);
+                    Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, getOrCreate.Kind);
+                    Assert.All(
+                        new[] { create, getOrCreate },
+                        failure =>
+                            Assert.Contains(
+                                "destroyed in this turn and can be created again after the turn ends",
+                                failure.Message
+                            )
+                    );
+
+                    // Outside the turn, Create ends too, and GetOrCreate waits for the destroy.
+                    await Outside(async () =>
+                    {
+                        Assert.Equal(
+                            ZLinkFrameworkErrorKind.AlreadyExists,
+                            (await Refused(host.CreateOnlyAsync())).Kind
+                        );
+                        host.Store.LaterReads = null;
+                        waiting = host.GetOrCreateAsync();
+                        await DestroyHost.UntilAsync(() =>
+                            Task.FromResult(waiting.IsCompleted || host.Store.Reads >= 3)
+                        );
+                        Assert.False(waiting.IsCompleted);
+                    });
+                }
+            )
+        );
+
+        await Bounded(delete.Started.Task);
+        Assert.False(waiting!.IsCompleted);
+        delete.Release.SetResult();
+        var next = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await waiting.WaitAsync(DestroyHost.Limit)
+        );
+        Assert.True(next.Actor.ObjectGeneration > target.ObjectGeneration);
+        await Bounded(host.RequestActorAsync(DestroyHost.Target));
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherPlaces))]
+    public async Task Destroy_from_another_place_returns_after_Closing(string place, string api)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        await host.CreateAsync(DestroyHost.Other);
+        var delete = host.Store.Delete = new StoreStep();
+
+        await Bounded(
+            host.RunInTurnAsync(
+                place,
+                async () =>
+                {
+                    await Bounded(host.DestroyAsync(api, target));
+                    Assert.Equal("closing", await host.AuthorityAsync());
+                    // The remaining steps do not wait for the end of this work.
+                    await Bounded(delete.Started.Task);
+                    // A second destroy joins the accepted one, and does not run its steps again.
+                    await Bounded(host.DestroyAsync("manager", target));
+                    delete.Release.SetResult();
+                    await host.WaitForDestroyEndAsync();
+                }
+            )
+        );
+
+        Assert.Equal("missing", await host.AuthorityAsync());
+        Assert.False(await host.Actors.DestroyAsync(target));
+        Assert.Empty(host.Failures);
+    }
+
+    [Theory]
+    [InlineData("callback")]
+    [InlineData("handler")]
+    [InlineData("timer")]
+    [InlineData("own")]
+    [InlineData("outside")]
+    public async Task Every_caller_receives_a_Closing_failure_and_the_Actor_keeps_working(
+        string turn
+    )
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        await host.RequestActorAsync(DestroyHost.Target);
+        var closing = host.Store.Closing = new StoreStep(
+            new InvalidOperationException("Injected Closing failure.")
+        );
+
+        await Bounded(
+            host.RunInTurnAsync(
+                turn,
+                async () =>
+                {
+                    var started = host.DestroyAsync("context", target);
+                    await Bounded(closing.Started.Task);
+                    var joined = host.DestroyAsync("manager", target);
+                    Task? outside = null;
+                    await Outside(() =>
+                    {
+                        outside = host.DestroyAsync("context", target);
+                        return Task.CompletedTask;
+                    });
+                    closing.Release.SetResult();
+
+                    var failures = new[]
+                    {
+                        await Assert.ThrowsAnyAsync<Exception>(() => Bounded(started)),
+                        await Assert.ThrowsAnyAsync<Exception>(() => Bounded(joined)),
+                        await Assert.ThrowsAnyAsync<Exception>(() => Bounded(outside!)),
+                    };
+                    Assert.All(
+                        failures,
+                        failure =>
+                            Assert.Equal(
+                                "Injected Closing failure.",
+                                failure.GetBaseException().Message
+                            )
+                    );
+                    Assert.Equal("ready", await host.AuthorityAsync());
+                    // The failed destroy does not keep this turn from using the Actor.
+                    Assert.Equal(
+                        target,
+                        Assert
+                            .IsType<ZLinkActorCreateResult.Existing>(await host.GetOrCreateAsync())
+                            .Actor
+                    );
+                }
+            )
+        );
+
+        Assert.Empty(host.Failures);
+        await Bounded(host.RequestActorAsync(DestroyHost.Target));
+        Assert.Equal(1, host.Probe.Created - (turn == "callback" ? 1 : 0));
+        host.Store.Closing = null;
+        await Bounded(host.DestroyAsync("manager", target));
+        await host.WaitForDestroyEndAsync();
+        Assert.Equal("missing", await host.AuthorityAsync());
+    }
+
+    [Theory]
+    [InlineData("handler")]
+    [InlineData("own")]
+    [InlineData("outside")]
+    public async Task A_later_failure_is_reported_once_and_keeps_the_result(string turn)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        var delete = host.Store.Delete = new StoreStep(
+            new InvalidOperationException("Injected delete failure.")
+        );
+
+        await Bounded(
+            host.RunInTurnAsync(
+                turn,
+                async () =>
+                {
+                    await Bounded(host.DestroyAsync("context", target));
+                    await Bounded(host.DestroyAsync("manager", target));
+                }
+            )
+        );
+        await Bounded(delete.Started.Task);
+        await Bounded(host.DestroyAsync("manager", target));
+        delete.Release.SetResult();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => host.WaitForDestroyEndAsync());
+        await DestroyHost.UntilAsync(() => Task.FromResult(!host.Failures.IsEmpty));
+        // The destroy already ended with a failure. A later call has the same accepted result.
+        await Bounded(host.DestroyAsync("manager", target));
+        await Bounded(host.DestroyAsync("context", target));
+        Assert.Equal("closing", await host.AuthorityAsync());
+        Assert.Equal(
+            "Injected delete failure.",
+            Assert.Single(host.Failures).GetBaseException().Message
+        );
+    }
+
+    [Fact]
+    public async Task Create_in_an_unknown_turn_waits_for_the_destroy()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        Task<ZLinkActorCreateResult>? next = null;
+
+        await Bounded(
+            host.RunInTurnAsync(
+                "handler",
+                async () =>
+                {
+                    await Bounded(host.DestroyAsync("context", target));
+                    host.Store.LaterReads = null;
+                    using (ExecutionContext.SuppressFlow())
+                        next = Task.Run(() => host.GetOrCreateAsync());
+                    await DestroyHost.UntilAsync(() =>
+                        Task.FromResult(next.IsCompleted || host.Store.Reads >= 3)
+                    );
+                    Assert.False(next.IsCompleted);
+                }
+            )
+        );
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await next!.WaitAsync(DestroyHost.Limit)
+        );
+        Assert.True(created.Actor.ObjectGeneration > target.ObjectGeneration);
+    }
+
+    private static TheoryData<string, string> Combine(params string[] places)
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var place in places)
+        {
+            data.Add(place, "context");
+            data.Add(place, "manager");
+        }
+        return data;
+    }
+
+    private static async Task<ZLinkFrameworkException> Refused(Task call) =>
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => Bounded(call));
+
+    private static Task Bounded(Task task) => task.WaitAsync(DestroyHost.Limit);
+
+    /// <summary>Runs work that does not belong to the caller's turn.</summary>
+    private static Task Outside(Func<Task> work)
+    {
+        using (ExecutionContext.SuppressFlow())
+            return Bounded(Task.Run(work));
+    }
+}

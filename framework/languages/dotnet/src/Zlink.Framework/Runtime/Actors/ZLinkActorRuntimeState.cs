@@ -165,12 +165,9 @@ internal sealed class ZLinkActorRuntimeState(
         });
     }
 
-    internal ZLinkActorHandlerTerminalCompletion<T> BeginHandlerActivationAsyncCompletion<T>(
-        Func<ValueTask<T>> terminalTransition
-    )
+    internal Task<T> BeginHandlerActivationAsyncCompletion<T>(Func<ValueTask<T>> terminalTransition)
     {
         ArgumentNullException.ThrowIfNull(terminalTransition);
-        var requiresDispatchRelease = OwnsCurrentDispatch;
         return RunState(() =>
         {
             CloseHandlerActivationCore();
@@ -184,13 +181,18 @@ internal sealed class ZLinkActorRuntimeState(
                     CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
                 );
             _terminalLifecycleCompletion = completion;
-            return new ZLinkActorHandlerTerminalCompletion<T>(completion, requiresDispatchRelease);
+            return completion;
         });
     }
 
-    internal bool OwnsCurrentDispatch =>
+    /// <summary>This Actor's own turn that the current call runs in.</summary>
+    internal DispatchOwnership? CurrentDispatch =>
         AmbientDispatch.Value is { IsActive: true } ownership
-        && ReferenceEquals(ownership.State, this);
+        && ReferenceEquals(ownership.State, this)
+            ? ownership
+            : null;
+
+    internal bool OwnsCurrentDispatch => CurrentDispatch is not null;
 
     private async Task<T> CompleteHandlerActivationCoreAsync<T>(
         ZLinkActorSerialExecutor.BarrierReservation barrier,
@@ -1579,7 +1581,8 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ZLinkActorTeardownOperation BeginOrJoinTeardownAttemptOnLane(
         ZLinkBackendActorRef nativeActor,
-        bool publishClosing = false
+        bool publishClosing = false,
+        object? callerTurn = null
     )
     {
         // Actor model §6.8: an absent incarnation is idempotent; a replacement
@@ -1592,12 +1595,16 @@ internal sealed class ZLinkActorRuntimeState(
                 $"Actor '{ActorId}' teardown does not match the current incarnation."
             );
         if (_teardownAttempt is { } existing)
+        {
+            if (callerTurn is not null)
+                existing.CallerTurns.Add(callerTurn);
             return new ZLinkActorTeardownOperation(
                 existing.Terminal.Task,
                 false,
                 false,
                 existing.Closing?.Task
             );
+        }
 
         var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
         if (!closingPending)
@@ -1622,6 +1629,8 @@ internal sealed class ZLinkActorRuntimeState(
         }
 
         _teardownAttempt = new TeardownAttempt(closingPending);
+        if (callerTurn is not null)
+            _teardownAttempt.CallerTurns.Add(callerTurn);
         return new ZLinkActorTeardownOperation(
             _teardownAttempt.Terminal.Task,
             true,
@@ -1630,9 +1639,14 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    internal void FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
+    /// <summary>
+    /// Gives every caller the result of the Closing CAS (Actor model §6.8). False means the
+    /// teardown does not follow: the CAS failed, or the host stop already ended this attempt.
+    /// </summary>
+    internal bool FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
     {
-        EnsureCurrentTeardownAttempt(operation);
+        if (!IsCurrentTeardownAttempt(operation))
+            return false;
         var attempt = _teardownAttempt!;
         if (failure is null)
         {
@@ -1646,7 +1660,15 @@ internal sealed class ZLinkActorRuntimeState(
             attempt.Terminal.TrySetResult(failure);
         }
         attempt.Closing!.TrySetResult(failure);
+        return failure is null;
     }
+
+    /// <summary>
+    /// True while the destroy that this turn started or joined is running (Actor model §6.5).
+    /// </summary>
+    internal bool IsDestroyCalledFromOnLane(object turn) =>
+        _teardownAttempt is { Terminal.Task.IsCompleted: false } attempt
+        && attempt.CallerTurns.Contains(turn);
 
     private void FenceTeardownExecution()
     {
@@ -1661,6 +1683,9 @@ internal sealed class ZLinkActorRuntimeState(
 
         public TaskCompletionSource<Exception?>? Closing { get; } =
             closingPending ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+
+        /// <summary>The turns of Actor model §6.8 that started or joined this destroy.</summary>
+        public HashSet<object> CallerTurns { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     public void MarkNativeDestroyed(ZLinkActorTeardownOperation operation)
@@ -1704,12 +1729,13 @@ internal sealed class ZLinkActorRuntimeState(
         return boundSession;
     }
 
+    private bool IsCurrentTeardownAttempt(ZLinkActorTeardownOperation operation) =>
+        _teardownAttempt is { } attempt
+        && ReferenceEquals(attempt.Terminal.Task, operation.Completion);
+
     private void EnsureCurrentTeardownAttempt(ZLinkActorTeardownOperation operation)
     {
-        if (
-            _teardownAttempt is null
-            || !ReferenceEquals(_teardownAttempt.Terminal.Task, operation.Completion)
-        )
+        if (!IsCurrentTeardownAttempt(operation))
             throw new InvalidOperationException(
                 $"Actor '{ActorId}' teardown operation is no longer current."
             );
