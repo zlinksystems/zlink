@@ -199,14 +199,13 @@ final class ZLinkRelocationHandOffTest {
 
     @Test
     void explicitFailureBeforeRelayReadinessResumesTheSource() {
-        var failure =
-                new ZLinkRelocationHandOff.ExplicitFailure(
-                        new IllegalStateException("target rejected relocation"));
+        var failure = new IllegalStateException("target rejected relocation");
+        var explicit = new ZLinkRelocationHandOff.ExplicitFailure(failure);
         var steps = new ArrayList<String>();
         var result =
                 relocate(
                         client(
-                                CompletableFuture.failedFuture(failure),
+                                CompletableFuture.failedFuture(explicit),
                                 steps,
                                 () -> new CompletableFuture<>()),
                         steps);
@@ -326,7 +325,9 @@ final class ZLinkRelocationHandOffTest {
                 new ZLinkRelocationMetricOperation(request, System.nanoTime()),
                 null,
                 null,
-                CompletableFuture::failedFuture,
+                () -> CompletableFuture.completedFuture(null),
+                () -> CompletableFuture.completedFuture(null),
+                (restore, failure) -> ZLinkRelocationHandOff.failAfter(restore.get(), failure),
                 () -> CompletableFuture.completedFuture(null),
                 settlement -> {
                     outcome.set(settlement.outcome());

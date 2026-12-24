@@ -292,6 +292,11 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                         assertFalse(held.get().toCompletableFuture().isDone());
                         assertEquals(0, runs.get());
                     } else {
+                        var cause =
+                                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                        assertEquals(ZLinkFrameworkException.class, cause.getClass());
+                        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, cause.kind());
+                        assertEquals("target rejected relocation", cause.getMessage());
                         assertTrue(lane.steady(), "the owner keeps an open queue");
                         held.get().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
                         secondHeld.get().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -397,7 +402,13 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                                     "ActorLeft");
                         }
                     });
-            assertTrue(submission.sourceCleanup().toCompletableFuture().isCompletedExceptionally());
+            assertThrows(
+                    ExecutionException.class,
+                    () ->
+                            submission
+                                    .sourceCleanup()
+                                    .toCompletableFuture()
+                                    .get(WAIT_SECONDS, TimeUnit.SECONDS));
 
             assertEquals(0, join.sourceAttemptCountForTest(), "the ledger entry is removed");
             var again = join.awaitSourceCleanup(ACTOR_ID, sourceRef.generation());

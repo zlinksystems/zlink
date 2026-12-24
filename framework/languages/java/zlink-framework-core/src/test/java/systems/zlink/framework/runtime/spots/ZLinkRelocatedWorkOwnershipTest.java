@@ -405,12 +405,12 @@ final class ZLinkRelocatedWorkOwnershipTest {
         var sourceStore = new SourceStore(locations, OBJECT);
         var sourceTimers = new HeldTimers();
         rejectRoomConfiguration = perActor;
-        var restoring = new CompletableFuture<Void>();
-        var reject = new CompletableFuture<Void>();
+        var releasePreparation = new CompletableFuture<Void>();
         restoreState =
                 () -> {
-                    restoring.complete(null);
-                    return reject;
+                    sourceStore.holdReads();
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("restore rejected"));
                 };
         Consumer<ZLinkUserSpotFactoryBuilder<Room>> configure =
                 room -> {
@@ -446,22 +446,22 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                     source.routeMeshRuntime().observe(MESH, 8),
                                     status -> status.isReady() && status.readyPeerCount() > 0)
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    var preparation = sourceStore.holdNextObjectWrite(releasePreparation);
                     var relocation =
                             source.relocate(
                                     new ZLinkFrameworkRelocationOptions(
                                             ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
                                             null,
                                             Duration.ofMinutes(1)));
-                    releaseCapture.complete(null);
-                    await(restoring);
+                    await(preparation);
                     var first = request(source, moved, "first");
                     await(first.admitted());
                     var second = request(source, moved, "second");
                     await(second.admitted());
                     var resumed = nextTick(SOURCE);
-                    sourceStore.holdReads();
                     sourceTimers.release();
-                    reject.completeExceptionally(new IllegalStateException("restore rejected"));
+                    releaseCapture.complete(null);
+                    releasePreparation.complete(null);
                     assertEquals(SOURCE, await(first));
                     assertEquals(SOURCE, await(second));
                     assertEquals(List.of(SOURCE), nodesThatRan("first"));
@@ -474,7 +474,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 } finally {
                     sourceStore.releaseReads();
                     sourceTimers.release();
-                    reject.completeExceptionally(new IllegalStateException("restore rejected"));
+                    releasePreparation.complete(null);
                     releaseCapture.complete(null);
                     if (!queue.steady()) await(source.shutdown(Duration.ofSeconds(2)));
                 }

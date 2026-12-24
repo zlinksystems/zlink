@@ -1,8 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
@@ -11,12 +9,12 @@ import systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.Aut
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -36,23 +34,10 @@ final class ZLinkRelocationHandOff {
     private ZLinkRelocationHandOff() {}
 
     /** A failure before relay readiness after which no target can own the unit (spec 28 §9). */
-    static final class ExplicitFailure extends ZLinkFrameworkException {
+    static final class ExplicitFailure extends RuntimeException {
         ExplicitFailure(Throwable cause) {
-            super(
-                    cause instanceof ZLinkFrameworkException error
-                            ? error.kind()
-                            : ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                    cause.getMessage(),
-                    cause,
-                    cause instanceof ZLinkFrameworkException error ? error.metadata() : Map.of());
+            super(null, Objects.requireNonNull(cause));
         }
-    }
-
-    static Supplier<CompletionStage<Void>> restoreBeforeReady(
-            Throwable failure,
-            Supplier<CompletionStage<Void>> explicit,
-            Supplier<CompletionStage<Void>> unknown) {
-        return failure instanceof ExplicitFailure ? explicit : unknown;
     }
 
     /** Reports source cleanup failures without changing the confirmed target owner. */
@@ -112,21 +97,11 @@ final class ZLinkRelocationHandOff {
                 metrics,
                 null,
                 null,
-                failure ->
-                        failAfter(
-                                restoreBeforeReady(
-                                                failure,
-                                                resumeSource,
-                                                () ->
-                                                        client.abort(
-                                                                        request.targetNodeRid(),
-                                                                        request.fence(),
-                                                                        timeout)
-                                                                .thenCompose(
-                                                                        ignored ->
-                                                                                abortSource.get()))
-                                        .get(),
-                                failure),
+                resumeSource,
+                () ->
+                        client.abort(request.targetNodeRid(), request.fence(), timeout)
+                                .thenCompose(ignored -> abortSource.get()),
+                (restore, cause) -> failAfter(restore.get(), cause),
                 releaseSource,
                 settle,
                 settled -> settled);
@@ -143,12 +118,12 @@ final class ZLinkRelocationHandOff {
 
     /**
      * Runs one unit and separates its two outcomes. {@code beforeReady} receives a failure before
-     * relay readiness. Relay readiness gives the unit to the authority settlement: only {@code
-     * settle} may return the retained work, and a settlement that ends without an authority runs
-     * {@code releaseSource}, which frees the retained copies behind the seal (spec 28 §4.4). {@code
-     * afterReady} receives the end of either step. {@code timeout} bounds each control request;
-     * {@code restoreDeadline} is the unit's Restore absolute deadline, from which the source
-     * settles with its {@code Preserve} fence (spec 01 §10).
+     * relay readiness and the selected source recovery. Relay readiness gives the unit to the
+     * authority settlement: only {@code settle} may return the retained work, and a settlement that
+     * ends without an authority runs {@code releaseSource}, which frees the retained copies behind
+     * the seal (spec 28 §4.4). {@code afterReady} receives the end of either step. {@code timeout}
+     * bounds each control request; {@code restoreDeadline} is the unit's Restore absolute deadline,
+     * from which the source settles with its {@code Preserve} fence (spec 01 §10).
      */
     static <T> CompletionStage<T> run(
             ZLinkRelocationTransitionClient client,
@@ -160,7 +135,9 @@ final class ZLinkRelocationHandOff {
             ZLinkRelocationMetricOperation metrics,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
-            Function<Throwable, CompletionStage<T>> beforeReady,
+            Supplier<CompletionStage<Void>> resumeSource,
+            Supplier<CompletionStage<Void>> abortSource,
+            BiFunction<Supplier<CompletionStage<Void>>, Throwable, CompletionStage<T>> beforeReady,
             Supplier<CompletionStage<Void>> releaseSource,
             Function<AuthoritySettlement, CompletionStage<Void>> settle,
             Function<CompletionStage<Void>, CompletionStage<T>> afterReady) {
@@ -174,11 +151,17 @@ final class ZLinkRelocationHandOff {
                         onStopDeadline,
                         receipt)
                 .handle(
-                        (settlement, failure) ->
-                                failure == null
-                                        ? afterReady.apply(
-                                                settleOrRelease(settlement, settle, releaseSource))
-                                        : beforeReady.apply(unwrap(failure)))
+                        (settlement, failure) -> {
+                            if (failure == null) {
+                                return afterReady.apply(
+                                        settleOrRelease(settlement, settle, releaseSource));
+                            }
+                            Throwable cause = unwrap(failure);
+                            if (cause instanceof ExplicitFailure explicit) {
+                                return beforeReady.apply(resumeSource, explicit.getCause());
+                            }
+                            return beforeReady.apply(abortSource, cause);
+                        })
                 .thenCompose(outcome -> outcome);
     }
 

@@ -200,6 +200,97 @@ final class ZLinkAggregateRelocationAttemptTest {
         assertEquals(null, fixture.read(fixture.primary).relocation());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(
+            strings = {"same relocation", "removed", "new owner"})
+    void sourceCleanupRechecksTheAuthorityAfterAWriteConflict(String concurrentChange) {
+        var store = new ZLinkInMemoryLocationStore();
+        var conflict = new java.util.concurrent.atomic.AtomicBoolean();
+        var writes = new java.util.concurrent.atomic.AtomicInteger();
+        var storeWithConflict =
+                (ZLinkLocationRepository)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (conflict.get()
+                                            && method.getName().equals("compareExchange")
+                                            && writes.incrementAndGet() == 1) {
+                                        var fixtureAuthority =
+                                                (ZLinkAuthoritySnapshot)
+                                                        store.read(PRIMARY, OPEN)
+                                                                .toCompletableFuture()
+                                                                .join();
+                                        if (!concurrentChange.equals("new owner")) {
+                                            var relocation =
+                                                    concurrentChange.equals("removed")
+                                                            ? null
+                                                            : fixtureAuthority.relocation();
+                                            store.compareExchange(
+                                                            PRIMARY,
+                                                            new ZLinkAuthorityExpectFound(
+                                                                    fixtureAuthority
+                                                                            .storeVersion()),
+                                                            ZLinkAuthorityPut.relocation(
+                                                                    fixtureAuthority.payload(),
+                                                                    relocation),
+                                                            OPEN)
+                                                    .toCompletableFuture()
+                                                    .join();
+                                        }
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthorityConflict(fixtureAuthority));
+                                    }
+                                    if (conflict.get()
+                                            && writes.get() == 1
+                                            && concurrentChange.equals("new owner")
+                                            && method.getName().equals("read")) {
+                                        var current =
+                                                (ZLinkAuthoritySnapshot)
+                                                        store.read(PRIMARY, OPEN)
+                                                                .toCompletableFuture()
+                                                                .join();
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthoritySnapshot(
+                                                        current.storeVersion(),
+                                                        current.payload(),
+                                                        current.objectGeneration(),
+                                                        current.authorityOwnerGeneration(),
+                                                        "new-owner",
+                                                        current.ownerLeaseGeneration(),
+                                                        current.allocation(),
+                                                        current.pendingCreation(),
+                                                        current.storeNow(),
+                                                        current.relocation(),
+                                                        current.aggregateGeneration(),
+                                                        current.decodedAuthority()));
+                                    }
+                                    try {
+                                        return method.invoke(store, args);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var fixture = new Fixture(storeWithConflict);
+        abortSource(fixture).join();
+        conflict.set(true);
+        fixture.coordinator
+                .clearStandaloneSourceProgress(
+                        primary(fixture),
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        assertEquals(
+                concurrentChange.equals("same relocation") ? 2 : 1, writes.get(), concurrentChange);
+        var current =
+                (ZLinkAuthoritySnapshot) store.read(PRIMARY, OPEN).toCompletableFuture().join();
+        if (concurrentChange.equals("new owner")) assertTrue(current.relocation().aborted());
+        else assertEquals(null, current.relocation());
+    }
+
     private static ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary(
             Fixture fixture) {
         return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(

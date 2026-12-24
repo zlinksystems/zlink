@@ -1006,7 +1006,25 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     ? null
                                                     : snapshot.relocation().phase(phase),
                                             cancellation)
-                                    .thenApply(done -> null);
+                                    .<Void>thenApply(done -> null)
+                                    .exceptionallyCompose(
+                                            failure -> {
+                                                Throwable cause = unwrap(failure);
+                                                if (cause
+                                                                instanceof
+                                                                AuthorityConflictException conflict
+                                                        && conflict.result()
+                                                                instanceof ZLinkAuthorityConflict) {
+                                                    return sourceTerminal(
+                                                            primary,
+                                                            relocationId,
+                                                            ownerId,
+                                                            ownerLeaseGeneration,
+                                                            phase,
+                                                            cancellation);
+                                                }
+                                                return failed(cause);
+                                            });
                         });
     }
 

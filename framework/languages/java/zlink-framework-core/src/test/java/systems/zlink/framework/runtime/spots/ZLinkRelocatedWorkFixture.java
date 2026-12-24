@@ -148,6 +148,8 @@ final class ZLinkRelocatedWorkFixture {
         private final String object;
         private final CompletableFuture<Void> released = new CompletableFuture<>();
         private volatile Runnable afterWrite = () -> {};
+        private volatile java.util.function.Function<ZLinkStoreWriteRequest, CompletionStage<Void>>
+                afterObjectWrite = request -> CompletableFuture.completedFuture(null);
         private volatile Function<
                         Supplier<CompletionStage<ZLinkStoreReadResult>>,
                         CompletionStage<ZLinkStoreReadResult>>
@@ -180,6 +182,21 @@ final class ZLinkRelocatedWorkFixture {
                                                 }
                                             });
             return ready;
+        }
+
+        CompletionStage<Void> holdNextObjectWrite(CompletionStage<Void> release) {
+            var entered = new CompletableFuture<Void>();
+            afterObjectWrite =
+                    request -> {
+                        if (request.mutations().stream()
+                                        .anyMatch(
+                                                mutation -> mutation.key().value().contains(object))
+                                && entered.complete(null)) {
+                            return release;
+                        }
+                        return CompletableFuture.completedFuture(null);
+                    };
+            return entered;
         }
 
         void holdReads() {
@@ -231,10 +248,15 @@ final class ZLinkRelocatedWorkFixture {
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
             Runnable next = afterWrite;
             return delegate.write(request, cancellation)
-                    .thenApply(
+                    .thenCompose(
                             result -> {
-                                if (result instanceof ZLinkStoreWriteApplied) next.run();
-                                return result;
+                                if (result instanceof ZLinkStoreWriteApplied) {
+                                    next.run();
+                                    return afterObjectWrite
+                                            .apply(request)
+                                            .thenApply(ignored -> result);
+                                }
+                                return CompletableFuture.completedFuture(result);
                             });
         }
 

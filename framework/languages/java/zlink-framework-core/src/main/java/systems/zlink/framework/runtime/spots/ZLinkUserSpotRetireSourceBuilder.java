@@ -362,7 +362,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             ignored -> {
                                 //  §8.1: restore the source before command 44 abort.
                                 return context.barrier()
-                                        .abortAsync(context.seal())
+                                        .reconcileAbort(context.seal())
                                         .thenCompose(
                                                 aborted ->
                                                         aborted
@@ -375,7 +375,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                         .thenApply(sent -> true)
                                                                 : CompletableFuture.completedFuture(
                                                                         false))
-                                        .thenAccept(
+                                        .thenCompose(
                                                 aborted -> {
                                                     if (!aborted) {
                                                         throw new IllegalStateException(
@@ -391,6 +391,12 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                                 ::resumeActorTimersAfterRelocationAbort);
                                                     }
                                                     unresolved.remove(context);
+                                                    return removePreparationRecord(
+                                                            context.barrier(),
+                                                            context.objectId(),
+                                                            context.primary(),
+                                                            context.fence(),
+                                                            context.source());
                                                 });
                             });
         }
@@ -591,7 +597,11 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                         new UnresolvedPreparation(
                                                                 barrier,
                                                                 seal,
-                                                                sealedSessions.get()));
+                                                                sealedSessions.get(),
+                                                                sourceInventory.spot().id(),
+                                                                primary,
+                                                                fence,
+                                                                source));
                                                 return failed(new SourceReleaseFailure(cause));
                                             })
                                     .thenCompose(
@@ -609,36 +619,14 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                 sealedSessions.get())
                                                         .thenCompose(
                                                                 sent ->
-                                                                        ZLinkRelocationHandOff
-                                                                                .removeRecordAfterResume(
-                                                                                        barrier
-                                                                                                .telemetryHost(),
-                                                                                        sourceInventory
-                                                                                                .spot()
-                                                                                                .id(),
-                                                                                        () ->
-                                                                                                coordinator
-                                                                                                        .abortSourceProgress(
-                                                                                                                primary,
-                                                                                                                aggregateId,
-                                                                                                                source
-                                                                                                                        .ownerId(),
-                                                                                                                source
-                                                                                                                        .ownerLeaseGeneration(),
-                                                                                                                () ->
-                                                                                                                        false)
-                                                                                                        .thenCompose(
-                                                                                                                aborted ->
-                                                                                                                        coordinator
-                                                                                                                                .clearSourceProgress(
-                                                                                                                                        primary,
-                                                                                                                                        fence,
-                                                                                                                                        source
-                                                                                                                                                .ownerId(),
-                                                                                                                                        source
-                                                                                                                                                .ownerLeaseGeneration(),
-                                                                                                                                        () ->
-                                                                                                                                                false))))
+                                                                        removePreparationRecord(
+                                                                                barrier,
+                                                                                sourceInventory
+                                                                                        .spot()
+                                                                                        .id(),
+                                                                                primary,
+                                                                                fence,
+                                                                                source))
                                                         .exceptionallyCompose(
                                                                 cleanupFailure -> {
                                                                     cause.addSuppressed(
@@ -1946,10 +1934,41 @@ final class ZLinkUserSpotRetireSourceBuilder {
         }
     }
 
+    private CompletionStage<Void> removePreparationRecord(
+            ZLinkUserSpotRelocationBarrier barrier,
+            String objectId,
+            ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary,
+            ZLinkAggregateFence fence,
+            ZLinkAuthoritySnapshot source) {
+        return ZLinkRelocationHandOff.removeRecordAfterResume(
+                barrier.telemetryHost(),
+                objectId,
+                () ->
+                        coordinator
+                                .abortSourceProgress(
+                                        primary,
+                                        fence.aggregateId(),
+                                        source.ownerId(),
+                                        source.ownerLeaseGeneration(),
+                                        () -> false)
+                                .thenCompose(
+                                        ignored ->
+                                                coordinator.clearSourceProgress(
+                                                        primary,
+                                                        fence,
+                                                        source.ownerId(),
+                                                        source.ownerLeaseGeneration(),
+                                                        () -> false)));
+    }
+
     private record UnresolvedPreparation(
             ZLinkUserSpotRelocationBarrier barrier,
             ZLinkUserSpotRelocationBarrier.Seal seal,
-            List<SealedSessionRoute> sealedSessionRoutes) {
+            List<SealedSessionRoute> sealedSessionRoutes,
+            String objectId,
+            ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary,
+            ZLinkAggregateFence fence,
+            ZLinkAuthoritySnapshot source) {
         private UnresolvedPreparation {
             sealedSessionRoutes = List.copyOf(sealedSessionRoutes);
         }

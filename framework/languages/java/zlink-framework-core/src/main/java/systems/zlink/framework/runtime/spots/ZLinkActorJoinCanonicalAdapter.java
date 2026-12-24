@@ -225,15 +225,13 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 prepared.metrics,
                 failure -> reportStopDeadline(goal, request, failure),
                 receipt,
-                failure ->
-                        this.<Submission>restoreSource(
-                                        attempt,
-                                        ZLinkRelocationHandOff.restoreBeforeReady(
-                                                failure, prepared::resumeRejected, prepared::abort),
-                                        failure,
-                                        null)
+                prepared::resumeRejected,
+                prepared::abort,
+                (restore, cause) ->
+                        this.<Submission>restoreSource(attempt, restore, cause, null)
                                 .exceptionallyCompose(
-                                        cause -> releaseFailedSettlement(attempt, unwrap(cause))),
+                                        failure ->
+                                                releaseFailedSettlement(attempt, unwrap(failure))),
                 prepared::releaseUnsettled,
                 settlement -> settleSource(attempt, settlement.outcome(), lane.sourceClock()),
                 settled -> {

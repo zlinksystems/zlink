@@ -565,7 +565,27 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                                     });
                                                                 });
                                             });
-                        });
+                        })
+                .exceptionallyCompose(
+                        failure ->
+                                inStateLane(
+                                                () -> {
+                                                    if (seal != null && seal == active)
+                                                        seal.aborting = false;
+                                                    return null;
+                                                })
+                                        .thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(failure)));
+    }
+
+    CompletionStage<Boolean> reconcileAbort(Seal seal) {
+        return inStateLane(() -> seal != active && seal.aborting())
+                .thenCompose(
+                        restored ->
+                                restored
+                                        ? CompletableFuture.completedFuture(true)
+                                        : abortAsync(seal));
     }
 
     CompletionStage<Boolean> abort(Seal seal) {

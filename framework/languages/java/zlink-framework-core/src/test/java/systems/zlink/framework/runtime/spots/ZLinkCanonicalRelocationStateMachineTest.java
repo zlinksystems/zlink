@@ -699,15 +699,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var failure =
                 assertThrows(
                         CompletionException.class,
-                        () ->
-                                fixture.source()
-                                        .stage(
-                                                fixture.targetRid(),
-                                                request,
-                                                Duration.ofSeconds(2),
-                                                STAGE_DEADLINE)
-                                        .toCompletableFuture()
-                                        .join());
+                        () -> relocate(fixture, request).toCompletableFuture().join());
         assertEquals(
                 FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(failure.getCause()));
@@ -890,10 +882,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var deadlines = new java.util.ArrayList<Runnable>();
         var endpoint = new CountingEndpoint();
         Fixture f = fixture(endpoint, false, route, deadlines);
-        var staged =
-                f.source
-                        .stage(f.targetRid, f.boundRequest(), Duration.ofSeconds(2), STAGE_DEADLINE)
-                        .toCompletableFuture();
+        var staged = relocate(f, f.boundRequest()).toCompletableFuture();
         f.routeWaitStarted.join();
         assertFalse(f.targetCommands.contains(ServiceRecord.RELOCATION_READY_FIELD_NUMBER));
         assertFalse(staged.isDone());
@@ -934,6 +923,192 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertTrue(f.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
         assertEquals(1, f.endpoint.aborted.get());
         assertFalse(f.targetCommands.contains(ServiceRecord.RELOCATION_READY_FIELD_NUMBER));
+    }
+
+    @Test
+    void rejectedPrepareDeadlineResumesSourceWithoutStore() {
+        assertPrepareDeadlineResumesSourceWithoutStore(true);
+    }
+
+    @Test
+    void sourcePrepareDeadlineResumesSourceWithoutStore() {
+        assertPrepareDeadlineResumesSourceWithoutStore(false);
+    }
+
+    private void assertPrepareDeadlineResumesSourceWithoutStore(boolean targetRejects) {
+        var unavailable = new java.util.concurrent.atomic.AtomicBoolean();
+        var storeRead = new CompletableFuture<Void>();
+        var releaseRead = new CompletableFuture<Void>();
+        var delegate = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var deadline = new java.util.concurrent.TimeoutException("source prepare deadline");
+        var locations =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("read") && unavailable.get()) {
+                                        if (!targetRejects)
+                                            return CompletableFuture.failedFuture(deadline);
+                                        storeRead.complete(null);
+                                        return releaseRead.thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(deadline));
+                                    }
+                                    try {
+                                        return method.invoke(delegate, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> stage(
+                            ZLinkSpotRetireControl.StageRequest request) {
+                        unavailable.set(true);
+                        return CompletableFuture.failedFuture(
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                        "target prepare deadline"));
+                    }
+                };
+        var fixture =
+                fixture(
+                        endpoint,
+                        false,
+                        null,
+                        null,
+                        null,
+                        java.util.function.UnaryOperator.identity(),
+                        locations);
+        var request = fixture.request(new byte[] {1});
+        unavailable.set(!targetRejects);
+        var resumed = new CompletableFuture<Void>();
+        var result =
+                ZLinkRelocationHandOff.relocate(
+                        fixture.source,
+                        request,
+                        ignored -> CompletableFuture.completedFuture(null),
+                        Duration.ofSeconds(2),
+                        STAGE_DEADLINE,
+                        new ZLinkRelocationMetricOperation(request, System.nanoTime()),
+                        () ->
+                                locations
+                                        .read(fixture.authorityKey, () -> false)
+                                        .thenAccept(ignored -> {}),
+                        () -> {
+                            resumed.complete(null);
+                            return resumed;
+                        },
+                        () -> CompletableFuture.completedFuture(null),
+                        ignored -> CompletableFuture.completedFuture(null));
+        try {
+            CompletableFuture.anyOf(resumed, storeRead)
+                    .orTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
+                    .join();
+            assertTrue(resumed.isDone(), "explicit PREPARE failure resumes the source");
+        } finally {
+            releaseRead.complete(null);
+        }
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () -> result.toCompletableFuture().join());
+        var cause =
+                assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+        if (!targetRejects) {
+            org.junit.jupiter.api.Assertions.assertSame(deadline, cause);
+            assertEquals(null, fixture.sentPrepare.get());
+        } else {
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, cause.getCause()).kind());
+        }
+    }
+
+    @Test
+    void failedPrepareRepliesAfterCleanup() {
+        assertFailedPrepareRepliesAfterCleanup(false);
+    }
+
+    @Test
+    void failedPrepareRepliesAfterFailedCleanup() {
+        assertFailedPrepareRepliesAfterCleanup(true);
+    }
+
+    private void assertFailedPrepareRepliesAfterCleanup(boolean failCleanup) {
+        var cleanupEntered = new CompletableFuture<Void>();
+        var cleanup = new CompletableFuture<Void>();
+        var endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> stage(
+                            ZLinkSpotRetireControl.StageRequest request) {
+                        return CompletableFuture.failedFuture(
+                                new IllegalStateException("restore rejected"));
+                    }
+
+                    @Override
+                    public CompletionStage<Void> endPrepare(
+                            UUID id, CompletionStage<Void> terminal) {
+                        cleanupEntered.complete(null);
+                        return cleanup;
+                    }
+                };
+        var fixture = fixture(endpoint);
+        var staged =
+                fixture.source
+                        .stage(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        try {
+            cleanupEntered.orTimeout(2, java.util.concurrent.TimeUnit.SECONDS).join();
+            assertFalse(staged.isDone(), "PREPARE failure follows target cleanup");
+        } finally {
+            if (failCleanup)
+                cleanup.completeExceptionally(new IllegalStateException("cleanup failed"));
+            else cleanup.complete(null);
+        }
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> staged.orTimeout(2, java.util.concurrent.TimeUnit.SECONDS).join());
+        assertTrue(fixture.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
+    }
+
+    @Test
+    void failedPreparePreservesItsCauseWhenCleanupThrows() {
+        var fixture =
+                fixture(
+                        new CountingEndpoint() {
+                            @Override
+                            public CompletionStage<Void> stage(
+                                    ZLinkSpotRetireControl.StageRequest request) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "target prepare deadline"));
+                            }
+
+                            @Override
+                            public CompletionStage<Void> endPrepare(
+                                    UUID id, CompletionStage<Void> terminal) {
+                                throw new IllegalStateException("cleanup rejected");
+                            }
+                        });
+        var answer = relocate(fixture, fixture.request(new byte[] {1})).toCompletableFuture();
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () -> answer.orTimeout(2, java.util.concurrent.TimeUnit.SECONDS).join());
+        assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+        assertTrue(
+                fixture.target.awaitAcceptedTargetRelocations().toCompletableFuture().isDone(),
+                "completed PREPARE cleanup releases the target attempt");
+        assertTrue(fixture.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
     }
 
     @Test
@@ -1081,13 +1256,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 assertThrows(
                         RuntimeException.class,
                         () ->
-                                rejectedSource
-                                        .source
-                                        .stage(
-                                                rejectedSource.targetRid,
-                                                rejectedSource.request(new byte[] {1}),
-                                                Duration.ofSeconds(2),
-                                                STAGE_DEADLINE)
+                                relocate(rejectedSource, rejectedSource.request(new byte[] {1}))
                                         .toCompletableFuture()
                                         .join());
         ZLinkFrameworkException frameworkFailure =
@@ -2345,6 +2514,21 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 ZLinkRelocationPayloadTransfer.manifest(payload, payload.length),
                 ZLinkRelocationStreamFixture.decode(payload).applicationVersion(),
                 STAGE_DEADLINE.toEpochMilli());
+    }
+
+    private static CompletionStage<Void> relocate(
+            Fixture fixture, ZLinkSpotRetireControl.StageRequest request) {
+        return ZLinkRelocationHandOff.relocate(
+                fixture.source,
+                request,
+                ignored -> CompletableFuture.completedFuture(null),
+                Duration.ofSeconds(2),
+                STAGE_DEADLINE,
+                new ZLinkRelocationMetricOperation(request, System.nanoTime()),
+                () -> CompletableFuture.completedFuture(null),
+                () -> CompletableFuture.completedFuture(null),
+                () -> CompletableFuture.completedFuture(null),
+                ignored -> CompletableFuture.completedFuture(null));
     }
 
     private Fixture fixture() {
