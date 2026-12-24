@@ -366,7 +366,6 @@ router_reply_target_t::router_reply_target_t () :
     wire_request_seq (0),
     transport_pair_id (0),
     transport_pair_generation (0),
-    route_binding_token (0),
     checked_out (false),
     revoked (false)
 {

@@ -6266,7 +6266,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (acceptedCommand == CommandCase.COMMAND_NOT_SET) {
                 if (currentSource != null) {
                     rejectProtocolRecord(inbound, protocolSurface(wireRecord), wireRecord);
-                } else if (wireRecord == null) {
+                } else if (wireRecord == null && !isRouterProbe(inbound)) {
                     observeProtocolError(inbound);
                 }
             }
@@ -6332,6 +6332,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             inbound.close();
             throw failure;
         }
+    }
+
+    /**
+     * A ROUTER with {@code probe(true)} sends one empty part first on each new connection, so that
+     * the peer learns the route before {@code HELLO} arrives. It carries no service record.
+     */
+    private static boolean isRouterProbe(ZLinkJavaRawServicePort.Inbound inbound) {
+        if (inbound.requestSequence() != null) return false;
+        var parts = inbound.received().parts();
+        return parts.size() == 1 && parts.getFirst().size() == 0;
     }
 
     static CommandTransfer ingressTransfer(ServiceWireV1.ServiceRecord record) {

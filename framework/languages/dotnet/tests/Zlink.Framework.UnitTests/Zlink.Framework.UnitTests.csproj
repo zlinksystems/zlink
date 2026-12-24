@@ -113,10 +113,13 @@
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
+        <Compile Include="Runtime/HostRelocationSealStageTests.HostReady.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
+        <Compile Include="Runtime/ShutdownHeldHandlerTests.cs"/>
+        <Compile Include="Runtime/ApplicationSourceStopTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberReplayFailureTests.cs"/>

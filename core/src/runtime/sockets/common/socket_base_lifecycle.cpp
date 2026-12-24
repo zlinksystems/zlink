@@ -446,7 +446,8 @@ int zlink::socket_base_t::process_commands (int timeout_,
                                             const uint64_t *observed_command_wait_epoch_,
                                             bool primary_poller_drain_,
                                             bool defer_to_async_executor_,
-                                            const uint64_t *observed_receive_epoch_)
+                                            const std::atomic<uint64_t> *progress_epoch_,
+                                            uint64_t observed_progress_epoch_)
 {
     receive_runtime_t &receive = receive_runtime ();
     socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
@@ -472,7 +473,7 @@ int zlink::socket_base_t::process_commands (int timeout_,
             return 0;
         }
 
-        command_wait_observation_t receive_wait;
+        command_wait_observation_t progress_wait;
         bool processed_command = false;
         bool submit_progress_tracked = false;
         uint64_t submit_progress_epoch_before = 0;
@@ -511,8 +512,8 @@ int zlink::socket_base_t::process_commands (int timeout_,
 
             // Cover any enqueue after the first drain check, even if
             // another owner consumes its hint before this thread parks.
-            if (observed_receive_epoch_ && !woke_since_last_claim)
-                receive_wait.begin (mailbox);
+            if (progress_epoch_ && !woke_since_last_claim)
+                progress_wait.begin (mailbox);
 
             bool took_command_pending_hint = false;
             if (timeout_ == 0 && throttle_ && force_if_command_pending_) {
@@ -668,11 +669,8 @@ int zlink::socket_base_t::process_commands (int timeout_,
             continue;
         }
         if (mailbox->wait_for_command_signal (
-              wait_timeout,
-              observed_receive_epoch_ ? receive_wait.epoch ()
-                                      : observed_command_wait_epoch_,
-              observed_receive_epoch_ ? &receive.progress_epoch : NULL,
-              observed_receive_epoch_ ? *observed_receive_epoch_ : 0)
+              wait_timeout, progress_epoch_ ? progress_wait.epoch () : observed_command_wait_epoch_,
+              progress_epoch_, observed_progress_epoch_)
             != 0) {
             if (errno == EINTR)
                 return -1;
@@ -885,7 +883,8 @@ int zlink::socket_base_t::wait_submit_progress (
                     errno = EAGAIN;
                     return -1;
                 }
-                rc = process_commands (fallback_timeout, false);
+                rc = process_commands (fallback_timeout, false, false, NULL, false, false,
+                                       &progress.epoch, observed_epoch_);
                 if (rc != 0)
                     return -1;
             }
@@ -1492,10 +1491,10 @@ void zlink::socket_base_t::process_bind (pipe_t *pipe_)
 
 void zlink::socket_base_t::process_term (int linger_)
 {
-    //  Closing the socket ends every paired transport. Disable reconnect
+    //  Closing the socket ends every paired transport. Retire the intents
     //  before either lane's pipe termination can reach session recovery and
     //  recreate an endpoint that the socket is already tearing down.
-    endpoint_runtime ().disable_transport_pair_reconnects ();
+    endpoint_runtime ().retire_transport_pair_intents ();
 
     //  The bound inproc endpoints were already released on the caller thread
     //  by finish_close_reap(), so no new inproc pipe can reach this socket.
@@ -1531,7 +1530,7 @@ void zlink::socket_base_t::process_term_endpoint (std::string *endpoint_, uint64
             || entry.connection_attempt->row.intent_id != intent_id_)
             continue;
         if (entry.transport_pair_state)
-            entry.transport_pair_state->disable_reconnect ();
+            entry.transport_pair_state->retire_intent ();
         if (entry.pipe)
             entry.pipe->terminate (false);
         if (entry.endpoint)
@@ -1889,7 +1888,7 @@ int zlink::socket_base_t::wait_blocking_receive (uint64_t observed_epoch_,
     if (timeout_ms_ == 0)
         return process_commands (0, false);
     return process_commands (timeout_ms_, false, false, NULL, false, false,
-                             &observed_epoch_);
+                             &receive_runtime ().progress_epoch, observed_epoch_);
 }
 
 int zlink::socket_base_t::wait_receive_progress (uint64_t observed_epoch_,

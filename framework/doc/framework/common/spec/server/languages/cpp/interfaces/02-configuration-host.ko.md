@@ -686,7 +686,7 @@ Framework는 socket bind 전에 configuration error로 종료한다.
 threshold는 inbound-dispatch surface만 소유한다. Core memory limit·manual budget·profile은 Core에
 그대로 전달한다. 두 surface의 Core HWM 항목은 동일한
 startup 상태를 보는 호환 view이며 별도 profile이나 controller를 만들지 않는다. Core profile과 job
-queue profile의 기본값은 각각 `balanced`지만 서로 독립된 enum과 계산이다. Manual job cap은
+queue profile의 기본값은 각각 `balanced`지만 서로 독립된 enum과 계산이다. 직접 정하는 job 수는
 `1..2,147,483,647`이고 생략하면 common spec의 startup CPU snapshot과 32/64/128/256 계수로 계산한다.
 Pressure threshold 기본값은 pause `80`, resume `60`이다. Pause는 `1..100`, resume은 `0..99`의
 정수이고 resume은 pause보다 작아야 한다. 이 범위·순서 위반과 capacity overflow는 socket bind 전에

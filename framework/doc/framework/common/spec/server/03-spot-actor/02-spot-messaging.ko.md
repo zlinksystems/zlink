@@ -747,13 +747,14 @@ Send와 request가 같은 이유는 자리가 없다는 것이 오류가 아니�
 Local·remote 오류 분류는 [Framework 오류 모델 §5](../00-foundation/07-framework-error-model.ko.md#bounded-queue-failure),
 그 공개 관찰은 [같은 문서 §9](../00-foundation/07-framework-error-model.ko.md#9-검증-요구)가 소유한다.
 
-Spot control claim으로 처리하는 작업은 application queue 한도를 **공유하지 않는다.**
-Join·leave와 lifecycle control이 업무 payload가 밀려 실패하면 그 밀림을 해소할 방법
+Spot control claim으로 처리하는 작업은 업무 payload가 밀렸다는 이유로 **실패하지 않는다.**
+Join·leave와 lifecycle control이 그 때문에 실패하면 밀림을 해소할 방법
 자체가 사라지기 때문이다.
 
-**control claim에는 자기 몫의 한도가 없다.** application queue와 실행 순서를 나눌 뿐,
-얼마나 쌓였는지는 host의 job 수 하나로 센다. control이 계속 도착하면 그 수가 올라 `PAUSED`가
-나가고, 아래 우선순위 규칙의 연속 상한이 application payload에도 실행 기회를 준다.
+**control claim에는 자기 몫의 한도가 없다.** application queue와 실행 순서만 나눈다. Framework 안에서 끝나는
+control은 처리한 직후 permit을 반환하므로 대기 job으로 남지 않는다. Join·leave처럼 callback을 실행하는 job은 다른
+callback과 같이 host 한 곳에서 job의 수와 memory로 센다([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)).
+아래 우선순위 규칙의 연속 상한이 application payload에도 실행 기회를 준다.
 
 ### 5.4 Spot turn과 callback 순서
 

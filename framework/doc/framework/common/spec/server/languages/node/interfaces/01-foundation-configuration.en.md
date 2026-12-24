@@ -589,7 +589,7 @@ separate diagnostics.
 ## Dispatch Capacity Calculation Inputs
 
 Core and application-job-queue profiles are independent enums and calculations,
-both defaulting to `Balanced`. Manual job cap is `1..2,147,483,647`; omission uses the
+both defaulting to `Balanced`. The manual number of jobs is `1..2,147,483,647`; omission uses the
 common startup CPU snapshot and 32/64/128/256 coefficients. Pressure thresholds default to pause
 `80` and resume `60`; pause is an integer in `1..100`, resume is an integer in `0..99`, and resume
 must be less than pause. Violating these bounds or their ordering, or overflowing capacity, is a
