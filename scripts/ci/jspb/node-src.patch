@@ -1,0 +1,546 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/messaging/framework-json-v1.ts b/framework/languages/node/packages/framework/src/runtime/messaging/framework-json-v1.ts
+index 66105ce7f1..2d89087550 100644
+--- a/framework/languages/node/packages/framework/src/runtime/messaging/framework-json-v1.ts
++++ b/framework/languages/node/packages/framework/src/runtime/messaging/framework-json-v1.ts
+@@ -1,11 +1,13 @@
+ import { Buffer } from 'node:buffer';
+ import { types } from 'node:util';
+ import * as profile from '@zlink-systems/stream-wire/internal/json';
++import { frameworkProtobufMessageTypes } from './protobuf-payload-codec';
+ 
+ export const FRAMEWORK_JSON_V1_PROFILE = profile.FRAMEWORK_JSON_V1_PROFILE;
+ export const stringifyFrameworkJsonV1 = profile.createFrameworkJsonV1Stringifier(
+   encodeNodeBase64,
+-  types
++  types,
++  frameworkProtobufMessageTypes
+ );
+ 
+ function encodeNodeBase64(bytes: Uint8Array): string {
+diff --git a/framework/languages/node/packages/framework/src/runtime/messaging/payload-codec.ts b/framework/languages/node/packages/framework/src/runtime/messaging/payload-codec.ts
+index fd5fb53163..c7dcc1616b 100644
+--- a/framework/languages/node/packages/framework/src/runtime/messaging/payload-codec.ts
++++ b/framework/languages/node/packages/framework/src/runtime/messaging/payload-codec.ts
+@@ -3,6 +3,7 @@ import {
+   ZLinkFrameworkException
+ } from '../../contracts/Errors/ZLinkFrameworkException';
+ import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
++import { rejectProtobufMessageType } from '@zlink-systems/stream-wire/internal/json';
+ import {
+   ZLinkFrameworkInternalErrorKind,
+   createInternalFrameworkException
+@@ -36,6 +37,7 @@ import {
+ import {
+   FRAMEWORK_PROTOBUF_CONTENT_TYPE,
+   frameworkProtobufMessageSerializer,
++  frameworkProtobufMessageTypes,
+   isProtobufjsGeneratedMessageType
+ } from './protobuf-payload-codec';
+ 
+@@ -210,6 +212,7 @@ export function decodeFrameworkPayloadMessage<T>(
+ 
+   const schema = schemaForDecode(decodeType, packetName, contractPart);
+   try {
++    rejectProtobufMessageType(frameworkProtobufMessageTypes.ofDeclaredType(type));
+     const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
+     return materializeZLinkMessageValue(
+       parseFrameworkJsonV1(
+diff --git a/framework/languages/node/packages/framework/src/runtime/messaging/protobuf-payload-codec.ts b/framework/languages/node/packages/framework/src/runtime/messaging/protobuf-payload-codec.ts
+index 2962df7636..fcbbbf50c7 100644
+--- a/framework/languages/node/packages/framework/src/runtime/messaging/protobuf-payload-codec.ts
++++ b/framework/languages/node/packages/framework/src/runtime/messaging/protobuf-payload-codec.ts
+@@ -1,34 +1,16 @@
+ import { logs, SeverityNumber } from '@opentelemetry/api-logs';
+ import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
++import {
++  createProtobufMessageTypes,
++  isProtobufReflectionTypeLike,
++  type ProtobufReflectionTypeLike
++} from '@zlink-systems/stream-wire/internal/json';
+ import { Reader, Type as ProtobufReflectionType } from 'protobufjs/light';
+ import { ZLinkEncodedPayload } from '../../contracts/Common/ZLinkEncodedPayload';
+ import type { Type } from '../../contracts/Common/CoreTypes';
+ import type { ZLinkMessageSerializer } from '../../contracts/Codecs/ZLinkMessageSerializer';
+ import { TELEMETRY_INSTRUMENTATION_NAME } from '../diagnostics/message-flow-record';
+ 
+-type ProtobufMessageConstructor = Function & {
+-  $type?: ProtobufReflectionTypeLike;
+-  encode(value: unknown): { finish(): Uint8Array };
+-  decode(bytes: Uint8Array): unknown;
+-};
+-
+-type ProtobufReflectionTypeLike = {
+-  fields: Record<string, unknown>;
+-  fieldsArray: readonly ProtobufReflectionFieldLike[];
+-  ctor: Function;
+-  encode?: unknown;
+-  decode?: unknown;
+-};
+-
+-type ProtobufReflectionFieldLike = {
+-  name: string;
+-  type: string;
+-  map?: boolean;
+-  repeated: boolean;
+-  resolvedType?: unknown;
+-  resolve(): ProtobufReflectionFieldLike;
+-};
+-
+ type ByteField = {
+   name: string;
+   map: boolean;
+@@ -37,14 +19,25 @@ type ByteField = {
+ };
+ 
+ const logger = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
+-// Keep reflection byte paths and static Writer probe results across registries.
+-const protobufTypes = new WeakMap<Function, readonly ByteField[] | boolean | 'probing'>();
++// Keep reflection byte paths across registries.
++const byteFieldPlans = new WeakMap<Function, readonly ByteField[]>();
++
++/** The generated message classes that this Framework process recognizes. */
++export const frameworkProtobufMessageTypes = createProtobufMessageTypes((constructor, reason) => {
++  logger.emit({
++    eventName: 'zlink.runtime.codec.protobuf_detection_failed',
++    severityNumber: SeverityNumber.WARN,
++    severityText: 'WARN',
++    body: 'The built-in Protobuf codec did not recognize a class with static encode and decode methods.',
++    attributes: { declared_type: constructor.name, reason }
++  });
++});
+ 
+ export const FRAMEWORK_PROTOBUF_CONTENT_TYPE = ZlinkStreamContentType.Protobuf;
+ 
+ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
+   serialize<T>(value: T): ZLinkEncodedPayload {
+-    const type = protobufMessageTypeOf(value);
++    const type = frameworkProtobufMessageTypes.ofValue(value);
+     if (type === undefined) {
+       throw new TypeError(
+         'The payload is not an instance of a protobufjs generated message class.'
+@@ -53,16 +46,16 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
+     return ZLinkEncodedPayload.fromOwned(type.encode(value).finish());
+   },
+   deserialize<T>(payload: ZLinkEncodedPayload, type: Type<T>): T {
+-    const protobufType = protobufMessageTypeFromDeclaredType(type);
++    const protobufType = frameworkProtobufMessageTypes.ofDeclaredType(type);
+     if (protobufType === undefined) {
+       throw new TypeError('The declared payload type is not a protobufjs generated message class.');
+     }
+     const bytes = payload.view();
+-    const cached = protobufTypes.get(protobufType);
++    const reflectionType = protobufType.$type;
+     if (
+-      cached === true ||
+       Reader.discardUnknown === false ||
+-      (cached === undefined && !(protobufType.$type instanceof ProtobufReflectionType))
++      reflectionType?.ctor !== protobufType ||
++      !(reflectionType instanceof ProtobufReflectionType)
+     ) {
+       // Static modules have no field schema, and another protobufjs installation
+       // controls its own unknown-field policy. An owned input also covers retained
+@@ -71,7 +64,7 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
+     }
+     const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+     const decoded = protobufType.decode(input);
+-    const fields = typeof cached === 'object' ? cached : planByteFields(protobufType.$type!);
++    const fields = byteFieldPlans.get(protobufType) ?? planByteFields(reflectionType);
+     if (fields.length !== 0)
+       ownDecodedBytes(decoded as Record<string, unknown>, fields, input.buffer);
+     return decoded as T;
+@@ -84,8 +77,8 @@ function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[]
+   const reachesBytes = new Set<readonly ByteField[]>();
+ 
+   function visit(type: ProtobufReflectionTypeLike): readonly ByteField[] {
+-    const cached = protobufTypes.get(type.ctor);
+-    if (typeof cached === 'object') return cached;
++    const cached = byteFieldPlans.get(type.ctor);
++    if (cached !== undefined) return cached;
+     const pending = plans.get(type.ctor);
+     if (pending !== undefined) return pending;
+ 
+@@ -94,7 +87,7 @@ function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[]
+     for (const field of type.fieldsArray) {
+       const isBytes = field.type === 'bytes';
+       const resolved = isBytes ? undefined : field.resolve().resolvedType;
+-      const messageType = isReflectionTypeLike(resolved) ? resolved : undefined;
++      const messageType = isProtobufReflectionTypeLike(resolved) ? resolved : undefined;
+       if (!isBytes && messageType === undefined) continue;
+       const shape = { name: field.name, map: field.map === true, repeated: field.repeated };
+       if (messageType === undefined) {
+@@ -102,10 +95,10 @@ function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[]
+         reachesBytes.add(fields);
+         continue;
+       }
+-      const cachedChildren = protobufTypes.get(messageType.ctor);
+-      const children = typeof cachedChildren === 'object' ? cachedChildren : visit(messageType);
++      const cachedChildren = byteFieldPlans.get(messageType.ctor);
++      const children = cachedChildren ?? visit(messageType);
+       fields.push({ ...shape, children });
+-      if (typeof cachedChildren === 'object' && children.length !== 0) reachesBytes.add(children);
++      if (cachedChildren !== undefined && children.length !== 0) reachesBytes.add(children);
+       const incoming = parents.get(children);
+       if (incoming === undefined) parents.set(children, [fields]);
+       else incoming.push(fields);
+@@ -124,7 +117,7 @@ function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[]
+       if (field.children === undefined || reachesBytes.has(field.children)) fields[count++] = field;
+     }
+     fields.length = count;
+-    protobufTypes.set(constructor, fields);
++    byteFieldPlans.set(constructor, fields);
+   }
+   return rootFields;
+ }
+@@ -178,103 +171,5 @@ function copyBytes(value: Uint8Array): Buffer {
+ }
+ 
+ export function isProtobufjsGeneratedMessageType(type: Type): boolean {
+-  return protobufMessageTypeFromDeclaredType(type) !== undefined;
+-}
+-
+-function protobufMessageTypeOf(value: unknown): ProtobufMessageConstructor | undefined {
+-  if (value === null || typeof value !== 'object') return undefined;
+-  const constructor = (value as { constructor?: unknown }).constructor;
+-  const type = protobufMessageTypeFromDeclaredType(constructor);
+-  return type !== undefined && value instanceof (constructor as Function) ? type : undefined;
+-}
+-
+-function protobufMessageTypeFromDeclaredType(
+-  type: unknown
+-): ProtobufMessageConstructor | undefined {
+-  if (isReflectionTypeLike(type)) {
+-    const constructor = type.ctor;
+-    return isGeneratedConstructor(constructor, type) ? constructor : undefined;
+-  }
+-  return isGeneratedConstructor(type) ? type : undefined;
+-}
+-
+-function isReflectionTypeLike(value: unknown): value is ProtobufReflectionTypeLike {
+-  if (value === null || typeof value !== 'object') return false;
+-  const candidate = value as Partial<ProtobufReflectionTypeLike>;
+-  return (
+-    typeof candidate.fields === 'object' &&
+-    typeof candidate.ctor === 'function' &&
+-    typeof candidate.encode === 'function' &&
+-    typeof candidate.decode === 'function'
+-  );
+-}
+-
+-function isGeneratedConstructor(
+-  value: unknown,
+-  expectedType?: ProtobufReflectionTypeLike
+-): value is ProtobufMessageConstructor {
+-  if (typeof value !== 'function') return false;
+-  const candidate = value as Partial<ProtobufMessageConstructor>;
+-  const prototype = (value as { prototype?: unknown }).prototype;
+-  const generatedType = candidate.$type;
+-  const linkedReflectionType =
+-    isReflectionTypeLike(generatedType) &&
+-    generatedType.ctor === value &&
+-    (expectedType === undefined || generatedType === expectedType) &&
+-    prototype !== null &&
+-    typeof prototype === 'object' &&
+-    Object.prototype.hasOwnProperty.call(prototype, '$type') &&
+-    (prototype as { $type?: unknown }).$type === generatedType;
+-  if (typeof candidate.encode !== 'function' || typeof candidate.decode !== 'function')
+-    return false;
+-  const ownsCodecMethods =
+-    Object.prototype.hasOwnProperty.call(value, 'encode') &&
+-    Object.prototype.hasOwnProperty.call(value, 'decode');
+-  if (linkedReflectionType) return ownsCodecMethods;
+-  if (expectedType !== undefined) return false;
+-  return probeStaticProtobufType(value, ownsCodecMethods ? candidate.encode : undefined, prototype);
+-}
+-
+-function probeStaticProtobufType(
+-  constructor: Function,
+-  encode: ProtobufMessageConstructor['encode'] | undefined,
+-  prototype: unknown
+-): boolean {
+-  const cached = protobufTypes.get(constructor);
+-  if (cached === true || cached === false) return cached;
+-  if (cached === 'probing') {
+-    throw new TypeError('Protobuf Writer detection cannot re-enter for the same class.');
+-  }
+-
+-  let matches = false;
+-  let reason = 'invalid_writer';
+-  protobufTypes.set(constructor, 'probing');
+-  try {
+-    if (encode !== undefined && prototype !== null && typeof prototype === 'object') {
+-      const writer: unknown = encode.call(constructor, Object.create(prototype));
+-      if (writer !== null && typeof writer === 'object') {
+-        const candidate = writer as Record<string, unknown>;
+-        matches =
+-          typeof candidate.finish === 'function' &&
+-          typeof candidate.uint32 === 'function' &&
+-          typeof candidate.fork === 'function' &&
+-          typeof candidate.ldelim === 'function';
+-      }
+-    } else {
+-      reason = 'unsupported_class';
+-    }
+-  } catch {
+-    reason = 'encode_probe_threw';
+-  }
+-  protobufTypes.set(constructor, matches);
+-  if (!matches) {
+-    logger.emit({
+-      eventName: 'zlink.runtime.codec.protobuf_detection_failed',
+-      severityNumber: SeverityNumber.WARN,
+-      severityText: 'WARN',
+-      body: 'The built-in Protobuf codec did not recognize a class with static encode and decode methods.',
+-      attributes: { declared_type: constructor.name, reason }
+-    });
+-  }
+-  return matches;
++  return frameworkProtobufMessageTypes.ofDeclaredType(type) !== undefined;
+ }
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-route-packet-dispatch.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-route-packet-dispatch.ts
+index 716b305a78..8f9cc81fd2 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-route-packet-dispatch.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-route-packet-dispatch.ts
+@@ -186,7 +186,7 @@ export class ZLinkSpotRoutePacketDispatch {
+         submitRouteReply(
+           appendRouteReplyParts(
+             received.reply(),
+-            encodeChannelReplyParts(envelope.header, response)
++            encodeChannelReplyParts(envelope.header, response, this.channelCodecs())
+           )
+         );
+       }
+diff --git a/framework/languages/node/packages/stream-connector/src/Contracts/ZlinkStreamJsonCodec.ts b/framework/languages/node/packages/stream-connector/src/Contracts/ZlinkStreamJsonCodec.ts
+index 93c58f3e99..fa85777766 100644
+--- a/framework/languages/node/packages/stream-connector/src/Contracts/ZlinkStreamJsonCodec.ts
++++ b/framework/languages/node/packages/stream-connector/src/Contracts/ZlinkStreamJsonCodec.ts
+@@ -2,6 +2,8 @@ import {
+   stringifyFrameworkJsonV1,
+   parseFrameworkJsonV1,
+   readFrameworkPacketJsonContract,
++  protobufMessageTypes,
++  rejectProtobufMessageType,
+   isPrototypeKey
+ } from '@zlink-systems/stream-wire/internal/json';
+ import { ZlinkStreamCodec } from './ZlinkStreamEnums';
+@@ -57,6 +59,7 @@ export function fromJson<T>(payload: ZlinkStreamEncodedPayload): T {
+ 
+ function decodeJson<T>(payload: ZlinkStreamEncodedPayload, messageType?: Function): T {
+   ensureJson(payload);
++  rejectProtobufMessageType(protobufMessageTypes.ofDeclaredType(messageType));
+   return parseFrameworkJsonV1(
+     decoder.decode(payload.payload),
+     { rejectPropertyName: isPrototypeKey },
+diff --git a/framework/languages/node/packages/stream-connector/src/Runtime/ZlinkStreamConnector.ts b/framework/languages/node/packages/stream-connector/src/Runtime/ZlinkStreamConnector.ts
+index b57fd99bd6..e7993d2777 100644
+--- a/framework/languages/node/packages/stream-connector/src/Runtime/ZlinkStreamConnector.ts
++++ b/framework/languages/node/packages/stream-connector/src/Runtime/ZlinkStreamConnector.ts
+@@ -476,7 +476,17 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
+       return payload;
+     }
+     const codec = this.options.codec ?? zlinkStreamJsonCodec;
+-    return codec.encode(payload, messageType);
++    try {
++      return codec.encode(payload, messageType);
++    } catch (cause) {
++      // A custom codec's failure stays as the application threw it.
++      if (codec !== zlinkStreamJsonCodec) throw cause;
++      throw connectorError(
++        ZlinkStreamErrorCode.ValidationFailed,
++        cause instanceof Error ? cause.message : String(cause),
++        cause
++      );
++    }
+   }
+ 
+   private decodePayload<TPayload>(
+diff --git a/framework/languages/node/packages/stream-wire/src/internal/framework-json-v1.ts b/framework/languages/node/packages/stream-wire/src/internal/framework-json-v1.ts
+index f63d2192ca..bcd641472e 100644
+--- a/framework/languages/node/packages/stream-wire/src/internal/framework-json-v1.ts
++++ b/framework/languages/node/packages/stream-wire/src/internal/framework-json-v1.ts
+@@ -1,4 +1,9 @@
+ import type { ZLinkJsonSchema } from './json-contract';
++import {
++  protobufMessageTypes,
++  rejectProtobufMessageType,
++  type ProtobufMessageTypes
++} from './protobuf-message-type';
+ 
+ export const FRAMEWORK_JSON_V1_PROFILE = 'framework-json-v1';
+ 
+@@ -12,6 +17,11 @@ export interface FrameworkJsonParseOptions {
+   readonly onDuplicateProperty?: (name: string, path: readonly string[]) => void;
+ }
+ 
++interface JsonValuePolicy {
++  readonly encodeBytes: (bytes: Uint8Array) => string;
++  readonly protobufTypes: ProtobufMessageTypes;
++}
++
+ interface JsonPrimitiveBrands {
+   isNumberObject(value: object): boolean;
+   isStringObject(value: object): boolean;
+@@ -26,8 +36,11 @@ export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeB
+ /** @internal Configures platform-specific primitives while keeping JSON policy shared. */
+ export function createFrameworkJsonV1Stringifier(
+   encodeBytes: (bytes: Uint8Array) => string,
+-  primitiveBrands?: JsonPrimitiveBrands
++  primitiveBrands?: JsonPrimitiveBrands,
++  protobufTypes: ProtobufMessageTypes = protobufMessageTypes
+ ) {
++  const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
++
+   // The shared codec also runs in browser bundles, so the platform setup point
+   // supplies Node's wrapper brand checks only to the Node framework stringifier.
+   // JSON.stringify has already called toJSON. Read the raw source from the
+@@ -37,7 +50,7 @@ export function createFrameworkJsonV1Stringifier(
+     key: string,
+     item: unknown
+   ): unknown {
+-    return frameworkJsonV1Value(this[key], item, encodeBytes);
++    return frameworkJsonV1Value(this[key], item, policy);
+   }
+ 
+   return function stringifyFrameworkJsonV1(
+@@ -50,32 +63,32 @@ export function createFrameworkJsonV1Stringifier(
+     }
+     if (schema !== undefined) {
+       return primitiveBrands === undefined
+-        ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer)
+-        : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
++        ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer)
++        : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
+     }
+-    return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
++    return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
+   };
+ }
+ 
+ function stringifyProjectedJson(
+   value: unknown,
+-  encodeBytes: (bytes: Uint8Array) => string,
++  policy: JsonValuePolicy,
+   replacer: JsonReplacer | undefined,
+   defaultReplacer: (key: string, value: unknown) => unknown
+ ): string {
+   return replacer === undefined
+     ? JSON.stringify(value, defaultReplacer)
+-    : stringifyWithReplacer(value, replacer, encodeBytes);
++    : stringifyWithReplacer(value, replacer, policy);
+ }
+ 
+ function stringifyAndValidate(
+   value: unknown,
+   schema: ZLinkJsonSchema,
+-  encodeBytes: (bytes: Uint8Array) => string,
++  policy: JsonValuePolicy,
+   replacer: JsonReplacer | undefined,
+   defaultReplacer: (key: string, value: unknown) => unknown
+ ): string {
+-  const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
++  const encoded = stringifyProjectedJson(value, policy, replacer, defaultReplacer);
+   visitJsonWireValue(JSON.parse(encoded), schema, '$');
+   return encoded;
+ }
+@@ -84,14 +97,30 @@ function stringifyAndValidate(
+ function stringifyWithReplacer(
+   value: unknown,
+   replacer: JsonReplacer,
+-  encodeBytes: (bytes: Uint8Array) => string
++  policy: JsonValuePolicy
+ ): string {
+   return JSON.stringify(value, function (key, item) {
+-    const transformed = replacer.call(this, key, item);
+-    return frameworkJsonV1Value(transformed, transformed, encodeBytes);
++    const transformed = applyReplacer(this, key, item, replacer, policy);
++    return frameworkJsonV1Value(transformed, transformed, policy);
+   });
+ }
+ 
++// JSON.stringify calls toJSON before the replacer. When the replacer returns that
++// result unchanged, only the holder still has the Protobuf message it came from.
++function applyReplacer(
++  holder: Record<string, unknown>,
++  key: string,
++  item: unknown,
++  replacer: JsonReplacer,
++  policy: JsonValuePolicy
++): unknown {
++  const transformed = replacer.call(holder, key, item);
++  if (transformed === item && typeof item === 'object' && item !== null) {
++    rejectProtobufMessageType(policy.protobufTypes.ofValue(holder[key]));
++  }
++  return transformed;
++}
++
+ type JsonWireSchema = Exclude<ZLinkJsonSchema, { type: 'nullable' }>;
+ 
+ type JsonContainerSchema = Extract<ZLinkJsonSchema, { type: 'object' | 'record' | 'array' }>;
+@@ -108,7 +137,7 @@ interface JsonEncodeFrame {
+ function stringifyWithSchema(
+   value: unknown,
+   schema: ZLinkJsonSchema,
+-  encodeBytes: (bytes: Uint8Array) => string,
++  policy: JsonValuePolicy,
+   replacer: JsonReplacer | undefined,
+   primitiveBrands: JsonPrimitiveBrands
+ ): string {
+@@ -133,10 +162,11 @@ function stringifyWithSchema(
+   }
+ 
+   const encoded = JSON.stringify(value, function (key, item: unknown) {
+-    const transformed = replacer === undefined ? item : replacer.call(this, key, item);
++    const transformed =
++      replacer === undefined ? item : applyReplacer(this, key, item, replacer, policy);
+     const source = replacer === undefined ? this[key] : transformed;
+     const projected = unboxJsonPrimitive(
+-      frameworkJsonV1Value(source, transformed, encodeBytes),
++      frameworkJsonV1Value(source, transformed, policy),
+       primitiveBrands
+     );
+     while (frame !== undefined && frame.holder !== this) frame = finishFrame(frame);
+@@ -259,11 +289,7 @@ function readRawJsonScalar(text: string): unknown {
+   }
+ }
+ 
+-function frameworkJsonV1Value(
+-  source: unknown,
+-  item: unknown,
+-  encodeBytes: (bytes: Uint8Array) => string
+-): unknown {
++function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValuePolicy): unknown {
+   if (typeof source === 'number' && !Number.isFinite(source)) {
+     throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
+   }
+@@ -274,17 +300,16 @@ function frameworkJsonV1Value(
+     return source.toString(10);
+   }
+   if (source instanceof Uint8Array) {
+-    return encodeBytes(source);
++    return policy.encodeBytes(source);
+   }
+   if (source instanceof Date) {
+     throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
+   }
+-  if (
+-    typeof source === 'object' &&
+-    source !== null &&
+-    typeof (source as { readonly toJSON?: unknown }).toJSON === 'function'
+-  ) {
+-    throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
++  if (typeof source === 'object' && source !== null) {
++    rejectProtobufMessageType(policy.protobufTypes.ofValue(source));
++    if (typeof (source as { readonly toJSON?: unknown }).toJSON === 'function') {
++      throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
++    }
+   }
+   return item;
+ }
+diff --git a/framework/languages/node/packages/stream-wire/src/internal/json.ts b/framework/languages/node/packages/stream-wire/src/internal/json.ts
+index 5d47234ee6..0f9fd7b855 100644
+--- a/framework/languages/node/packages/stream-wire/src/internal/json.ts
++++ b/framework/languages/node/packages/stream-wire/src/internal/json.ts
+@@ -2,3 +2,4 @@
+ export * from './framework-json-v1';
+ export * from './json-contract';
+ export * from './packet-json-contract';
++export * from './protobuf-message-type';
