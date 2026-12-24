@@ -56,7 +56,6 @@ for (const name of [
   'MetadataFrame',
   'JoinRelocationSavedWorkMetadata',
   'CreationOperationTerminalV2',
-  'InstanceActivationRecoveryV2',
   'MessageFollowRouteV1',
   'DescriptorExtension',
   'ServiceAdmission'
