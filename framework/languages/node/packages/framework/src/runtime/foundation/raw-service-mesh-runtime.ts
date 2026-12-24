@@ -207,6 +207,12 @@ interface ControlSendState {
  * RouteMesh M6A runtime built only on the public raw binding package.
  * It owns protocol, admission, mailbox, request and liveness state.
  */
+export interface PeerLocationState {
+  readonly lifecycleGeneration: bigint;
+  /** The host is relocating, relocated or draining. */
+  readonly hostDraining: boolean;
+}
+
 export class RawServiceMeshRuntime {
   [inspectRuntime](nodeRoutingId?: string) {
     return Object.freeze({
@@ -235,6 +241,8 @@ export class RawServiceMeshRuntime {
       readonly endpoint?: string;
       readonly securityIdentity?: string;
       readonly lifecycleGeneration?: bigint;
+      /** The peer's current Location descriptor; absent while Location does not list the peer. */
+      location?: PeerLocationState;
     }
   >();
   private readonly endpointOnlyPeers = new Set<string>();
@@ -386,6 +394,11 @@ export class RawServiceMeshRuntime {
     );
     this.topology.discardEndedAdmissionFromPreviousLifecycle(nodeRoutingId, lifecycleGeneration);
     this.notifyPeerRouteChanged(nodeRoutingId);
+  }
+
+  setPeerLocation(nodeRoutingId: string, location: PeerLocationState | undefined): void {
+    const expected = this.expectedPeers.get(nodeRoutingId);
+    if (expected !== undefined) expected.location = location;
   }
 
   forgetPeerExpectation(nodeRoutingId: string, lifecycleGeneration: bigint): void {
