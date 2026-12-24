@@ -371,7 +371,7 @@ Rebind의 등록, terminal reply와 이전 Session 통지는
 [Session과 Actor binding §6](../04-session/02-session-actor-binding.ko.md#6-rebind와-이전-연결-교체)이 정한다.
 Session owner는 terminal reply 전에는 기존 route를 유지하고, reply 뒤에는 새 route로
 atomic하게 교체한다. 따라서 Session owner가 교체 뒤 별도의 durable retry journal을
-보관하거나 Location Store·Relocation Store에 binding route를 기록하지 않는다.
+보관하거나 Location Store에 binding route를 기록하지 않는다.
 
 ### 3.2 저장한 route로 message를 보낸다
 
@@ -395,7 +395,7 @@ commit을 확인하면 즉시 route를 무효화한다. 이때 새 owner로 같�
 operation을 정확히 한 번 전달하거나 `Unavailable`로 끝낸다. Location Store에서
 새 `ActorRef`를 찾아 같은 operation을 다른 owner에게 자동으로 보내지 않는다.
 
-Location Store와 Relocation Store는 binding route를 저장하거나 갱신하지 않는다.
+Location Store는 binding route를 저장하거나 갱신하지 않는다.
 이 route는 Session owner runtime이 소유한다. Direct route cache를 갱신해도 Session
 binding route는 자동으로 바뀌지 않는다.
 

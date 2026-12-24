@@ -1059,10 +1059,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         co_return;
     }
-    const auto metric = _instance_admission_metrics.find (command.activation.target.stable_type);
+    const auto metric =
+      _instance_admission_metrics.find (owned_command->activation.target.stable_type);
     if (metric != _instance_admission_metrics.end () && metric->second->enabled ()) {
         const auto metrics = metric->second;
-        const auto payload_bytes = command.application_payload.payload_bytes ().size ();
+        const auto payload_bytes = owned_command->application_payload.payload_view ().size ();
         metrics->retain (payload_bytes);
         auto observed_admission = operation->admission.task ();
         detail::observe_task_terminal (

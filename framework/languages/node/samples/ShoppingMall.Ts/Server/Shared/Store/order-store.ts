@@ -472,6 +472,9 @@ class OrderStore {
         'OrderConfirmed'
       ]);
     }
+    for (const orderId of request.drainOrderIds ?? []) {
+      expected.set(orderId, ['OrderStarted', 'InventoryReservationFailed', 'OrderFailed']);
+    }
     for (const [orderId, eventTypes] of expected) {
       const order = this.readOrder(orderId);
       evidence.push(...order.evidence);

@@ -128,9 +128,25 @@ function Write-RoleConfig([string]$RoleName) {
     $configuration | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $ConfigDir "$RoleName.json") -Encoding utf8
 }
 
+# CommerceApi may request the workflow twice: 5 s + 1.5 s + 5 s.
 function Invoke-Json([string]$BaseUrl, [string]$Path, $Body) {
     return Invoke-RestMethod -Method Post -Uri "$BaseUrl$Path" -ContentType "application/json" `
-        -Body ($Body | ConvertTo-Json -Compress) -TimeoutSec 10
+        -Body ($Body | ConvertTo-Json -Compress) -TimeoutSec 15
+}
+
+# Sends the request without waiting for the response, so that requests can overlap.
+Add-Type -AssemblyName System.Net.Http
+$HttpClient = [System.Net.Http.HttpClient]::new()
+function Start-Json([string]$BaseUrl, [string]$Path, $Body) {
+    return $HttpClient.PostAsync("$BaseUrl$Path", [System.Net.Http.StringContent]::new(
+        ($Body | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json"))
+}
+
+function Receive-Json([System.Threading.Tasks.Task[System.Net.Http.HttpResponseMessage]]$Request) {
+    $response = $Request.GetAwaiter().GetResult()
+    $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if (-not $response.IsSuccessStatusCode) { throw "POST $($response.RequestMessage.RequestUri) failed: $content" }
+    return $content | ConvertFrom-Json
 }
 
 function Wait-OrderStatus([string]$BaseUrl, [string]$OrderId, [string]$Expected) {
@@ -233,11 +249,30 @@ try {
         cartId = "cart-success"; shippingAddressId = "addr-home"; paymentMethodId = "pm-ok"
         idempotencyKey = "order-planned-relocation-001"
     }).orderId
+    [void](Invoke-Json $ApiAHttpUrl "/self-check/projection/delete" @{ orderId = $successOrderId })
     $relocationTrigger = Invoke-Json $WorkflowAHttpUrl "/self-check/relocation" @{ orderId = $plannedRelocationOrderId }
     if (-not $relocationTrigger.accepted) {
         $relocationTrigger = Invoke-Json $WorkflowBHttpUrl "/self-check/relocation" @{ orderId = $plannedRelocationOrderId }
     }
     if (-not $relocationTrigger.accepted) { throw "Planned relocation trigger did not find the active workflow spot." }
+    # The trigger returns before the drain. Orders keep starting on both APIs while one workflow
+    # drains, 0.1 s apart until the drain ends. This cart is out of stock, so they reserve nothing.
+    $workflowLogs = @((Role-Logs "workflow-a") + (Role-Logs "workflow-b"))
+    $drainRequests = @(for ($number = 0; $number -lt 6; $number++) {
+        $drainApiUrl = if ($number % 2 -eq 0) { $ApiAHttpUrl } else { $ApiBHttpUrl }
+        Start-Json $drainApiUrl "/orders/start" @{ cartId = "cart-inventory-fail"; shippingAddressId = "addr-home"; paymentMethodId = "pm-ok"; idempotencyKey = "order-drain-$number" }
+        if ((Get-PrefixCount $workflowLogs "shoppingmall-order drained node=") -eq 0) { Start-Sleep -Milliseconds $WaitMilliseconds }
+    })
+    Wait-PrefixExact "workflow drain" $workflowLogs "shoppingmall-order drained node=" 1
+    # Right after the drain, api-b may still choose the drained workflow for this order.
+    $rebuilt = Invoke-Json $ApiBHttpUrl "/orders/rebuild" @{ orderId = $successOrderId; sourceCommandId = "rebuild:$successOrderId" }
+    if ($rebuilt.state.status -cne "Confirmed") { throw "Projection rebuild did not restore Confirmed." }
+    $drainOrderIds = @(foreach ($drainRequest in $drainRequests) { (Receive-Json $drainRequest).orderId })
+    if ($drainOrderIds.Where({ [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) { throw "An order started during the drain has no order ID." }
+    # Each API logs a refused request when it requests again, so a second line means a second repeat.
+    $repeated = @(Select-String -Path @((Role-Logs "api-a") + (Role-Logs "api-b")) -Pattern "requested-again order=\S+ request=\S+" |
+        Group-Object { "$($_.Filename) $($_.Matches[0].Value)" } | Where-Object { $_.Count -gt 1 })
+    if ($repeated.Count -ne 0) { throw "A refused request was repeated more than once: $($repeated.Name -join ', ')" }
     # The relocated workflow fixture resumes from its target lifecycle and
     # finishes the order itself; the runner does not issue a continuation.
     Wait-OrderStatus $ApiAHttpUrl $plannedRelocationOrderId "Confirmed"
@@ -246,7 +281,7 @@ try {
         successfulOrderId = $successOrderId; pendingRecoveredOrderId = $clientPendingOrderId
         concurrentOrderId = $concurrentOrderId; resumedOrderId = $resumeOrderId
         inventoryFailureOrderId = $inventoryFailureOrderId; paymentFailureOrderId = $paymentFailureOrderId
-        scaleOutOrderId = $scaleOutOrderId
+        scaleOutOrderId = $scaleOutOrderId; drainOrderIds = $drainOrderIds
     }
     if (-not $assertion.passed) { throw "ShoppingMall server assertion failed." }
 

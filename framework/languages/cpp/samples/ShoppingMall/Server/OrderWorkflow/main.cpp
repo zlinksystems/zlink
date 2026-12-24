@@ -17,6 +17,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <syncstream>
 #include <thread>
 
 namespace zlink::samples::shoppingmall
@@ -488,7 +489,12 @@ class planned_relocation_service_t final : public hosted_service_t
                             }
                         }
                     });
-                    (void) operation.result ().value ();
+                    if (operation.result ().value ().outcome != relocation_outcome_t::relocated) {
+                        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                                     "planned relocation did not complete");
+                    }
+                    std::osyncstream (std::cout)
+                      << "shoppingmall-order drained node=" << _instance_id << std::endl;
                     return;
                 }
             }

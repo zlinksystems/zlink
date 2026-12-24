@@ -270,17 +270,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         )
                             await route.Changed.WaitAsync(cancellationToken).ConfigureAwait(false);
                     }
-                    var routeMesh = services.GetRequiredService<IZLinkRouteMeshRuntime>();
-                    if (!routeMesh.GetStatus(spotChannelName).IsReady)
-                    {
-                        await foreach (
-                            var observed in routeMesh
-                                .ObserveAsync(spotChannelName, cancellationToken)
-                                .ConfigureAwait(false)
-                        )
-                            if (observed.Status.IsReady)
-                                break;
-                    }
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             );
