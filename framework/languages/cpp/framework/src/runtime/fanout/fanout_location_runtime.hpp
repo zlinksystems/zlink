@@ -32,6 +32,11 @@
 #include <thread>
 #include <vector>
 
+namespace zlink::framework::runtime
+{
+class serial_execution_queue_t;
+}
+
 namespace zlink::framework::runtime::fanout
 {
 
