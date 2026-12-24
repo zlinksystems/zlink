@@ -7843,7 +7843,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     void reportSpotSubscriptionDropped(
-            String topic, String packetName, String spotId, ZLinkDispatchErrorReason reason) {
+            String topic,
+            String packetName,
+            String spotId,
+            ZLinkDispatchErrorReason reason,
+            Throwable failure) {
         reportDispatchError(
                 DispatchFailureReport.of(
                                 ZLinkDispatchErrorSurface.SPOT_SUBSCRIPTION,
@@ -7852,7 +7856,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 ZLinkDispatchErrorAction.DROP)
                         .packetName(packetName)
                         .topic(topic)
-                        .spotId(spotId));
+                        .spotId(spotId)
+                        .error(failure));
     }
 
     void reportSpotActorDispatchFailure(

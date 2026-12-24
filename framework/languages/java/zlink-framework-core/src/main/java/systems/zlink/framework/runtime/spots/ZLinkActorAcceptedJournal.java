@@ -28,7 +28,7 @@ final class ZLinkActorAcceptedJournal {
 
     static Record decode(WireRecord encoded) {
         if (systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
-                .isCanonical(encoded)) {
+                .isActorRecord(encoded)) {
             var decoded =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
                             .decodeActor(encoded);
