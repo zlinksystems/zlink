@@ -1,0 +1,17 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkEntrySpotActivation.cs
+@@ -296,7 +296,13 @@
+     {
+         ArgumentNullException.ThrowIfNull(actor);
+         cancellationToken.ThrowIfCancellationRequested();
+-        return _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken);
++        return DestroyToEndAsync();
++        async ValueTask DestroyToEndAsync()
++        {
++            _runtime.TryGetActorState(actor.Context.ActorId, out var state);
++            await _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken);
++            await state.WaitForPriorDestroyAsync(ulong.MaxValue, cancellationToken);
++        }
+     }
+ 
+     /// <summary>

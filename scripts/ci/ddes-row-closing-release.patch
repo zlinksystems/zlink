@@ -1,0 +1,17 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -206,14 +206,6 @@
+             var ownerLive = await HasLiveOwnerAsync(snapshot, cancellationToken)
+                 .ConfigureAwait(false);
+             // Location runtime §6.1: this call releases the Closing record of an ended owner.
+-            if (closing && !ownerLive)
+-                await store
+-                    .ReleaseEndedReservationAsync(
+-                        authorityKey,
+-                        snapshot.StoreVersion,
+-                        cancellationToken: cancellationToken
+-                    )
+-                    .ConfigureAwait(false);
+             if (closing && (!ownedHere || !ownerLive))
+                 return true;
+             if (!ownerLive)

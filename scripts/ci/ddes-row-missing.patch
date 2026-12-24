@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -175,7 +175,7 @@
+             .ReadTypedAuthorityAsync(authorityKey, cancellationToken)
+             .ConfigureAwait(false);
+         if (read is ZLinkAuthorityReadResult.Missing)
+-            return false;
++            return true;
+         var snapshot = ((ZLinkAuthorityReadResult.Found)read).Snapshot;
+         if (snapshot.ObjectGeneration != actor.ObjectGeneration)
+             throw new ZLinkFrameworkException(

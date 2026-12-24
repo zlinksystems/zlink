@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -177,7 +177,7 @@
+         if (read is ZLinkAuthorityReadResult.Missing)
+             return false;
+         var snapshot = ((ZLinkAuthorityReadResult.Found)read).Snapshot;
+-        if (snapshot.ObjectGeneration != actor.ObjectGeneration)
++        if (snapshot.ObjectGeneration < actor.ObjectGeneration)
+             throw new ZLinkFrameworkException(
+                 ZLinkFrameworkErrorKind.InvalidOperation,
+                 $"Actor '{actor.ActorId}' generation is stale."

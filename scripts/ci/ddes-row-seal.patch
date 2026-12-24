@@ -1,0 +1,10 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -188,7 +188,6 @@
+             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
+             || snapshot.Relocation is not null
+             || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
+-            || !closing && !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(snapshot.Payload.Span)
+         )
+             throw new ZLinkFrameworkException(
+                 ZLinkFrameworkErrorKind.Unavailable,

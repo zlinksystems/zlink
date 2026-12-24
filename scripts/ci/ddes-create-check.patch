@@ -1,0 +1,12 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -305,9 +305,6 @@
+         CancellationToken cancellationToken
+     )
+     {
+-        await runtime
+-            .EnsureActorNotDestroyedInCurrentTurnAsync(actorId, createOnly)
+-            .ConfigureAwait(false);
+         var deadlineAt = DateTimeOffset.UtcNow.Add(timeout);
+         var started = Stopwatch.GetTimestamp();
+         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

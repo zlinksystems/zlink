@@ -1,0 +1,15 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -272,9 +272,9 @@
+                 var observed = await store
+                     .ReadAuthorityAsync(authorityKey, deadline.Token)
+                     .ConfigureAwait(false);
+-                if (
+-                    observed is not ZLinkAuthorityReadResult.Found current
+-                    || current.Snapshot.ObjectGeneration > actor.ObjectGeneration
++                if (observed is not ZLinkAuthorityReadResult.Found current)
++                    return false;
++                if ( current.Snapshot.ObjectGeneration > actor.ObjectGeneration
+                     || ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot)
+                 )
+                     return true;

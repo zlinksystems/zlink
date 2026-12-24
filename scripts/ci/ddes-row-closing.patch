@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -214,7 +214,7 @@
+                         cancellationToken: cancellationToken
+                     )
+                     .ConfigureAwait(false);
+-            if (closing && (!ownedHere || !ownerLive))
++            if (closing && !ownerLive)
+                 return true;
+             if (!ownerLive)
+                 throw new ZLinkFrameworkException(

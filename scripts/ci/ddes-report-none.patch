@@ -1,0 +1,10 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionLocationOwnership.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionLocationOwnership.cs
+@@ -371,7 +371,6 @@
+         }
+         if (failure is not null)
+         {
+-            runtime.ErrorSink.ReportRuntimeTaskException(TeardownOperationName, failure);
+             if (reconcile)
+                 StartActorTeardownReconciliation(state, nativeActor, TeardownOperationName);
+         }

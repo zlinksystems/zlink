@@ -1,0 +1,10 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -86,6 +86,7 @@
+             );
+         if (
+             transaction.Operation.Closing is { } closing
++            && closing.IsCompleted
+             && await closing.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure
+         )
+             ExceptionDispatchInfo.Capture(failure).Throw();

@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorManagerService.cs
+@@ -216,7 +216,7 @@
+                     .ConfigureAwait(false);
+             if (closing && (!ownedHere || !ownerLive))
+                 return true;
+-            if (!ownerLive)
++            if (!ownerLive && closing)
+                 throw new ZLinkFrameworkException(
+                     ZLinkFrameworkErrorKind.Unavailable,
+                     $"Actor '{actor.ActorId}' owner lease is not live.",
