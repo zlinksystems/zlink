@@ -284,6 +284,8 @@
         <Compile Include="Runtime/TypedJsonPayloadStorageTests.cs"/>
         <Compile Include="Runtime/TypedJsonPayloadContractTests.cs"/>
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
+        <Compile Include="Runtime/ProtobufInJsonTests.cs"/>
+        <Compile Include="Runtime/ClientServerChannelRuntimeTests.ProtobufInJson.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
