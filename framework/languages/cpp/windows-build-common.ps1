@@ -98,8 +98,7 @@ function Get-ZlinkCppWindowsSampleTargets {
             "sample_cpp_framework_zoneworld_zone_node",
             "sample_cpp_framework_zoneworld_gateway",
             "sample_cpp_framework_zoneworld_ops",
-            "sample_cpp_framework_zoneworld_client",
-            "sample_cpp_framework_zoneworld_session_route_proxy"
+            "sample_cpp_framework_zoneworld_client"
         )
     }
 
