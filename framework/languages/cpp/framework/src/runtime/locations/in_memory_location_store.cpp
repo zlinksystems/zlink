@@ -1134,9 +1134,9 @@ in_memory_location_repository_t::prepare_aggregate_core (aggregate_prepare_reque
             node_rid_t::from_string (request.target_descriptor.rid.to_string ()),
             request.target_descriptor_lifecycle_generation, request.target_owner};
           const auto now = _store_now ();
-          const auto target_descriptor = live_target_descriptor (
-            target, placement_object_kind_t::user_spot,
-            request.capacity_bundle.spot_type->stable_type, now, true);
+          const auto target_descriptor =
+            live_target_descriptor (target, placement_object_kind_t::user_spot,
+                                    request.capacity_bundle.spot_type->stable_type, now, true);
           if (!target_descriptor || !writing_owner_is_live (now)
               || !capacity_available (*target_descriptor, target, request.capacity_bundle))
               return completed (aggregate_prepare_result_t{aggregate_prepare_conflict_t{}});

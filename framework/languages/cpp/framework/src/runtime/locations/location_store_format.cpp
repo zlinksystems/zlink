@@ -1252,9 +1252,8 @@ class provider_location_repository_t::store_format_t
 
     task_t<std::vector<std::byte>> put_missing (store_key_t key, std::vector<std::byte> bytes)
     {
-        const auto request =
-          in_store (_store_id, {{store_missing_condition_t{key}},
-                                {store_put_t{key, bytes, std::nullopt}}});
+        const auto request = in_store (
+          _store_id, {{store_missing_condition_t{key}}, {store_put_t{key, bytes, std::nullopt}}});
         for (;;) {
             const auto result = co_await write (request);
             if (applied (result))

@@ -686,7 +686,6 @@ class provider_location_repository_t final : public location_repository_t
     {
         std::vector<store_scan_item_t> items;
         std::chrono::system_clock::time_point store_now;
-        std::chrono::steady_clock::time_point first_page_at;
     };
     // The earliest moment, on both clocks, at which one isolation generation may be removed.
     struct isolation_wait_t
@@ -697,6 +696,7 @@ class provider_location_repository_t final : public location_repository_t
     struct isolation_holders_t
     {
         isolation_rows_t leases;
+        std::chrono::steady_clock::time_point first_page_at;
         std::vector<store_scan_item_t> acknowledgments;
         // The latest ExpiresAt among the leases without an acknowledgment, if there is one.
         std::optional<std::chrono::system_clock::time_point> unacknowledged_until;
@@ -715,7 +715,10 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> finish_isolations (const isolation_scan_t &scan);
     task_t<bool> release_isolated_authority (const store_scan_item_t &item,
                                              std::chrono::system_clock::time_point isolated_at);
-    task_t<isolation_rows_t> isolation_rows (std::string prefix);
+    // `first_page_at` receives the release clock's time of the first page's response.
+    task_t<isolation_rows_t>
+    isolation_rows (std::string prefix,
+                    std::chrono::steady_clock::time_point *first_page_at = nullptr);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);

@@ -442,8 +442,8 @@ TEST (DiscardedAuthorityStore, CleanupStoreDelayDoesNotDelayLeaseRenewal)
         .token;
     // The second lease never acknowledges, so its expiry is what the cleanup waits for.
     (void) std::get<owner_lease_claimed_t> (
-                         repository.claim_owner_lease ("other", 1min).result ().value ())
-                         .token;
+      repository.claim_owner_lease ("other", 1min).result ().value ())
+      .token;
     const store_key_t revision_key{"authority-isolation-revision"};
     const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "damaged"};
     const auto put = [&] (const store_key_t &key, const std::string &value) {

@@ -118,11 +118,10 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidWaitsOnlyForAnotherExecutionsDesc
         // The same execution generation replaces its own old owner at once.
         EXPECT_EQ (publish (rejoined), location_write_status_t::stored);
         // A removed descriptor needs no wait even while its owner token is still observed.
-        EXPECT_EQ (
-          repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, next_owner)
-            .result ()
-            .value (),
-          location_write_status_t::stored);
+        EXPECT_EQ (repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, next_owner)
+                     .result ()
+                     .value (),
+                   location_write_status_t::stored);
         EXPECT_EQ (publish (other), location_write_status_t::stored);
     }
 }
@@ -138,9 +137,10 @@ TEST (CppFrameworkOpaqueLocationStore, LateDescriptorPublishKeepsReplacementToke
     const auto old_owner = std::get<owner_lease_claimed_t> (
                              repository.claim_owner_lease ("publish-old", 600s).result ().value ())
                              .token;
-    const auto next_owner = std::get<owner_lease_claimed_t> (
-                              repository.claim_owner_lease ("publish-next", 600s).result ().value ())
-                              .token;
+    const auto next_owner =
+      std::get<owner_lease_claimed_t> (
+        repository.claim_owner_lease ("publish-next", 600s).result ().value ())
+        .token;
     const auto contender =
       std::get<owner_lease_claimed_t> (
         repository.claim_owner_lease ("publish-contender", 600s).result ().value ())

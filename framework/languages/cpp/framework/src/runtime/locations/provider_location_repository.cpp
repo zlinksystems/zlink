@@ -2536,7 +2536,8 @@ provider_location_repository_t::scan_isolation ()
 }
 
 task_t<provider_location_repository_t::isolation_rows_t>
-provider_location_repository_t::isolation_rows (std::string prefix)
+provider_location_repository_t::isolation_rows (
+  std::string prefix, std::chrono::steady_clock::time_point *first_page_at)
 {
     isolation_rows_t result;
     store_scan_request_t request{std::move (prefix), {}, location_page_item_limit};
@@ -2547,7 +2548,8 @@ provider_location_repository_t::isolation_rows (std::string prefix)
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Authority isolation scan expired");
         if (!request.cursor) {
-            result.first_page_at = release_clock_now ();
+            if (first_page_at)
+                *first_page_at = release_clock_now ();
             result.store_now = page->store_now;
         }
         for (auto &item : page->items)
@@ -2791,16 +2793,15 @@ void provider_location_repository_t::schedule_isolation_cleanup (isolation_scan_
         _isolation_cleanup = {};
     }
     try {
-        _isolation_cleanup =
-          std::async (std::launch::async, [this, scan = std::move (scan)] {
-              try {
-                  finish_isolations (scan).result ().value ();
-              }
-              catch (const std::exception &error) {
-                  _monitoring->diagnostics_logger.error (
-                    std::string ("Authority isolation cleanup failed error=") + error.what ());
-              }
-          });
+        _isolation_cleanup = std::async (std::launch::async, [this, scan = std::move (scan)] {
+            try {
+                finish_isolations (scan).result ().value ();
+            }
+            catch (const std::exception &error) {
+                _monitoring->diagnostics_logger.error (
+                  std::string ("Authority isolation cleanup failed error=") + error.what ());
+            }
+        });
     }
     catch (const std::exception &error) {
         _monitoring->diagnostics_logger.error (
@@ -2859,7 +2860,8 @@ provider_location_repository_t::read_isolation_holders (const json_t &marker)
     const auto &id = marker.at ("id").get_ref<const std::string &> ();
     const auto &generation = marker.at ("isolationGeneration").get_ref<const std::string &> ();
     isolation_holders_t holders;
-    holders.leases = co_await isolation_rows (preimage ({"owner-lease", ""}));
+    holders.leases =
+      co_await isolation_rows (preimage ({"owner-lease", ""}), &holders.first_page_at);
     auto acknowledgments =
       co_await isolation_rows (preimage ({"authority-isolation-ack", kind, id, generation, ""}));
     holders.acknowledgments = std::move (acknowledgments.items);
@@ -2911,7 +2913,7 @@ task_t<bool> provider_location_repository_t::confirm_isolation_holders (
             co_return false;
         const auto last = holders.unacknowledged_until.value_or (observed);
         wait = isolation_wait_t{last + release_wait (),
-                                holders.leases.first_page_at + (last - observed) + release_wait ()};
+                                holders.first_page_at + (last - observed) + release_wait ()};
         const std::lock_guard lock (_isolation_waits_mutex);
         _isolation_waits.emplace (generation, *wait);
     }

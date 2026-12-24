@@ -529,8 +529,9 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
   public:
     ended_user_reclaim_client_t (zlink::framework::app_t &app,
                                  bool allowed,
-                                 std::atomic_int &factories) :
-        app (&app), allowed (allowed), factories (&factories)
+                                 std::atomic_int &factories,
+                                 zlink::framework::location_reclaim_test_access_t clock) :
+        app (&app), allowed (allowed), factories (&factories), clock (std::move (clock))
     {
     }
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
@@ -547,8 +548,6 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
         namespace fw = zlink::framework;
         namespace rt = fw::runtime;
         auto &repository = services.get_required<fw::location_repository_t> ();
-        fw::location_reclaim_test_access_t clock;
-        clock.bind (repository);
         auto &manager = services.get_required<fw::spot_manager_t> ();
         const auto before = std::get<fw::authority_snapshot_t> (
           repository.read_authority (rt::spot_authority_key ("ended-user")).result ().value ());
@@ -619,6 +618,7 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
     zlink::framework::app_t *app;
     bool allowed;
     std::atomic_int *factories;
+    zlink::framework::location_reclaim_test_access_t clock;
 
   private:
     std::jthread _worker;
@@ -635,6 +635,9 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
                    std::make_shared<rt::provider_location_repository_t> (*opaque))
                : std::static_pointer_cast<fw::location_repository_t> (
                    std::make_shared<rt::in_memory_location_repository_t> ());
+    fw::location_reclaim_test_access_t clock;
+    clock.bind (*opaque);
+    clock.bind (*repository);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          repository->claim_owner_lease ("ended-user-old", 60s).result ().value ())
                          .token;
@@ -686,7 +689,7 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
         constexpr auto final_lease_ttl = 1ms;
         ASSERT_TRUE (std::holds_alternative<fw::owner_lease_renewed_t> (
           repository->renew_owner_lease (owner, final_lease_ttl).result ().value ()));
-        std::this_thread::sleep_for (final_lease_ttl);
+        clock.advance_store (final_lease_ttl);
         rt::live_location_reader_t reader (*repository);
         ASSERT_FALSE (reader.owner_available (owner).result ().value ());
     } else {
@@ -700,7 +703,8 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
       fw::service_lifetime_t::singleton);
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        // The Store clock advances by the release wait; the running host's lease must outlive it.
+        options.configure_locations ().owner_lease_ttl = 600s;
         options.add_location_store (opaque);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto request = options.add_route_mesh ("request-mesh");
@@ -737,7 +741,8 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
                     factory.disable_relocation ();
             });
     });
-    auto client = std::make_unique<ended_user_reclaim_client_t> (app, policy != 0, factories);
+    auto client =
+      std::make_unique<ended_user_reclaim_client_t> (app, policy != 0, factories, clock);
     auto *observed = client.get ();
     app.add_hosted_service (std::move (client));
     EXPECT_EQ (app.run (0, nullptr), 0);
