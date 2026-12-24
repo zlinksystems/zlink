@@ -29,6 +29,7 @@ internal sealed record ZLinkRelocationQueuedJob(
 
     internal ZLinkCanonicalRequestSourceFence? RequestSource { get; init; }
     internal ZLinkCanonicalAcceptedRequest? CanonicalRequest { get; init; }
+    internal ZLinkCanonicalAcceptedPublish? CanonicalPublish { get; init; }
 }
 
 internal sealed record ZLinkCanonicalRequestSourceFence(
@@ -52,7 +53,16 @@ internal sealed record ZLinkCanonicalAcceptedRequest(
     ulong TargetOwnerLeaseGeneration,
     Pb.MetadataFrame? Metadata,
     ZLinkCanonicalApplicationPayload ApplicationPayload,
-    bool InstanceIntent = false
+    bool InstanceIntent = false,
+    bool TargetsActor = false
+);
+
+internal sealed record ZLinkCanonicalAcceptedPublish(
+    string ChannelName,
+    string Topic,
+    string? SourceSpotId,
+    Pb.MetadataFrame? Metadata,
+    ZLinkCanonicalApplicationPayload ApplicationPayload
 );
 
 internal sealed record ZLinkRelocationLogicalTimer(
@@ -939,10 +949,34 @@ internal static class ZLinkRelocationEnvelopeCodec
             throw new InvalidDataException(
                 "The accepted Instance Spot work addresses another incarnation."
             );
-        if (actor is null && spot is null && ready is null)
+        // The Join recovery attachment is projected with the stream record that carries it.
+        if (job.IsJoinRecovery)
             return job;
+        var publish = head.Body.Case7;
+        if (actor is null && spot is null && ready is null && publish is null && Environment.GetEnvironmentVariable("PUB_REVERT") == "late")
+            return job;
+        if (actor is null && spot is null && ready is null && publish is null)
+            throw new InvalidDataException(
+                $"The relocation saved work kind '{head.Body.SelectedCaseCase}' cannot be replayed."
+            );
 
         var descriptor = ZLinkServiceWireCodec.FrozenPayloadDescriptor(head.Body)!;
+        var applicationPayload = new ZLinkCanonicalApplicationPayload(
+            descriptor.PacketName,
+            descriptor.ContentType,
+            work.Payload.GetValueOrDefault()
+        );
+        if (publish is not null)
+            return job with
+            {
+                CanonicalPublish = new(
+                    publish.ChannelName,
+                    publish.Topic,
+                    sourceSpot,
+                    head.Metadata,
+                    applicationPayload
+                ),
+            };
         var targetId = actor?.ActorId ?? spot?.SpotId ?? ready!.TargetSpotId;
         var targetGeneration =
             actor?.ActorObjectGeneration
@@ -988,12 +1022,9 @@ internal static class ZLinkRelocationEnvelopeCodec
                 targetOwnerGeneration,
                 targetLease,
                 head.Metadata,
-                new(
-                    descriptor.PacketName,
-                    descriptor.ContentType,
-                    work.Payload.GetValueOrDefault()
-                ),
-                ready?.InstanceIntent ?? false
+                applicationPayload,
+                ready?.InstanceIntent ?? false,
+                TargetsActor: actor is not null
             ),
         };
     }
