@@ -565,15 +565,11 @@ mesh_peer_snapshot_t project_unavailable_peer (const zlink::routing_id_t &rid,
                                                framework_runtime_state_t state,
                                                bool not_required)
 {
-    const bool draining = state == framework_runtime_state_t::draining;
-    return {.node_rid = rid,
-            .state = not_required ? peer_state_t::not_required
-                     : draining   ? peer_state_t::draining
-                                  : peer_state_t::not_connected,
-            .unavailable_reason = not_required
-                                    ? std::nullopt
-                                    : std::optional{draining ? topology_reason_t::draining
-                                                             : topology_reason_t::no_ready_peer}};
+    if (not_required)
+        return {
+          .node_rid = rid, .state = peer_state_t::not_required, .unavailable_reason = std::nullopt};
+    return detail::project_topology_peer (rid, state, false, false,
+                                          topology_reason_t::no_ready_peer);
 }
 
 mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor_t &descriptor,
