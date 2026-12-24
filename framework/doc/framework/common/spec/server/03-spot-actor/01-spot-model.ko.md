@@ -310,6 +310,9 @@ Framework는 표의 처리 owner에서 `OnRelocationReadyCompleted`를 다음 ap
 열기 전에 호출하며, `Continued`이면 source가 다음 job 전에 호출한다. Callback이 완료되면 보류한
 message와 timer를 다시 처리한다. Application은 다음 round를 이 callback에서 시작할 수 있다.
 
+**닫히기 시작한 Spot에 남은 등록은 callback 없이 끝낸다.** 다음 application job이 없기 때문이다. Relocation이 완료되어 물러나는
+source도 같다. 이때 `Relocated`는 target만 알린다. 닫기보다 먼저 `Continued`로 정해진 등록은 닫기 전에 callback을 호출한다.
+
 Callback은 Spot interface의 기본 no-op 구현이다. `ApplicationSignaled`를 선택해도
 override를 강제하지 않는다. 정상 실행에서는 readiness 등록마다 logical completion
 하나를 만든다. Callback 실행 중 process가 종료되면 완료를 확인할 수 없으므로
@@ -410,8 +413,7 @@ Instance Spot은 Actor membership을 지원하지 않으므로 Actor
 create·join·joined·leave·disconnect callback을 제공하지 않는다. Missing Instance
 Spot의 cold activation에서는 factory가 instance를 만든 뒤 `Configure`와
 `OnInitializeAsync`를 실행한다. User Spot 생성에 사용하는 `OnCreateAsync`나 빈
-creation request를 사용하지 않으며, activation을 시작한 첫 업무 message를 Ready
-전에 durable inbox의 첫 record로 보존한다.
+creation request를 사용하지 않는다. Activation을 시작한 최초 message를 Ready 뒤 가장 먼저 처리한다.
 
 Application이 자신의 context에서 정상적으로 닫으면 `ExplicitClose`, Host가
 relocation 없이 종료하면 `HostShutdown`, relocation commit 뒤 source instance를

@@ -2,13 +2,13 @@ package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.CloseResult;
@@ -93,7 +93,7 @@ final class ZLinkChannelShutdownInFlightTest {
                         System::nanoTime,
                         java.util.concurrent.locks.LockSupport::parkNanos,
                         scheduler,
-                        observeExecutor(executor, waiting, false));
+                        observeExecutor(executor, waiting, false, false));
         CompletableFuture<Void> closing = null;
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
@@ -128,8 +128,10 @@ final class ZLinkChannelShutdownInFlightTest {
                 "released beacon publish touched an already closed publisher/context");
     }
 
-    @Test
-    void expiredExecutorSettlementDoesNotCloseInFlightResources() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void expiredExecutorSettlementDoesNotCloseInFlightResources(boolean interruptWait)
+            throws Exception {
         var events = new CopyOnWriteArrayList<String>();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -162,7 +164,7 @@ final class ZLinkChannelShutdownInFlightTest {
                         System::nanoTime,
                         java.util.concurrent.locks.LockSupport::parkNanos,
                         scheduler,
-                        observeExecutor(executor, waiting, true));
+                        observeExecutor(executor, waiting, true, interruptWait));
         CompletableFuture<Void> closing = null;
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
@@ -170,8 +172,7 @@ final class ZLinkChannelShutdownInFlightTest {
                     runtime.closeAsync(System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS))
                             .toCompletableFuture();
             CompletableFuture.anyOf(waiting, closing).get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertFalse(
-                    closing.isDone(), "expired deadline must still observe binding termination");
+            assertAwaitsSubmissions(closing);
             assertFalse(backend.publisher.closed.get());
             assertFalse(backend.context.closed.get());
         } finally {
@@ -185,17 +186,15 @@ final class ZLinkChannelShutdownInFlightTest {
         var failure =
                 assertThrows(
                         ExecutionException.class, () -> result.get(WAIT_SECONDS, TimeUnit.SECONDS));
-        assertInstanceOf(TimeoutException.class, failure.getCause());
+        assertEquals(
+                interruptWait ? InterruptedException.class : TimeoutException.class,
+                failure.getCause().getClass());
         assertTrue(backend.publisher.closed.get());
         assertTrue(backend.context.closed.get());
         assertEquals(0, backend.publisher.useAfterClose.get());
     }
 
-    /**
-     * Core refuses to close a ROUTER while a reply waits in it, and its context then waits for that
-     * socket without end. An expired stop no longer waits for the handlers, so the reply submit
-     * itself has to hold the close back.
-     */
+    /** A ROUTER closes after every reply submission inside the binding has returned. */
     @ParameterizedTest
     @EnumSource(ReplyPath.class)
     void expiredCloseClosesTheRouterAfterTheReplySubmitReturned(ReplyPath path) throws Exception {
@@ -212,16 +211,14 @@ final class ZLinkChannelShutdownInFlightTest {
         var replying = CompletableFuture.runAsync(() -> router.replyThrough(runtime, path));
         try {
             assertTrue(router.entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            var submissionDeadline = new CountDownLatch(1);
             closing =
-                    runtime.closeAsync(System.nanoTime() - TimeUnit.SECONDS.toNanos(1))
+                    runtime.closeAsync(System.nanoTime() - 1, submissionDeadline::countDown)
                             .toCompletableFuture();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
-            // The close refuses later replies right before it waits for this one.
-            while (!closing.isDone() && !router.refusesReplies(runtime, path)) {
-                assertTrue(System.nanoTime() < deadline, "close did not reach the replies");
-                Thread.sleep(1);
-            }
-            // Nothing but this reply holds the close back now, so give it time to go on.
+            assertTrue(
+                    submissionDeadline.await(WAIT_SECONDS, TimeUnit.SECONDS),
+                    "a reply inside the binding triggers the submission deadline callback");
+            assertTrue(router.refusesReplies(runtime, path), "close seals socket submissions");
             assertFalse(
                     router.closeCalled.await(CLOSE_GRACE_MILLIS, TimeUnit.MILLISECONDS),
                     "router was closed under a reply");
@@ -238,8 +235,161 @@ final class ZLinkChannelShutdownInFlightTest {
         assertTrue(router.closed.get());
     }
 
+    @Test
+    void interruptedSubmissionWaitRunsTheDeadlineCallbackBeforeItWaitsOn() throws Exception {
+        var router = new ReplyingRouter();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("orders").server().listen(0);
+        var backend = router.backend();
+        var closer = new CompletableFuture<Thread>();
+        ExecutorService executor = ZLinkChannelRuntime.createInfrastructureExecutor();
+        var observed =
+                (ExecutorService)
+                        Proxy.newProxyInstance(
+                                ExecutorService.class.getClassLoader(),
+                                new Class<?>[] {ExecutorService.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("shutdown"))
+                                        closer.complete(Thread.currentThread());
+                                    return method.invoke(executor, arguments);
+                                });
+        var runtime =
+                new ZLinkChannelRuntime(
+                        backend,
+                        backend.createContext(),
+                        true,
+                        null,
+                        null,
+                        options.registration(),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.services(),
+                        null,
+                        (ignoredBackend, ignoredKey) ->
+                                (ignoredSubmission, ignoredCleanup) -> {
+                                    throw new AssertionError("unexpected one-way admission");
+                                },
+                        System::nanoTime,
+                        java.util.concurrent.locks.LockSupport::parkNanos,
+                        Executors.newSingleThreadScheduledExecutor(
+                                Thread.ofPlatform().daemon().factory()),
+                        observed);
+        CompletableFuture<Void> closing;
+        var replying =
+                CompletableFuture.runAsync(() -> router.replyThrough(runtime, ReplyPath.RECEIVED));
+        try {
+            assertTrue(router.entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            var submissionDeadline = new CountDownLatch(1);
+            closing =
+                    runtime.closeAsync(
+                                    System.nanoTime() + TimeUnit.HOURS.toNanos(1),
+                                    submissionDeadline::countDown)
+                            .toCompletableFuture();
+            var closeThread = closer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitSubmissionWait(closeThread);
+            closeThread.interrupt();
+            assertTrue(submissionDeadline.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            assertAwaitsSubmissions(closing);
+            assertFalse(router.closed.get());
+        } finally {
+            router.release.countDown();
+            replying.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        }
+        var failure =
+                assertThrows(
+                        ExecutionException.class,
+                        () -> closing.get(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(InterruptedException.class, failure.getCause().getClass());
+        assertTrue(router.closed.get());
+    }
+
+    /** Returns once the close waits for the submissions inside the binding. */
+    private static void awaitSubmissionWait(Thread closeThread) throws TimeoutException {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (System.nanoTime() < limit) {
+            var frames = closeThread.getStackTrace();
+            for (int index = 1; index < frames.length; index++) {
+                if (frames[index].getMethodName().equals("closeCore")
+                        && frames[index - 1].getMethodName().equals("get")) {
+                    return;
+                }
+            }
+            Thread.yield();
+        }
+        throw new TimeoutException("observe the wait for submissions inside the binding");
+    }
+
+    @Test
+    void closeAwaitsBothReplyAndPublishSubmissions() throws Exception {
+        var router = new ReplyingRouter();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var publisher = new BlockingPublisher(new CopyOnWriteArrayList<>(), entered, release);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("orders").server().listen(0);
+        options.addFanoutChannel("events").enablePublisher("inproc://channel-submit-close");
+        publisher.applicationOnly = true;
+        ReplyPath replyPath = ReplyPath.RECEIVED;
+        try (var runtime =
+                        new ZLinkChannelRuntime(
+                                router.backend(publisher),
+                                options.registration(),
+                                new ZLinkJsonMessageSerializer(),
+                                ZLinkHandlerActivator.services());
+                var payload = Message.from("event")) {
+            var replying =
+                    CompletableFuture.runAsync(() -> router.replyThrough(runtime, replyPath));
+            var publishing =
+                    CompletableFuture.runAsync(
+                            () ->
+                                    new PublishCall(
+                                                    runtime.callRuntimeForCalls(),
+                                                    publisher,
+                                                    "events",
+                                                    payload)
+                                            .submit()
+                                            .toCompletableFuture()
+                                            .join());
+            try {
+                assertTrue(router.entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                var closing = runtime.closeAsync(System.nanoTime() - 1).toCompletableFuture();
+                long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+                while (!router.refusesReplies(runtime, replyPath)) {
+                    assertTrue(System.nanoTime() < limit, "close seals socket submissions");
+                    Thread.onSpinWait();
+                }
+                try {
+                    assertAwaitsSubmissions(closing);
+                    router.release.countDown();
+                    replying.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    assertAwaitsSubmissions(closing);
+                } finally {
+                    release.countDown();
+                    router.release.countDown();
+                    publishing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    closing.handle((ignored, failure) -> null).get(WAIT_SECONDS, TimeUnit.SECONDS);
+                }
+                assertEquals(0, router.refusedCloses.get());
+                assertEquals(0, publisher.closedWhileInFlight.get());
+            } finally {
+                release.countDown();
+                router.release.countDown();
+            }
+        }
+    }
+
+    private static void assertAwaitsSubmissions(CompletableFuture<Void> closing) {
+        assertThrows(
+                TimeoutException.class,
+                () -> closing.get(100, TimeUnit.MILLISECONDS),
+                "a socket closes after submissions inside the binding return");
+    }
+
     private static ExecutorService observeExecutor(
-            ExecutorService executor, CompletableFuture<Void> waiting, boolean expired) {
+            ExecutorService executor,
+            CompletableFuture<Void> waiting,
+            boolean expired,
+            boolean interruptWait) {
         var waits = new AtomicInteger();
         return (ExecutorService)
                 Proxy.newProxyInstance(
@@ -249,6 +399,7 @@ final class ZLinkChannelShutdownInFlightTest {
                             if (method.getName().equals("awaitTermination")) {
                                 if (expired && waits.getAndIncrement() == 0) return false;
                                 waiting.complete(null);
+                                if (interruptWait) throw new InterruptedException("executor wait");
                             }
                             try {
                                 return method.invoke(executor, arguments);
@@ -351,10 +502,16 @@ final class ZLinkChannelShutdownInFlightTest {
 
         ZLinkChannelBackendAdapter backend() {
             var publisher = new BlockingPublisher(new CopyOnWriteArrayList<>(), entered, release);
+            return backend(publisher);
+        }
+
+        ZLinkChannelBackendAdapter backend(BlockingPublisher publisher) {
             return new ZLinkChannelBackendAdapter() {
                 @Override
                 public ZLinkBackendContext createContext() {
-                    return new RecordingContext(new CopyOnWriteArrayList<>(), publisher);
+                    publisher.context =
+                            new RecordingContext(new CopyOnWriteArrayList<>(), publisher);
+                    return publisher.context;
                 }
 
                 @Override
@@ -370,8 +527,7 @@ final class ZLinkChannelShutdownInFlightTest {
                 @Override
                 public ZLinkBackendPublisherSocket createPublisherSocket(
                         ZLinkBackendContext context, Duration sendTimeout) {
-                    throw new UnsupportedOperationException(
-                            "publisher is not part of this fixture");
+                    return publisher;
                 }
 
                 @Override
@@ -515,6 +671,7 @@ final class ZLinkChannelShutdownInFlightTest {
         private final CountDownLatch release;
         private final AtomicBoolean first = new AtomicBoolean(true);
         RecordingContext context;
+        boolean applicationOnly;
         final AtomicBoolean inFlight = new AtomicBoolean();
         final AtomicBoolean closed = new AtomicBoolean();
         final AtomicInteger closedWhileInFlight = new AtomicInteger();
@@ -545,7 +702,8 @@ final class ZLinkChannelShutdownInFlightTest {
 
         @Override
         public boolean publish(String topic, List<Message> parts, SendFlags flags) {
-            if (!first.compareAndSet(true, false)) {
+            if ((applicationOnly && flags == SendFlags.DONT_WAIT)
+                    || !first.compareAndSet(true, false)) {
                 return true;
             }
             // Models the window after the binding's open check and before the native send

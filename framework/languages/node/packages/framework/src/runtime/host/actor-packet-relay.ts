@@ -2,11 +2,11 @@ import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
-import { decodeActorCompletion } from '../actors/actor-client';
+import { readActorCompletion } from '../actors/actor-client';
 import { type ZLinkBackendMeshNode, type ZLinkMeshCompletion } from '../backend';
 import type { PendingOperation } from '../foundation/operation-registry';
 import type { ServiceActorRouteFence } from '../foundation/service-stateful-wire-codec';
-import type { ZLinkMessageSerializer } from '../../contracts';
+import type { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkActorSessionAuthorityFence } from '../streams/actor-session-binding-registry';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
@@ -40,7 +40,6 @@ import { ReceiveKind } from '../foundation/service-runtime-contracts';
 import type { ServiceStreamSessionBinding } from '../foundation/service-runtime-contracts';
 import { actorSessionBindingRuntimeOwnerIfRegistered } from '../streams/actor-session-binding-runtime-owner';
 import {
-  decodeStreamHeader,
   encodeStreamHeader,
   messageToBytes,
   type ZLinkStreamFrameHeader,
@@ -53,7 +52,6 @@ import { ZLinkRemoteActorPacketTargetStore } from './remote-actor-packet-target-
 
 export interface ZLinkActorPacketRelayOptions {
   readonly admission?: ZLinkRuntimeAdmissionGate;
-  readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly requestTimeoutMs: number;
   readonly streamBindingRuntime: () => ZLinkBoundSessionResponsePort & ZLinkStreamActorLookupPort;
   readonly meshRouters: MeshRouterResolver;
@@ -254,7 +252,7 @@ export class ZLinkActorPacketRelay {
     const admission = new Promise<void>((resolve) => {
       onAdmitted = resolve;
     });
-    const terminal = this.submitActorRequest(ref.meshName, node, target, parts, frameHeader.name, {
+    const terminal = this.submitActorRequest(ref.meshName, node, target, parts, {
       routeFence,
       boundSession,
       onAdmitted
@@ -301,15 +299,7 @@ export class ZLinkActorPacketRelay {
     if (wire.kind === 'actorSend') {
       return this.submitActorSend(node, routeFence.actor, parts, options);
     }
-    return this.submitActorRequest(
-      actor.meshName,
-      node,
-      routeFence.actor,
-      parts,
-      decodeStreamHeader(parts[0]).name,
-      options,
-      request
-    );
+    return this.submitActorRequest(actor.meshName, node, routeFence.actor, parts, options, request);
   }
 
   private async submitActorSend(
@@ -327,11 +317,10 @@ export class ZLinkActorPacketRelay {
     node: ZLinkBackendMeshNode,
     target: ServiceActorRouteFence['actor'],
     parts: readonly Uint8Array[],
-    packetName: string,
     options: NonNullable<Parameters<ZLinkBackendMeshNode['requestToActor']>[2]>,
     requestOperation?: PendingOperation<unknown>,
     signal?: AbortSignal
-  ): Promise<unknown> {
+  ): Promise<ZLinkEncodedActorReply> {
     const completions = this.requireSpotNodeRuntime().meshCompletionTable(meshName);
     if (completions === undefined) {
       throw new ZLinkConfigurationException('Actor relay requires a MeshNode completion table.');
@@ -357,7 +346,7 @@ export class ZLinkActorPacketRelay {
               operationFailed: (_id, error) => reject(error)
             });
           });
-    return decodeActorCompletion(terminal, this.options.messageSerializers, packetName);
+    return readActorCompletion(terminal);
   }
 
   async notifyRemoteActorDisconnected(
@@ -408,7 +397,6 @@ export class ZLinkActorPacketRelay {
       node,
       target,
       [frame.header, frame.payload],
-      ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
       { routeFence },
       undefined,
       signal

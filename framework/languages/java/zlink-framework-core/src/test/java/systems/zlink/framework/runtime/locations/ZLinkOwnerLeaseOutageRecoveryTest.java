@@ -212,6 +212,180 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    /**
+     * Location runtime §5.1: the commit of Ready decides what an outage retains. The outage begins
+     * and ends after that commit and before this host reads the authority back.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "room-1,false",
+        "room-1,true",
+        "instance-1,false",
+        "instance-1,true",
+        "lobby-actor,false",
+        "lobby-actor,true"
+    })
+    void recoveryKeepsAnObjectWhoseReadyCommitWasNotReadBack(String id, boolean readFails)
+            throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var readBack = f.holdReadAfterReady(id);
+            var created = f.start(id);
+            get(readBack.started());
+            var ready = f.authorityOf(id);
+            f.failRenewal();
+            var recovery = f.renewAfterFailure();
+            readBack.awaitJudged(recovery);
+            if (readFails)
+                readBack.release()
+                        .completeExceptionally(new IllegalStateException("Store unavailable"));
+            else readBack.release().complete(null);
+            assertTrue(get(recovery), () -> f.locations.lastError());
+            f.awaitOutageEnd();
+            Reply first = get(created);
+            assertEquals(new Reply(RetainedState.OBJECTS.get(), first.handled()), first);
+            assertEquals(first.next(), f.probe(id));
+            assertEquals(ready.objectGeneration(), f.authorityOf(id).objectGeneration());
+        }
+    }
+
+    /** Location runtime §10: the Store applied the end of the first message, its reply was lost. */
+    @Test
+    void instanceSpotSurvivesALostReplyToTheEndOfItsFirstMessage() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var lost = new AtomicInteger();
+            f.calls =
+                    (host, method, arguments, call) ->
+                            !method.equals("compareExchange") || lost.get() > 0
+                                    ? call.get()
+                                    : call.get()
+                                            .thenApply(
+                                                    result -> {
+                                                        if (result
+                                                                        instanceof
+                                                                        ZLinkAuthorityStored stored
+                                                                && stored.snapshot(
+                                                                                (String)
+                                                                                        arguments[
+                                                                                                0])
+                                                                        .steadyReady()) {
+                                                            lost.incrementAndGet();
+                                                            throw new IllegalStateException(
+                                                                    "reply lost");
+                                                        }
+                                                        return result;
+                                                    });
+            Reply first = f.probe(RetainedHost.INSTANCE);
+            assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
+            assertEquals(1, lost.get());
+        }
+    }
+
+    /** An outage precedes the Store reads of the objects that the target committed. */
+    @Test
+    void recoveryKeepsRelocatedObjectsDuringAnyReadAfterTheirCommit() throws Exception {
+        var backing = RetainedHost.store();
+        try (var source = new RetainedHost("source", null, backing)) {
+            source.create(RetainedHost.OBJECTS);
+            var expected = new java.util.LinkedHashMap<String, Reply>();
+            for (String id : RetainedHost.OBJECTS)
+                expected.put(id, new Reply(0, source.probe(id).handled() + 1));
+            try (var target = new RetainedHost("target", source.endpoint(), backing)) {
+                var outages = target.outageBeforeReadsOfOwnObjects();
+                assertEquals(ZLinkFrameworkRelocationOutcome.RELOCATED, source.relocate(target));
+                target.awaitSteady(RetainedHost.OBJECTS);
+                target.calls = RetainedHost.PASS;
+                target.awaitOutageEnd();
+                assertTrue(outages.get() > 0);
+                for (String id : RetainedHost.OBJECTS)
+                    assertEquals(expected.get(id).handled(), target.probe(id).handled(), id);
+            }
+        }
+    }
+
+    /** An outage precedes the Store reads of an Actor that joined from another host. */
+    @Test
+    void recoveryKeepsAnActorThatJoinedFromAnotherHost() throws Exception {
+        var backing = RetainedHost.store();
+        try (var room = new RetainedHost("source", null, backing)) {
+            room.createRoom();
+            try (var origin = new RetainedHost("target", room.endpoint(), backing)) {
+                for (var host : java.util.List.of(room, origin)) host.awaitPeer();
+                String mover = "mover-0";
+                for (int next = 0; !origin.isLocal(mover); next++) {
+                    assertTrue(next < 8, "no Actor was placed on the second host");
+                    mover = "mover-" + next;
+                    origin.createActor(mover);
+                }
+                int handled = origin.probe(mover).handled();
+                var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+                for (var host : java.util.List.of(room, origin))
+                    host.state.joins.put(mover, joined);
+                var outages = room.outageBeforeReadsOfOwnObjects();
+                get(
+                        origin.host
+                                .actorClient()
+                                .requestToActor(mover, new RetainedMove(RetainedHost.ROOM))
+                                .timeout(RetainedHost.WAIT)
+                                .submit(String.class));
+                assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, get(joined));
+                room.awaitSteady(mover);
+                room.calls = RetainedHost.PASS;
+                room.awaitOutageEnd();
+                assertTrue(outages.get() > 0);
+                assertTrue(room.isLocal(mover));
+                assertEquals(handled + 1, room.probe(mover).handled());
+            }
+        }
+    }
+
+    /**
+     * Location runtime §5.1: a lost object is discarded and its record is cleaned up after
+     * recovery, also when the loss is found before this host reads its own commit back.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"room-1", "instance-1", "lobby-actor"})
+    void recoveryCleansUpAnObjectLostBeforeItsReadyCommitWasReadBack(String id) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var readBack = f.holdReadAfterReady(id);
+            var created = f.start(id);
+            get(readBack.started());
+            var ready = f.authorityOf(id);
+            f.failRenewal();
+            f.overwriteAsClosing(id);
+            var recovery = f.renewAfterFailure();
+            readBack.awaitJudged(recovery);
+            readBack.release().complete(null);
+            assertTrue(get(recovery), () -> f.locations.lastError());
+            f.awaitOutageEnd();
+            created.exceptionally(lost -> null).get(20, TimeUnit.SECONDS);
+            String key = RetainedHost.key(id);
+            RetainedHost.awaitCondition(
+                    () -> "the record of a discarded object stayed: " + f.describe(id),
+                    () ->
+                            f.provider.read(key, () -> false).toCompletableFuture().join()
+                                    instanceof ZLinkAuthorityMissing);
+            assertFalse(f.isLocal(id));
+            Reply next = get(f.start(id));
+            assertEquals(1, next.handled());
+            assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
+        }
+    }
+
+    /** The first message is complete once the authority says so; its stored copy only expires. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void instanceSpotNeedsNoAnswerToTheDeleteOfItsFirstMessage(boolean refused) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.payloadDelete =
+                    refused
+                            ? CompletableFuture.failedFuture(
+                                    new IllegalStateException("delete refused"))
+                            : new CompletableFuture<>();
+            Reply first = f.probe(RetainedHost.INSTANCE);
+            assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"join", "leave", "join,leave"})
     void recoveryKeepsAnActorThatMovedDuringTheOutage(String moves) throws Exception {
@@ -381,29 +555,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             f.create(RetainedHost.ROOM, RetainedHost.INSTANCE);
             Reply other = f.probe(RetainedHost.INSTANCE);
             f.failRenewal();
-            String key = ZLinkAuthorityKeyCodec.spot(RetainedHost.ROOM);
-            var ready = (ZLinkAuthoritySnapshot) get(f.provider.read(key, () -> false));
-            var authority = ready.requireSpot(RetainedHost.ROOM);
-            byte[] closing =
-                    new ZLinkServiceAuthorityPayloadCodec()
-                            .encodeUser(
-                                    ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
-                                    authority.stableType(),
-                                    authority.spotId(),
-                                    ready.ownerId(),
-                                    ready.ownerLeaseGeneration(),
-                                    authority.meshName(),
-                                    authority.nodeRid(),
-                                    authority.nodeGeneration());
-            // Written past this host, so no writer reports it to the record.
-            assertInstanceOf(
-                    ZLinkAuthorityStored.class,
-                    get(
-                            f.provider.compareExchange(
-                                    key,
-                                    new ZLinkAuthorityExpectFound(ready.storeVersion()),
-                                    new ZLinkAuthorityPut(closing),
-                                    () -> false)));
+            f.overwriteAsClosing(RetainedHost.ROOM);
             f.recover();
             assertThrows(ExecutionException.class, () -> f.probe(RetainedHost.ROOM));
             assertEquals(other.next(), f.probe(RetainedHost.INSTANCE));
@@ -462,6 +614,21 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    /** A Store read that waits for {@code release} after it reported {@code started}. */
+    private record HeldRead(
+            CompletableFuture<Void> started, CompletableFuture<Void> release, AtomicInteger later) {
+        HeldRead() {
+            this(new CompletableFuture<>(), new CompletableFuture<>(), new AtomicInteger());
+        }
+
+        /** Recovery judged the object: it finished, or read the Store twice to reject it. */
+        void awaitJudged(CompletionStage<?> recovery) throws Exception {
+            RetainedHost.awaitCondition(
+                    "recovery did not judge the object",
+                    () -> recovery.toCompletableFuture().isDone() || later.get() >= 2);
+        }
+    }
+
     @FunctionalInterface
     private interface StoreCalls {
         CompletionStage<?> invoke(
@@ -503,12 +670,29 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final ZLinkLocationRuntime locations;
         final ZLinkFrameworkRuntime host;
         volatile StoreCalls calls = PASS;
+        volatile CompletableFuture<?> payloadDelete;
 
         RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
                 throws Exception {
             provider = new ZLinkProviderLocationRepository(backing, now::get, MARGIN);
             store = new LeaseStore(provider);
-            var options = outageOptions(backing);
+            var payloads = new InMemoryRelocationStore();
+            var options =
+                    outageOptions(
+                            backing,
+                            (systems.zlink.framework.locationprovider.ZLinkRelocationStore)
+                                    Proxy.newProxyInstance(
+                                            ZLinkLocationRepository.class.getClassLoader(),
+                                            new Class<?>[] {
+                                                systems.zlink.framework.locationprovider
+                                                        .ZLinkRelocationStore.class
+                                            },
+                                            (proxy, method, arguments) ->
+                                                    payloadDelete != null
+                                                                    && method.getName()
+                                                                            .equals("delete")
+                                                            ? payloadDelete
+                                                            : invoke(payloads, method, arguments)));
             var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
             if (peer != null) mesh.peerConnections().connect(peer);
             var objects = mesh.objects().server();
@@ -603,6 +787,145 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             if (!isCommit(method, arguments)) return call.get();
             host.refusedCommits.incrementAndGet();
             return CompletableFuture.failedFuture(new IllegalStateException("commit refused"));
+        }
+
+        static String key(String id) {
+            return id.equals(ROOM) || id.equals(INSTANCE)
+                    ? ZLinkAuthorityKeyCodec.spot(id)
+                    : ZLinkAuthorityKeyCodec.actor(id);
+        }
+
+        ZLinkAuthoritySnapshot authorityOf(String id) throws Exception {
+            return assertInstanceOf(
+                    ZLinkAuthoritySnapshot.class, get(provider.read(key(id), () -> false)));
+        }
+
+        /** Creates the object and sends it its first request. */
+        CompletableFuture<Reply> start(String id) {
+            CompletionStage<?> created =
+                    id.equals(ROOM)
+                            ? host.spotManager().getOrCreate(ROOM, "room").submit()
+                            : id.equals(INSTANCE)
+                                    ? CompletableFuture.completedFuture(null)
+                                    : host.actorManager().create(id, "player").submit();
+            return created.thenApplyAsync(
+                            ignored -> {
+                                try {
+                                    return Reply.parse(request(id));
+                                } catch (Exception failure) {
+                                    throw new CompletionException(failure);
+                                }
+                            })
+                    .toCompletableFuture();
+        }
+
+        /** Holds the first read of the authority after the Store applied its steady Ready. */
+        HeldRead holdReadAfterReady(String id) {
+            var held = new HeldRead();
+            String key = key(id);
+            calls =
+                    (ignored, method, arguments, call) -> {
+                        if (!method.equals("read")
+                                || !arguments[0].equals(key)
+                                || !(provider.read(key, () -> false).toCompletableFuture().join()
+                                        instanceof ZLinkAuthoritySnapshot stored)
+                                || !stored.steadyReady()) return call.get();
+                        if (held.started().complete(null))
+                            return held.release().thenCompose(released -> call.get());
+                        return call.get()
+                                .whenComplete((read, failure) -> held.later().incrementAndGet());
+                    };
+            return held;
+        }
+
+        /** Fails a renewal and starts its recovery before a read of an authority of this host. */
+        AtomicInteger outageBeforeReadsOfOwnObjects() {
+            var outages = new AtomicInteger();
+            var running = new java.util.concurrent.atomic.AtomicBoolean();
+            calls =
+                    (ignored, method, arguments, call) -> {
+                        if (!method.equals("read")
+                                || !(provider.read((String) arguments[0], () -> false)
+                                                .toCompletableFuture()
+                                                .join()
+                                        instanceof ZLinkAuthoritySnapshot stored)
+                                || !stored.ownerId()
+                                        .equals(locations.ownerLeaseSnapshot().token().ownerId())
+                                || !running.compareAndSet(false, true)) return call.get();
+                        // Recovery can wait for the turn that issued this read, so the read waits
+                        // only until recovery has started.
+                        return CompletableFuture.runAsync(
+                                        () -> {
+                                            try {
+                                                failRenewal();
+                                            } catch (Exception failure) {
+                                                throw new CompletionException(failure);
+                                            }
+                                            outages.incrementAndGet();
+                                            renewAfterFailure()
+                                                    .whenComplete(
+                                                            (done, lost) -> running.set(false));
+                                        })
+                                .thenCompose(done -> call.get());
+                    };
+            return outages;
+        }
+
+        /** Another writer closes the object, so this host lost it for certain. */
+        void overwriteAsClosing(String id) throws Exception {
+            var ready = authorityOf(id);
+            byte[] closing;
+            if (ready.decodedAuthority().actor() != null) {
+                var actor = ready.requireActor(id);
+                closing =
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.CLOSING,
+                                        actor.stableType(),
+                                        actor.actorId(),
+                                        actor.currentSpotId(),
+                                        actor.currentSpotGeneration(),
+                                        actor.currentSpotKind(),
+                                        actor.ownerId(),
+                                        actor.ownerLeaseGeneration(),
+                                        actor.meshName(),
+                                        actor.nodeRid(),
+                                        actor.nodeGeneration());
+            } else {
+                var spot = ready.requireSpot(id);
+                var codec = new ZLinkServiceAuthorityPayloadCodec();
+                var state = ZLinkServiceAuthorityPayloadCodec.State.CLOSING;
+                closing =
+                        id.equals(ROOM)
+                                ? codec.encodeUser(
+                                        state,
+                                        spot.stableType(),
+                                        spot.spotId(),
+                                        ready.ownerId(),
+                                        ready.ownerLeaseGeneration(),
+                                        spot.meshName(),
+                                        spot.nodeRid(),
+                                        spot.nodeGeneration())
+                                : codec.encodeInstance(
+                                        state,
+                                        spot.stableType(),
+                                        spot.spotId(),
+                                        ready.ownerId(),
+                                        ready.ownerLeaseGeneration(),
+                                        spot.meshName(),
+                                        spot.nodeRid(),
+                                        spot.nodeGeneration(),
+                                        java.util.Optional.empty());
+            }
+            // Written past this host, so no writer reports it to the record.
+            assertInstanceOf(
+                    ZLinkAuthorityStored.class,
+                    get(
+                            provider.compareExchange(
+                                    key(id),
+                                    new ZLinkAuthorityExpectFound(ready.storeVersion()),
+                                    new ZLinkAuthorityPut(closing),
+                                    () -> false)));
         }
 
         String endpoint() {
@@ -700,7 +1023,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         void recover() throws Exception {
             assertTrue(get(renewAfterFailure()), () -> locations.lastError());
-            // A member finishes after its Spot, outside the renewal.
+            awaitOutageEnd();
+        }
+
+        /** A member finishes after its Spot, outside the renewal. */
+        void awaitOutageEnd() throws Exception {
             awaitCondition(
                     "an object was neither confirmed nor discarded",
                     () -> locations.ownerLeaseSnapshot().outageObservedAtNanos() == null);
@@ -723,7 +1050,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         /** What this host holds for an object, for the text of a failed assertion. */
         String describe(String id) {
             boolean spot = id.equals(ROOM) || id.equals(INSTANCE);
-            String key = spot ? ZLinkAuthorityKeyCodec.spot(id) : ZLinkAuthorityKeyCodec.actor(id);
+            String key = key(id);
             var resolvers = ZLinkFrameworkRuntimeTestAccess.storeLocationResolvers(host);
             return id
                     + " execution="
@@ -819,10 +1146,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         void awaitSteady(String... ids) throws Exception {
             RoutingId rid = node().status().routingId();
             for (String id : ids) {
-                String key =
-                        id.equals(ROOM) || id.equals(INSTANCE)
-                                ? ZLinkAuthorityKeyCodec.spot(id)
-                                : ZLinkAuthorityKeyCodec.actor(id);
+                String key = key(id);
                 awaitCondition(
                         () ->
                                 id
@@ -1163,9 +1487,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     private static DefaultZLinkFrameworkOptions outageOptions(ZLinkInMemoryLocationStore backing) {
+        return outageOptions(backing, new InMemoryRelocationStore());
+    }
+
+    private static DefaultZLinkFrameworkOptions outageOptions(
+            ZLinkInMemoryLocationStore backing,
+            systems.zlink.framework.locationprovider.ZLinkRelocationStore payloads) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(backing);
-        options.addRelocationStore(new InMemoryRelocationStore());
+        options.addRelocationStore(payloads);
         options.configureLocations().setStoreOutageRetention(true);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         return options;

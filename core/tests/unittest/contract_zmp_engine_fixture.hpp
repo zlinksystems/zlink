@@ -82,6 +82,10 @@ class session_termination_test_access_t
                 ++count;
         return count;
     }
+    static size_t endpoint_count (socket_base_t *socket_)
+    {
+        return socket_->endpoint_runtime ().endpoints.size ();
+    }
     static own_t *owner_of (own_t *child_) { return child_->_owner; }
     //  Make a socket the owner of a fixture session the way production does
     //  (own_t::launch_child = set_owner + send_own, minus the plug the fixture

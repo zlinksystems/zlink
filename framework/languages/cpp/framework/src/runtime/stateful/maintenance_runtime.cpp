@@ -56,7 +56,6 @@ canonical_participants (const std::vector<frozen_object_state_t> &participants)
 constexpr std::array<std::uint8_t, 4> session_journal_magic{'Z', 'L', 'S', 'J'};
 constexpr auto max_envelope_bytes = protocol::service_wire::BOUNDS.relocationEnvelopeBytes;
 
-constexpr std::uint32_t max_pending_records = 4096;
 constexpr std::uint32_t max_logical_timers = 4096;
 
 protocol::relocation_object_kind_t to_wire_object_kind (object_kind_t kind)
@@ -1121,39 +1120,33 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
      * the wire and retained until authority settles. Nothing is
      * written to the Relocation Store on this path. */
     std::optional<std::pair<relocation_terminal_t, relocation_reason_t>> failed;
-    std::uint32_t checksum = 0;
-    const auto encode = [&] () -> std::vector<std::uint8_t> {
-        try {
-            if (state->context.augment_frozen
-                && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
-                failed.emplace (relocation_terminal_t::blocked,
-                                relocation_reason_t::restore_failed);
-                return {};
-            }
-        }
-        catch (const protocol::service_wire_error_t &) {
-            // Augmentation freezes additional saved work for this envelope.
-            return {};
-        }
-        return encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
-                                state->context.application_version, state->context.session_bindings,
-                                &checksum);
+    std::exception_ptr cause;
+    const auto reject = [&] (relocation_reason_t reason) {
+        failed.emplace (relocation_terminal_t::blocked, reason);
+        cause = std::current_exception ();
     };
     try {
-        state->payload = encode ();
-        if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
-            state->manifest = plan_relocation_payload (state->payload.size (),
-                                                       state->effective_chunk_limit, checksum);
+        if (state->context.augment_frozen
+            && !state->context.augment_frozen (state->seal_attempt.seal.participants))
+            throw protocol::service_wire_error_t (
+              "Relocation participants do not contain the Actor of this Join");
+        std::uint32_t checksum = 0;
+        state->payload = encode_envelope (
+          state->seal_attempt.seal.participants, state->context.relocation,
+          state->context.application_version, state->context.session_bindings, &checksum);
+        if (state->payload.size () > state->encoded_upper_bound)
+            throw std::length_error ("Relocation payload exceeds the source's encoded bound");
+        state->manifest =
+          plan_relocation_payload (state->payload.size (), state->effective_chunk_limit, checksum);
+        if (state->manifest.chunk_count > protocol::service_wire::BOUNDS.relocationChunkCount)
+            throw std::length_error ("Relocation payload exceeds the wire chunk count");
+    }
+    catch (const std::length_error &) {
+        reject (relocation_reason_t::payload_bound_exceeded);
     }
     catch (...) {
-        failed.emplace (relocation_terminal_t::store_failed,
-                        relocation_reason_t::store_write_failed);
+        reject (relocation_reason_t::payload_encoding_failed);
     }
-    if (!failed
-        && (state->payload.empty () || state->payload.size () > state->encoded_upper_bound
-            || state->manifest.chunk_count > protocol::service_wire::BOUNDS.relocationChunkCount))
-        failed.emplace (relocation_terminal_t::blocked,
-                        relocation_reason_t::payload_bound_exceeded);
     if (!failed) {
         if (co_await _authority->capture_source (state->source, preparing_version)) {
             state->metric->record_bytes (state->payload.size ());
@@ -1164,6 +1157,22 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     }
     (void) co_await abort_relocation_before_cutover (state, true);
     state->result.emplace (finish ({failed->first, failed->second, std::nullopt}));
+    // The host result carries neither the object nor the cause, so the host log keeps both.
+    if (cause && state->context.monitoring) {
+        std::string message = std::string ("Relocation source could not encode ")
+                              + runtime::metric_object_kind (state->source.kind) + " '"
+                              + state->source.key + "'";
+        try {
+            std::rethrow_exception (cause);
+        }
+        catch (const std::exception &error) {
+            message.append (": ").append (error.what ());
+        }
+        catch (...) {
+        }
+        state->context.monitoring->runtime_failures->report_diagnostic (
+          std::make_exception_ptr (std::runtime_error (message)));
+    }
     co_return false;
 }
 
@@ -1583,17 +1592,17 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
   std::uint32_t *checksum)
 {
     if (participants.empty () || (relocation.high == 0 && relocation.low == 0))
-        return {};
+        throw protocol::service_wire_error_t ("Relocation envelope has no identity");
     const auto ordered = canonical_participants (participants);
     for (std::size_t index = 0; index != ordered.size (); ++index) {
         const auto &frozen = *ordered[index];
         if (frozen.owner.key.empty () || frozen.stable_type.empty ()
-            || frozen.owner.object_generation == 0 || frozen.owner.authority_owner_generation == 0
-            || frozen.pending_application.size () > max_pending_records
-            || frozen.timers.size () > max_logical_timers)
-            return {};
+            || frozen.owner.object_generation == 0 || frozen.owner.authority_owner_generation == 0)
+            throw protocol::service_wire_error_t ("Relocation participant has no identity");
+        if (frozen.timers.size () > max_logical_timers)
+            throw std::length_error ("Relocation participant exceeds the timer count");
         if (index != 0 && !participant_order_less (ordered[index - 1]->owner, frozen.owner))
-            return {};
+            throw protocol::service_wire_error_t ("Relocation participants are not unique");
     }
     const auto principal = std::find_if (
       participants.begin (), participants.end (), [] (const frozen_object_state_t &candidate) {
@@ -1608,7 +1617,7 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                        root.owner.object_generation, root.owner.authority_owner_generation};
     if (application_version
         > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ()))
-        return {};
+        throw protocol::service_wire_error_t ("Relocation application version is out of range");
     envelope.application_version = static_cast<std::int64_t> (application_version);
     for (std::size_t index = 0; index != ordered.size (); ++index) {
         const auto &participant = *ordered[index];
@@ -1630,94 +1639,77 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
           "relocation Session binding does not match the participant inventory");
 
 
-    try {
-        for (std::size_t index = 0; index != ordered.size (); ++index) {
-            const auto &frozen = *ordered[index];
-            const auto participant_id = static_cast<std::uint64_t> (index) + 1;
-            envelope.application_states.push_back (
-              {participant_id, true, frozen.application_state});
+    for (std::size_t index = 0; index != ordered.size (); ++index) {
+        const auto &frozen = *ordered[index];
+        const auto participant_id = static_cast<std::uint64_t> (index) + 1;
+        envelope.application_states.push_back ({participant_id, true, frozen.application_state});
 
-            std::uint64_t boundary = 0;
-            for (const auto &record : frozen.pending_application) {
-                if (record.sequence == 0 || record.sequence <= boundary)
-                    return {};
-                boundary = record.sequence;
-                if (!record.frozen_record && !record.application_record && record.payload.empty ())
-                    continue;
-                if (record.frozen_record)
-                    envelope.saved_work.push_back (
-                      {participant_id, record.sequence, *record.frozen_record});
-                else if (record.application_record)
-                    envelope.saved_work.push_back (
-                      {participant_id, record.sequence,
-                       protocol::freeze_saved_record (*record.application_record)});
-                else
-                    envelope.saved_work.push_back (
-                      {participant_id, record.sequence, record.payload});
-            }
+        // The queue position is the wire order. A turn's own sequence names its admission on
+        // this node, and a native Spot original has none.
+        std::uint64_t order = 0;
+        for (const auto &record : frozen.pending_application) {
+            if (record.frozen_record)
+                envelope.saved_work.push_back ({participant_id, ++order, *record.frozen_record});
+            else if (record.application_record)
+                envelope.saved_work.push_back (
+                  {participant_id, ++order,
+                   protocol::freeze_saved_record (*record.application_record)});
+            else if (!record.payload.empty ())
+                envelope.saved_work.push_back ({participant_id, ++order, record.payload});
+        }
 
-            std::vector<std::pair<std::string, const logical_timer_t *>> timers;
-            timers.reserve (frozen.timers.size ());
-            for (const auto &timer : frozen.timers) {
-                auto name = timer.name.empty () ? std::to_string (timer.timer_id) : timer.name;
-                timers.emplace_back (std::move (name), &timer);
+        std::vector<std::pair<std::string, const logical_timer_t *>> timers;
+        timers.reserve (frozen.timers.size ());
+        for (const auto &timer : frozen.timers) {
+            auto name = timer.name.empty () ? std::to_string (timer.timer_id) : timer.name;
+            timers.emplace_back (std::move (name), &timer);
+        }
+        std::sort (timers.begin (), timers.end (),
+                   [] (const auto &left, const auto &right) { return left.first < right.first; });
+        for (std::size_t position = 1; position < timers.size (); ++position) {
+            if (timers[position - 1].first == timers[position].first)
+                throw protocol::service_wire_error_t ("Relocation timer names are not unique");
+        }
+        for (const auto &[name, timer] : timers) {
+            const auto bare = timer->name.empty ();
+            protocol::relocation_envelope_timer_t registration;
+            registration.participant_id = participant_id;
+            registration.name = name;
+            registration.handler_type = timer->handler_type.empty ()
+                                          ? std::string (bare_timer_handler_type)
+                                          : timer->handler_type;
+            registration.period_milliseconds =
+              timer->period_milliseconds != 0
+                ? timer->period_milliseconds
+                : (timer->due_after_milliseconds != 0 ? timer->due_after_milliseconds : 1);
+            registration.overrun_policy =
+              timer->overrun_policy >= 1 && timer->overrun_policy <= 3 ? timer->overrun_policy : 1;
+            registration.max_catch_up_ticks =
+              timer->max_catch_up_ticks != 0 ? timer->max_catch_up_ticks : 1;
+            registration.stop_on_unhandled_exception = timer->stop_on_unhandled_exception;
+            if (bare) {
+                const auto completed =
+                  timer->next_tick_sequence != 0 ? timer->next_tick_sequence - 1 : 0;
+                registration.last_completed_delivery_index = completed;
+                registration.last_completed_scheduled_index = completed;
+                registration.next_scheduled_at_unix_milliseconds = timer->due_after_milliseconds;
+            } else {
+                registration.last_completed_delivery_index = timer->last_completed_delivery_index;
+                registration.last_completed_scheduled_index = timer->last_completed_scheduled_index;
+                registration.next_scheduled_at_unix_milliseconds =
+                  timer->next_scheduled_at_unix_milliseconds != 0
+                    ? timer->next_scheduled_at_unix_milliseconds
+                    : timer->due_after_milliseconds;
             }
-            std::sort (timers.begin (), timers.end (), [] (const auto &left, const auto &right) {
-                return left.first < right.first;
-            });
-            for (std::size_t position = 1; position < timers.size (); ++position) {
-                if (timers[position - 1].first == timers[position].first)
-                    return {};
-            }
-            for (const auto &[name, timer] : timers) {
-                const auto bare = timer->name.empty ();
-                protocol::relocation_envelope_timer_t registration;
-                registration.participant_id = participant_id;
-                registration.name = name;
-                registration.handler_type = timer->handler_type.empty ()
-                                              ? std::string (bare_timer_handler_type)
-                                              : timer->handler_type;
-                registration.period_milliseconds =
-                  timer->period_milliseconds != 0
-                    ? timer->period_milliseconds
-                    : (timer->due_after_milliseconds != 0 ? timer->due_after_milliseconds : 1);
-                registration.overrun_policy =
-                  timer->overrun_policy >= 1 && timer->overrun_policy <= 3 ? timer->overrun_policy
-                                                                           : 1;
-                registration.max_catch_up_ticks =
-                  timer->max_catch_up_ticks != 0 ? timer->max_catch_up_ticks : 1;
-                registration.stop_on_unhandled_exception = timer->stop_on_unhandled_exception;
-                if (bare) {
-                    const auto completed =
-                      timer->next_tick_sequence != 0 ? timer->next_tick_sequence - 1 : 0;
-                    registration.last_completed_delivery_index = completed;
-                    registration.last_completed_scheduled_index = completed;
-                    registration.next_scheduled_at_unix_milliseconds =
-                      timer->due_after_milliseconds;
-                } else {
-                    registration.last_completed_delivery_index =
-                      timer->last_completed_delivery_index;
-                    registration.last_completed_scheduled_index =
-                      timer->last_completed_scheduled_index;
-                    registration.next_scheduled_at_unix_milliseconds =
-                      timer->next_scheduled_at_unix_milliseconds != 0
-                        ? timer->next_scheduled_at_unix_milliseconds
-                        : timer->due_after_milliseconds;
-                }
-                envelope.timer_registrations.push_back (std::move (registration));
-                for (const auto &tick : timer->pending_ticks) {
-                    ++boundary;
-                    envelope.pending_timer_ticks.push_back (
-                      {participant_id, boundary, name, tick.delivery_index, tick.scheduled_index,
-                       tick.scheduled_at_unix_milliseconds, tick.skipped_ticks});
-                }
+            envelope.timer_registrations.push_back (std::move (registration));
+            for (const auto &tick : timer->pending_ticks) {
+                envelope.pending_timer_ticks.push_back (
+                  {participant_id, ++order, name, tick.delivery_index, tick.scheduled_index,
+                   tick.scheduled_at_unix_milliseconds, tick.skipped_ticks});
             }
         }
-        return protocol::encode_relocation_envelope (envelope, checksum);
     }
-    catch (...) {
-        return {};
-    }
+    return protocol::encode_relocation_envelope (envelope, checksum);
 }
 
 std::optional<std::vector<frozen_object_state_t>> maintenance_runtime_t::materialize_envelope (

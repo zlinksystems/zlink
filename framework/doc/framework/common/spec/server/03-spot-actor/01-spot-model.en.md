@@ -355,6 +355,11 @@ after queue merge and regular-route switch but before dispatch opens; for
 completes, held messages and timers are processed again. The application can
 start the next round from this callback.
 
+**A registration that is left on a Spot that started to close ends without the callback**, because no next
+application job follows. The same holds for a source that retires after its relocation completed: only the
+target reports `Relocated`. A registration that was already decided as `Continued` before the close calls the
+callback before the Spot closes.
+
 The callback is a no-op default implementation in the Spot interface.
 Choosing `ApplicationSignaled` doesn't force an override. In normal
 execution, each readiness registration creates one logical completion. If
@@ -470,9 +475,8 @@ Since Instance Spot doesn't support Actor membership, it doesn't provide
 Actor create/join/joined/leave/disconnect callbacks. In cold activation of a
 Missing Instance Spot, once the factory builds the instance, `Configure` and
 `OnInitializeAsync` run. It doesn't use the `OnCreateAsync` or empty creation
-request used for User Spot creation — instead, the first business message
-that started activation is preserved as the durable inbox's first record
-before Ready.
+request used for User Spot creation — instead, the first message
+that started activation is processed first after Ready.
 
 `OnClosingAsync` is called with reason `ExplicitClose` if the application
 normally closes it from its own context, `HostShutdown` if the host

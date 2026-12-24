@@ -133,9 +133,7 @@ Actor나 Spot이 현재 어느 node에 있고 어느 node가 owner인지 판단�
 
 Object가 없는 상태에서 생성 요청이 경쟁하면 Location Store의 `Creating` record를 먼저 확보한
 target 하나만 factory를 실행한다. 생성 중 process가 종료돼 target lifecycle이 끝난
-reservation은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제로 정리한다. 같은
-lifecycle에서 stored creation intent를 재개하는 범위는
-[Object lifecycle §3](../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)을 따르며, factory는
+reservation은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제로 정리한다. Factory는
 같은 입력으로 다시 호출될 수 있다.
 
 이 동작은 생성이 `Ready`로 공개되기 전의 recovery다. 이미 실행 중인 object의 owner 장애를
@@ -146,11 +144,10 @@ lifecycle에서 stored creation intent를 재개하는 범위는
 ### 4.4 Instance Spot cold activation과 owner 장애를 구분한다
 
 최초 message가 도착했을 때 Instance Spot을 만들고 준비하는 과정을
-[cold activation](../00-foundation/02-glossary.ko.md#cold-activation)이라고 한다. Framework는 최초 message와
-생성 record를 저장하므로 같은 target lifecycle이고 owner lease가 유효한 동안에는 `Creating` 또는 최초 message
-복원이 끊겨도 같은 generation으로 생성을 계속한다. Process가 종료돼 target lifecycle이 끝난 reservation은
-[Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제로 정리한다. 최초 message를 queue 선두에 복원하기 전에는
-새 message를 처리하지 않는다.
+[cold activation](../00-foundation/02-glossary.ko.md#cold-activation)이라고 한다. Target은 최초 message를
+memory에만 두므로, process가 종료되면 생성을 이어 가지 않는다. 남은 reservation은
+[Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제로 정리한다. 최초 message보다 먼저 새 message를
+처리하지 않는다.
 
 Instance Spot은 별도 create API를 호출하지 않고 `Missing` 상태에서 첫 message로 생성한다. 이
 특징은 object를 **언제 만드는지** 정할 뿐, `Ready` owner 장애 뒤 다른 node에서 object를
@@ -162,9 +159,9 @@ Instance Spot은 별도 create API를 호출하지 않고 `Missing` 상태에서
 | 현재 상태 | Instance intent가 있는 새 message의 처리 |
 |---|---|
 | Authority record가 없는 `Missing` | Eligible node 하나를 선택해 새 `ObjectGeneration`의 cold activation을 시작한다. |
-| `Creating`, 또는 owner lease가 유효하고 최초 message를 아직 queue 선두에 복원하지 않은 `Ready` | 같은 target lifecycle이면 저장한 생성 record와 최초 message로 같은 `ObjectGeneration`의 생성을 계속하고, 새 message는 그 뒤에 처리한다. Target lifecycle이 끝난 `Creating`은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas) 해제 뒤 `Missing`이 된다. 해제 전에는 새 incarnation을 만들지 않는다. |
-| Owner lease가 유효한 그 밖의 `Ready` | 현재 owner로 message를 보낸다. Cold activation을 시작하지 않는다. |
-| Owner lease가 무효인 `Ready` | [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제가 commit되면 `Missing`에서 새 `ObjectGeneration`의 cold activation을 시작한다. 이전 incarnation의 state와 수락된 operation은 이어받지 않는다. 최초 message의 완료를 기록하지 못한 `Ready`도 같으며 그 message는 다시 실행하지 않는다. 해제 조건을 만족하지 않으면 operation은 `Unavailable`로 끝난다. |
+| `Creating` | Source가 `Creating`을 읽은 operation은 [Object lifecycle §3](../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)을, target에 도착한 operation은 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)를 따른다. Target lifecycle이 끝난 `Creating`은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas) 해제 뒤 `Missing`이 된다. 해제 전에는 새 incarnation을 만들지 않는다. |
+| Owner lease가 유효한 `Ready` | 현재 owner로 message를 보낸다. Cold activation을 시작하지 않는다. |
+| Owner lease가 무효인 `Ready` | [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제가 commit되면 `Missing`에서 새 `ObjectGeneration`의 cold activation을 시작한다. 이전 incarnation의 state와 수락된 operation은 이어받지 않는다. 최초 message가 끝나지 않은 `Ready`도 같으며 그 message는 다시 실행하지 않는다. 해제 조건을 만족하지 않으면 operation은 `Unavailable`로 끝난다. |
 | Application의 explicit `Close`가 authority release까지 완료됨 | 이후 조회 결과는 `Missing`이다. 다음 Instance intent message는 새 `ObjectGeneration`의 cold activation을 시작할 수 있다. |
 | Application의 explicit `Close`가 진행 중임 | Instance intent message의 전달과 실행 대상은 [Spot 주소 메시징 §7·§9](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)를 따른다. |
 | 계획된 `Relocate`가 진행 중이거나 완료됨 | Relocation 계약에 따라 같은 object와 `ObjectGeneration`을 target으로 옮긴다. Cold activation이나 crash failover로 처리하지 않는다. |
@@ -172,15 +169,12 @@ Instance Spot은 별도 create API를 호출하지 않고 `Missing` 상태에서
 이 경로는 Location runtime §6.1의 해제 결과에 따른 새 incarnation 생성이다. 이전 incarnation의 state와
 수락된 operation을 복구하는 failover가 아니다.
 
-최초 생성 recovery 정보는 Instance Spot의 최초 생성에만 사용한다. Actor, User Spot, recovery
-pointer가 없는 `Ready` Instance Spot과 host relocation에는 적용하지 않는다. 저장과 재개 순서는
-[Location runtime](01-location-runtime.ko.md)의 최초 message 저장·재개 절이 정의한다.
 
 ## 5. Host relocation 장애
 
 `Relocate`는 실행 중인 source와 선택한 target이 상태와 아직 실행하지 않은 작업을 넘기는
 계획된 동작이다. 장애가 발생한 host를 대신할 owner를 찾는 operation이 아니다. 현재 version은
-source runtime, 선택한 target runtime, Location Store와 Relocation Store가 operation이 끝날
+source runtime, 선택한 target runtime, Location Store가 operation이 끝날
 때까지 실행되는 graceful handoff만 지원한다.
 
 | 실패 시점 | Framework의 처리 |
@@ -257,8 +251,8 @@ Framework가 수락 전 target을 다시 선택하거나 Store 결과를 재확�
   state machine의 서로 다른 입력으로 전달하는 방법을 설명한다.
 - [Transport liveness](../02-channel-transport/05-transport-liveness.ko.md)는 availability
   evidence와 authority release의 소유자를 분리한다.
-- [Service wire protocol](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation-recovery)은
-  같은 target의 최초 activation recovery에만 사용하는 durable root와 scan을 설명한다.
+- [Service wire protocol](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation)은
+  Instance Spot의 cold activation을 요청하는 command를 설명한다.
 
 ## 10. 검증 요구
 
@@ -285,12 +279,9 @@ Spot 하나의 global ID를 지정해 해당 Spot에 send 또는 request를 전�
 - Actor를 제거한 뒤 같은 ActorId로 다시 만들어도 이전 Session binding을 다시 사용하지 않는다.
 - Instance Spot은 `Missing`일 때만 cold activation을 시작한다. 무효 owner를 본 것만으로 `Missing`을
   만들지 않으며, [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제가 commit된 뒤 새
-  `ObjectGeneration`으로 시작하는 생성과 같은 target lifecycle의 최초 activation recovery를 구분한다.
-- `Ready` authority에 cold activation의 recovery root와 replay cursor를 가리키는 [activation recovery pointer](../00-foundation/02-glossary.ko.md#activation-recovery-pointer)가 남아 있더라도 최초 cold activation의
-  미완료 operation을 authority가 지정한 동일 target node·lifecycle에서, 그 authority의 owner lease가 유효한 동안
-  재개하는 데만 사용한다. Owner lease가 무효가 되면 재개하지 않고 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제를 따른다. Steady `Ready` owner 장애 뒤 다른 target을 선택하는 근거로 사용하지 않는다.
-- Instance Spot cold activation recovery를 Actor, User Spot, recovery pointer가 없는 `Ready` Instance Spot이나
-  host relocation에 사용하지 않는다.
+  `ObjectGeneration`으로 시작한다.
+- Instance Spot의 target process가 최초 message를 끝내기 전에 종료되면 다시 시작한 host도, 다른 target도 그 message를
+  실행하지 않는다. 다음 Instance intent message는 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제 뒤 새 incarnation에서 실행된다.
 
 **Host relocation과 Session 장애**
 

@@ -9,6 +9,7 @@ import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeMonitor;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
@@ -17,6 +18,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
@@ -329,13 +331,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             String securityIdentity,
             ZLinkMeshNodeObjectRole objectRole,
             String ownerId,
-            long leaseGeneration) {
+            long leaseGeneration,
+            ZLinkFrameworkRuntimeState hostState) {
         public PeerAdmissionExpectation(
                 String endpoint,
                 long lifecycleGeneration,
                 String securityIdentity,
                 ZLinkMeshNodeObjectRole objectRole) {
-            this(endpoint, lifecycleGeneration, securityIdentity, objectRole, null, 0);
+            this(endpoint, lifecycleGeneration, securityIdentity, objectRole, null, 0, null);
         }
 
         public PeerAdmissionExpectation {
@@ -747,8 +750,11 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Instance activation recovery is unavailable"));
     }
 
+    /** {@code committed} is the authority that the completed recovery left; null on failure. */
     default CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure) {
         return CompletableFuture.completedFuture(null);
     }
 
@@ -808,7 +814,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         }
 
         default CompletionStage<Void> recovered(
-                ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                ZLinkAuthoritySnapshot committed,
+                Throwable failure) {
             return CompletableFuture.completedFuture(null);
         }
 
