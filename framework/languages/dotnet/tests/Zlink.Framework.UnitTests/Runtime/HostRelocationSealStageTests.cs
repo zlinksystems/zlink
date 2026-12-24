@@ -15,6 +15,62 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class HostRelocationSealStageTests
 {
+    [Fact]
+    public async Task RouteMeshPeerReportsDrainingAfterRelocation()
+    {
+        var trace = new RelocationBehaviorTrace();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            false
+        );
+        var rid = source.LocalNodeRid;
+        var result = await source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = TimeSpan.FromSeconds(10),
+                }
+            );
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            false
+        );
+        var mesh = target.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await foreach (
+            var update in mesh.ObserveAsync(RelocationBehaviorHost.MeshName, timeout.Token)
+        )
+        {
+            var status = update.Status;
+            if (
+                !status.Peers.Any(peer =>
+                    peer.NodeRid == rid && peer.State == ZLinkPeerState.Draining
+                )
+            )
+                continue;
+            Assert.Equal(
+                ZLinkTopologyReason.Draining,
+                Assert.Single(status.Peers).UnavailableReason
+            );
+            Assert.Equal(ZLinkTopologyState.Ready, status.State);
+            Assert.True(status.IsReady);
+            Assert.Equal(0, status.ReadyPeerCount);
+            return;
+        }
+        Assert.Fail("The relocated source was not observed as draining.");
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
