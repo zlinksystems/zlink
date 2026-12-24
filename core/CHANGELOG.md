@@ -15,6 +15,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Fixed
 
 - A message of several parts whose last part exceeds the receive HWM is received once the messages before it have been read. Before, if an earlier message was still unread when it arrived, it was never received, and neither was anything behind it on that connection. This also affected a published event with one body part, because the topic is a part of its own (#56).
+- On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
 
 ## [1.34.0]
 
