@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
@@ -747,8 +748,11 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Instance activation recovery is unavailable"));
     }
 
+    /** {@code committed} is the authority that the completed recovery left; null on failure. */
     default CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure) {
         return CompletableFuture.completedFuture(null);
     }
 
@@ -808,7 +812,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         }
 
         default CompletionStage<Void> recovered(
-                ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                ZLinkAuthoritySnapshot committed,
+                Throwable failure) {
             return CompletableFuture.completedFuture(null);
         }
 
