@@ -50,6 +50,12 @@ class fq_t
       msg_t *msg_, pipe_t **pipe_, pipe_t::read_admission_fn *admission_,
       void *userdata_, read_candidate_fn candidate_ = NULL,
       void *candidate_userdata_ = NULL);
+    // The pipe that holds the parts behind the last part read, or NULL when no
+    // record is open, also because that pipe was deactivated in between. The
+    // caller takes those parts from the pipe itself and then ends the record
+    // here.
+    pipe_t *open_record_source ();
+    void end_record ();
     bool has_in ();
     size_t redrive_record_admission (size_t max_pipes_);
 

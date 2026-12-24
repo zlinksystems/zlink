@@ -348,6 +348,11 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
     creation_terminal_publication_t publication;
 };
 
+// These cases publish no terminal, so one completion kind covers them.
+class CreationReservationTest : public CreationTerminalTest
+{
+};
+
 void CreationTerminalTest::prepare_user_spot ()
 {
     ASSERT_TRUE (std::holds_alternative<object_aborted_t> (
@@ -512,7 +517,7 @@ void CreationTerminalTest::verify_creation_descriptor_conflict (bool user_spot)
     }
 }
 
-TEST_P (CreationTerminalTest, CapacityKeyUsesSharedUtf8AndRawRoutingIdHexAcrossLifecycles)
+TEST_P (CreationReservationTest, CapacityKeyUsesSharedUtf8AndRawRoutingIdHexAcrossLifecycles)
 {
     auto escaped = descriptor;
     escaped.mesh_name = "mesh /한";
@@ -553,7 +558,7 @@ TEST_P (CreationTerminalTest, CapacityKeyUsesSharedUtf8AndRawRoutingIdHexAcrossL
     EXPECT_EQ (after.value.bytes, bytes ("1"));
 }
 
-TEST_P (CreationTerminalTest, LiveTargetKeepsReservation)
+TEST_P (CreationReservationTest, LiveTargetKeepsReservation)
 {
     EXPECT_FALSE (repository
                     .release_ended_reservation (actor_authority_key (reserve_request.key.global_id),
@@ -562,7 +567,7 @@ TEST_P (CreationTerminalTest, LiveTargetKeepsReservation)
                     .value ());
 }
 
-TEST_P (CreationTerminalTest, ExpiredTargetReleasesPendingCapacity)
+TEST_P (CreationReservationTest, ExpiredTargetReleasesPendingCapacity)
 {
     owner_lease_time_store_t expired (provider.inner, fence.target.owner.owner_id,
                                       owner_lease_time_store_t::lease_view_t::expired);
@@ -586,7 +591,7 @@ TEST_P (CreationTerminalTest, ExpiredTargetReleasesPendingCapacity)
     expect_creation_request_count (0);
 }
 
-TEST_P (CreationTerminalTest, MissingPendingCounterReportsDataLostWithoutReleasingAuthority)
+TEST_P (CreationReservationTest, MissingPendingCounterReportsDataLostWithoutReleasingAuthority)
 {
     provider.write ({{}, {store_delete_t{capacity_key (descriptor, "actors", "pending")}}})
       .result ()
@@ -609,7 +614,7 @@ TEST_P (CreationTerminalTest, MissingPendingCounterReportsDataLostWithoutReleasi
       provider.read (capacity_key (descriptor, "actors", "pending")).result ().value ()));
 }
 
-TEST_P (CreationTerminalTest, UnderflowLeavesAuthorityAndCapacityUnchanged)
+TEST_P (CreationReservationTest, UnderflowLeavesAuthorityAndCapacityUnchanged)
 {
     provider
       .write (
@@ -645,7 +650,7 @@ TEST_P (CreationTerminalTest, UnderflowLeavesAuthorityAndCapacityUnchanged)
                fence.expected_store_version);
 }
 
-TEST_P (CreationTerminalTest, LateCommitWinsAgainstReleaseStoreBatch)
+TEST_P (CreationReservationTest, LateCommitWinsAgainstReleaseStoreBatch)
 {
     repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, fence.target.owner)
       .result ()
@@ -663,7 +668,7 @@ TEST_P (CreationTerminalTest, LateCommitWinsAgainstReleaseStoreBatch)
                     .value ());
 }
 
-TEST_P (CreationTerminalTest, DescriptorLifecycleReplacementReleasesReservedCapacity)
+TEST_P (CreationReservationTest, DescriptorLifecycleReplacementReleasesReservedCapacity)
 {
     ASSERT_EQ (
       repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, fence.target.owner)
@@ -681,7 +686,7 @@ TEST_P (CreationTerminalTest, DescriptorLifecycleReplacementReleasesReservedCapa
     ASSERT_TRUE (std::holds_alternative<object_reserved_t> (replacement));
 }
 
-TEST_P (CreationTerminalTest, OwnerSweepReleasesEndedLifecycleReservation)
+TEST_P (CreationReservationTest, OwnerSweepReleasesEndedLifecycleReservation)
 {
     ASSERT_EQ (
       repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, fence.target.owner)
@@ -713,7 +718,7 @@ TEST_P (CreationTerminalTest, OwnerSweepReleasesEndedLifecycleReservation)
     expect_creation_request_count (0);
 }
 
-TEST_P (CreationTerminalTest, OwnerSweepRetainsReservationWhenLeaseChangesDuringEndedRelease)
+TEST_P (CreationReservationTest, OwnerSweepRetainsReservationWhenLeaseChangesDuringEndedRelease)
 {
     ASSERT_EQ (
       repository.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, fence.target.owner)
@@ -743,27 +748,27 @@ TEST_P (CreationTerminalTest, OwnerSweepRetainsReservationWhenLeaseChangesDuring
     EXPECT_EQ (capacity_record (provider.inner, descriptor)["pending"]["actors"], 1);
 }
 
-TEST_P (CreationTerminalTest, CreationTransitionsFenceOwnerLeaseAndDescriptorVersion)
+TEST_P (CreationReservationTest, CreationTransitionsFenceOwnerLeaseAndDescriptorVersion)
 {
     verify_creation_conditions (false);
 }
 
-TEST_P (CreationTerminalTest, UserSpotCreationTransitionsFenceOwnerLeaseAndDescriptorVersion)
+TEST_P (CreationReservationTest, UserSpotCreationTransitionsFenceOwnerLeaseAndDescriptorVersion)
 {
     verify_creation_conditions (true);
 }
 
-TEST_P (CreationTerminalTest, SameLifecycleDescriptorRepublishRebuildsQualifiedConflict)
+TEST_P (CreationReservationTest, SameLifecycleDescriptorRepublishRebuildsQualifiedConflict)
 {
     verify_creation_descriptor_conflict (false);
 }
 
-TEST_P (CreationTerminalTest, UserSpotSameLifecycleDescriptorRepublishRebuildsQualifiedConflict)
+TEST_P (CreationReservationTest, UserSpotSameLifecycleDescriptorRepublishRebuildsQualifiedConflict)
 {
     verify_creation_descriptor_conflict (true);
 }
 
-TEST_P (CreationTerminalTest, PreviousLifecycleCommitIsRejected)
+TEST_P (CreationReservationTest, PreviousLifecycleCommitIsRejected)
 {
     provider.creation_writes.clear ();
     provider.before_next_write = [&] () -> task_t<void> {
@@ -904,7 +909,7 @@ TEST_P (CreationTerminalTest, LoweredCapacityLimitKeepsExistingReservations)
                GetParam () == completion_kind_t::created ? 2u : 1u);
 }
 
-TEST_P (CreationTerminalTest, ReserveCounterConflictKeepsOperationReservationIdentity)
+TEST_P (CreationReservationTest, ReserveCounterConflictKeepsOperationReservationIdentity)
 {
     ASSERT_TRUE (std::holds_alternative<object_aborted_t> (
       repository.abort ({reserve_request.key, fence}).result ().value ()));
@@ -942,6 +947,9 @@ INSTANTIATE_TEST_SUITE_P (CreationTerminalStates,
                           ::testing::Values (completion_kind_t::created,
                                              completion_kind_t::rejected,
                                              completion_kind_t::failed));
+INSTANTIATE_TEST_SUITE_P (CreationReservations,
+                          CreationReservationTest,
+                          ::testing::Values (completion_kind_t::created));
 
 std::vector<std::byte> from_hex (std::string_view value)
 {

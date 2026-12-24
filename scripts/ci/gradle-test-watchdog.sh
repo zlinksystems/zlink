@@ -1,45 +1,62 @@
 #!/usr/bin/env bash
+# gradle-test-watchdog.sh <quiet-seconds> <output-directory> <command...>
+#
+# Runs a Gradle command in the Gradle root and returns its status. The test processes are stuck when, for
+# <quiet-seconds>, they stay the same ones and none of them logs a test event (gradle/test-events). Then their
+# unfinished tests and thread dumps go to the output and to <output-directory>, and they are ended, so the test
+# task fails instead of waiting for the job limit.
 set -uo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: $0 <initial-delay-seconds> <interval-seconds> <output-directory>" >&2
+if [[ $# -lt 3 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Usage: $0 <quiet-seconds> <output-directory> <command...>" >&2
   exit 2
 fi
+quiet=$1
+output_dir=$2
+shift 2
 
-initial_delay=$1
-interval=$2
-output_dir=$3
-if ! [[ "$initial_delay" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || (( interval < 1 )); then
-  echo "Delay and interval must be non-negative integers; interval must be positive." >&2
-  exit 2
+# Process IDs as the JVM sees them. On Windows those are not Git Bash process IDs.
+test_processes() { jps -l | tr -d '\r' | awk '$2 ~ /GradleWorkerMain$/ { print $1 }' | sort; }
+if [[ "${OS:-}" == Windows_NT ]]; then
+  end_process() { taskkill //F //PID "$1"; }
+else
+  end_process() { kill -KILL "$1"; }
 fi
 
-mkdir -p "$output_dir"
-baseline_pids=" $(jps -lv 2>/dev/null | awk '$1 ~ /^[0-9]+$/ { printf "%s ", $1 }')"
-sleep "$initial_delay"
+# Prints "<start time> <display name> <unique ID>" of every test that started and did not end.
+unfinished_tests() {
+  awk -F'\t' '
+    $2 == "STARTED" { open[$3] = $1 "  " $4 "  " $3 }
+    $2 == "ENDED" { delete open[$3] }
+    END { for (id in open) print open[id] }' "$@" | sort
+}
 
-while :; do
-  timestamp=$(date -u +%Y%m%dT%H%M%SZ)
-  process_list=$(jps -lv 2>&1 || true)
-  while IFS= read -r process_line; do
-    [[ "$process_line" =~ ^([0-9]+)[[:space:]]+([^[:space:]]+) ]] || continue
-    pid=${BASH_REMATCH[1]}
-    main_class=${BASH_REMATCH[2]}
-    [[ "$baseline_pids" == *" ${pid} "* ]] && continue
-    case "$main_class" in
-      org.gradle.launcher.daemon.bootstrap.GradleDaemon|worker.org.gradle.process.internal.worker.GradleWorkerMain|org.gradle.process.internal.worker.GradleWorkerMain)
-        safe_class=${main_class//./_}
-        dump_file="${output_dir}/${timestamp}-pid-${pid}-${safe_class}.txt"
-        {
-          echo "UTC timestamp: ${timestamp}"
-          echo "PID: ${pid}"
-          echo "Process: ${process_line}"
-          echo
-          jstack -l "$pid"
-        } >"$dump_file" 2>&1 || echo "jstack exited with status $?" >>"$dump_file"
-        echo "Wrote JVM thread dump: ${dump_file}"
-        ;;
-    esac
-  done <<<"$process_list"
-  sleep "$interval"
-done
+watch() {
+  local processes state previous="" since pid
+  since=$(date +%s)
+  while sleep "$((quiet < 10 ? 1 : 10))"; do
+    processes=$(test_processes)
+    state="${processes} $(stat -c '%n %Y %s' */build/test-events/*/*.log 2>/dev/null)"
+    if [[ -z "${processes}" || "${state}" != "${previous}" ]]; then
+      previous=${state}
+      since=$(date +%s)
+      continue
+    fi
+    (($(date +%s) - since >= quiet)) || continue
+    mkdir -p "${output_dir}"
+    for pid in ${processes}; do
+      {
+        echo "STUCK: test process ${pid}, no test event for ${quiet} seconds"
+        echo "Unfinished tests, the last one started last (none: it hangs before or after its tests):"
+        unfinished_tests */build/test-events/*/"${pid}.log" 2>/dev/null
+        timeout 60 jstack -l "${pid}"
+      } 2>&1 | tee "${output_dir}/${pid}.txt"
+      end_process "${pid}"
+    done
+  done
+}
+
+watch &
+watcher=$!
+trap 'kill "${watcher}" 2>/dev/null' EXIT
+"$@"

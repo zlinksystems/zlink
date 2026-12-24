@@ -117,7 +117,8 @@ test('Redis relocation does not submit EVAL after a canceled EVALSHA', async () 
   }
 });
 
-test('Redis relocation defaults operation timeout to 5000 ms', async () => {
+test('Redis relocation defaults operation timeout to 5000 ms', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = {
     isReady: true,
     sendCommand() {
@@ -126,10 +127,13 @@ test('Redis relocation defaults operation timeout to 5000 ms', async () => {
   };
   const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'default-timeout' });
   try {
-    await assert.rejects(
+    const timedOut = assert.rejects(
       store.read({ value: 'subject' }),
       /timed out after 5000 ms/
     );
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5000);
+    await timedOut;
   } finally {
     await store.dispose();
   }

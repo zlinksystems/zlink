@@ -30,6 +30,9 @@ internal sealed class ZLinkStreamSessionTable(
         RoutingId,
         TaskCompletionSource<ZLinkStreamSessionRuntime?>
     > _sessionCreations = [];
+
+    // Packets of a connection that wait in the shared session ingress queue.
+    private readonly Dictionary<RoutingId, int> _queuedPackets = [];
     private readonly HashSet<RoutingId> _rejectedCreations = [];
     private readonly Queue<RoutingId> _rejectedCreationOrder = [];
     private CancellationToken? _rejectionCancellationToken;
@@ -263,6 +266,31 @@ internal sealed class ZLinkStreamSessionTable(
 
     public ValueTask<ZLinkStreamSessionRuntime?> TryGetAsync(RoutingId routingId) =>
         _lane.RunAsync(() => _sessions.GetValueOrDefault(routingId));
+
+    /// <summary>
+    /// Returns the session that can take the packet now. Otherwise counts the packet as queued
+    /// and returns null: the caller posts it to the session ingress queue and ends the count with
+    /// <see cref="CompleteQueuedPacketAsync"/>. While one packet of a connection is queued, the
+    /// next ones queue behind it, even when the session already exists.
+    /// </summary>
+    public ValueTask<ZLinkStreamSessionRuntime?> TryGetOrQueuePacketAsync(RoutingId routingId) =>
+        _lane.RunAsync(() =>
+        {
+            var queued = _queuedPackets.GetValueOrDefault(routingId);
+            if (queued == 0 && _sessions.TryGetValue(routingId, out var session))
+                return session;
+            _queuedPackets[routingId] = queued + 1;
+            return null;
+        });
+
+    public ValueTask CompleteQueuedPacketAsync(RoutingId routingId) =>
+        _lane.RunAsync(() =>
+        {
+            if (_queuedPackets[routingId] == 1)
+                _queuedPackets.Remove(routingId);
+            else
+                _queuedPackets[routingId]--;
+        });
 
     private void MarkLivenessDue(ZLinkStreamSessionRuntime.LivenessTimer timer) =>
         _lane.TryPost(

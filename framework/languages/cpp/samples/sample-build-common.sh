@@ -136,5 +136,5 @@ zlink_cpp_sample_run_framework_tests() {
     return 0
   fi
   zlink_cpp_sample_log_step "framework tests"
-  "${CTEST_BIN:-ctest}" --test-dir "$BUILD_DIR" -R "$regex" --output-on-failure
+  "${CTEST_BIN:-ctest}" --test-dir "$BUILD_DIR" -R "$regex" --output-on-failure --no-tests=error
 }

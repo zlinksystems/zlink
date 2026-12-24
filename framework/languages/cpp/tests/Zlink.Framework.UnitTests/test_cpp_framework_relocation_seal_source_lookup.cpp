@@ -36,28 +36,9 @@
 #include <vector>
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
+#include "../support/in_memory_location_repository_test_access.hpp"
 
 using namespace framework_relocation_seal_fixture;
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static std::promise<void> hold_lane (in_memory_location_repository_t &store)
-    {
-        std::promise<void> release, entered;
-        auto held = release.get_future ().share ();
-        auto running = entered.get_future ();
-        if (!store._lane.try_post ([held, &entered] {
-                entered.set_value ();
-                held.wait ();
-            }))
-            throw std::runtime_error ("store lane is closed");
-        running.wait ();
-        return release;
-    }
-};
-} // namespace zlink::framework::runtime
 
 using namespace zlink::framework;
 

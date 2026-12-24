@@ -19,7 +19,7 @@ resolve_jobs() {
   echo 1
 }
 
-UNITTEST_JOBS="$(resolve_jobs)"
+JOBS="$(resolve_jobs)"
 
 usage() {
   cat <<EOF
@@ -35,8 +35,8 @@ Options:
                          (default: ${LANES})
   --include-e2e          Append e2e to the default lane list
   --include-regression   Append regression to the selected lane list
-  --unittest-jobs N      Parallel jobs for the unittest lane
-                         (default: ${UNITTEST_JOBS})
+  --jobs N               Parallel jobs in each lane; tests that must run
+                         alone carry RUN_SERIAL (default: ${JOBS})
   -h, --help             Show this help text
 
 Examples:
@@ -69,8 +69,8 @@ while [[ $# -gt 0 ]]; do
       fi
       shift
       ;;
-    --unittest-jobs)
-      UNITTEST_JOBS="$2"
+    --jobs)
+      JOBS="$2"
       shift 2
       ;;
     -h|--help)
@@ -92,23 +92,19 @@ fi
 
 run_lane() {
   local lane="$1"
-  local jobs="$2"
 
-  echo "=== Running ${lane} lane (jobs=${jobs}) ==="
+  echo "=== Running ${lane} lane (jobs=${JOBS}) ==="
   ctest --test-dir "${BUILD_DIR}" \
-    --output-on-failure \
+    --output-on-failure --no-tests=error \
     -L "^${lane}$" \
-    -j "${jobs}"
+    -j "${JOBS}"
 }
 
 IFS=',' read -r -a LANE_ARRAY <<< "${LANES}"
 for lane in "${LANE_ARRAY[@]}"; do
   case "${lane}" in
-    unittest)
-      run_lane "${lane}" "${UNITTEST_JOBS}"
-      ;;
-    integration|e2e|regression)
-      run_lane "${lane}" 1
+    unittest|integration|e2e|regression)
+      run_lane "${lane}"
       ;;
     "")
       ;;

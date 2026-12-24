@@ -64,7 +64,7 @@ The function consumes every input slot on both success and failure and leaves it
 zero-length message. If the call fails, the peer sees none of the record's parts. Retain the complete
 record before the call if it may need to be sent again. A failed request submit returns ID `0` and
 creates neither a completion nor a context echo. If a reply fails, the complete retained reply can
-be resubmitted while the logical RID and token remain valid.
+be resubmitted while the token has not ended.
 
 Receive output slots need not be initialized before the call. On success, ownership of the leading
 `*part_count_out_` slots moves to the caller, which releases them exactly once with
@@ -239,7 +239,7 @@ Every call consumes all input slots, regardless of result, and leaves them empty
 `part_count_` must be positive.
 
 The call validates the RID, token, and REQUEST-complete state and atomically checks out the token.
-A failed reply submission releases token checkout. A concurrent reply call using the same token returns `ZLINK_SUBMIT_INVALID_STATE` with `EBUSY`, consumes that call’s input slots, and leaves the existing checkout in place. Reply route selection, admission results, token lifetime, and input consumption follow [Socket Common Request and reply](README.en.md#request-and-reply).
+A failed reply submission releases token checkout. A submission that fails because its pair ended consumes the token. A concurrent reply call using the same token returns `ZLINK_SUBMIT_INVALID_STATE` with `EBUSY`, consumes that call’s input slots, and leaves the existing checkout in place. The transport pair a reply goes to, admission results, token lifetime, and input consumption follow [Socket Common Request and reply](README.en.md#request-and-reply).
 
 Token IDs increase monotonically on the responder socket and are not reused before close. If Core cannot produce the next nonzero ID, it does not enqueue the new REQUEST; it completes the requester with `ZLINK_REQUEST_INTERNAL_ERROR` through an internal error reply and creates no token or slot. Live-token registry admission and resumption follow [Socket Common Request and reply](README.en.md#request-and-reply).
 
@@ -261,10 +261,16 @@ submit succeeds. While an unread `ZLINK_COMPLETION_WRITABLE` record exists, `ZLI
 `ZLINK_POLLCOMPLETION` are level-held, and the precise per-RID signal is that record's token and
 `peer_rid`. Results of SEND and REQUEST operations retained by Core are received through
 `ZLINK_POLLCOMPLETION` and `zlink_completion_recv()`. Reply submit creates no completion.
-When `zlink_reply()` ends with `ZLINK_SUBMIT_BACKPRESSURED` (`EAGAIN`), Core waits for the write credit of that
-source RID to recover and then sets `ZLINK_POLLOUT`. A reply creates no wait token or completion record, so there
-is no per-RID signal: recovery of another reply route can set it first, and resubmitting the same reply then may
-end with `BACKPRESSURED` again.
+When `zlink_reply()` ends with `ZLINK_SUBMIT_BACKPRESSURED` (`EAGAIN`), Core waits for the write credit of
+the transport pair that reply goes to and sets `ZLINK_POLLOUT` when it recovers. Core also sets
+`ZLINK_POLLOUT` when that pair ends during the wait; the resubmitted reply then ends with `NOT_FOUND` or
+`NOT_CONNECTED`. A reply creates no wait token or completion record, so there
+is no per-RID signal: the recovery or end of another pair can set it first, and resubmitting the same reply then may
+end with `BACKPRESSURED` again. Each socket has one recovery signal. When another
+submission on the same socket succeeds or fails, a signal already set can be cleared, or a later
+recovery or end of the pair may not set it. An application that holds blocked replies therefore
+resubmits all of them when it sees `ZLINK_POLLOUT`, and also at an interval the application chooses
+when it is not set.
 
 ### 10.1 Observing the selected route
 
@@ -426,7 +432,7 @@ and status snapshots. Each item maps to one test.
 - `ZLINK_POLLIN` is set when a complete raw record can be received. `ZLINK_POLLOUT` indicates only
   that retry after backpressure is worthwhile and does not guarantee that the next submit succeeds.
 - While an unread `ZLINK_COMPLETION_WRITABLE` record exists, `ZLINK_POLLOUT` and `ZLINK_POLLCOMPLETION` are level-held, and draining through `NO_DATA` clears them.
-- When a raw reply is refused by backpressure, `ZLINK_POLLOUT` is set when the write credit of that source RID recovers ([§10](#10-results-and-readiness)). Replies have no per-RID WRITABLE record.
+- When a raw reply is refused by backpressure, `ZLINK_POLLOUT` is set when the write credit of the transport pair that reply goes to recovers or when that pair ends ([§10](#10-results-and-readiness)). Replies have no per-RID WRITABLE record.
 
 **Receive flow state**
 - Setting the current state again succeeds and sends nothing.

@@ -151,7 +151,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 new ZLinkFrameworkRelocationOptions
                 {
                     Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                    Deadline = TimeSpan.FromSeconds(10),
+                    // The held read waits for the whole deadline. The refusal comes far earlier.
+                    Deadline = TimeSpan.FromSeconds(holdSourceRead ? 2 : 10),
                 },
                 CancellationToken.None
             )

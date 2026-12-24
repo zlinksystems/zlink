@@ -161,6 +161,22 @@ Actor 생성 요청은 Entry Spot이 승인하거나 거절한다. Actor를 소�
 소멸 호출은 현재 instance를 받고 membership callback을 다시 실행하지 않는다. Framework의 등록 기록과
 묶인 session 경로를 정리한다.
 
+**소멸 호출은 "없애는 중"이라고 기록된 때에 돌아온다.** Entry Spot context의 호출과 Actor manager의 `destroy`가 같고, 어디서 불러도 같다. 그때부터 그 Actor는
+새 메시지를 받지 않는다. 남은 정리(하던 일 마치기, session 묶음 풀기, 기록 지우기)는 기다리지 않는다. 콜백·핸들러·타이머에서
+불렀으면 정리는 그것이 끝난 뒤에 이어진다.
+
+정리가 끝난 뒤에 할 일이 같은 ID의 Actor를 다시 만드는 것이면, 정리를 따로 기다리지 않고 그 콜백·핸들러·타이머 밖에서
+`getOrCreate`를 부른다. `getOrCreate`가 정리가 끝나기를 기다린다.
+
+그래서 다음 두 가지를 지킨다.
+
+- **콜백·핸들러·타이머에서 Actor를 없앴으면 그 자리에서 같은 ID로 다시 만들지 않는다.** 아직 없애는 중이므로 `create`는 `AlreadyExists`로,
+  `getOrCreate`는 `InvalidOperation`으로 바로 실패한다. 다시 만들 일은 그 콜백·핸들러·타이머가 끝난 뒤에
+  `getOrCreate`로 한다. 예를 들어 client가 다시 들어올 때다. 정리가 아직 끝나지 않았으면 `create`는 `AlreadyExists`로
+  실패한다.
+- **호출이 돌아온 것을 "정리가 끝났다"로 읽지 않는다.** "없애는 중"이라고 기록하지 못하면 호출이 그 오류로 실패하지만,
+  남은 정리의 실패는 그 자리에서 알 수 없다.
+
 ## 4. User Spot — application이 만드는 Spot
 
 stable type을 지정해 만들며, 돌아오는 id가 그 뒤 모든 호출의 주소다. 생성 callback에서 거절하면

@@ -107,7 +107,6 @@ set(known_labels
   framework-extension
   framework-client-server
   framework-monitoring
-  parity
   ActorGateway
   CH-001
   CH-006
@@ -195,14 +194,15 @@ foreach(label_line IN LISTS wildcard_label_lines)
   endif()
 endforeach()
 
+# Whole lines without trimming: the listing below separates labels with spaces, so a label that
+# contains one must be rejected here as unknown.
 string(REGEX MATCHALL
-  "(^|\n)  [A-Za-z0-9_-]+"
+  "(^|\n)  [^\r\n]+"
   label_lines
   "${print_labels_output}")
 set(actual_labels)
 foreach(label_line IN LISTS label_lines)
-  string(REGEX REPLACE "^(\\n)?  " "" actual_label "${label_line}")
-  string(STRIP "${actual_label}" actual_label)
+  string(REGEX REPLACE "^\n?  " "" actual_label "${label_line}")
   list(APPEND actual_labels "${actual_label}")
   list(FIND known_labels "${actual_label}" known_index)
   if(known_index EQUAL -1)
@@ -218,54 +218,50 @@ foreach(label IN LISTS required_labels)
   endif()
 endforeach()
 
+# string(JSON) parses its whole input on every call, so reading the tests one by one from
+# --show-only=json-v1 is quadratic in the test count. The verbose listing names every test
+# with its labels in plain lines that a single regex pass can split.
 execute_process(
   COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${ZLINK_FRAMEWORK_CPP_BUILD_DIR}"
-    -C "${ZLINK_FRAMEWORK_CPP_CONFIGURATION}" --show-only=json-v1
-  RESULT_VARIABLE test_json_result
-  OUTPUT_VARIABLE test_json_output
-  ERROR_VARIABLE test_json_error)
-if(NOT test_json_result EQUAL 0)
-  message(FATAL_ERROR "ctest test metadata print failed: ${test_json_error}")
+    -C "${ZLINK_FRAMEWORK_CPP_CONFIGURATION}" -N -V
+  RESULT_VARIABLE test_list_result
+  OUTPUT_VARIABLE test_list_output
+  ERROR_VARIABLE test_list_error)
+if(NOT test_list_result EQUAL 0)
+  message(FATAL_ERROR "ctest test metadata print failed: ${test_list_error}")
 endif()
 
-string(JSON test_count LENGTH "${test_json_output}" tests)
-if(test_count GREATER 0)
-  math(EXPR test_last_index "${test_count} - 1")
-  foreach(test_index RANGE ${test_last_index})
-    # Each string(JSON) call parses its whole input; read one test's object from the
-    # full metadata once and query that object, so the scan stays linear in the test count.
-    string(JSON test_json GET "${test_json_output}" tests ${test_index})
-    string(JSON test_name GET "${test_json}" name)
-    string(JSON property_count LENGTH "${test_json}" properties)
-    set(test_tiers)
-    if(property_count GREATER 0)
-      math(EXPR property_last_index "${property_count} - 1")
-      foreach(property_index RANGE ${property_last_index})
-        string(JSON property_name GET "${test_json}" properties ${property_index} name)
-        if(property_name STREQUAL "LABELS")
-          string(JSON label_count LENGTH "${test_json}" properties ${property_index} value)
-          if(label_count GREATER 0)
-            math(EXPR label_last_index "${label_count} - 1")
-            foreach(label_index RANGE ${label_last_index})
-              string(JSON test_label GET "${test_json}"
-                properties ${property_index} value ${label_index})
-              list(FIND ZLINK_FRAMEWORK_CPP_TEST_TIERS "${test_label}" tier_index)
-              if(NOT tier_index EQUAL -1)
-                list(APPEND test_tiers "${test_label}")
-              endif()
-            endforeach()
-          endif()
-        endif()
-      endforeach()
-    endif()
-    list(LENGTH test_tiers tier_count)
-    if(NOT tier_count EQUAL 1)
-      message(FATAL_ERROR
-        "CTest test ${test_name} must have exactly one tier label "
-        "(${ZLINK_FRAMEWORK_CPP_TEST_TIERS}); found: ${test_tiers}")
+# CTest omits the Labels line for a test that has no labels.
+string(REGEX MATCHALL
+  "\n(Labels: [^\r\n]*\r?\n)?  Test +#[0-9]+: [^\r\n]*"
+  test_entries
+  "${test_list_output}")
+list(LENGTH test_entries test_count)
+if(NOT test_list_output MATCHES "\nTotal Tests: ([0-9]+)"
+    OR NOT CMAKE_MATCH_1 EQUAL test_count)
+  message(FATAL_ERROR
+    "read ${test_count} tests from the ctest listing, which does not match its Total Tests")
+endif()
+
+foreach(test_entry IN LISTS test_entries)
+  string(REGEX MATCH
+    "^\n(Labels: ([^\r\n]*)\r?\n)?  Test +#[0-9]+: ([^\r\n]*)" test_entry "${test_entry}")
+  set(test_name "${CMAKE_MATCH_3}")
+  string(REPLACE " " ";" test_labels "${CMAKE_MATCH_2}")
+  set(test_tiers)
+  foreach(test_label IN LISTS test_labels)
+    list(FIND ZLINK_FRAMEWORK_CPP_TEST_TIERS "${test_label}" tier_index)
+    if(NOT tier_index EQUAL -1)
+      list(APPEND test_tiers "${test_label}")
     endif()
   endforeach()
-endif()
+  list(LENGTH test_tiers tier_count)
+  if(NOT tier_count EQUAL 1)
+    message(FATAL_ERROR
+      "CTest test ${test_name} must have exactly one tier label "
+      "(${ZLINK_FRAMEWORK_CPP_TEST_TIERS}); found: ${test_tiers}")
+  endif()
+endforeach()
 
 execute_process(
   COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${ZLINK_FRAMEWORK_CPP_BUILD_DIR}"

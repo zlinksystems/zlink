@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStat
 import systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -43,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ZLinkClientServerM6ARuntimeTest {
     @Test
     void closeWaitsForTheReceiveOwnerAndTheOwnerClosesTheDealer() throws Exception {
-        for (int round = 0; round < 50; round++) {
+        for (int round = 0; round < ZLinkTestRepeat.count(50); round++) {
             WaitingDealer dealer = new WaitingDealer();
             ZLinkClientServerClientRuntime client =
                     new ZLinkClientServerClientRuntime(
@@ -65,21 +66,16 @@ final class ZLinkClientServerM6ARuntimeTest {
     @Test
     void closeFromTheReceiveOwnerItselfClosesTheDealerAfterTheWaitReturns() throws Exception {
         WaitingDealer dealer = new WaitingDealer();
-        final ZLinkClientServerClientRuntime[] holder = new ZLinkClientServerClientRuntime[1];
-        // A completion dispatched inside the poller wait closes its own client runtime.
-        dealer.duringWait =
-                () -> {
-                    if (holder[0] != null) {
-                        holder[0].close();
-                    }
-                };
-        holder[0] =
+        ZLinkClientServerClientRuntime client =
                 new ZLinkClientServerClientRuntime(
                         "orders",
                         dealer,
                         () -> {},
                         (ignoredChannel, ignoredFailure) -> {},
                         System::nanoTime);
+        // A completion dispatched inside the poller wait closes its own client runtime. The owner
+        // may already wait; its next wait runs this.
+        dealer.duringWait = client::close;
 
         assertTrue(dealer.closed.await(10, TimeUnit.SECONDS));
         assertEquals(1, dealer.closes.get());

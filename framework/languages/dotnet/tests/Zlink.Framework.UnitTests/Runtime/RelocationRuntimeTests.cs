@@ -1280,11 +1280,9 @@ public sealed partial class RelocationRuntimeTests
         var store = new RecordingAuthorityStore { ReadFailuresRemaining = 1 };
         store.Seed(participant.AuthorityKey, snapshot);
         using var services = new ServiceCollection().BuildServiceProvider();
-        var target = new ZLinkSpotRetireTargetRuntime(
-            services,
-            null!,
-            new ZLinkFrameworkRegistration()
-        );
+        var registration = new ZLinkFrameworkRegistration();
+        registration.Locations.Options.PollingInterval = TimeSpan.FromMilliseconds(10);
+        var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
             new ZLinkRelocationStored("source-staging-root", 19, default, DateTimeOffset.UtcNow),
@@ -4420,29 +4418,6 @@ public sealed partial class RelocationRuntimeTests
             participants
         );
     }
-
-    private static ZLinkMeshNodeDescriptor SourceDescriptor(
-        RoutingId rid,
-        ulong lifecycleGeneration,
-        string ownerId,
-        long leaseGeneration
-    ) =>
-        new(
-            "mesh",
-            rid,
-            lifecycleGeneration,
-            1,
-            "tcp://127.0.0.1:5000",
-            new Dictionary<string, int>(),
-            "source-security",
-            ownerId,
-            leaseGeneration,
-            DateTimeOffset.UtcNow
-        )
-        {
-            State = ZLinkFrameworkRuntimeState.Serving,
-            ObjectRole = ZLinkMeshNodeObjectRole.Server,
-        };
 
     private static ZLinkRelocationPublicationRequest CreateRequest(
         ZLinkRelocationEnvelope envelope

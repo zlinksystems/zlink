@@ -1,5 +1,4 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
-const { MessageChannel } = require('node:worker_threads');
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const test = require('node:test');
@@ -28,6 +27,9 @@ const {
   ZLinkRuntimeMetrics
 } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
 const flowContext = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
+const {
+  zlinkRuntimeDefaultLocationOptions
+} = require('../../packages/framework/dist/contracts/Locations/Options');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -286,7 +288,11 @@ for (const path of ['coordinator', 'shell', 'wide']) {
             };
           },
           async compareExchangeAuthority(_key, expected, mutation, storeSignal) {
-            if (sourceStops && mutation.relocation === undefined) {
+            // The Preserve writes Aborted when the row holds this relocation.
+            if (
+              sourceStops &&
+              (mutation.relocation === undefined || mutation.relocation?.phase === 'aborted')
+            ) {
               storeSignals.push([
                 'compareExchangeAuthority',
                 storeSignal,
@@ -347,7 +353,10 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       const settle = runtime.settleSourceAuthority.bind(runtime);
       runtime.settleSourceAuthority = async (...args) => {
         now += interruptionDelay?.after ?? 0;
-        if (windowControl) await followExpiration;
+        if (windowControl) {
+          t.mock.timers.tick(zlinkRuntimeDefaultLocationOptions.messageFollowDurationMs);
+          await followExpiration;
+        }
         if (scenario === 'window-store-primary') throw storeFailure;
         if (scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup')
           return 'source';
@@ -401,8 +410,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           : undefined;
       const metric =
         path === 'coordinator' ? metrics.startRelocation('mesh', 'actor', 'recreate') : undefined;
-      const keepAlive = windowControl ? new MessageChannel() : undefined;
-      keepAlive?.port1.on('message', () => {});
+      if (windowControl) t.mock.timers.enable({ apis: ['setTimeout'] });
       try {
         if (path === 'coordinator') {
           const relocate = () =>
@@ -471,8 +479,6 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           String(error)
         );
       } finally {
-        keepAlive?.port1.close();
-        keepAlive?.port2.close();
         if (host === undefined) await runtime.dispose();
         else {
           try {

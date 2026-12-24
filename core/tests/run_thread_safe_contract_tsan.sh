@@ -65,7 +65,7 @@ cmake --build "${BUILD_DIR}" -j"$(nproc)" \
 for test_name in "${TEST_NAMES[@]}"; do
   echo "=== TSAN ${test_name} ==="
   ctest --test-dir "${BUILD_DIR}" \
-    --output-on-failure \
+    --output-on-failure --no-tests=error \
     -R "^${test_name}$"
 done
 

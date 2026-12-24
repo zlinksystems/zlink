@@ -3,6 +3,8 @@
 #include <cassert>
 #include <limits>
 
+namespace
+{
 enum class state
 {
     Ready,
@@ -14,6 +16,7 @@ struct dto
     std::uint64_t unsigned64 = std::numeric_limits<std::uint64_t>::max ();
     state status = state::Closed;
 };
+} // namespace
 template <> struct zlink::json::enum_traits<state>
 {
     static constexpr auto values = std::array{zlink::json::enum_value (state::Ready, "Ready"),

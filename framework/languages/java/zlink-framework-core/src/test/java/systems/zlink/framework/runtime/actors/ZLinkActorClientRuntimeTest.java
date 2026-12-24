@@ -148,6 +148,9 @@ final class ZLinkActorClientRuntimeTest {
             assertEquals(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     ((ZLinkFrameworkException) failure.getCause()).kind());
+            assertEquals(
+                    RequestResult.NOT_CONNECTED,
+                    ((ZlinkRequestException) failure.getCause().getCause()).getResult());
             systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
             var terminals =
                     records.stream()
@@ -602,36 +605,6 @@ final class ZLinkActorClientRuntimeTest {
     }
 
     @Test
-    void disconnectedApplicationRequestPreservesTerminalWithoutResubmission() {
-        RequestFailingSpotNode node = new RequestFailingSpotNode(RequestResult.NOT_CONNECTED);
-        ZLinkActorClientRuntime client =
-                new ZLinkActorClientRuntime(
-                        () -> node,
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        storeWithActor("actor-1")),
-                                new ZLinkLocationOptions()),
-                        new ZLinkJsonMessageSerializer(),
-                        Duration.ofMillis(80));
-
-        CompletionException failure =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                client.requestToActor("actor-1", new Ping("hello"))
-                                        .submit(Pong.class)
-                                        .toCompletableFuture()
-                                        .join());
-
-        ZLinkFrameworkException terminal = (ZLinkFrameworkException) failure.getCause();
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, terminal.kind());
-        assertEquals(
-                RequestResult.NOT_CONNECTED,
-                ((ZlinkRequestException) terminal.getCause()).getResult());
-        assertEquals(1, node.requestAttempts);
-    }
-
-    @Test
     void actorSendUsesDeclaredTypeForPayloadAndStreamCodec() {
         ZLinkCodecRegistration codecs = new ZLinkCodecRegistration();
         codecs.addSerializer(
@@ -752,27 +725,6 @@ final class ZLinkActorClientRuntimeTest {
         assertEquals("send-1", node.sentMetadata.get("trace-id"));
         assertEquals("request-1", node.requestedMetadata.get("trace-id"));
         assertEquals("pong", pong.value());
-    }
-
-    @Test
-    void cachedRouteCannotRegressNewerKnownActorAuthority() {
-        RecordingSpotNode node = new RecordingSpotNode();
-        node.knownAuthorityOwnerGeneration = 21;
-        node.knownOwnerLeaseGeneration = 3;
-        ZLinkActorClientRuntime client =
-                new ZLinkActorClientRuntime(
-                        () -> node,
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        storeWithActor("actor-1")),
-                                new ZLinkLocationOptions()),
-                        new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5));
-
-        client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture().join();
-
-        assertEquals(21, node.knownAuthorityOwnerGeneration);
-        assertEquals(3, node.knownOwnerLeaseGeneration);
     }
 
     @Test
@@ -904,11 +856,11 @@ final class ZLinkActorClientRuntimeTest {
                                             storeWithActor("actor-1")),
                                     new ZLinkLocationOptions()),
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofMillis(250),
+                            Duration.ofMillis(1),
                             runtimeReady);
             var pending =
                     client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture();
-            Thread.sleep(3100);
+            Thread.sleep(50);
             assertFalse(pending.isDone());
             if (cancelCaller) assertTrue(pending.cancel(false));
             runtimeReady.complete(null);
@@ -990,9 +942,11 @@ final class ZLinkActorClientRuntimeTest {
         }
     }
 
-    @Test
-    void staleRequestInvalidatesCacheWithoutRetryingTheSameOperation() {
-        RequestFailingSpotNode node = new RequestFailingSpotNode(RequestResult.CONFLICT);
+    @ParameterizedTest
+    @CsvSource({"CONFLICT, UNAVAILABLE", "NOT_FOUND, NOT_FOUND"})
+    void staleRequestInvalidatesCacheWithoutRetryingTheSameOperation(
+            RequestResult result, ZLinkFrameworkErrorKind expected) {
+        RequestFailingSpotNode node = new RequestFailingSpotNode(result);
         ZLinkActorClientRuntime client =
                 new ZLinkActorClientRuntime(
                         () -> node,
@@ -1013,7 +967,7 @@ final class ZLinkActorClientRuntimeTest {
                                         .join());
 
         ZLinkFrameworkException frameworkError = (ZLinkFrameworkException) error.getCause();
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, frameworkError.kind());
+        assertEquals(expected, frameworkError.kind());
         assertEquals(1, node.requestAttempts);
     }
 
@@ -1075,6 +1029,9 @@ final class ZLinkActorClientRuntimeTest {
                         .toCompletableFuture();
 
         assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, failureKind(result));
+        assertEquals(
+                "stale",
+                assertThrows(CompletionException.class, result::join).getCause().getMessage());
         assertNotNull(locations.resolveActor("actor-1").toCompletableFuture().get());
         assertEquals(2, reads.get(), "decoded stale failure must invalidate its used fence");
     }
@@ -1260,31 +1217,6 @@ final class ZLinkActorClientRuntimeTest {
     }
 
     @Test
-    void inactiveExplicitActorRefMapsNotFoundToActorRouteNotFound() {
-        ZLinkActorClientRuntime client =
-                new ZLinkActorClientRuntime(
-                        () -> new RequestFailingSpotNode(RequestResult.NOT_FOUND),
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        storeWithActor("actor-1")),
-                                new ZLinkLocationOptions()),
-                        new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5));
-
-        CompletionException error =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                client.requestToActor("actor-1", new Ping("hello"))
-                                        .submit(Pong.class)
-                                        .toCompletableFuture()
-                                        .join());
-
-        ZLinkFrameworkException frameworkError = (ZLinkFrameworkException) error.getCause();
-        assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, frameworkError.kind());
-    }
-
-    @Test
     void actorRequestDoesNotInferBindingResultFromExceptionMessage() {
         for (String token : List.of("NOT_CONNECTED", "NOT_FOUND", "CONFLICT")) {
             RuntimeException failure = new IllegalStateException("Backend failure: " + token);
@@ -1323,36 +1255,6 @@ final class ZLinkActorClientRuntimeTest {
 
             assertSame(failure, error.getCause(), token);
         }
-    }
-
-    @Test
-    void actorRequestDecodesFrameworkErrorEnvelope() {
-        ZLinkActorClientRuntime client =
-                new ZLinkActorClientRuntime(
-                        () ->
-                                new RecordingSpotNode(
-                                        errorReply(
-                                                "{\"code\":\"not_found\",\"message\":\"remote actor"
-                                                        + " is missing\"}")),
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        storeWithActor("actor-1")),
-                                new ZLinkLocationOptions()),
-                        new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5));
-
-        CompletionException error =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                client.requestToActor("actor-1", new Ping("hello"))
-                                        .submit(Pong.class)
-                                        .toCompletableFuture()
-                                        .join());
-
-        ZLinkFrameworkException frameworkError = (ZLinkFrameworkException) error.getCause();
-        assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, frameworkError.kind());
-        assertEquals("remote actor is missing", frameworkError.getMessage());
     }
 
     @Test

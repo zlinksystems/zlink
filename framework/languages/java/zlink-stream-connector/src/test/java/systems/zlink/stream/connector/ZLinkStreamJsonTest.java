@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -170,51 +172,6 @@ final class ZLinkStreamJsonTest {
     }
 
     @Test
-    void typedWaitResolvesPayload() throws Exception {
-        FakeConnector connector = new FakeConnector(optionsWithCodec());
-
-        CompletionStage<ZLinkStreamMessage<AnnotatedPayload>> pending =
-                connector
-                        .waitFor("custom.packet")
-                        .timeout(Duration.ofSeconds(1))
-                        .submit(AnnotatedPayload.class);
-
-        connector
-                .handler
-                .handleAsync(
-                        new ZLinkStreamMessage<>(
-                                "custom.packet",
-                                ZLinkStreamJson.encode(
-                                        "custom.packet", new AnnotatedPayload("match")),
-                                Map.of()))
-                .toCompletableFuture()
-                .join();
-
-        assertEquals("match", pending.toCompletableFuture().get().payload().value());
-    }
-
-    @Test
-    void typedWaitUsesConnectorRequestTimeoutByDefault() throws Exception {
-        FakeConnector connector = new FakeConnector(optionsWithCodec());
-
-        CompletionStage<ZLinkStreamMessage<AnnotatedPayload>> pending =
-                connector.waitFor("custom.packet").submit(AnnotatedPayload.class);
-
-        connector
-                .handler
-                .handleAsync(
-                        new ZLinkStreamMessage<>(
-                                "custom.packet",
-                                ZLinkStreamJson.encode(
-                                        "custom.packet", new AnnotatedPayload("match")),
-                                Map.of()))
-                .toCompletableFuture()
-                .join();
-
-        assertEquals("match", pending.toCompletableFuture().get().payload().value());
-    }
-
-    @Test
     void encodedRequestCanDecodeTypedReplyWithConfiguredCodec() throws Exception {
         FakeConnector connector = new FakeConnector(optionsWithCodec());
 
@@ -232,12 +189,15 @@ final class ZLinkStreamJsonTest {
         assertEquals("reply", reply.value());
     }
 
-    @Test
-    void connectorTypedWaitUsesConfiguredCodec() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void connectorTypedWaitUsesConfiguredCodec(boolean explicitTimeout) throws Exception {
         FakeConnector connector = new FakeConnector(optionsWithCodec());
 
+        var wait = connector.waitFor("custom.packet");
+        if (explicitTimeout) wait = wait.timeout(Duration.ofSeconds(1));
         CompletionStage<ZLinkStreamMessage<AnnotatedPayload>> pending =
-                connector.waitFor("custom.packet").submit(AnnotatedPayload.class);
+                wait.submit(AnnotatedPayload.class);
 
         connector
                 .handler

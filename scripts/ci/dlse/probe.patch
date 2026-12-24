@@ -1,0 +1,54 @@
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+index c3f8becca2..1a1e4bb2d8 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+@@ -761,6 +761,49 @@ public sealed partial class LocationRuntimeTests
+         }
+     }
+ 
++    [Theory]
++    [InlineData(true)]
++    [InlineData(false)]
++    public async Task Probe_OverlappingRenewals(bool direct)
++    {
++        await using var recovery = await RecoveryRequests.StartAsync();
++        var locations = recovery.Host.Locations;
++        var discarded = ObserveDiscards(locations);
++        await recovery.FailRenewalAsync();
++        var key = RecoveryRequests.AuthorityKey(recovery.Spot);
++        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var reads = 0;
++        recovery.Store.AroundAuthorityRead = async (read, after) =>
++        {
++            if (read != key || !after)
++                return;
++            if (Interlocked.Increment(ref reads) == 2)
++                both.TrySetResult();
++            await Task.WhenAny(both.Task, Task.Delay(1500));
++        };
++        using var stop = new CancellationTokenSource();
++        var other = direct
++            ? Task.Run(async () =>
++            {
++                var options = new ZLinkLocationOptions();
++                while (recovery.Time.GetElapsedTime(0) < options.OwnerLeaseTtl)
++                    await Task.Yield();
++                while (!stop.IsCancellationRequested)
++                    await locations.RenewOwnerLeaseOnceAsync();
++            })
++            : Task.CompletedTask;
++        try
++        {
++            await recovery.ReplaceOwnerTokenAsync();
++        }
++        finally
++        {
++            stop.Cancel();
++            await other;
++        }
++        Assert.True(discarded.Count == 0, $"reads={reads} discarded={string.Join(",", discarded.Select(item => item.GetType().Name))}");
++    }
++
+     [Theory]
+     [InlineData("actor")]
+     [InlineData("joined-actor")]

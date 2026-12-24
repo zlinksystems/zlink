@@ -265,7 +265,7 @@ void check_auto_loop_ready (bool later, bool recovery)
       [&] { return location_auto_connect_test_access_t::run_probe (service); });
     EXPECT_EQ (later ? 2u : 1u, calls);
     if (recovery)
-        auto_connect_cache_test_access_t::expect_recovered (cache);
+        expect_cache_recovered (cache);
     runtime.stop ();
     failures->rethrow_if_failed ();
 }
@@ -310,9 +310,8 @@ void check_provider_auto_loop (bool hold_route)
     location_auto_connect_host_service_t service (
       failures, builder.message_bus (), {}, handlers, serializers,
       [] { return framework_runtime_state_t::serving; });
-    location_auto_connect_test_access_t::provider_probe_t probe{provider, store, runtime, route,
-                                                                peer};
-    location_auto_connect_test_access_t::configure_provider_probe (service, probe, reader, cache);
+    provider_probe_t probe{provider, store, runtime, route, peer};
+    configure_provider_probe (service, probe, reader, cache);
     if (hold_route) {
         check_auto_owner_wait (auto_connect_owner_lane (route), [&] {
             return location_auto_connect_test_access_t::run_probe (service);
@@ -339,7 +338,7 @@ void check_provider_auto_loop (bool hold_route)
     EXPECT_GT (provider.reads, 0u);
     EXPECT_GT (provider.writes, 0u);
     EXPECT_EQ (1u, route.list_connections ().size ());
-    auto_connect_cache_test_access_t::expect_recovered (cache);
+    expect_cache_recovered (cache);
     service.stop ();
     EXPECT_TRUE (route.list_connections ().empty ());
     runtime.stop ();

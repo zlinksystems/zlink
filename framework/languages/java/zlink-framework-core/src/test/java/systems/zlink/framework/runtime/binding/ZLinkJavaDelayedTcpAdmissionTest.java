@@ -7,8 +7,10 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -39,7 +41,6 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
             source.setBind("tcp://127.0.0.1:0");
             target.setRoutingId(RoutingId.from("delayed-target"));
             target.setBind("tcp://127.0.0.1:0");
-            target.setAdvertiseHost("127.0.0.2");
             target.setApplicationReceiver(
                     new ZLinkMeshApplicationReceiver() {
                         @Override
@@ -59,7 +60,17 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
             try (var proxy = new DelayedProxy(URI.create(target.advertisedEndpoint()).getPort());
                     var packet = Message.from("delayed.packet");
                     var payload = Message.from("request")) {
-                source.connectPeer(target.advertisedEndpoint(), target.routingId());
+                // The proxy has its own port, so the dialed endpoint is not the one the target
+                // advertises. Admission checks the advertised one, so name it here.
+                source.observePeerAdmissionExpectation(
+                                target.routingId(),
+                                target.advertisedEndpoint(),
+                                target.lifecycleGeneration(),
+                                ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                                ZLinkMeshNodeObjectRole.NONE)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                source.connectPeer(proxy.endpoint(), target.routingId());
                 proxy.accepted.get(3, TimeUnit.SECONDS);
                 assertFalse(source.observePeerRoute(target.routingId()).ready());
                 var request =
@@ -100,7 +111,7 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
         volatile boolean closed;
 
         DelayedProxy(int port) throws IOException {
-            listener.bind(new InetSocketAddress("127.0.0.2", port));
+            listener.bind(new InetSocketAddress("127.0.0.1", 0));
             Thread.ofVirtual()
                     .start(
                             () -> {
@@ -114,6 +125,10 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
                                     if (!closed) accepted.completeExceptionally(failure);
                                 }
                             });
+        }
+
+        String endpoint() {
+            return "tcp://127.0.0.1:" + listener.getLocalPort();
         }
 
         private void forward(Socket client, int port) {

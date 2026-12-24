@@ -37,17 +37,11 @@ TEST (RelayAdmission, ManualWirePeersDoNotRequireDiscovery)
     }
 }
 
-// Location runtime §9.3: discovery is not an admission input.
-TEST (RelayAdmission, HandshakePublishesReadyBeforeDiscovery)
-{
-    relay_peer_pair_t pair;
-    ASSERT_TRUE (pair.await_ready ());
-}
-
 TEST (RelayAdmission, AcceptedSourceRejectsWrongFences)
 {
     using namespace fw::runtime;
     relay_peer_pair_t pair;
+    // Location runtime §9.3: discovery is not an admission input.
     ASSERT_TRUE (pair.await_ready ());
     stateful::object_ref_t actor{
       stateful::object_kind_t::actor, actor_id, 1, 1, mesh_name, "relay-target"};

@@ -1,0 +1,18 @@
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+index c3f8becca2..159a88b061 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+@@ -2046,11 +2046,10 @@ public sealed partial class LocationRuntimeTests
+                     + options.OwnerLeaseFencingMargin
+                     - Time.GetElapsedTime(episode.LeaseOperationStartedAt)
+             );
+-            // The host's own heartbeat became due. It is the only renewal, as in production: a second
+-            // one could lose the token replacement of an object to it and discard that object.
++            // The host's own heartbeat became due as well, and either renewal can win the claim.
+             var waited = System.Diagnostics.Stopwatch.StartNew();
+             while (!await IsReplacedAsync() && waited.Elapsed < TimeSpan.FromSeconds(5))
+-                await Task.Delay(1);
++                await Host.Locations.RenewOwnerLeaseOnceAsync();
+             Assert.True(await IsReplacedAsync());
+ 
+             async Task<bool> IsReplacedAsync() =>

@@ -718,8 +718,8 @@ zlink::pipe_t *zlink::pipe_t::retain_peer_snapshot_unlocked () const
 
 zlink::pipe_t *zlink::pipe_t::retain_unacknowledged_peer_unlocked () const
 {
-    const lifecycle_state_t state = _state.load (std::memory_order_acquire);
-    return state == term_ack_sent || state == term_req_sent2
+    return peer_termination_acknowledged (
+             _state.load (std::memory_order_acquire))
              ? NULL
              : retain_peer_snapshot_unlocked ();
 }

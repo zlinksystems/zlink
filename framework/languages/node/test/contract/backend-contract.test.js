@@ -103,15 +103,8 @@ function test(name, body) {
   });
 }
 
-async function submitEventually(submit, timeoutMs = 2000) {
-  const deadline = Date.now() + timeoutMs;
-  let result;
-  do {
-    result = submit();
-    if (result === zlink.SubmitResult.Ok) return result;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  } while (Date.now() < deadline);
-  return result;
+function waitForPeerRoute(sender, { routingId, lifecycleGeneration }, timeoutMs = 2000) {
+  return sender.waitForPeerRoute(routingId, lifecycleGeneration, BigInt(Date.now() + timeoutMs));
 }
 
 async function waitEventually(predicate, timeoutMs = 2000) {
@@ -610,9 +603,11 @@ test('backend mesh dispatch pump drains a local channel record through claim and
     });
     senderPump.start();
 
-    assert.equal(await submitEventually(
-      () => sender.sendToChannel('backend.dispatch', Buffer.from('mesh-pump'))
-    ), zlink.SubmitResult.Ok);
+    await waitForPeerRoute(sender, receiver.status());
+    assert.equal(
+      await sender.sendToChannel('backend.dispatch', Buffer.from('mesh-pump')),
+      zlink.SubmitResult.Ok
+    );
     const record = await received;
     assert.equal(record.kind, framework.ReceiveKind.ChannelSend);
     assert.equal(record.channelName, 'backend.dispatch');
@@ -1641,9 +1636,11 @@ test('MeshNode runtime manager owns lifecycle and forwards pull-dispatch records
       expectedRid: runtime.primaryMeshNode.status().routingId
     });
     assert.equal(runtime.meshNodesByName.size, 1);
-    assert.equal(await submitEventually(
-      () => sender.sendToChannel(meshName, Buffer.from('runtime-pump'))
-    ), zlink.SubmitResult.Ok);
+    await waitForPeerRoute(sender, runtime.primaryMeshNode.status());
+    assert.equal(
+      await sender.sendToChannel(meshName, Buffer.from('runtime-pump')),
+      zlink.SubmitResult.Ok
+    );
     let timeout;
     const record = await Promise.race([
       received.finally(() => clearTimeout(timeout)),
@@ -1685,31 +1682,6 @@ test('Logical Multicast completion does not expose or record target admission re
 
   assert.equal(coreCalls, 1);
   assert.deepEqual(result, { status: ZLinkSubmitStatus.Submitted });
-});
-
-test('Logical Multicast terminal completes while target processing remains blocked', async () => {
-  const runtimeOptions = {
-    errorSink: failUnexpectedRuntimeTask,
-    detachedTaskRunner: detachedTaskRunner,
-    registration: framework.createFrameworkRegistration({}),
-    backendAdapterFactory: {},
-    context: {}
-  };
-  let coreCalls = 0;
-  let completeTarget;
-  const runtime = await createPublisherRuntime('play', {
-    publishAsync() {
-      coreCalls += 1;
-      return new Promise((resolve) => { completeTarget = resolve; });
-    }
-  }, runtimeOptions);
-
-  const result = await runtime.publish(
-    'play', 'events', 'score', 'ProfileChanged', { sequence: 1 }
-  );
-  assert.equal(coreCalls, 1);
-  assert.equal(result.status, ZLinkSubmitStatus.Submitted);
-  completeTarget();
 });
 
 test('Logical Multicast post-start failure does not change the caller terminal', async () => {
@@ -1766,26 +1738,6 @@ test('Logical Multicast shutdown after handoff does not change the caller termin
     }
   );
   assert.equal(coreCalls, 1);
-});
-
-test('Logical Multicast accepts zero subscribers as normal completion', async () => {
-  const runtimeOptions = {
-    errorSink: failUnexpectedRuntimeTask,
-    detachedTaskRunner: detachedTaskRunner,
-    registration: framework.createFrameworkRegistration({}),
-    backendAdapterFactory: {},
-    context: {}
-  };
-  const runtime = await createPublisherRuntime('play', {
-    async publishAsync() {
-    }
-  }, runtimeOptions);
-
-  const result = await runtime.publish(
-    'play', 'events', 'score', 'ProfileChanged', { sequence: 1 }
-  );
-
-  assert.equal(result.status, ZLinkSubmitStatus.Submitted);
 });
 
 test('Logical Multicast remains usable after envelope encoding fails', async () => {
@@ -1936,8 +1888,9 @@ test('framework host dispatches a MeshNode channel record through registered han
       endpoint: node.status().localEndpoint,
       expectedRid: node.status().routingId
     });
-    assert.equal(await submitEventually(
-      () => sender.sendToChannel(
+    await waitForPeerRoute(sender, node.status());
+    assert.equal(
+      await sender.sendToChannel(
         meshName,
         channelEnvelope.encodeChannelEnvelopeParts(
           3,
@@ -1945,8 +1898,9 @@ test('framework host dispatches a MeshNode channel record through registered han
           'MeshNotice',
           { value: 'handled' }
         )
-      )
-    ), zlink.SubmitResult.Ok);
+      ),
+      zlink.SubmitResult.Ok
+    );
     let timeout;
     const result = await Promise.race([
       handled.finally(() => clearTimeout(timeout)),

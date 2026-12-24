@@ -24,13 +24,15 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         var reportingFailure = new InvalidOperationException("retained reporting failed");
         var audit = new AuditRuntimeFailureReporter();
         var finished = 0;
+        var replyGate = new ZLinkChannelReplyGate();
         var queue = new ZLinkChannelApplicationDispatchQueue<int>(
             "retained-shutdown",
             reporterThrows ? new ThrowingReporter(reportingFailure) : audit,
             CancellationToken.None,
             CancellationToken.None,
             (index, _) => DispatchAsync(index),
-            _ => Assert.Fail("Accepted record was rejected")
+            _ => Assert.Fail("Accepted record was rejected"),
+            replyGate: replyGate
         );
         Task? disposal = null;
         try
@@ -42,7 +44,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             disposal = queue.DisposeAsync().AsTask();
             Assert.False(disposal.IsCompleted);
             release[1].TrySetResult();
-            await queue.ReplyGate.TryInvokeAsync(() => { });
+            await replyGate.TryInvokeAsync(() => { });
             Assert.False(disposal.IsCompleted);
         }
         finally
@@ -65,9 +67,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         Assert.Equal(2, Volatile.Read(ref finished));
         if (!reporterThrows)
             Assert.Same(failure, Assert.Single(audit.Failures));
-        Assert.False(
-            await queue.ReplyGate.TryInvokeAsync(() => Assert.Fail("Reply gate stayed open"))
-        );
+        Assert.False(await replyGate.TryInvokeAsync(() => Assert.Fail("Reply gate stayed open")));
 
         async ValueTask DispatchAsync(int index)
         {
@@ -151,6 +151,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var rejected = 0;
+        var replyGate = new ZLinkChannelReplyGate();
         var queue = new ZLinkChannelApplicationDispatchQueue<int>(
             "failed-reporter-test",
             new ThrowingReporter(reportingFailure),
@@ -162,7 +163,8 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
                 await release.Task;
                 throw dispatchFailure;
             },
-            _ => Interlocked.Increment(ref rejected)
+            _ => Interlocked.Increment(ref rejected),
+            replyGate: replyGate
         );
         Assert.True(queue.TryEnqueue(1, CancellationToken.None));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -176,9 +178,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         Assert.Contains(dispatchFailure, aggregate.InnerExceptions);
         Assert.Contains(reportingFailure, aggregate.InnerExceptions);
         Assert.Equal(1, rejected);
-        Assert.False(
-            await queue.ReplyGate.TryInvokeAsync(() => Assert.Fail("Reply gate stayed open"))
-        );
+        Assert.False(await replyGate.TryInvokeAsync(() => Assert.Fail("Reply gate stayed open")));
     }
 
     private sealed class ThrowingReporter(Exception failure) : IZLinkRuntimeFailureReporter
@@ -227,9 +227,39 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
+    public void ChannelReplyGate_BoundsEachSubmitByTheTimeLeftUntilItsEarliestDeadline()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        var unchanged = router.Options.SendTimeout;
+        var clock = new ControllableTimeProvider();
+        var clockReads = 0;
+        clock.TimestampRead = () => clockReads++;
+        var gate = new ZLinkChannelReplyGate();
+
+        Assert.True(gate.TryLimitSubmitWait(router));
+        Assert.Equal(unchanged, router.Options.SendTimeout);
+
+        gate.LimitDeadline(TimeSpan.FromMilliseconds(200), clock);
+        gate.LimitDeadline(TimeSpan.FromMilliseconds(500), clock);
+        Assert.Equal(0, clockReads);
+        router.Options.SendTimeout = TimeSpan.FromMilliseconds(50);
+        Assert.True(gate.TryLimitSubmitWait(router));
+        Assert.Equal(TimeSpan.FromMilliseconds(50), router.Options.SendTimeout);
+
+        router.Options.SendTimeout = null;
+        clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(190));
+        Assert.True(gate.TryLimitSubmitWait(router));
+        Assert.Equal(TimeSpan.FromMilliseconds(10), router.Options.SendTimeout);
+
+        clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(10));
+        Assert.False(gate.TryLimitSubmitWait(router));
+    }
+
+    [Fact]
     public async Task ChannelReplyGate_ConcurrentReplyAndClose_NeverHangsOrRunsAfterClose()
     {
-        for (var round = 0; round < 500; round++)
+        for (var round = 0; round < TestRepeat.Count(500); round++)
         {
             var gate = new ZLinkChannelReplyGate();
             var active = 0;
@@ -646,6 +676,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             )
         );
         using var stop = new CancellationTokenSource();
+        var replyGate = new ZLinkChannelReplyGate();
         var receiveLoop = new ZLinkChannelReceiveLoop(null!, dispatcher);
         var loopTask = receiveLoop
             .RunClientServerLoop(
@@ -654,6 +685,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
                 identity,
                 jobQueue,
                 errorSink,
+                replyGate,
                 stop.Token,
                 CancellationToken.None
             )
@@ -693,6 +725,8 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
 
+        // No reply may use the router once the loop that owns it has returned.
+        Assert.False(replyGate.TryInvoke(static () => { }));
         var status = jobQueue.GetStatus();
         Assert.Equal(0UL, status.PermitsInUse);
         Assert.Equal(0UL, status.ReservedSupplyPermits);

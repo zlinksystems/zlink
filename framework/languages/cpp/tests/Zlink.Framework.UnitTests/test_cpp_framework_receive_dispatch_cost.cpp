@@ -85,7 +85,7 @@ tests::allocation_measurement_t measure (detail::mesh_node_runtime_t &node,
 }
 }
 
-int main ()
+int main (int, char **)
 {
     completion_owner_t completion_owner;
     constexpr std::array<const char *, 3> path_names{"native", "forwarding", "facade"};
@@ -215,6 +215,7 @@ int main ()
         std::cerr << "reference " << tests::describe_allocations (reference_log);
         return 1;
     }
+    return 0;
 }
 
 #ifdef ZLINK_RECEIVE_DISPATCH_COST_DSO

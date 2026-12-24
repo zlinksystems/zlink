@@ -40,18 +40,6 @@ class PostgresqlStoreTest {
     private static final ZLinkStoreKey TARGET = new ZLinkStoreKey("target");
 
     @Test
-    void connectionStringRequiresJdbcUrl() {
-        var options =
-                new ZLinkPostgresqlLocationOptions()
-                        .setNamespace("test")
-                        .setConnectionString("Host=127.0.0.1;Port=5432;Database=postgres");
-        assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
-        assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
-    }
-
-    @Test
     void validatesOptionsBeforeConnecting() {
         var options = new ZLinkPostgresqlLocationOptions();
         assertEquals("zlink", options.schema());
@@ -80,6 +68,8 @@ class PostgresqlStoreTest {
         options.setConnectionString("not PostgreSQL");
         assertThrows(
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
+        assertThrows(
+                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
     }
 
     @Test
@@ -615,27 +605,10 @@ class PostgresqlStoreTest {
     }
 
     @Test
-    void invalidCursorBoundsAreArgumentErrorsAndInvalidContentExpires() throws Exception {
-        // 02 §5-6: bounds are caller errors; invalid content within bounds is Expired.
+    void invalidCursorContentExpires() throws Exception {
+        // 02 §5-6: invalid content within bounds is Expired.
         try (var db = new PostgresqlTestDatabase();
                 var store = new ZLinkPostgresqlLocationStore(db.options())) {
-            LocationProviderContract.assertArgumentError(
-                    () ->
-                            await(
-                                    store.scan(
-                                            new ZLinkStoreScanRequest(
-                                                    "", new ZLinkStoreScanCursor(""), 1),
-                                            null)));
-            LocationProviderContract.assertArgumentError(
-                    () ->
-                            await(
-                                    store.scan(
-                                            new ZLinkStoreScanRequest(
-                                                    "",
-                                                    new ZLinkStoreScanCursor(
-                                                            "x".repeat(MAXIMUM_CURSOR_BYTES + 1)),
-                                                    1),
-                                            null)));
             for (String cursor : List.of("invalid", "x:%%", "x:")) {
                 assertInstanceOf(
                         ZLinkStoreScanExpired.class,

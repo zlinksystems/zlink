@@ -312,6 +312,12 @@ entryContext.destroyActor(actor).toCompletableFuture().get();  // Entry Spot: Ac
 대상으로 한다. `destroyActor`(`ZLinkEntrySpotContext` 전용)는 Actor를 완전히 파기한다 —
 `leaveActor`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
 
+**`destroyActor`의 반환 시점.** Actor가 "없애는 중"이라고 기록된 때에 돌아온다. 어디서 불러도 같다. 남은 정리는
+기다리지 않으며, 그 실패는 이 호출로 알 수 없다. 콜백·핸들러·타이머에서 불렀으면 정리는 그것이 끝난 뒤에 이어진다. 같은 자리에서
+같은 ID의 Actor를 다시 만들지 않는다 — Actor manager의 `create`는 `ALREADY_EXISTS`로, `getOrCreate`는
+`INVALID_OPERATION`으로 바로 실패한다
+([Actor 모델 §6.8](../../common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
+
 **선택 기준.** Member Actor를 다른 곳으로 옮기지 않고 이 Spot에서만 빼려면 `leaveActor`를, Spot
 자신을 스스로 종료하려면 `close`를, Entry Spot에서 더 이상 필요 없는 Actor를 완전히 없애려면
 `destroyActor`를 사용한다.

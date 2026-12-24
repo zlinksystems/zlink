@@ -172,6 +172,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         };
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
+        var shortDeadline = scenario == "deadline";
+        var nextJoinTimeout = TimeSpan.FromSeconds(shortDeadline ? 2 : 15);
+        var targetTime = shortDeadline ? new ControllableTimeProvider() : null;
         var roots = new SynchronizedRelocationStore();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
@@ -197,7 +200,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             store,
             roots,
             registerTargetSpot: true,
-            relocateSpots: true
+            relocateSpots: true,
+            timeProvider: targetTime,
+            locationTimeProvider: TimeProvider.System
         );
         trace.TargetNodeRid = target.LocalNodeRid;
         const string finalSpotType = "subsequent-behavior-spot";
@@ -277,7 +282,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 return;
             }
 
-            var shortDeadline = scenario == "deadline";
             Assert.Equal("saved", (await capturedRequest!).Marker);
             await store.TargetCleaningStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -308,16 +312,17 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, hostRelocation.Outcome);
             Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, hostRelocation.Reason);
 
+            var waiting = targetTime?.WaitForNextTimerAsync(nextJoinTimeout);
             await client
-                .RequestToActor(
-                    actorId,
-                    new NextBehaviorJoin(
-                        second.Spot.SpotId,
-                        shortDeadline ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(15)
-                    )
-                )
+                .RequestToActor(actorId, new NextBehaviorJoin(second.Spot.SpotId, nextJoinTimeout))
                 .Async<BehaviorAck>();
-            if (!shortDeadline)
+            if (targetTime is not null)
+            {
+                await waiting!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Single(trace.JoinCompletions);
+                targetTime.Advance(nextJoinTimeout);
+            }
+            else
             {
                 Assert.Single(trace.JoinCompletions);
                 Assert.True(store.TargetCleaningStarted.Task.IsCompletedSuccessfully);
@@ -1523,6 +1528,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
         }
+        // A target stopped before its commit leaves the source settling until the Join deadline.
+        await trace.WaitAsync("publicJoinCompleted");
     }
 
     [Theory]
@@ -4181,6 +4188,7 @@ internal sealed class RelocationBehaviorTrace
     internal ulong TargetObjectGeneration { get; private set; }
     internal ulong SourceOwnerGeneration { get; private set; }
     internal ulong TargetOwnerGeneration { get; private set; }
+    internal int ActorCreateCount;
     internal int TargetLifecycleAttemptCount;
     internal int TargetAuthorityMutationCount;
     internal long TargetAuthorityMutationTimestamp;
@@ -5071,6 +5079,7 @@ internal sealed class BehaviorEntrySpot(
         CancellationToken cancellationToken
     )
     {
+        _ = Interlocked.Increment(ref trace.ActorCreateCount);
         actor.State = request.Decode<BehaviorCreate>().State;
         return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
     }

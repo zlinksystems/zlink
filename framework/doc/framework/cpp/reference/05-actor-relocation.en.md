@@ -111,6 +111,8 @@ if (actor) {
 returns `std::nullopt` if there is no current User Spot membership. `destroy` returns `false` if
 the incarnation does not exist, completes with `invalid_operation` if the generation differs, and
 `unavailable` while a pre-commit seal is in progress.
+Wherever you call it, `destroy` returns once the Actor is recorded as being destroyed and does not wait for the remaining
+cleanup ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 **When to use.** Use this when you need to check current existence/membership, or explicitly
 terminate an Actor.

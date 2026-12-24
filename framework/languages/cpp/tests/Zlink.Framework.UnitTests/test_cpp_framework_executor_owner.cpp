@@ -74,7 +74,7 @@ class stop_on_start_t final : public zlink::framework::hosted_service_t
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     namespace detail = zlink::framework::detail;
     auto sentinel = std::make_shared<deadline_sentinel_t> ();

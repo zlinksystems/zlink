@@ -3240,6 +3240,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         return services.BuildServiceProvider();
     }
 
+    /// <summary>
+    /// Renews on an interval, as the host does, until <paramref name="expected"/> completes.
+    /// A renewal starts nothing while the start that the renewal before it resumed is running.
+    /// </summary>
+    private static async Task RenewOwnerLeaseUntilAsync(ZLinkLocationRuntime runtime, Task expected)
+    {
+        var bounded = expected.WaitAsync(TimeSpan.FromSeconds(5));
+        while (!bounded.IsCompleted)
+        {
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+            await Task.WhenAny(bounded, Task.Delay(20));
+        }
+        await bounded;
+    }
+
     private static IHostedService FrameworkHostedService(IServiceProvider services) =>
         services
             .GetServices<IHostedService>()
@@ -5319,8 +5334,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
 
             time.Advance(TimeSpan.FromTicks(1));
-            Assert.True(await restartedRuntime.RenewOwnerLeaseOnceAsync());
-            await restartedStore.SecondDescriptorWritten.WaitAsync(TimeSpan.FromSeconds(5));
+            await RenewOwnerLeaseUntilAsync(
+                restartedRuntime,
+                restartedStore.SecondDescriptorWritten
+            );
             var servingDescriptor = Assert.Single(
                 (await seedingRepository.ListMeshNodesAsync(meshName, default)).Items
             );
@@ -5424,12 +5441,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
 
             time.Advance(TimeSpan.FromTicks(fencingMargin.Ticks * 3));
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            await Task.WhenAll(
+            await RenewOwnerLeaseUntilAsync(
+                locationRuntime,
+                Task.WhenAll(
                     firstMeshStore.SecondDescriptorWritten,
                     secondMeshStore.SecondDescriptorWritten
                 )
-                .WaitAsync(TimeSpan.FromSeconds(5));
+            );
 
             Assert.Equal(2, firstMeshStore.DescriptorWriteCount);
             Assert.Equal(2, secondMeshStore.DescriptorWriteCount);
@@ -5443,6 +5461,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, secondDescriptor.State);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, firstDescriptor.OwnerId);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, secondDescriptor.OwnerId);
+            // The host enters Serving after both descriptors are stored.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await foreach (var observed in host.ObserveAsync(timeout.Token))
+                if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
+                    break;
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, host.Status.State);
             await hosted.StopAsync(CancellationToken.None);
         }
@@ -5734,8 +5757,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             time.Advance(TimeSpan.FromSeconds(1));
             conflictStore.ArmNextDescriptorWriteAttempt();
             var nextWrite = conflictStore.WaitForNextDescriptorWriteAttemptAsync();
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            await nextWrite;
+            await RenewOwnerLeaseUntilAsync(locationRuntime, nextWrite);
             Assert.Equal(0, Volatile.Read(ref failureCount));
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
             await hosted.StopAsync(CancellationToken.None);
@@ -7929,7 +7951,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task SharedOpaqueProvider_AggregatePreparationUsesBoundedConcurrency()
     {
         var inner = new ZLinkInMemoryProviderLocationStore();
-        var provider = new ConcurrencyTrackingLocationStore(inner);
+        var provider = new ConcurrencyTrackingLocationStore(inner) { DelaysCalls = false };
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -7967,6 +7989,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
 
         provider.Reset();
+        provider.DelaysCalls = true;
         _ = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(
                 AggregateRequest(participants, targetDescriptor, targetOwner)
@@ -10340,14 +10363,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
     }
 
-    private static void SetJsonString(JsonObject json, string propertyName, string value)
-    {
-        var key = json.First(pair =>
-            string.Equals(pair.Key, propertyName, StringComparison.OrdinalIgnoreCase)
-        ).Key;
-        json[key] = value;
-    }
-
     private static void SetJsonNumber(JsonObject json, string propertyName, long value)
     {
         var key = json.First(pair =>
@@ -11133,6 +11148,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private int _activeWrites;
         private int _maximumConcurrentReads;
         private int _maximumConcurrentWrites;
+        private volatile bool _delaysCalls = true;
+
+        // Overlapping calls need the delay. Building the objects one by one does not.
+        public bool DelaysCalls
+        {
+            set => _delaysCalls = value;
+        }
 
         public int MaximumConcurrentReads => Volatile.Read(ref _maximumConcurrentReads);
 
@@ -11153,7 +11175,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentReads, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_delaysCalls)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.ReadAsync(key, cancellationToken);
             }
             finally
@@ -11171,7 +11194,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentWrites, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_delaysCalls)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.WriteAsync(request, cancellationToken);
             }
             finally

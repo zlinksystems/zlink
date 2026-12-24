@@ -360,6 +360,17 @@ final class ZLinkRouteMeshRuntimeViewTest {
                 assertTrue(readyObserved.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
                 targetRuntime.close();
                 assertTrue(stoppedObserved.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+                var closed =
+                        awaitSnapshot(
+                                sourceRuntime,
+                                status ->
+                                        peerState(status, targetRid) != ZLinkPeerState.READY
+                                                && status.state() == ZLinkTopologyState.DEGRADED);
+                ZLinkPeerState state = peerState(closed, targetRid);
+                assertTrue(
+                        state == ZLinkPeerState.NOT_CONNECTED || state == ZLinkPeerState.CONNECTING,
+                        state::toString);
+                assertFalse(closed.isReady());
             }
         }
     }
@@ -442,50 +453,6 @@ final class ZLinkRouteMeshRuntimeViewTest {
             assertFalse(sourceRuntime.routeMeshRuntime().isReady(MESH));
             assertTrue(snapshot.placement().isAvailable());
             assertTrue(snapshot.placement().unavailableReason().isEmpty());
-        }
-    }
-
-    @Test
-    void closedPeerIsNotConnectedAndDegradesTopology() throws Exception {
-        RoutingId targetRid = rid("view-closed-target");
-        var target = new DefaultZLinkFrameworkOptions();
-        var targetNode =
-                target.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(targetRid);
-        targetNode.channelName("work").server();
-        var targetRuntime = start(target);
-        boolean targetClosed = false;
-        try {
-            var source = new DefaultZLinkFrameworkOptions();
-            var sourceNode =
-                    source.addRouteMesh(MESH)
-                            .listen("tcp://127.0.0.1:0")
-                            .setRoutingId(rid("view-closed-source"));
-            sourceNode.channelName("work").client();
-            sourceNode.peerConnections().connect(targetRid, endpoint(targetRuntime));
-            try (var sourceRuntime = start(source)) {
-                awaitSnapshot(
-                        sourceRuntime,
-                        status -> peerState(status, targetRid) == ZLinkPeerState.READY);
-
-                targetRuntime.close();
-                targetClosed = true;
-                var snapshot =
-                        awaitSnapshot(
-                                sourceRuntime,
-                                status ->
-                                        peerState(status, targetRid) != ZLinkPeerState.READY
-                                                && status.state() == ZLinkTopologyState.DEGRADED);
-
-                ZLinkPeerState state = peerState(snapshot, targetRid);
-                assertTrue(
-                        state == ZLinkPeerState.NOT_CONNECTED || state == ZLinkPeerState.CONNECTING,
-                        state::toString);
-                assertFalse(snapshot.isReady());
-            }
-        } finally {
-            if (!targetClosed) {
-                targetRuntime.close();
-            }
         }
     }
 

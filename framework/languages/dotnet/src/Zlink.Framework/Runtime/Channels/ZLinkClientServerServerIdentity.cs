@@ -89,15 +89,14 @@ internal sealed class ZLinkClientServerServerIdentity(
         return Interlocked.CompareExchange(ref _workDrained, created, null) ?? created;
     }
 
-    internal void SyncOwnerAdmission(Func<bool> isOwnerAdmissionOpen)
+    internal void SyncOwnerAdmission(Func<bool> announcedAdmission)
     {
-        Volatile.Write(ref _ownerAdmissionReader, isOwnerAdmissionOpen);
-        UpdateFencedBit(isOwnerAdmissionOpen());
+        Volatile.Write(ref _ownerAdmissionReader, announcedAdmission);
+        UpdateFencedBit(announcedAdmission());
         // Spec 06-state-ownership-and-lanes: OwnerAdmissionChanged may be raised from
         // ZLinkLocationRuntime's state lane; dispatch to this identity's lane without
-        // nesting two state lanes synchronously. Reading the live admission predicate
-        // both here and inside SyncFencedOnLane prevents a stale initial false from
-        // overwriting a newer open=true notification.
+        // nesting two state lanes synchronously. SyncFencedOnLane reads the announced state
+        // again, so a check that runs late applies the latest announcement.
         using (ExecutionContext.SuppressFlow())
         {
             ThreadPool.UnsafeQueueUserWorkItem(

@@ -13,8 +13,8 @@ namespace metric_test
 inline const nlohmann::json &metric_contract ()
 {
     static const auto fixture = [] {
-        std::ifstream input (zlink::framework::test::repository_root ()
-                             / "framework/runtime/protocol/fixtures/runtime-metrics-v1.json");
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("protocol/fixtures/runtime-metrics-v1.json"));
         if (!input)
             throw std::runtime_error ("runtime metric fixture is missing");
         return nlohmann::json::parse (input).at ("metrics");

@@ -49,22 +49,12 @@ class KotlinActorCreationCallOwnershipTest {
 
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
-    fun yieldOutsideOwnerTurnUsesInvalidOperation(getOrCreate: Boolean) = runBlocking {
-        val fixture = Fixture()
-        val call = fixture.call(getOrCreate)
-
-        assertInvalidOperation { call.yield() }
-        assertEquals(0, fixture.submissions)
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = [false, true])
     fun yieldOutsideOwnerTurnLeavesCallAvailable(getOrCreate: Boolean) = runBlocking {
         val fixture = Fixture()
         val call = fixture.call(getOrCreate)
 
         repeat(2) {
-            assertThrows<ZLinkFrameworkException> { call.yield() }
+            assertInvalidOperation { call.yield() }
             assertEquals(0, fixture.submissions)
         }
 

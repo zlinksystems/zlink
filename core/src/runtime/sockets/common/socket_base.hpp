@@ -509,11 +509,20 @@ class socket_base_t : public own_t,
                      void *admission_userdata_ = NULL,
                      bool pin_terminal_source_pipe_out_ = false,
                      bool *source_pipe_pinned_out_ = NULL);
-    // Reads a continuation while record_scope_ retains the receive owner
-    // acquired by recv_pipe()/recv_routed(). Multipart callers release the
-    // scope only after the complete record has been assembled and published.
-    int recv_record_continuation (
-      zlink::msg_t *msg_, zlink::socket_receive_record_scope_t &record_scope_);
+    // Counts, without consuming any, the parts behind a first part that
+    // recv_pipe()/recv_routed() returned with more set, while record_scope_
+    // still holds that receive turn. Fails with EPROTO when one of them carries
+    // request/reply metadata; the count is still valid. Fails with EAGAIN and a
+    // zero count when the scheduler dropped their pipe after a readiness check
+    // took the first part: nothing is left of the record then, and the abort
+    // that ended it is consumed, so inspect a record only once in that case.
+    int inspect_record_tail (
+      size_t *part_count_out_,
+      zlink::socket_receive_record_scope_t &record_scope_);
+    // Moves exactly the counted parts into parts_out_, or drops them when it is
+    // NULL, and ends the record. Cannot fail.
+    void recv_record_tail (zlink::msg_t *parts_out_, size_t part_count_,
+                           zlink::socket_receive_record_scope_t &record_scope_);
     //  These lookups return a pipe whose lifetime is PINNED: they take a
     //  lifetime ref while the transport-pair table is locked, because the
     //  table slot is the only thing that proves the pipe is still alive and
@@ -1075,6 +1084,11 @@ class socket_base_t : public own_t,
                               pipe_t::read_admission_fn *admission_ = NULL,
                               void *admission_userdata_ = NULL,
                               uint64_t *route_binding_token_out_ = NULL);
+    // The pipe that holds the parts behind the last part received, or NULL when
+    // the receive scheduler dropped it, and the end of that record in the
+    // scheduler. Only whole-record sockets (DEALER, ROUTER) implement them.
+    virtual zlink::pipe_t *xopen_record_source ();
+    virtual void xend_record ();
     // Selects and retains the pipe owned by a RID termination. The public
     // lifecycle owner performs the actual termination after the socket-specific
     // route state has been updated.

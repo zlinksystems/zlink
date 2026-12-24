@@ -11,7 +11,8 @@ bindings를 어떤 방식으로 참조하는지, C++는 어떤 preset으로 여�
 ## 1. 기본 빌드에 들어가는 것과 빠지는 것
 
 framework의 기본 빌드, CI, 배포는 **runtime library, unit test, `cross-language` e2e host**만
-포함합니다. 다음은 기본에서 빠지고 전용 run script로만 실행합니다.
+포함합니다. 다음은 기본에서 빠지고 전용 run script로 실행합니다. 출시 workflow가 게시 전에 돌리는 샘플은
+[출시 가이드 §4](release-pipeline.ko.md#4-채널별-동작-방식)에 있습니다.
 
 | 대상 | 위치 | 실행 방법 |
 |---|---|---|
@@ -61,7 +62,7 @@ framework는 bindings를 **배포된 package**로 참조합니다. bindings 소�
 | C++ | 설치된 `zlink_cpp` CMake package(`find_package(zlink_cpp <version> EXACT)`) | `-DZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE=ON` |
 
 배포 전 버전의 bindings package는 [local package 가이드](../../scripts/local-package/README.ko.md)로
-만들고 `ZLINK_LOCAL_PACKAGE_ROOT`로 가리킵니다.
+만들고 `ZLINK_LOCAL_PACKAGE_ROOT`로 가리킵니다. Java·Kotlin 샘플의 사용자 모드도 이 변수가 있으면 그 아래 `maven`을 공개 registry보다 먼저 읽습니다.
 
 ## 4. C++ preset과 의존성 준비
 
