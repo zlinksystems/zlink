@@ -43,22 +43,20 @@ public sealed class ActorHandlerActivationTests : IAsyncLifetime
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? preparing = null;
-        var terminal = state
-            .BeginHandlerActivationAsyncCompletion(async () =>
-            {
-                entered.TrySetResult();
-                await release.Task;
-                return await state.ExecuteLockedAsync(
-                    () =>
-                    {
-                        state.ClearAfterDestroyOnLane();
-                        owner = null;
-                        return true;
-                    },
-                    CancellationToken.None
-                );
-            })
-            .Completion;
+        var terminal = state.BeginHandlerActivationAsyncCompletion(async () =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            return await state.ExecuteLockedAsync(
+                () =>
+                {
+                    state.ClearAfterDestroyOnLane();
+                    owner = null;
+                    return true;
+                },
+                CancellationToken.None
+            );
+        });
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
