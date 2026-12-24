@@ -511,12 +511,11 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   async completeRelocationSource(
-    actorId: string,
+    source: string | ZLinkActorRuntimeState,
     sourceActorRef?: ZLinkBackendActorRef
   ): Promise<void> {
-    const state = this.states.get(actorId);
-    if (state === undefined) return;
-    this.detachActorStateRegistration(state);
+    const state = typeof source === 'string' ? this.states.get(source) : source;
+    if (state === undefined || !this.detachActorStateRegistration(state)) return;
     await this.releaseLocalActor(state, sourceActorRef);
   }
 
