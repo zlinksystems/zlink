@@ -115,7 +115,10 @@ Run them one at a time. A runner performs build, per-role configuration files, s
 readiness checks, the client self-check and cleanup, in that order. Application ports are
 chosen per run from 20100-21999 on `127.0.0.1`.
 
-Set `ZLINK_CPP_BUILD_DIR` to use the executables of another build tree instead of `build/`.
+Set `ZLINK_CPP_BUILD_DIR` to use the executables of another build tree instead of `build/`. If
+Ninja made that tree on Windows, the runner builds with Ninja too, so run it from an x64 Visual
+Studio developer shell. A Ninja tree has one configuration, so Debug and Release need separate
+trees.
 
 ## Verify
 
