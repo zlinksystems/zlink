@@ -100,9 +100,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.1" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.1" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -218,6 +218,14 @@ if(WIN32 AND EXISTS "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME}")
       "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
     COMMENT "Staging the Core runtime next to the build tree executables"
     VERBATIM)
+  # vcpkg's step after each link reads the DLLs next to the executable and fails on one that is still
+  # being written. So this target is the only other writer there, and whatever links Core waits for it.
+  get_target_property(_zlink_cpp_target zlink::cpp ALIASED_TARGET)
+  if(NOT _zlink_cpp_target)
+    set(_zlink_cpp_target zlink::cpp)
+  endif()
+  add_dependencies(${_zlink_cpp_target} zlink_framework_cpp_stage_native_runtime)
+  unset(_zlink_cpp_target)
 endif()
 
 
@@ -623,6 +631,12 @@ endif()
 if(TARGET zlink::udp_issuer)
   target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
   target_link_libraries(zlink_framework PRIVATE zlink::udp_issuer)
+  if(TARGET zlink_framework_cpp_stage_native_runtime)
+    add_custom_command(TARGET zlink_framework_cpp_stage_native_runtime POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:zlink::udp_issuer>" "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
+      VERBATIM)
+  endif()
 else()
   string(CONCAT _zlink_udp_issuer_missing
     "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
@@ -1379,7 +1393,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation" TIMEOUT 30)
 
   get_target_property(_typed_json_include nlohmann_json::nlohmann_json INTERFACE_INCLUDE_DIRECTORIES)
-  foreach(_case RANGE 0 11)
+  foreach(_case RANGE 0 17)
     add_test(NAME test_cpp_framework_typed_json_compile_fail_${_case}
       COMMAND ${CMAKE_COMMAND}
         -DCOMPILER=${CMAKE_CXX_COMPILER} -DMSVC=${MSVC} -DCASE=${_case}
@@ -2653,9 +2667,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     -D ZLINK_FRAMEWORK_CPP_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}
     -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR})
   if(WIN32)
+    # The Windows smoke checks the solution of the vs2022 preset, whichever generator builds this tree.
     list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
-      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR=${CMAKE_GENERATOR}
-      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM})
+      -D "ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR=Visual Studio 17 2022"
+      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR_PLATFORM=x64)
   endif()
   # Reuse this build's vcpkg packages so the configure smoke does not reinstall the manifest.
   if(VCPKG_INSTALLED_DIR)

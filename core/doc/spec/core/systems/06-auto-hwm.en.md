@@ -361,7 +361,7 @@ In this sequence, normal frame processing reads and updates only local state cre
 
 A multipart message accumulates the charge of each frame. After reading a frame's payload size from the wire header, the decoder records the frame's charge in a reservation token before buffer allocation. The final frame makes the entire multipart available to read without incrementing the values reserved for earlier frames again.
 
-When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next `MORE` frame. However, if the multipart started on an empty queue, it may admit the final frame to complete one record even when that frame exceeds HWM. Eligibility is fixed by whether the queue was empty immediately before the first frame and does not apply to an intermediate `MORE` frame. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
+When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next `MORE` frame. However, once every earlier message has left the queue and only that multipart remains, both the sending and the receiving side admit the final frame to complete one record even when that frame exceeds HWM. Eligibility is decided when the final frame is admitted, not fixed at the first frame, so at most one record per connection direction can exceed HWM. The receiving side does not apply the exception to an intermediate `MORE` frame. When the frames before the final one already exceed the receiver's HWM in total, the receiver therefore never receives the record even though the sender reported success. Send it as one part or raise the receiver's HWM. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
 
 An empty queue may admit one complete message whose total charge is known at admission even when it exceeds HWM. This exception does not apply to two messages simultaneously and does not bypass the `ZLINK_OPT_MAXMSGSIZE` check.
 
@@ -521,6 +521,7 @@ This section collects the items that workers must verify. These behaviors are ob
 
 **Admission (byte accounting)**
 - Frame, multipart, and oversize admission verification refer to [Message Processing Sequence](#message-processing-sequence); pending work and count verification refer to [Pending-request admission](#pending-request-admission).
+- When a multipart whose final frame exceeds HWM arrives at an inbound queue that still holds an earlier message, the record is not admitted while an earlier message remains. After every earlier message is received, that record and the messages behind it are received in order.
 
 **Credit, dequeue, and generation**
 - After receiving a complete message, Core queue charge ends and the sender can send again. The snapshot's `application_accounted_bytes` remains zero even if the application keeps the payload.

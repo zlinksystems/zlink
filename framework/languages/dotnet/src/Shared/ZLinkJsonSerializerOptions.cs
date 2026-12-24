@@ -11,6 +11,9 @@ using Zlink.Framework.Codecs;
 #if ZLINK_FRAMEWORK
 namespace Zlink.Framework.Runtime.Messaging;
 
+#elif ZLINK_HTTP_CLIENT
+namespace Zlink.HttpClient.Runtime;
+
 #else
 namespace Systems.Zlink.Stream.Connector.Internal;
 
@@ -49,29 +52,43 @@ internal static class ZLinkJsonSerializerOptions
         options.Converters.Add(new FrameworkByteArrayJsonConverter());
         options.Converters.Add(new FrameworkEnumJsonConverterFactory());
         options.Converters.Add(new UnsupportedTypeJsonConverterFactory());
+        var resolver = RejectProtobufMessages(options);
 #if ZLINK_FRAMEWORK
         options.Converters.Add(new RoutingIdJsonConverter());
 #endif
-        var resolver = new DefaultJsonTypeInfoResolver();
         resolver.Modifiers.Add(ApplyApplicationDtoMetadata);
-        options.TypeInfoResolver = resolver;
         options.MakeReadOnly();
         return options;
+    }
+
+    // Changes nothing else in the options, so JSON that is not framework-json-v1 can use it too.
+    internal static DefaultJsonTypeInfoResolver RejectProtobufMessages(
+        JsonSerializerOptions options
+    )
+    {
+        options.Converters.Add(new ProtobufMessageJsonConverterFactory());
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(RejectUnsupportedRuntimeType);
+        options.TypeInfoResolver = resolver;
+        return resolver;
+    }
+
+    // STJ writes only the declared members of an interface or abstract class and never
+    // asks for the runtime type's converter, so ask for it here.
+    private static void RejectUnsupportedRuntimeType(JsonTypeInfo typeInfo)
+    {
+        if (typeInfo.Kind != JsonTypeInfoKind.Object || !typeInfo.Type.IsAbstract)
+            return;
+        var options = typeInfo.Options;
+        typeInfo.OnSerializing =
+            (Action<object>)(value => RejectUnsupportedType(value.GetType(), options))
+            + typeInfo.OnSerializing;
     }
 
     private static void ApplyApplicationDtoMetadata(JsonTypeInfo typeInfo)
     {
         if (typeInfo.Kind != JsonTypeInfoKind.Object)
             return;
-        // STJ writes only the declared members of an interface or abstract class and never
-        // asks for the runtime type's converter, so ask for it here.
-        if (typeInfo.Type.IsAbstract)
-        {
-            var options = typeInfo.Options;
-            typeInfo.OnSerializing =
-                (Action<object>)(value => RejectUnsupportedType(value.GetType(), options))
-                + typeInfo.OnSerializing;
-        }
         var constructor = ApplyConstructorRequiredness(typeInfo);
         RequireDeclaredNullability(typeInfo, constructor);
     }
@@ -80,7 +97,7 @@ internal static class ZLinkJsonSerializerOptions
 #if ZLINK_FRAMEWORK
         ZLinkProtobufCodec.CanSerialize(type);
 #else
-        // The connector does not reference Google.Protobuf.
+        // The connector and the HTTP client do not reference Google.Protobuf.
         type.FullName == ProtobufMessageInterface
         || type.GetInterface(ProtobufMessageInterface) is not null;
 
@@ -621,7 +638,7 @@ internal static class ZLinkJsonSerializerOptions
         }
     }
 
-    private sealed class UnsupportedTypeJsonConverterFactory : JsonConverterFactory
+    private sealed class UnsupportedTypeJsonConverterFactory : RejectingJsonConverterFactory
     {
         private const string DateOnlyTypeName = "System.DateOnly";
         private const string TimeOnlyTypeName = "System.TimeOnly";
@@ -637,10 +654,17 @@ internal static class ZLinkJsonSerializerOptions
         {
             var type = Nullable.GetUnderlyingType(typeToConvert) ?? typeToConvert;
             return Unsupported.Contains(type)
-                || type.FullName is DateOnlyTypeName or TimeOnlyTypeName
-                || IsProtobufMessage(type);
+                || type.FullName is DateOnlyTypeName or TimeOnlyTypeName;
         }
+    }
 
+    private sealed class ProtobufMessageJsonConverterFactory : RejectingJsonConverterFactory
+    {
+        public override bool CanConvert(Type typeToConvert) => IsProtobufMessage(typeToConvert);
+    }
+
+    private abstract class RejectingJsonConverterFactory : JsonConverterFactory
+    {
         public override JsonConverter CreateConverter(
             Type typeToConvert,
             JsonSerializerOptions options

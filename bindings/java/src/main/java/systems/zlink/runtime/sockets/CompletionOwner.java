@@ -1037,6 +1037,10 @@ final class CompletionOwner implements AutoCloseable {
             return (claims & CLOSING) != 0;
         }
 
+        boolean cancelled() {
+            return (claims & (CANCEL_ADMISSION | CANCEL_REPLY)) != 0;
+        }
+
         AttemptState claim(int bit) {
             return new AttemptState(phase, id, claims | bit);
         }
@@ -1109,6 +1113,11 @@ final class CompletionOwner implements AutoCloseable {
                     return isCancelled();
                 if (current == DONE)
                     return super.cancel(interrupt);
+                if (current.phase == Phase.WRITABLE || current.phase == Phase.READY) {
+                    if (pending.withdraw(current, false))
+                        return isCancelled();
+                    continue;
+                }
                 if (STATE.compareAndSet(pending, current, current.claim(bit))) {
                     // Native failure takes precedence over in-flight cancellation.
                     return current.phase == Phase.CALL || super.cancel(interrupt);
@@ -1173,20 +1182,29 @@ final class CompletionOwner implements AutoCloseable {
                     current = state;
                     publishing = new AttemptState(Phase.PUBLISHING, id, current.claims);
                 } while (!STATE.compareAndSet(this, current, publishing));
-                if (phase == Phase.REPLY)
+                if (phase == Phase.REPLY) {
                     releaseRetained();
-                if (phase == Phase.REPLY || (publishing.claims & CANCEL_ADMISSION) != 0)
-                    admitted.settle(null, null, publishing.claims);
-                if ((publishing.claims & CANCEL_REPLY) != 0)
-                    future.settle(null, null, publishing.claims);
+                    admitted.settle(null, null, 0);
+                    // The application may also have ended admission without cancelling it.
+                    if (admitted.isCancelled() || publishing.cancelled())
+                        future.settle(null, null, CANCEL_REPLY);
+                }
             }
             do {
                 current = state;
+                // Closing rejects later claims, so a recorded cancellation came first.
+                if (phase == Phase.WRITABLE && current.cancelled()) {
+                    if (withdraw(current, retry))
+                        return;
+                    continue;
+                }
                 if (current.closing()) {
                     finish(null, terminated(), retry);
                     return;
                 }
-            } while (!STATE.compareAndSet(this, current, new AttemptState(phase, id, current.claims)));
+                if (STATE.compareAndSet(this, current, new AttemptState(phase, id, current.claims)))
+                    break;
+            } while (true);
             signalPublication();
         }
 
@@ -1275,11 +1293,6 @@ final class CompletionOwner implements AutoCloseable {
                     finish(null, terminated(), true);
                     return;
                 }
-                if ((current.claims & CANCEL_ADMISSION) != 0
-                        && (future == null || (current.claims & CANCEL_REPLY) != 0)) {
-                    finish(null, null, true);
-                    return;
-                }
             } while (!STATE.compareAndSet(this, current, new AttemptState(Phase.CALL, current.id,
                 current.claims)));
             try {
@@ -1295,7 +1308,10 @@ final class CompletionOwner implements AutoCloseable {
                 } else if (request) {
                     publish(Phase.REPLY, attempt.completionId(), true);
                 } else {
-                    finish(null, null, true);
+                    // An accepted retry wins over cancellation claimed during the call.
+                    do {
+                        current = state;
+                    } while (!finishFrom(current, null, null, true, 0));
                 }
             } catch (RuntimeException | Error failure) {
                 finish(null, failure, true);
@@ -1334,13 +1350,22 @@ final class CompletionOwner implements AutoCloseable {
             }
         }
 
+        private boolean withdraw(AttemptState current, boolean drain) {
+            return finishFrom(current, null, null, drain, CANCEL_ADMISSION | CANCEL_REPLY);
+        }
+
         private boolean finishFrom(AttemptState current, Object value, Throwable failure,
                                    boolean drain) {
+            int cancellations = current.phase != Phase.CALL || failure == null ? current.claims : 0;
+            return finishFrom(current, value, failure, drain, cancellations);
+        }
+
+        private boolean finishFrom(AttemptState current, Object value, Throwable failure,
+                                   boolean drain, int cancellations) {
             if (!STATE.compareAndSet(this, current, failure == null ? DONE : FAILED))
                 return false;
             signalPublication();
             pending.remove(this);
-            int cancellations = current.phase != Phase.CALL || failure == null ? current.claims : 0;
             try {
                 releaseRetained();
             } catch (RuntimeException | Error closeFailure) {

@@ -284,9 +284,12 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         var targetRef = ZLinkActorEntrySpotRoutePackets.ToActorRef(reply);
         actorState.BindNativeActorRef(targetRef);
         if (previousActivation is not null)
+        {
             await previousActivation
-                .NotifyActorLeftAfterNativeJoinEntrySpotAsync(actor, cancellationToken)
+                .CommitActorLeaveAsync(actor, cancellationToken)
                 .ConfigureAwait(false);
+            previousActivation.SubmitActorLeft(actor);
+        }
         if (targetRef.NodeRid != sourceActorRef.NodeRid)
         {
             actorState.InvalidateContext();
@@ -336,6 +339,12 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 
         // Entry Spot Join has no application admission callback.
         actorState.BindNativeActorRef(targetRef);
+        // An Actor of this Entry Spot does not move, so nothing is committed and no callback runs.
+        if (previousActivation is null && targetRef.NodeRid == sourceActorRef.NodeRid)
+            return new ZLinkActorJoinResult.Accepted(
+                targetRef.ToNative(targetNode.Node.MeshStatus().MeshName),
+                ZLinkMessage.Empty
+            );
         await NotifyManagedEntrySpotJoinLifecycleAsync(
                 actor,
                 previousActivation,
@@ -370,30 +379,32 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         CancellationToken cancellationToken
     )
     {
-        await NotifyManagedUserSpotLeftForEntrySpotJoinAsync(
-                actor,
-                previousActivation,
-                cancellationToken
+        if (previousActivation is not null)
+            await previousActivation
+                .CommitActorLeaveAsync(actor, cancellationToken)
+                .ConfigureAwait(false);
+
+        try
+        {
+            await spots
+                .EntrySpotActors.NotifyJoinedAsync(
+                    getState(),
+                    actor,
+                    targetNodeRid,
+                    ZLinkDispatchErrorSurface.SpotActor
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception stopped)
+            when (stopped
+                    is OperationCanceledException
+                        or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
             )
-            .ConfigureAwait(false);
-
-        await spots
-            .EntrySpotActors.NotifyJoinedAsync(getState(), actor, targetNodeRid, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    private static async ValueTask NotifyManagedUserSpotLeftForEntrySpotJoinAsync(
-        IZLinkActor actor,
-        ZLinkSpotActivation? previousActivation,
-        CancellationToken cancellationToken
-    )
-    {
-        if (previousActivation is null)
-            return;
-
-        await previousActivation
-            .NotifyActorLeftAfterNativeJoinEntrySpotAsync(actor, cancellationToken)
-            .ConfigureAwait(false);
+        {
+            // The stop ended the callback or closed the Entry Spot before it. The move has
+            // committed, so it goes on. A failure of the callback itself is recorded inside.
+        }
+        previousActivation?.SubmitActorLeft(actor);
     }
 
     private ZLinkMessage DecodeEntrySpotJoinReply(

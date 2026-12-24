@@ -48,7 +48,7 @@ if (packageMode && !providers.environmentVariable("ZLINK_JAVA_BINDINGS_SOURCE").
 
 if (packageMode) {
     val bindingsVersion = providers.gradleProperty("zlink.bindingsVersion")
-        .orElse("1.32.0")
+        .orElse("1.34.1")
         .get()
     dependencyResolutionManagement {
         versionCatalogs {
