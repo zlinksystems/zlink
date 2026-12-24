@@ -98,10 +98,15 @@ declaration. Browsers and React Native use the same file. `/browser` and
 - In the `exports` of the package root and the public codec packages, the
   `import` and `default` conditions point to the same client file.
 - **Importing and using the package root and the public codec packages
-  doesn't need the environment's `TextDecoder`.** The handling of invalid
-  bytes and a BOM defined for JSON, control frames, and error payloads
-  ([Common Spec §5](../../32-stream-connector.en.md#5-packet-model)) is
-  the same in every execution environment.
+  doesn't need the environment's `TextDecoder`.** UTF-8 decoding is as
+  follows in every execution environment.
+  - JSON payload: invalid bytes are rejected. A BOM isn't removed, so JSON
+    parsing rejects it.
+  - A string in a control frame: invalid bytes are rejected, and a leading
+    BOM is removed.
+  - Error payload: invalid bytes are replaced with U+FFFD and reading
+    continues, and a leading BOM is removed, so that a remote error isn't
+    turned into a decode error.
 - The common wire layer (`@zlink-systems/stream-wire`) runs as **the
   same code** in both runtimes. The browser ESM and server CommonJS
   deliverables use the same source and wire constants, and their
@@ -551,8 +556,8 @@ React Native is checked with an app that adds no polyfill.
   and a reconnect after the connection is lost.
 - The package root and the public codec packages, bundled with Metro, are
   imported in Hermes, and for each of JSON, control frames, and error
-  payloads, input with invalid bytes and a BOM gives the same result as in
-  a browser.
+  payloads, input with invalid bytes and input with a BOM give the result
+  that §2 defines. Browsers are checked against the same expected values.
 - An uppercase scheme such as `WS://` is accepted, and an endpoint without
   a host fails with `ConfigurationError`.
 - When the `WebSocket` of an attempt ended by each of a timeout, a

@@ -83,9 +83,11 @@ wire runtime 안에 남으며 public C# 값으로 노출하지 않는다. Connec
 - package root의 번들 그래프에는 **`net`·`tls`·`Buffer` 같은 Node 전용 모듈이 포함되지
   않는다.** 검증 범위는 §7의 문서가 소유한다.
 - package root와 공개 codec package의 `exports`에서 `import`와 `default` 조건은 같은 client 파일을 가리킨다.
-- **package root와 공개 codec package를 import하고 사용하는 데 실행 환경의 `TextDecoder`가 필요하지 않다.** JSON, 제어 frame,
-  오류 payload마다 정해진 잘못된 byte와 BOM의 처리([공통 스펙 §5](../../32-stream-connector.ko.md#5-packet-모델))는 모든 실행
-  환경에서 같다.
+- **package root와 공개 codec package를 import하고 사용하는 데 실행 환경의 `TextDecoder`가 필요하지 않다.** UTF-8 해석은 모든
+  실행 환경에서 다음과 같다.
+  - JSON payload: 잘못된 byte를 거부한다. BOM은 지우지 않으므로 JSON 해석에서 거부된다.
+  - 제어 frame의 문자열: 잘못된 byte를 거부하고, 맨 앞의 BOM은 뺀다.
+  - 오류 payload: 잘못된 byte를 U+FFFD로 바꿔 계속 읽고, 맨 앞의 BOM은 뺀다. 원격 오류를 해석 오류로 바꾸지 않기 위해서다.
 - 공통 wire 계층(`@zlink-systems/stream-wire`)은 두 런타임에서 **같은 코드**로 동작한다.
   브라우저 ESM과 server CommonJS 산출물은 같은 source와 wire 상수를 사용하며 `Uint8Array` byte
   fixture가 일치해야 한다.
@@ -490,8 +492,8 @@ React Native는 polyfill을 넣지 않은 앱에서 다음을 확인한다.
 
 - 앱을 Android 에뮬레이터에서 실행해, 네이티브 `WebSocket`으로 연결하고 JSON과 Protobuf의 request, server push, 연결이 끊긴
   뒤의 재연결이 된다.
-- Metro로 묶은 package root와 공개 codec package가 Hermes에서 import되고, JSON·제어 frame·오류 payload마다 잘못된 byte와 BOM이
-  든 입력의 결과가 브라우저와 같다.
+- Metro로 묶은 package root와 공개 codec package가 Hermes에서 import되고, JSON·제어 frame·오류 payload마다 잘못된 byte와 BOM을
+  각각 넣으면 §2가 정한 결과가 나온다. 브라우저에서도 같은 기대값으로 확인한다.
 - `WS://`처럼 대문자인 scheme이 받아들여지고, host가 없는 endpoint는 `ConfigurationError`로 실패한다.
 - 시간 초과, 취소, `close()` 각각으로 끝난 연결 시도의 `WebSocket`이 나중에 열리면 닫히고, `Connected` 이벤트를 더 내지 않는다.
 
