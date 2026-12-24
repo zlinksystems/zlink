@@ -54,8 +54,10 @@ JOBS = {
     },
     "release-dotnet": {
         "resolve-dotnet-binding": ("binding", EVERY_RUN),
-        "prepare-dotnet-windows-native": ("binding", EVERY_RUN),
-        "release-dotnet": ("binding", EVERY_RUN),
+        "prepare-dotnet-native": ("binding", EVERY_RUN),
+        "build-dotnet-binding": ("binding", EVERY_RUN),
+        "check-dotnet-binding": ("binding", EVERY_RUN),
+        "publish-dotnet-binding": ("binding", PUBLISHING_RUN),
         "check-mirror-access": ("framework", PUBLISHING_RUN),
         "test-dotnet": ("framework", EVERY_RUN),
         "build-framework-dotnet-windows-binding": ("framework", EVERY_RUN),

@@ -62,8 +62,8 @@ jobs:
       core_abi_soversion: ${{ steps.resolve.outputs.core_abi_soversion }}
       core_tag: ${{ steps.resolve.outputs.core_tag }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
-      node_platforms: ${{ steps.node-platforms.outputs.all }}
-      node_prebuild_platforms: ${{ steps.node-platforms.outputs.prebuild }}
+      platforms: ${{ steps.platforms.outputs.all }}
+      node_prebuild_platforms: ${{ steps.platforms.outputs.prebuild }}
     steps:
       - uses: actions/checkout@v5
 
@@ -180,10 +180,10 @@ jobs:
             exit 1
           fi
 
-      # The one list of release platforms and their runners. Linux x64 is built where the binding
-      # tests run (release-node) and Windows x64 by prepare-node-windows-prebuild.
-      - name: Resolve the Node platforms
-        id: node-platforms
+      # The one list of release platforms and their runners. The Node prebuild of Linux x64 is built where
+      # the binding tests run (release-node) and that of Windows x64 by prepare-node-windows-prebuild.
+      - name: Resolve the release platforms
+        id: platforms
         run: |
           list=framework/languages/cpp/packaging/prebuilt-platforms.json
           echo "all=$(jq -c . "${list}")" >> "${GITHUB_OUTPUT}"
@@ -372,7 +372,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.platforms) }}
     steps:
       - uses: actions/checkout@v5
 
@@ -568,49 +568,15 @@ jobs:
             bindings/python/dist/*.whl
             bindings/python/dist/*.tar.gz
 
-  prepare-java-windows-native:
-    name: Prepare Java Windows Native
-    runs-on: windows-2022
+  release-java:
+    name: Test and Package Java Binding
+    runs-on: ubuntu-24.04
     needs: resolve
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-
-      - name: Build the package from the verified Windows x64 Core release
-        shell: pwsh
-        run: |
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
-            -Version "${{ needs.resolve.outputs.core_version }}" `
-            -Platform windows-x64 `
-            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") |
-              Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          .\scripts\local-package\build-windows.ps1 `
-            -Language java `
-            -CorePrefix $corePrefix
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: binding-java-windows-native-${{ needs.resolve.outputs.java_version }}
-          path: .artifacts/windows/maven/systems/zlink/zlink/${{ needs.resolve.outputs.java_version }}/zlink-${{ needs.resolve.outputs.java_version }}.jar
-          if-no-files-found: error
-
-  release-java:
-    name: Release Java Binding
-    runs-on: ubuntu-24.04
-    needs: [resolve, prepare-java-windows-native]
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    permissions:
+      contents: read
+    outputs:
+      core_summary: ${{ steps.java-core.outputs.summary }}
     steps:
       - uses: actions/checkout@v5
 
@@ -618,7 +584,7 @@ jobs:
         with:
           node-version: 20
 
-      - name: Prepare verified Linux x64 Core release
+      - name: Prepare the verified Core release of every platform
         id: java-core
         shell: bash
         env:
@@ -626,44 +592,15 @@ jobs:
           ZLINK_CORE_RELEASE_VERSION: ${{ needs.resolve.outputs.core_version }}
           ZLINK_CORE_CACHE_DIR: ${{ runner.temp }}/zlink-core
         run: |
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${ZLINK_CORE_RELEASE_VERSION}" \
-            --platform linux-x64 \
-            --cache-dir "${ZLINK_CORE_CACHE_DIR}")
-          manifest="${core_prefix}/share/zlink/core-package-provenance.json"
-          manifest_sha=$(sha256sum "${manifest}" | awk '{print $1}')
-          runtime_sha=$(sha256sum \
-            "${core_prefix}/lib/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
-            | awk '{print $1}')
-          summary=$(jq -cn \
-            --arg version "${ZLINK_CORE_RELEASE_VERSION}" \
-            --arg prefix "${core_prefix}" \
-            --arg provenanceSha256 "${manifest_sha}" \
-            --arg runtimeSha256 "${runtime_sha}" \
-            --arg soname "libzlink.so.${{ needs.resolve.outputs.core_abi_soversion }}" \
-            '{version: $version, prefix: $prefix,
-              provenanceSha256: $provenanceSha256,
-              runtime: {sha256: $runtimeSha256, soname: $soname}}')
-          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
+          prefixes=$(bash scripts/ci/java-core-prefixes.sh all)
+          summary=$(python3 scripts/local-package/java/core-summary.py "${prefixes}")
+          echo "prefixes=${prefixes}" >> "${GITHUB_OUTPUT}"
           echo "summary=${summary}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: binding-java-windows-native-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-windows-native
-
-      - name: Resolve Windows native package
-        id: java-windows-native
-        shell: bash
-        run: |
-          jar=$(find "${RUNNER_TEMP}/java-windows-native" -type f -name 'zlink-*.jar' -print -quit)
-          test -n "${jar}" || { echo "Windows Java package artifact is missing" >&2; exit 1; }
-          echo "jar=${jar}" >> "${GITHUB_OUTPUT}"
 
       - name: Validate version
         shell: bash
@@ -676,24 +613,102 @@ jobs:
 
       - name: Build and test
         env:
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
+          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefixes }}
           ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          chmod +x gradlew
-          ./gradlew test integrationTest jar
+          ./gradlew test integrationTest jar :assemble :zlink-ext-netty:assemble
+
+      - name: Check that the JAR carries Core for every platform
+        run: |
+          python3 bindings/java/scripts/verify_package_platforms.py \
+            "bindings/java/build/libs/zlink-java-${{ needs.resolve.outputs.java_version }}.jar"
+
+      # Both paths keep their place under bindings/java, where publish-java puts them back.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: |
+            bindings/java/build/libs/*.jar
+            bindings/java/codec/zlink-ext-netty/build/libs/*.jar
+          if-no-files-found: error
+
+      # The compiled public sample that verify-java-package runs against the package.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-java-samples-${{ needs.resolve.outputs.java_version }}
+          path: bindings/java/samples/Zlink.Samples/build/classes/java/main
+          if-no-files-found: error
+
+  # publish-java publishes the file that this job ran on every release platform.
+  verify-java-package:
+    name: Verify Java Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: [resolve, release-java]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          # The Linux ARM64 runner image has no Java 25, so this one is downloaded.
+          distribution: ${{ matrix.platform == 'linux-arm64' && 'corretto' || 'temurin' }}
+          java-version: '25'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: dist/java
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-samples-${{ needs.resolve.outputs.java_version }}
+          path: dist/java-samples
+
+      - name: Use the JAR in an empty folder and exchange one request
+        shell: bash
+        run: |
+          bash bindings/java/scripts/verify_package_install.sh \
+            "dist/java/build/libs/zlink-java-${{ needs.resolve.outputs.java_version }}.jar" \
+            dist/java-samples
+
+  publish-java:
+    name: Publish Java Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, release-java, verify-java-package]
+    if: needs.resolve.outputs.publish_registry == 'true' || needs.resolve.outputs.create_release == 'true'
+    permissions:
+      contents: write
+      packages: write
+    env:
+      ZLINK_CORE_PACKAGE_SUMMARY: ${{ needs.release-java.outputs.core_summary }}
+      # Gradle publishes the downloaded JARs: it only writes their metadata and signs them.
+      KEEP_JARS: -x jar -x sourcesJar -x javadocJar
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: bindings/java
 
       - name: Publish to Maven repository
         if: needs.resolve.outputs.publish_registry == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
-          ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          ./gradlew publish
+          ./gradlew publish ${KEEP_JARS}
 
       - name: Upload to Maven Central Portal
         if: needs.resolve.outputs.publish_registry == 'true'
@@ -704,18 +719,10 @@ jobs:
           SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-java-central-staging
           MAVEN_CENTRAL_BUNDLE_PATH: ${{ runner.temp }}/zlink-java-central-bundle.zip
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
-          ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          ./gradlew publishAllPublicationsToCentralStagingRepository
+          ./gradlew publishAllPublicationsToCentralStagingRepository ${KEEP_JARS}
           bash scripts/upload-central-bundle.sh
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: binding-java-${{ needs.resolve.outputs.java_version }}
-          path: bindings/java/build/libs/*.jar
 
       - name: Create GitHub Release
         if: needs.resolve.outputs.create_release == 'true'

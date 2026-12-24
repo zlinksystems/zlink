@@ -11,6 +11,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 
 #include <algorithm>

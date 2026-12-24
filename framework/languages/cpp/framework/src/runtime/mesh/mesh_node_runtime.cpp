@@ -3,6 +3,7 @@
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <algorithm>
 #include <chrono>
 #include <limits>

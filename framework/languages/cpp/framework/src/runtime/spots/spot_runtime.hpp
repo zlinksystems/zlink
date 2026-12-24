@@ -9,6 +9,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/execution/state_lane.hpp"

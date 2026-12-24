@@ -792,39 +792,6 @@ jobs:
           path: java-udp-issuer
           if-no-files-found: error
 
-      # The examples of a run that does not publish use the binding of this commit, on Windows too.
-      - name: Set up Java for the Windows binding
-        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - name: Build the Java binding of this commit (Windows x64)
-        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform windows-x64 `
-            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") | Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          .\scripts\local-package\java\build-windows.ps1 -CorePrefix $corePrefix
-
-      - name: Upload the Windows files of the Java binding of this commit
-        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
-          path: |
-            .artifacts/windows/maven/systems/zlink/zlink/*/zlink-*.jar
-            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-sources.jar
-            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-javadoc.jar
-          if-no-files-found: error
-
   # Only builds, in every run; publish-java signs and uploads the repository this job staged.
   build-java:
     name: Build Java framework packages
@@ -870,22 +837,11 @@ jobs:
         if: needs.resolve.outputs.publish_registry == 'true'
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
-      - name: Download the Windows files of the Java binding of this commit
-        if: needs.resolve.outputs.publish_registry != 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-windows-binding
-
       - name: Build the Java binding of this commit
         if: needs.resolve.outputs.publish_registry != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          ZLINK_WINDOWS_NATIVE_JAR="$(find "${RUNNER_TEMP}/java-windows-binding" -name 'zlink-*.jar' -print -quit)"
-          export ZLINK_WINDOWS_NATIVE_JAR
-          test -s "${ZLINK_WINDOWS_NATIVE_JAR}"
-          bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
+        run: bash scripts/ci/framework-java-build-binding.sh all .artifacts/wsl
 
       # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire

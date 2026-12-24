@@ -7,6 +7,7 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
 #include "../support/offload_executor_test_access.hpp"
