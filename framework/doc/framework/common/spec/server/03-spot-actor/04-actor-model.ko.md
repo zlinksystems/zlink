@@ -546,6 +546,10 @@ authority는 그대로 `Ready`이며 Actor는 새 작업을 계속 받는다. �
 같은 incarnation에 대한 다음 destroy 호출은 이 실패에 합류하지 않고 1단계부터 새로 시도한다. 시도를 되돌리기 전에
 합류한 호출은 같은 실패를 받는다.
 
+1단계의 결과를 기다리는 동안 이 Actor에 Session 연결이 끊겼다는 통지가 도착하면 owner는 그 통지를 잡아 둔다. CAS가 실패하면
+잡아 둔 통지를 Actor에 전달하고, 성공하면 실행하지 않고 버린다. 버린 통지는 오류로 기록하지 않는다. Location Store가 응답하지 않아 1단계가
+실패한 Actor도 자신의 Session이 끊긴 것을 알게 하기 위해서다.
+
 Destroy는 Actor의 owner node만 실행한다. Owner가 아닌 node에서 destroy를 호출하면 그 node는
 authority record가 가리키는 owner에게 command 27 `actorDestroy`
 ([wire command 표](../02-channel-transport/06-wire-protocol.ko.md#3-command-space))를 보낸다.

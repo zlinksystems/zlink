@@ -613,6 +613,11 @@ admission and teardown marking this attempt closed are rolled back, and a later 
 incarnation doesn't join this failure; it starts a new attempt from step 1. Calls that joined before the
 attempt was rolled back receive the same failure.
 
+If a notification that the Actor's Session disconnected arrives while the owner waits for the result of step 1, the owner
+holds it. If the CAS fails, the owner delivers the held notification to the Actor; if it succeeds, the owner discards the
+notification without running it and doesn't record an error. This way an Actor whose step 1 failed because the Location
+Store didn't respond still learns that its Session disconnected.
+
 Only the Actor's owner node runs a destroy. When destroy is called on a node that isn't the owner,
 that node sends command 27 `actorDestroy`
 ([wire command table](../02-channel-transport/06-wire-protocol.en.md#3-command-space)) to the owner the
