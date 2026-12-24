@@ -1,0 +1,305 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+index fe05211602..c8a46b4cd7 100644
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -2601,6 +2601,18 @@ serial_execution_queue_t::reserve_barrier_next (
+     return result_t<std::shared_ptr<detail::deferred_barrier_t>>::success (std::move (barrier));
+ }
+ 
++namespace
++{
++void add_cancellation (std::function<void ()> &current, std::function<void ()> next)
++{
++    current = [previous = std::move (current), next = std::move (next)] {
++        if (previous)
++            previous ();
++        next ();
++    };
++}
++} // namespace
++
+ result_t<void> serial_execution_queue_t::retain_mailbox_until (task_t<void> terminal,
+                                                                std::function<void ()> cancel)
+ {
+@@ -2623,15 +2635,8 @@ result_t<void> serial_execution_queue_t::retain_mailbox_until (task_t<void> term
+               }
+               if (current_turn_locked () && current_turn_locked ()->turn) {
+                   current_turn_locked ()->turn->retain_until (std::move (*pending));
+-                  if (cancel) {
+-                      auto previous = std::move (current_turn_locked ()->cancel);
+-                      current_turn_locked ()->cancel = [previous = std::move (previous),
+-                                                        cancel = std::move (cancel)] {
+-                          if (previous)
+-                              previous ();
+-                          cancel ();
+-                      };
+-                  }
++                  if (cancel)
++                      add_cancellation (current_turn_locked ()->cancel, std::move (cancel));
+                   return;
+               }
+               auto turn =
+@@ -2662,6 +2667,76 @@ task_t<void> wait_handler_terminals (std::vector<task_t<void>> terminals)
+ }
+ } // namespace
+ 
++// Closing this queue ends the wait for its handlers through closed.
++std::vector<task_t<void>>
++serial_execution_queue_t::started_handlers_owned (const std::function<void ()> &closed)
++{
++    std::vector<task_t<void>> terminals;
++    const auto current = current_turn_locked ();
++    for (auto &entry : _handler_turns) {
++        if (entry.turn->is_barrier () || (!_lane_policy.owns_spot_gate () && &entry != current))
++            continue;
++        terminals.push_back (entry.turn->observe_handler ());
++        add_cancellation (entry.cancel, closed);
++    }
++    if (_lane_policy.owns_spot_gate () && _suspended_lifecycle && _suspended_lifecycle->turn
++        && !_suspended_lifecycle->turn->is_barrier ())
++        terminals.push_back (_suspended_lifecycle->turn->observe_handler ());
++    return terminals;
++}
++
++task_t<void> serial_execution_queue_t::started_handlers_ended ()
++{
++    std::vector<task_t<void>> ended;
++    auto own = std::make_shared<task_completion_source_t<void>> ();
++    ended.push_back (own->task ());
++    const std::function<void ()> closed = [own] {
++        own->complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
++                                                "Execution queue closed before its handler ended"));
++    };
++    // This step and the queue's choice of its next start exclude each other. A handler chosen
++    // before the seal is observed here, and a later choice finds the seal.
++    if (!submit_control (
++          [this, retained = weak_from_this ().lock (), own, closed] {
++              std::vector<task_t<void>> terminals;
++              {
++                  std::unique_lock lock (_mutex, std::defer_lock);
++                  if (!owns_shared_gate ())
++                      lock.lock ();
++                  terminals = started_handlers_owned (closed);
++              }
++              if (!terminals.empty ()
++                  && _closed.load (std::memory_order_acquire) != execution_status_t::allowed) {
++                  closed ();
++                  return;
++              }
++              auto pending =
++                std::make_shared<task_t<void>> (wait_handler_terminals (std::move (terminals)));
++              detail::observe_task_terminal (
++                *pending,
++                [own, pending] (const result_t<void> &result) { own->complete (result); });
++          },
++          nullptr, {}))
++        closed ();
++    std::vector<std::weak_ptr<serial_execution_queue_t>> followers;
++    {
++        std::lock_guard lock (_mutex);
++        followers = _seal_followers;
++    }
++    for (const auto &weak_follower : followers)
++        if (const auto follower = weak_follower.lock ())
++            ended.push_back (follower->started_handlers_ended ());
++    return wait_handler_terminals (std::move (ended));
++}
++
++void serial_execution_queue_t::add_seal_follower (
++  const std::shared_ptr<serial_execution_queue_t> &follower)
++{
++    std::lock_guard lock (_mutex);
++    std::erase_if (_seal_followers, [] (const auto &queue) { return queue.expired (); });
++    _seal_followers.push_back (follower);
++}
++
+ result_t<std::shared_ptr<serial_handler_participant_t>>
+ serial_execution_queue_t::observe_handler_terminal ()
+ {
+@@ -2689,16 +2764,8 @@ serial_execution_queue_t::observe_handler_terminal ()
+               std::unique_lock lock (_mutex, std::defer_lock);
+               if (!owns_shared_gate ())
+                   lock.lock ();
+-              if ((_closed.load (std::memory_order_acquire) == execution_status_t::allowed)) {
+-                  const auto current = current_turn_locked ();
+-                  for (const auto &entry : _handler_turns)
+-                      if (!entry.turn->is_barrier ()
+-                          && (_lane_policy.owns_spot_gate () || &entry == current))
+-                          terminals.push_back (entry.turn->observe_handler ());
+-                  if (_lane_policy.owns_spot_gate () && _suspended_lifecycle
+-                      && _suspended_lifecycle->turn && !_suspended_lifecycle->turn->is_barrier ())
+-                      terminals.push_back (_suspended_lifecycle->turn->observe_handler ());
+-              }
++              if (_closed.load (std::memory_order_acquire) == execution_status_t::allowed)
++                  terminals = started_handlers_owned ([observer] { observer->cancel (); });
+           }
+           if (_closed.load (std::memory_order_acquire) != execution_status_t::allowed) {
+               observer->cancel ();
+diff --git a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp
+index 35a1f528a2..36b26181ac 100644
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp
+@@ -257,6 +257,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
+       std::function<task_t<std::vector<std::shared_ptr<serial_execution_queue_t>>> ()>
+         participants = {});
+     result_t<std::shared_ptr<serial_handler_participant_t>> observe_handler_terminal ();
++    // Ends when every handler that this queue and its seal followers had started has ended. A
++    // lifecycle barrier is no handler. A caller seals this queue first, so no other starts.
++    task_t<void> started_handlers_ended ();
++    // Adds a queue whose application start policy reads this queue's relocation seal.
++    void add_seal_follower (const std::shared_ptr<serial_execution_queue_t> &follower);
+     result_t<void> retain_mailbox_until (task_t<void> terminal, std::function<void ()> cancel = {});
+     // Continues an already accepted turn, including its shutdown completion.
+     bool try_post_continuation (std::string name,
+@@ -396,6 +401,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
+         bool cancel_requested = false;
+     };
+     active_turn_t *current_turn_locked () noexcept;
++    std::vector<task_t<void>> started_handlers_owned (const std::function<void ()> &closed);
+     bool schedule_drain_locked (const std::function<void ()> &on_wake_rejected);
+     bool publish_locked (std::unique_ptr<publication_node_t> node,
+                          std::function<void ()> *continuation,
+@@ -604,6 +610,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
+     std::shared_ptr<serial_execution_queue_t> _spot_gate;
+     // Reverse of attach_spot_gate; lifecycle notifications only, never turn selection.
+     std::vector<std::weak_ptr<serial_execution_queue_t>> _execution_children;
++    std::vector<std::weak_ptr<serial_execution_queue_t>> _seal_followers;
+     enum class gate_state_t : unsigned char
+     {
+         idle,
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
+index 58b0171156..7faac83a9f 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
+@@ -1272,6 +1272,8 @@ spot_serial_executor_t::timer_queue_on_lane (const std::string &timer_name)
+           *_worker_executor, runtime::serial_execution_queue_options_t{},
+           queue_t::error_handler_t{}, runtime::serial_lane_policy_t::actor_delivery ());
+         queue->set_application_start_policy (timer_start_policy (std::atomic_load (&_preparation)));
++        if (_spot_queue)
++            _spot_queue->add_seal_follower (queue);
+         if (_execution_admission)
+             queue->set_execution_policy (
+               [spot = _spot_queue] (const queue_t &) { return spot->execution_status (); });
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+index 365af603b4..f1d5141090 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+@@ -1504,12 +1504,18 @@ task_t<bool> public_host_runtime_t::cut_relocation_source (
+         for (std::size_t index = 0; index != participants.size (); ++index)
+             queues[index] = co_await locate (participants[index]);
+     const auto gate = queues[gate_index];
+-    if (gate)
++    if (gate) {
++        binding->started_handlers = [weak_gate = std::weak_ptr (gate)] {
++            const auto sealed = weak_gate.lock ();
++            return sealed ? sealed->started_handlers_ended ()
++                          : task_t<void> (result_t<void>::success ());
++        };
+         binding->reopen = [this, participants, gate_index, weak_gate = std::weak_ptr (gate),
+                            weak_binding = std::weak_ptr (binding), resume] {
+             return reopen_relocation_source (this, participants, gate_index, weak_gate,
+                                              weak_binding, resume);
+         };
++    }
+     std::vector<std::string> owners;
+     owners.reserve (participants.size ());
+     for (const auto &participant : participants)
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.hpp b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.hpp
+index 9ace748a8d..be288eeef5 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.hpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.hpp
+@@ -296,6 +296,10 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
+ struct relocation_seal_binding_t
+ {
+     std::atomic_bool bound{false};
++    // Ends when every handler that the execution owner had started has ended. The bound seal
++    // starts no other, so the source is then stopped. It posts no work to the owner: a Join
++    // drives its relocation from the owner's own lifecycle turn. Unset without an owner.
++    std::function<task_t<void> ()> started_handlers;
+     // The Kernel invokes this outside StateLane after restoring the source. It returns the saved
+     // work to its queues and opens the seal; nothing else opens it.
+     std::function<task_t<void> ()> reopen;
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+index 23556b6fc2..ce3affa031 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -184,6 +184,13 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
+     } else {
+         plan.binding->bound.store (true, std::memory_order_release);
+     }
++    // Relocation flow §4.2: the source finishes what it started, whichever participant owns it
++    // and whatever its relocation policy keeps.
++    if (plan.binding->started_handlers) {
++        const auto ended = co_await runtime::await_result (plan.binding->started_handlers ());
++        if (!ended)
++            co_return co_await conflict ();
++    }
+     while (true) {
+         // The wait registers in the same lane turn that observes an active turn, so the
+         // next quiescence change cannot be missed. The caller is not held meanwhile.
+diff --git a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_source_cut.cpp b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_source_cut.cpp
+index 494bfc96eb..40d0d0e2bf 100644
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_source_cut.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_source_cut.cpp
+@@ -662,6 +662,61 @@ TEST (FrameworkRelocationSealContract, aggregate_cut_uses_spot_gate_after_actor)
+     host->close ();
+ }
+ 
++// The seal waits for the handler that the source had started, and a source that closes meanwhile
++// ends that wait and keeps its owner.
++TEST (FrameworkRelocationSealContract, closing_source_ends_the_wait_for_its_handler)
++{
++    zlink::framework::test::manual_internal_scheduler_t worker;
++    auto gate = std::make_shared<runtime::serial_execution_queue_t> (
++      worker, runtime::serial_execution_queue_options_t{},
++      runtime::serial_execution_queue_t::error_handler_t{},
++      runtime::serial_lane_policy_t::spot_wide ());
++    auto host = std::make_shared<host::public_host_runtime_t> (
++      host::host_options_t{mesh::raw_mesh_node_options_t{
++        .descriptor = test_descriptor ("closing-source"),
++        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
++    host->configure_relocation_gate (
++      [gate] (const auto &) -> task_t<std::shared_ptr<runtime::serial_execution_queue_t>> {
++          co_return gate;
++      });
++    auto &objects = host->objects ();
++    const stateful::object_ref_t spot{
++      stateful::object_kind_t::user_spot, "closing-spot", 1, 1, "mesh", "source"};
++    const auto created = begin_reserved_object (objects, spot, "room", {});
++    ASSERT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
++    int captures = 0;
++    objects.configure_relocation_state (
++      [&] (const stateful::object_ref_t &owner, const std::string &stable_type,
++           std::stop_token) -> task_t<stateful::frozen_object_state_t> {
++          ++captures;
++          co_return stateful::frozen_object_state_t{.owner = owner, .stable_type = stable_type};
++      },
++      [] (const auto &, const auto &, std::stop_token) -> task_t<bool> { co_return true; });
++    runtime::serial_execution_queue_t::async_completion_t finish;
++    ASSERT_TRUE (
++      gate->try_post_async ("started", [&] (auto complete) { finish = std::move (complete); }));
++    worker.run_all ();
++    ASSERT_TRUE (finish);
++
++    const std::vector<stateful::object_ref_t> participants{spot};
++    auto sealing = objects.try_seal_relocation_aggregate (participants);
++    ASSERT_TRUE (worker.run_until ([&] { return gate->relocation_sealed (); }));
++    worker.run_all ();
++    EXPECT_FALSE (sealing.await_ready ());
++    gate->cancel_pending ();
++    worker.run_until (sealing);
++    const auto sealed = sealing.result ();
++    ASSERT_TRUE (sealed.has_value ());
++    EXPECT_EQ (sealed.value ().error, stateful::stateful_error_t::conflict);
++    EXPECT_EQ (captures, 0);
++    EXPECT_TRUE (objects.find (spot.kind, spot.key, stateful::object_state_t::ready));
++    finish ([] {});
++    worker.run_all ();
++    gate->drain ();
++    worker.run_all ();
++    host->close ();
++}
++
+ TEST (FrameworkRelocationSealContract, cut_exception_preserves_cause_after_abort)
+ {
+     stateful::stateful_object_runtime_t objects;
