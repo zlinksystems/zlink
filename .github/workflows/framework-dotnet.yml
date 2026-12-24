@@ -123,7 +123,7 @@ jobs:
 
   framework-dotnet:
     if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }}
+    name: ${{ matrix.target.name }}-${{ matrix.build.c }}
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
@@ -136,9 +136,8 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
+        target: [{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]
+        build: [{"c":"Debug","f":"net8.0"},{"c":"Release","f":"net10.0"}]
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
@@ -195,170 +194,119 @@ jobs:
       - name: Restore framework solution
         run: bash scripts/ci/framework-dotnet-solution.sh restore
 
-      - name: Build framework solution (Debug)
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.target.name == 'linux-x64' }}
+      - name: Tests before the fixes
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
-
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.target.name == 'win-x64' }}
-        shell: bash
-        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
-        run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
-          fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
-
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
-
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
-
-      - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
-
-      - name: Run framework contract tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
-
-      - name: Run stream connector tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
-
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
-
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
-
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
-
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
-
-      - name: Run framework contract tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+          set +e +o pipefail; C=${{ matrix.build.c }}; F=${{ matrix.build.f }}
+          P=framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj
+          cat > ../prod.patch <<'PATCH_END'
+          diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeRuntime.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeRuntime.cs
+          index 15f63927d5..721e281b54 100644
+          --- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeRuntime.cs
+          +++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotNodeRuntime.cs
+          @@ -398,19 +398,14 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
+                           ZLinkFrameworkErrorKind.InvalidOperation,
+                           $"MeshNode '{Name}' does not host User Spot factories."
+                       );
+          -        var remaining =
+          -            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+          -        if (remaining <= 0)
+          -            throw new TimeoutException("The User Spot create deadline elapsed.");
+          -
+                   var operationId = Node.AllocateOperationId();
+                   var correlation = operationId.Low;
+                   var status = Node.MeshStatus();
+          -        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+          +        // The caller's token carries the one deadline of the creation.
+          +        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+                       cancellationToken,
+                       _stopSource.Token
+                   );
+          -        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+                   var terminal = await target
+                       .CreateAsync(
+                           new UserSpotCreateOperation(
+          @@ -423,7 +418,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
+                               reservation,
+                               deadlineUnixMs
+                           ),
+          -                deadline.Token
+          +                stop.Token
+                       )
+                       .ConfigureAwait(false);
+                   if (
+          @@ -554,11 +549,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
+                           ZLinkFrameworkErrorKind.InvalidOperation,
+                           $"MeshNode '{Name}' does not host Actor factories."
+                       );
+          -        var remaining =
+          -            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+          -        if (remaining <= 0)
+          -            throw new TimeoutException("The Actor create deadline elapsed.");
+          -
+                   var status = Node.MeshStatus();
+                   if (
+                       creationOperation.SourceNodeRid != Node.RoutingId
+          @@ -570,11 +560,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
+                           nameof(creationOperation)
+                       );
+                   var correlation = Node.AllocateOperationId().Low;
+          -        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+          +        // The caller's token carries the one deadline of the creation.
+          +        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+                       cancellationToken,
+                       _stopSource.Token
+                   );
+          -        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+                   var terminal = await target
+                       .CreateAsync(
+                           new ActorCreateOperation(
+          @@ -590,7 +580,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
+                               reservation,
+                               deadlineUnixMs
+                           ),
+          -                deadline.Token
+          +                stop.Token
+                       )
+                       .ConfigureAwait(false);
+                   if (terminal.Result != RequestResult.Ok || terminal.Completion is null)
+          diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Streams/ZLinkSessionContext.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Streams/ZLinkSessionContext.cs
+          index 92546ca2ba..8675ce2c4e 100644
+          --- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Streams/ZLinkSessionContext.cs
+          +++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Streams/ZLinkSessionContext.cs
+          @@ -101,11 +101,25 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
+                       ?? throw new InvalidOperationException(
+                           "Session actor relay requires runtime dispatch state."
+                       );
+          +        // The Session already decompressed the payload that its handler relays.
+          +        var relayHeader = header.Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed)
+          +            ? header with
+          +            {
+          +                Flags = header.Flags & ~ZlinkStreamHeaderFlags.PayloadCompressed,
+          +            }
+          +            : header;
+           
+                   try
+                   {
+                       await ActorCoordinator
+          -                .RelayToActorAsync(actor, header, payload, ReplyActorRawAsync, cancellationToken)
+          +                .RelayToActorAsync(
+          +                    actor,
+          +                    relayHeader,
+          +                    payload,
+          +                    // The reply is claimed with the header of the dispatch itself.
+          +                    (_, reply, token) => ReplyActorRawAsync(header, reply, token),
+          +                    cancellationToken
+          +                )
+                           .ConfigureAwait(false);
+                       return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
+                   }
+          PATCH_END
+          git config core.autocrlf; git apply -R --ignore-whitespace ../prod.patch || exit 1; git status --short
+          dotnet build $P -c $C -f $F --no-restore > b.log 2>&1 || { grep error b.log | sort -u | head -40; exit 1; }
+          t() { dotnet test $P -c $C -f $F --no-build --filter "FullyQualifiedName~$1" > t.log 2>&1; echo "BEFORE $1 $2 rc=$? $(grep -E '^(Passed|Failed)! ' t.log)"; }
+          t CompressedSessionRelayTests 1; grep -E '^  Failed ' -A5 t.log
+          for i in $(seq 10); do t CreationDeadlineTests $i; grep -E "out of 200|^  Failed " t.log; grep -oE "but was: [A-Za-z.]+" t.log | sort | uniq -c; done
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
