@@ -712,6 +712,7 @@ jobs:
         run: bash scripts/ci/sccache-recompile.sh start
 
       - name: Configure and build Framework C++ tests
+        id: build
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         env:
@@ -744,7 +745,9 @@ jobs:
         shell: bash
         run: bash scripts/ci/sccache-recompile.sh check
 
+      # Also after a failed build: the next run then compiles only what this one did not.
       - name: Save Framework C++ compiler outputs
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}

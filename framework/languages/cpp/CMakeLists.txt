@@ -218,6 +218,14 @@ if(WIN32 AND EXISTS "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME}")
       "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
     COMMENT "Staging the Core runtime next to the build tree executables"
     VERBATIM)
+  # vcpkg's step after each link reads the DLLs next to the executable and fails on one that is still
+  # being written. So this target is the only other writer there, and whatever links Core waits for it.
+  get_target_property(_zlink_cpp_target zlink::cpp ALIASED_TARGET)
+  if(NOT _zlink_cpp_target)
+    set(_zlink_cpp_target zlink::cpp)
+  endif()
+  add_dependencies(${_zlink_cpp_target} zlink_framework_cpp_stage_native_runtime)
+  unset(_zlink_cpp_target)
 endif()
 
 
@@ -623,6 +631,12 @@ endif()
 if(TARGET zlink::udp_issuer)
   target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
   target_link_libraries(zlink_framework PRIVATE zlink::udp_issuer)
+  if(TARGET zlink_framework_cpp_stage_native_runtime)
+    add_custom_command(TARGET zlink_framework_cpp_stage_native_runtime POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:zlink::udp_issuer>" "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
+      VERBATIM)
+  endif()
 else()
   string(CONCAT _zlink_udp_issuer_missing
     "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
