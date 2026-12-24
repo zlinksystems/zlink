@@ -153,7 +153,7 @@ by the standard protobuf generator and the generated validator.
 | `0x01` | `ServiceRecord` | RouteMesh service-wire records. Not used on a ClientServer connection |
 | `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
-- **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
+- **A record is one part.** Except for the connection probe described below, a Core message with two or more parts, a message shorter than 5 bytes, a kind
   not in the table above, or a head length that runs past the end of the message is a parse failure and a
   protocol error. A node that sends the layout from before this change (head and payload as separate
   frames) is rejected by this rule from its first record, `hello`.
@@ -202,6 +202,11 @@ does not recover its correlation by partial decoding. That record, and a record 
 correlation cannot be obtained, is discarded and the protocol error is observed; the caller may complete at its
 own deadline without a reply. One-way records receive no reply. A zero or guessed
 correlation is never used.
+
+If a message received before admission is not a request and consists of a single 0-byte part, treat it as the
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.en.md) that Core sends when it sets up a connection, and discard it without observing
+a protocol error. An empty part that arrives as a request, two or more empty parts, and
+an empty part that arrives after admission are records that fail to parse.
 
 ### Decode Validation and Size Limits
 

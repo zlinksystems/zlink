@@ -1508,12 +1508,17 @@ test(
 
 test('host relocation reports units settled on both sides as an authority error, all-source as a plain block', async () => {
   const run = async (committed: ReadonlySet<string>) => {
+    const actorStates = ['actor-a', 'actor-b'].map((actorId) => ({
+      actorId,
+      actor: {},
+      meshName: 'mesh-a'
+    }));
     const runtime = new ZLinkHostServiceRelocationRuntime({
       requests: fixtureRequestRuntime(),
       spotManager: () => ({ relocationActivations: () => [] }),
       actorManager: () => ({
-        snapshotStates: () =>
-          ['actor-a', 'actor-b'].map((actorId) => ({ actorId, actor: {}, meshName: 'mesh-a' }))
+        snapshotStates: () => actorStates,
+        getState: (actorId: string) => actorStates.find((state) => state.actorId === actorId)
       })
     } as never);
     (runtime as any).relocateStandaloneActor = async (
@@ -1616,7 +1621,10 @@ function createHostRelocationBatchHarness() {
       isSpotClosing: () => false,
       pendingSpotCloseDecision: () => undefined
     }),
-    actorManager: () => ({ snapshotStates: () => actorStates }),
+    actorManager: () => ({
+      snapshotStates: () => actorStates,
+      getState: (actorId: string) => actorStates.find((state) => state.actorId === actorId)
+    }),
     locationStore: () => location,
     liveDescriptors: async () => [
       {
@@ -4597,7 +4605,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
               handoffId: canonicalHandoffId!,
               requestContentType: 'application/json',
               request: Buffer.from('canonical-request'),
-              replyContentType: 'application/octet-stream',
               reply: Buffer.alloc(0),
               actorNodeGeneration: 2n,
               expectedOwnerLeaseGeneration: 3n,

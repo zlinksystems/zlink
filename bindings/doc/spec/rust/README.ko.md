@@ -365,7 +365,7 @@ Trait는 호출자에게 대체 가능한 동작이나 generic bound가 필요�
   terminal이다(lossy PUB 의미론, `ZLINK_PUB_OPT_NODROP`에서는 즉시
   `Backpressured` 오류).
 - Send Future는 Core `DONTWAIT` completion을 socket-local owner가 drain할 때 진행한다.
-  `submit_sync()`는 Core `NONE` admission을 사용한다. Future drop은 waiter만 detach하며 late
+  `submit_sync()`는 Core `NONE` admission을 사용한다. 제출이 받아들여진 뒤의 Future drop은 waiter만 detach하며 late
   completion은 completion operation state와 native payload를 정리한다.
 - PUB/XPUB `publish`와 ROUTER reply는 별도의 동기
   operation 계약을 유지한다. Raw ROUTER/`Received` reply의 terminal은
@@ -595,7 +595,7 @@ Rust 리팩터 이후 필수 검증. `bindings/rust/`에서 다음 명령을 실
 Rust package 정보는 [배포 metadata](../../../rust/Cargo.toml)를, Core ABI 버전은 [Core release metadata](../../../../VERSION)를 따른다.
 
 Rust는 blocking `Result`를 반환하는 `submit_sync()`와 결과 객체(`Result<SendSubmission>`/`Result<RequestSubmission>`: `result`와 boxed `admitted` future, request는 `reply` future)를 돌려주는 `submit()`을 제공한다.
-완료 대기 객체의 수명 종료는 Future drop 또는 executor task abort로 표현한다.
+완료 대기 객체의 수명 종료는 Future drop 또는 executor task abort로 표현한다. **Rust에서 취소는 Future를 버리는 것이다.** Request는 `admitted`와 `reply`를 모두 버린 것이 취소이며, 하나만 버리면 요청은 계속된다. `admitted`를 버리고 `reply`만 기다리면 재제출은 `reply`가 이어서 하고, `reply`만 버리면 `admitted`가 이어서 한다. 이어받은 Future도 poll해야 진행한다. SEND는 `admitted`를 버린 것이 취소다. 재제출을 기다리는 operation을 취소하면 전송도 거둔다([비동기 실행 모델 §6](../async-execution-model.ko.md#6-caller-wait-cancellation)).
 
 Native completion ID·`user_context`·raw drain은 public API에 노출하지 않는다.
 제출 결과는 [공통 결과 투영](../README.ko.md#submit-result-projection)을, 완료 합류·수명과
