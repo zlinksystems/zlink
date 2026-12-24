@@ -166,7 +166,8 @@ if ($Target.Count -gt 0) {
     if ($LASTEXITCODE -ne 0) {
         throw "Listing the default build failed with exit code $LASTEXITCODE."
     }
-    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("/out:$_.exe ") })
+    # An executable can have another name than its target, but the object folder never does.
+    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\CMakeFiles\$_.dir\") })
     if ($MissingSamples.Count -gt 0) {
         throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
     }
