@@ -299,7 +299,7 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationStaysWithRoleWhileLockHeld)
     role->started.count_down ();
     const auto returned_before_release = returned.wait_for (5s);
     lock.unlock ();
-    EXPECT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
     EXPECT_TRUE (until ([&] { return role->ran.load () == 64; }))
       << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
     executor.drain ();
