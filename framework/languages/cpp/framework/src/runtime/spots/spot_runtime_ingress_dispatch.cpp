@@ -319,11 +319,9 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
     std::string content_type = runtime::messaging::envelope_codec_t::default_content_type;
     bool decoded = false;
     if (parts.size () == 2) {
-        const runtime::messaging::message_parts_t envelope_parts{std::vector (parts)};
-        auto header = codec.decode_header (envelope_parts, capture_flow);
-        auto decoded_body = codec.decode_body (envelope_parts);
-        if (header && decoded_body) {
-            body = decoded_body.value ();
+        auto header = codec.decode_header (parts[0], capture_flow);
+        if (header && header.value ().kind == runtime::messaging::message_kind_t::publish) {
+            body = parts[1];
             flow_id = header.value ().flow_id;
             flow_origin = header.value ().flow_origin;
             content_type = header.value ().content_type;

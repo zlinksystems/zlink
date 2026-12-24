@@ -2595,9 +2595,7 @@ stage_spot_publish_cell() {
     --event-file "${source_events}" --start-file "${RUN_DIR}/${cell}.start"
   wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90 || return 1
   touch "${RUN_DIR}/${cell}.start"
-  if [[ "${cell}" != node-to-node ]]; then
-    wait_for_line "${source_events}" "spot-publish-marker-sent|3" 60 || return 1
-  fi
+  wait_for_line "${source_events}" "spot-publish-marker-sent|3" 60 || return 1
   for value in 1 2 3; do
     grep -qF "spot-publish-sent|${value}|ok" "${source_events}" || return 1
     if ! wait_for_line "${target_events}" \

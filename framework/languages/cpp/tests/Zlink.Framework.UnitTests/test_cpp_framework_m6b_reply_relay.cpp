@@ -203,7 +203,7 @@ void verify_logical_multicast_continues_after_one_target_failure ()
     assert (publish_header);
     assert (publish_header.value ().kind == runtime::messaging::message_kind_t::publish);
     assert (publish_header.value ().channel_name == "framework.spot");
-    assert (publish_header.value ().message_name == "reward");
+    assert (publish_header.value ().message_name == detail::message_name<std::string> ());
     assert (publish_header.value ().topic == "reward");
     assert (publish_header.value ().metadata.empty ());
     assert (payload_parts[1].to_bytes ()
