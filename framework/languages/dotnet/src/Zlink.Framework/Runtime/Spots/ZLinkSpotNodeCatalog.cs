@@ -2475,6 +2475,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             .HasPendingCreationIntentOrSealAdmissionAsync()
             .ConfigureAwait(false);
         var drainOwner = runtime.DrainAdmission.DrainOwner;
+        var terminallySealed = drainOwner is ZLinkDrainOwner.Shutdown or ZLinkDrainOwner.Relocated;
         if (pendingIntent && drainOwner == ZLinkDrainOwner.None)
         {
             var descriptors = await store
@@ -2657,12 +2658,12 @@ internal sealed class ZLinkSpotNodeCatalog(
             pendingIntent
                 ? ZLinkDispatchErrorReporter.WithBoundary(
                     new ZLinkFrameworkException(
-                        drainOwner == ZLinkDrainOwner.Shutdown
+                        terminallySealed
                             ? ZLinkFrameworkErrorKind.ShuttingDown
                             : ZLinkFrameworkErrorKind.Unavailable,
                         "The Instance Spot Close released authority without Reincarnate."
                     ),
-                    drainOwner == ZLinkDrainOwner.Shutdown
+                    terminallySealed
                         ? Pb.FrameworkErrorCode.Unspecified
                         : Pb.FrameworkErrorCode.RouteNotConnected
                 )
