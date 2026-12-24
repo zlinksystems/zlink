@@ -230,6 +230,22 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         _lastTickFailed = _reconciler.StoreFailed;
     }
 
+    internal ZLinkLocationWriteStatus? LocalWriteStatus => _reconciler.LocalWriteStatus;
+
+    /// <summary>
+    /// Publishes Serving and, once it is stored, wakes this loop. A tick that
+    /// ran before the transition observed the node as not yet Serving, and an
+    /// object create waits for the next observation (MeshNode §5.2); without
+    /// the wake that is the next polling tick.
+    /// </summary>
+    internal async ValueTask<bool> MarkServingAsync(CancellationToken cancellationToken)
+    {
+        var published = await _reconciler.MarkServingAsync(cancellationToken).ConfigureAwait(false);
+        if (published)
+            Wake();
+        return published;
+    }
+
     internal void Wake()
     {
         try
@@ -303,10 +319,7 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
                 {
                     // Wake the loop; the tick re-reads the store, so a lost
                     // or duplicated event can never corrupt the state.
-                    if (_wake.CurrentCount == 0)
-                    {
-                        _wake.Release();
-                    }
+                    Wake();
                 }
             }
             catch (OperationCanceledException)

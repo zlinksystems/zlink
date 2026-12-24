@@ -200,12 +200,12 @@ internal sealed class ZLinkLocationAutoConnectHost
 
                 foreach (var loop in _loops)
                     await loop.StartAsync(cancellationToken).ConfigureAwait(false);
-                foreach (var reconciler in _reconcilers)
+                foreach (var loop in _loops)
                 {
-                    if (!await reconciler.MarkServingAsync(cancellationToken).ConfigureAwait(false))
+                    if (!await loop.MarkServingAsync(cancellationToken).ConfigureAwait(false))
                         throw new ZLinkConfigurationException(
                             "The claimed MeshNode descriptor could not enter Serving state: "
-                                + (reconciler.LocalWriteStatus?.ToString() ?? "not written")
+                                + (loop.LocalWriteStatus?.ToString() ?? "not written")
                                 + "."
                         );
                 }
@@ -336,8 +336,8 @@ internal sealed class ZLinkLocationAutoConnectHost
                         .ConfigureAwait(false);
                 if (_fanoutDiscovery is not null)
                     await RestoreAsync(_fanoutDiscovery.MarkServingAsync).ConfigureAwait(false);
-                foreach (var reconciler in _reconcilers)
-                    await RestoreAsync(reconciler.MarkServingAsync).ConfigureAwait(false);
+                foreach (var loop in _loops)
+                    await RestoreAsync(loop.MarkServingAsync).ConfigureAwait(false);
                 return failures;
 
                 async ValueTask RestoreAsync(Func<CancellationToken, ValueTask<bool>> restore)
@@ -379,10 +379,8 @@ internal sealed class ZLinkLocationAutoConnectHost
                 restored &= await _fanoutDiscovery
                     .MarkServingAsync(cancellationToken)
                     .ConfigureAwait(false);
-            foreach (var reconciler in _reconcilers)
-                restored &= await reconciler
-                    .MarkServingAsync(cancellationToken)
-                    .ConfigureAwait(false);
+            foreach (var loop in _loops)
+                restored &= await loop.MarkServingAsync(cancellationToken).ConfigureAwait(false);
             return restored;
         }
         finally

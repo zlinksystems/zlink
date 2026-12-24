@@ -283,10 +283,12 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 
         var targetRef = ZLinkActorEntrySpotRoutePackets.ToActorRef(reply);
         actorState.BindNativeActorRef(targetRef);
-        if (previousActivation is not null)
-            await previousActivation
-                .NotifyActorLeftAfterNativeJoinEntrySpotAsync(actor, cancellationToken)
-                .ConfigureAwait(false);
+        await NotifyManagedUserSpotLeftForEntrySpotJoinAsync(
+                actor,
+                previousActivation,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         if (targetRef.NodeRid != sourceActorRef.NodeRid)
         {
             actorState.InvalidateContext();
@@ -388,8 +390,9 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
             return;
 
         await previousActivation
-            .NotifyActorLeftAfterNativeJoinEntrySpotAsync(actor, cancellationToken)
+            .CommitActorLeaveAsync(actor, cancellationToken)
             .ConfigureAwait(false);
+        previousActivation.SubmitActorLeft(actor);
     }
 
     private ZLinkMessage DecodeEntrySpotJoinReply(

@@ -362,8 +362,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         CurrentSpotGeneration = spotGeneration,
                     },
                 expectedActorRef: expectedActorRef,
-                cancellationToken: cancellationToken,
-                settleMembership: true
+                cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
     }
@@ -1578,8 +1577,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkActorId actorId,
         Func<ZLinkActorAuthorityPayload, ZLinkActorAuthorityPayload> mutate,
         ActorRef? expectedActorRef,
-        CancellationToken cancellationToken,
-        bool settleMembership = false
+        CancellationToken cancellationToken
     )
     {
         var canonical = actorId;
@@ -1721,9 +1719,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         .ConfigureAwait(false);
                 }
                 catch (Exception error)
-                    when (settleMembership
-                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
-                    )
+                    when (ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None))
                 {
                     var confirmed = await ConfirmMembershipAsync(attempt).ConfigureAwait(false);
                     if (confirmed is null)
