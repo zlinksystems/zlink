@@ -357,13 +357,20 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     Optional<ZLinkActor> localActor =
                             host.actorSessions().localActor(headerPart.actor().actorId());
                     if (localActor.isEmpty()) {
-                        host.reportSpotActorDispatchFailure(
-                                packetHeader,
-                                ZLinkDispatchErrorReason.STALE_TARGET,
-                                context.spotId(),
-                                headerPart.actor().actorId(),
-                                headerPart.sourceNodeRid(),
-                                null);
+                        // The closing runtime has ended the Actor of this notification.
+                        boolean endedWithRuntime =
+                                ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
+                                                packetHeader.packetName())
+                                        && host.actorSessions().runtime().closing();
+                        if (!endedWithRuntime) {
+                            host.reportSpotActorDispatchFailure(
+                                    packetHeader,
+                                    ZLinkDispatchErrorReason.STALE_TARGET,
+                                    context.spotId(),
+                                    headerPart.actor().actorId(),
+                                    headerPart.sourceNodeRid(),
+                                    null);
+                        }
                         if (packetHeader.requestSeq().isPresent()) {
                             ZLinkBackendActorReceived headerCopy =
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
