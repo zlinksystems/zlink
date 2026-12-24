@@ -107,7 +107,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1446,6 +1445,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 prepared.actorId,
                                 publicRefFor(publish.actor()));
                     }
+                    // Tracking starts before the relocation writes this record again.
+                    if (prepared.context.execution != null)
+                        prepared.context.execution.ready(prepared.committed);
                     return publish.actor();
                 });
     }
@@ -1483,9 +1485,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (!prepared.published || prepared.terminal) {
             throw new IllegalStateException(
                     "prepared Actor must be published exactly once before completion");
-        }
-        if (prepared.context.execution != null) {
-            prepared.context.execution.ready();
         }
         prepared.context.endMove();
         actorRegistry.clearPendingTransfer(prepared.actorId);
@@ -1648,6 +1647,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         private final ZLinkActor actor;
         private final DefaultActorContext context;
         private final ZLinkBackendActorRef actorRef;
+        private ZLinkAuthoritySnapshot committed;
         private boolean published;
         private boolean terminal;
 
@@ -1670,6 +1670,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         public ZLinkBackendActorRef actorRef() {
             return actorRef;
+        }
+
+        /** The authority that the relocation committed for this host; publication tracks it. */
+        public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
+            committed = snapshot;
         }
 
         public String actorId() {
@@ -1747,24 +1752,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             + Integer.toUnsignedString(replyRoute.flags()));
         }
         return packet.reply();
-    }
-
-    private static void failHandoffPackets(List<ZLinkActorHandoffPacket> packets, Throwable error) {
-        packets.forEach(
-                packet -> {
-                    if (packet.fail(error)) {
-                        packet.close();
-                    }
-                });
-    }
-
-    private static Throwable unwrapTransferFailure(Throwable error) {
-        Throwable current = error;
-        while ((current instanceof CompletionException || current instanceof ExecutionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
     }
 
     public boolean claimAcceptedHandoffOperation(
@@ -2180,12 +2167,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return locations.removeSessionRoute(context.boundSessionSourceSessionRid());
     }
 
-    CompletionStage<Void> confirmReady(String actorId) {
+    CompletionStage<Void> confirmReady(String actorId, ZLinkAuthoritySnapshot committed) {
         ZLinkActor actor = actorRegistry.actor(actorId);
         DefaultActorContext context = actor == null ? null : actorRegistry.context(actor);
         return context == null || context.execution == null
                 ? CompletableFuture.completedFuture(null)
-                : context.execution.ready();
+                : context.execution.ready(committed);
     }
 
     private CompletionStage<Void> discardExecution(DefaultActorContext context) {
@@ -2357,7 +2344,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("actor is required");
         }
 
-        var caller = ZLinkActorDispatchSerials.Caller.current(false);
+        var caller = ZLinkActorDispatchSerials.Caller.current();
         return locations.destroy(
                 actor,
                 actorJoinCanonicalMeshNode,
@@ -2440,7 +2427,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
                                                 .thenRun(context.state::clearRetiredState);
-                                    })
+                                    },
+                                    failure ->
+                                            reportLifecycleFailure(
+                                                    actorId,
+                                                    failure,
+                                                    systems.zlink.framework.runtime.internal
+                                                            .diagnostics.ZLinkDispatchErrorReason
+                                                            .TARGET_CLOSED))
                             .thenApply(ignored -> true);
                 });
     }
@@ -4705,7 +4699,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 destroyLocal(
                                 new ActorRef(actorId, ref.generation(), meshName, entryNodeRid),
                                 actor,
-                                ZLinkActorDispatchSerials.Caller.current(true))
+                                ZLinkActorDispatchSerials.Caller.current())
                         .thenApply(ignored -> null));
     }
 

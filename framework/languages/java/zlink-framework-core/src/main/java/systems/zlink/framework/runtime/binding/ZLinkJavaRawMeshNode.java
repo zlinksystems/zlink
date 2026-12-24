@@ -68,6 +68,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
@@ -276,7 +277,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         private final CompletableFuture<Void> submission;
         // Written once in the descriptor lane, retained until the exchange ends.
         private ZLinkServiceNodeDescriptor snapshot;
-        private CompletableFuture<Void> admitSubmission;
+        CompletableFuture<Void> admitSubmission;
 
         HelloExchange(
                 RoutingId target,
@@ -5273,9 +5274,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     @Override
     public CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure) {
         return ((ZLinkJavaRawSpotNode) spotNode())
-                .instanceActivationRecoveryCompleted(route, failure);
+                .instanceActivationRecoveryCompleted(route, committed, failure);
     }
 
     @Override
@@ -9109,10 +9112,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private void finishAdmissionExchange(RoutingId target, HelloExchange exchange) {
         if (helloExchanges.get(target) != exchange || !isRouteReady(target)) return;
-        var pending = exchange.submission;
-        if (pending == null || pending.isDone()) pending = exchange.admitSubmission;
-        if (pending != null && !pending.isDone()) {
-            pending.whenComplete(
+        // Each submission is read once: one that ends meanwhile must not hide the other.
+        for (var pending : Arrays.asList(exchange.submission, exchange.admitSubmission)) {
+            if (pending == null || pending.isDone()) continue;
+            ZLinkStateLane.publishOutsideLane(
+                    pending,
                     (ignored, failure) ->
                             descriptorStateLane.runAsync(
                                     () -> finishAdmissionExchange(target, exchange)));

@@ -23,6 +23,8 @@ import type {
 } from '../../contracts';
 import { ZLinkSpotKind } from '../../contracts';
 import type {
+  ZLinkAuthorityKey,
+  ZLinkAuthorityReadResult,
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
   ZLinkLocationOwnerToken
@@ -91,63 +93,32 @@ export class ZLinkActorPlacementCoordinator {
   ): Promise<boolean> {
     const deadline = createObjectOperationDeadline(timeoutMs, 'Actor destroy', signal);
     const key = encodeAuthorityKey('actor', actor.actorId);
-    const store = this.options.store;
     try {
-      const current = await store.readAuthority(key, deadline.signal);
-      deadline.signal.throwIfAborted();
-      if (current.kind === 'missing') return false;
-      if (current.objectGeneration !== actor.objectGeneration) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorGenerationStale,
-          `Actor '${actor.actorId}' generation is stale.`
-        );
-      }
-      if (current.relocation !== undefined) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorMoving,
-          `Actor '${actor.actorId}' is sealed for relocation.`
-        );
-      }
-      const { descriptor, descriptorLifecycleGeneration, state } = current.allocation;
-      if (state !== 'active') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          `Actor '${actor.actorId}' has no active owner route.`
-        );
-      }
-      await awaitWithAbort(
-        send(descriptor.meshName, {
-          actor: {
-            actorId: actor.actorId,
-            generation: current.objectGeneration,
-            nodeRid: String(descriptor.rid)
-          },
-          targetNodeGeneration: descriptorLifecycleGeneration,
-          authorityOwnerGeneration: current.authorityOwnerGeneration,
-          ownerLeaseGeneration: current.ownerLeaseGeneration
-        }),
-        deadline.signal
-      );
+      let sent = false;
       for (;;) {
-        const observed = await store.readAuthority(key, deadline.signal);
+        const authority = await this.options.store.readAuthority(key, deadline.signal);
         deadline.signal.throwIfAborted();
-        if (observed.kind === 'missing' || observed.objectGeneration > current.objectGeneration) {
-          return true;
+        const outcome = await this.destroyOutcome(actor, key, authority, sent, deadline.signal);
+        if (typeof outcome === 'boolean') return outcome;
+        if (sent) {
+          await waitForAuthorityChange(deadline.signal);
+          continue;
         }
-        if (
-          observed.objectGeneration === current.objectGeneration &&
-          observed.allocation.state === 'active' &&
-          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration).state ===
-            'closing' &&
-          (await store.releaseEndedReservation?.(
-            key,
-            observed.storeVersion.value,
-            deadline.signal
-          )) === true
-        ) {
-          return true;
-        }
-        await waitForAuthorityChange(deadline.signal);
+        const { descriptor, descriptorLifecycleGeneration } = outcome.allocation;
+        await awaitWithAbort(
+          send(descriptor.meshName, {
+            actor: {
+              actorId: actor.actorId,
+              generation: outcome.objectGeneration,
+              nodeRid: String(descriptor.rid)
+            },
+            targetNodeGeneration: descriptorLifecycleGeneration,
+            authorityOwnerGeneration: outcome.authorityOwnerGeneration,
+            ownerLeaseGeneration: outcome.ownerLeaseGeneration
+          }),
+          deadline.signal
+        );
+        sent = true;
       }
     } catch (error) {
       deadline.signal.throwIfAborted();
@@ -155,6 +126,59 @@ export class ZLinkActorPlacementCoordinator {
     } finally {
       deadline.close();
     }
+  }
+
+  /**
+   * The observation table of Actor model §6.8 for a destroy called outside the owner node,
+   * row by row. Returns the observed authority while it decides nothing: the owner then gets
+   * the command, or, once that is sent, the caller observes again.
+   */
+  private async destroyOutcome(
+    actor: ActorRef,
+    key: ZLinkAuthorityKey,
+    authority: ZLinkAuthorityReadResult,
+    sent: boolean,
+    signal: AbortSignal
+  ): Promise<boolean | ZLinkAuthoritySnapshot> {
+    if (authority.kind === 'missing') return sent;
+    const closing = (): boolean =>
+      decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration).state ===
+      'closing';
+    if (sent) {
+      if (authority.objectGeneration > actor.objectGeneration) return true;
+      return (authority.objectGeneration === actor.objectGeneration && closing()) || authority;
+    }
+    if (authority.objectGeneration !== actor.objectGeneration) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorGenerationStale,
+        `Actor '${actor.actorId}' generation is stale.`
+      );
+    }
+    if (authority.relocation !== undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorMoving,
+        `Actor '${actor.actorId}' is sealed for relocation.`
+      );
+    }
+    if (closing()) {
+      // Location runtime §6.1 releases the record only when its owner lease has ended. The
+      // destroy was accepted before, so a failed release does not change its result.
+      await this.options.store
+        .releaseEndedReservation?.(key, authority.storeVersion.value, signal)
+        .catch(() => undefined);
+      return true;
+    }
+    const owner = { ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration };
+    if (
+      authority.allocation.state !== 'active' ||
+      !(await this.options.leaseTracker.isOwnerTokenLive(owner, signal))
+    ) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Actor '${actor.actorId}' has no active owner route.`
+      );
+    }
+    return authority;
   }
 
   async create(
