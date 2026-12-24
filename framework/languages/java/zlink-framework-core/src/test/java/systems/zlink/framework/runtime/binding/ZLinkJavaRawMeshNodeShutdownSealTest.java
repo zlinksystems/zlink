@@ -20,8 +20,11 @@ import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 final class ZLinkJavaRawMeshNodeShutdownSealTest {
@@ -188,47 +191,107 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
     }
 
     /** Host relocation §14: an admitted peer receives the Draining update after its exchange. */
-    @Test
-    void drainingUpdateReachesThePeerAfterItsExchange() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void drainingUpdateReachesThePeerAfterItsExchange(boolean submissionEndsAsItIsAwaited)
+            throws Exception {
         try (var context = Zlink.createContext();
                 var local = new ZLinkJavaRawMeshNode(context, "mesh");
                 var peer = new ZLinkJavaRawMeshNode(context, "mesh")) {
-            start(local, "late-submission-local");
-            start(peer, "late-submission-peer");
-            local.connectPeer(endpoint(peer), peer.routingId());
-            await(() -> admitted(local) && admitted(peer));
-            await(() -> !local.helloExchanges.containsKey(peer.routingId()));
-            var submission =
-                    new java.util.concurrent.CompletableFuture<Void>() {
-                        private int pendingReads = 2;
-
-                        @Override
-                        public boolean isDone() {
-                            if (super.isDone()) return true;
-                            // The turn reads this twice before it registers its continuation.
-                            if (--pendingReads == 0) complete(null);
-                            return false;
-                        }
-                    };
-            local.helloExchanges.put(
-                    peer.routingId(),
-                    new ZLinkJavaRawMeshNode.HelloExchange(
-                            peer.routingId(),
-                            Long.parseUnsignedLong(
-                                    local.topology
-                                            .peer(peer.routingId())
-                                            .orElseThrow()
-                                            .connectionId(),
-                                    16),
-                            submission,
-                            descriptor(local)));
+            admit(local, peer, "ending-exchange");
+            var hello = new Submission(false, submissionEndsAsItIsAwaited);
+            putExchange(local, peer, hello);
             sendAdmission(peer, local, ServiceRecord.ADMIT_FIELD_NUMBER);
-            await(() -> !local.helloExchanges.containsKey(peer.routingId()));
-            local.markServiceDraining();
+            await(hello.awaited::isDone);
+            if (submissionEndsAsItIsAwaited) {
+                await(() -> !local.helloExchanges.containsKey(peer.routingId()));
+                local.markServiceDraining();
+            } else {
+                local.markServiceDraining();
+                assertTrue(local.helloExchanges.containsKey(peer.routingId()));
+                hello.complete(null);
+            }
             await(
                     () ->
                             remoteState(peer, local.routingId())
                                     == ZLinkServiceNodeDescriptor.State.DRAINING);
+        }
+    }
+
+    /** Wire protocol §4: a newer descriptor follows only after both handshake records. */
+    @Test
+    void exchangeWaitsForItsAdmitWhenTheHelloEndsMeanwhile() throws Exception {
+        try (var context = Zlink.createContext();
+                var local = new ZLinkJavaRawMeshNode(context, "mesh");
+                var peer = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            admit(local, peer, "two-submissions");
+            var admit = new Submission(false, false);
+            putExchange(local, peer, new Submission(true, false)).admitSubmission = admit;
+            sendAdmission(peer, local, ServiceRecord.ADMIT_FIELD_NUMBER);
+            await(admit.awaited::isDone);
+            assertTrue(local.helloExchanges.containsKey(peer.routingId()));
+            admit.complete(null);
+            await(() -> !local.helloExchanges.containsKey(peer.routingId()));
+        }
+    }
+
+    private static void admit(ZLinkJavaRawMeshNode local, ZLinkJavaRawMeshNode peer, String name)
+            throws Exception {
+        start(local, name + "-local");
+        start(peer, name + "-peer");
+        local.connectPeer(endpoint(peer), peer.routingId());
+        await(() -> admitted(local) && admitted(peer));
+        await(() -> !local.helloExchanges.containsKey(peer.routingId()));
+    }
+
+    private static ZLinkJavaRawMeshNode.HelloExchange putExchange(
+            ZLinkJavaRawMeshNode local, ZLinkJavaRawMeshNode peer, Submission hello)
+            throws Exception {
+        String connectionId = local.topology.peer(peer.routingId()).orElseThrow().connectionId();
+        var exchange =
+                new ZLinkJavaRawMeshNode.HelloExchange(
+                        peer.routingId(),
+                        Long.parseUnsignedLong(connectionId, 16),
+                        hello,
+                        descriptor(local));
+        local.helloExchanges.put(peer.routingId(), exchange);
+        return exchange;
+    }
+
+    /** A handshake submission that can end at the two points where its exchange looks at it. */
+    private static final class Submission extends CompletableFuture<Void> {
+        final CompletableFuture<Void> awaited = new CompletableFuture<>();
+        private final boolean endsAfterItWasReadPending;
+        private final boolean endsAsItIsAwaited;
+
+        Submission(boolean endsAfterItWasReadPending, boolean endsAsItIsAwaited) {
+            this.endsAfterItWasReadPending = endsAfterItWasReadPending;
+            this.endsAsItIsAwaited = endsAsItIsAwaited;
+        }
+
+        @Override
+        public boolean isDone() {
+            boolean done = super.isDone();
+            if (!done && endsAfterItWasReadPending) complete(null);
+            return done;
+        }
+
+        @Override
+        public CompletableFuture<Void> whenComplete(
+                BiConsumer<? super Void, ? super Throwable> action) {
+            if (endsAsItIsAwaited) complete(null);
+            var registered = super.whenComplete(action);
+            awaited.complete(null);
+            return registered;
+        }
+
+        @Override
+        public CompletableFuture<Void> whenCompleteAsync(
+                BiConsumer<? super Void, ? super Throwable> action, Executor executor) {
+            if (endsAsItIsAwaited) complete(null);
+            var registered = super.whenCompleteAsync(action, executor);
+            awaited.complete(null);
+            return registered;
         }
     }
 

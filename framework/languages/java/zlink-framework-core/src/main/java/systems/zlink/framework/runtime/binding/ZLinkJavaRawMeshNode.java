@@ -276,7 +276,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         private final CompletableFuture<Void> submission;
         // Written once in the descriptor lane, retained until the exchange ends.
         private ZLinkServiceNodeDescriptor snapshot;
-        private CompletableFuture<Void> admitSubmission;
+        CompletableFuture<Void> admitSubmission;
 
         HelloExchange(
                 RoutingId target,
@@ -9109,9 +9109,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private void finishAdmissionExchange(RoutingId target, HelloExchange exchange) {
         if (helloExchanges.get(target) != exchange || !isRouteReady(target)) return;
-        var pending = exchange.submission;
-        if (pending == null || pending.isDone()) pending = exchange.admitSubmission;
-        if (pending != null && !pending.isDone()) {
+        // Each submission is read once: one that ends meanwhile must not hide the other.
+        for (var pending : Arrays.asList(exchange.submission, exchange.admitSubmission)) {
+            if (pending == null || pending.isDone()) continue;
             ZLinkStateLane.publishOutsideLane(
                     pending,
                     (ignored, failure) ->
