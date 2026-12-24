@@ -11,10 +11,9 @@ import {
   type ZLinkActor,
   type ZLinkMeshNodeDescriptor,
   type ZLinkActorJoinOperationId,
+  type ZLinkMessage,
   type ZLinkMessageSerializer,
-  type ZLinkSpot,
-  ZLinkEncodedPayload,
-  ZLinkMessage
+  type ZLinkSpot
 } from '../../contracts';
 
 import type { Message } from '../../contracts/Common/Message';
@@ -441,17 +440,15 @@ export class ZLinkActorTransferRuntime {
         operationId: completion.operationId,
         actor: currentActorRef,
         reply:
-          completion.rawReply.byteLength === 0
+          completion.replyContentType === undefined
             ? undefined
-            : completion.replyContentType === undefined
-              ? ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(completion.rawReply))
-              : wrapFrameworkPayloadMessage(
-                  RuntimeMessage.from(completion.rawReply),
-                  this.options.messageSerializers,
-                  completion.replyContentType,
-                  undefined,
-                  'reply'
-                )
+            : wrapFrameworkPayloadMessage(
+                RuntimeMessage.from(completion.rawReply),
+                this.options.messageSerializers,
+                completion.replyContentType,
+                undefined,
+                'reply'
+              )
       });
     });
   }

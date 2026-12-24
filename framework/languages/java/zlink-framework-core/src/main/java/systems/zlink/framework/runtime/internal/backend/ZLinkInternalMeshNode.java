@@ -9,6 +9,7 @@ import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeMonitor;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
@@ -330,13 +331,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             String securityIdentity,
             ZLinkMeshNodeObjectRole objectRole,
             String ownerId,
-            long leaseGeneration) {
+            long leaseGeneration,
+            ZLinkFrameworkRuntimeState hostState) {
         public PeerAdmissionExpectation(
                 String endpoint,
                 long lifecycleGeneration,
                 String securityIdentity,
                 ZLinkMeshNodeObjectRole objectRole) {
-            this(endpoint, lifecycleGeneration, securityIdentity, objectRole, null, 0);
+            this(endpoint, lifecycleGeneration, securityIdentity, objectRole, null, 0, null);
         }
 
         public PeerAdmissionExpectation {

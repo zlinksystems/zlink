@@ -143,6 +143,40 @@ public sealed class SpotPublishRelocationTests
         );
         await move.AssertTargetStaysClosedAsync();
         Assert.Empty(move.Steps.Values);
+
+        if (kind != SpotKind.Instance)
+            await move.SendThroughTargetAsync("held");
+        move.SourceClock.Advance(Move.Deadline);
+        await move.AssertSourceKeepsTheSpotAsync();
+        string[] held = kind == SpotKind.Instance ? [] : ["source:held"];
+        await move.Steps.WaitForAsync(held.Length);
+        Assert.Equal(held, move.Steps.Values);
+    }
+
+    [Fact]
+    public async Task Refused_target_ends_when_the_Store_answers_again()
+    {
+        await using var move = new Move(SpotKind.SpotWide);
+        await move.StartAsync(prepare => [move.Send(prepare, "A", 1)]);
+        await move.Transport.CutoverSendStarted.Task.WaitAsync(Limit);
+        await move.Transport.SendBoundaryRecordBeforeCutoverAsync(
+            Unreplayable(UnreplayableRecord.SendReady)
+        );
+        move.Transport.ReleaseCutoverSend.SetResult();
+        Assert.IsType<InvalidDataException>(
+            await move.Transport.TargetCutoverFailure.Task.WaitAsync(Limit)
+        );
+        var failures = 2;
+        move.TargetStore.Intercept = (call, invoke) =>
+            call.Name == nameof(IZLinkLocationRepository.AbortAggregateAsync)
+            && Interlocked.Decrement(ref failures) >= 0
+                ? SpotRelocationSettlementTests.Fail<ZLinkAggregateAbortResult>()
+                : invoke();
+        move.SourceClock.Advance(Move.Deadline);
+
+        await move.AssertSourceKeepsTheSpotAsync();
+        Assert.True(failures < 0, $"{failures} Store failures were not used.");
+        Assert.Empty(move.Steps.Values);
     }
 
     [Theory]
@@ -190,8 +224,17 @@ public sealed class SpotPublishRelocationTests
     private static string[] Expected(SpotKind kind, params string[] steps) =>
         steps
             .Where(step => kind != SpotKind.Instance || step is not ("P" or "Q"))
-            .Select(step => step is "P" or "Q" ? $"target:{step}@{Mesh}/{Topic}" : $"target:{step}")
+            .Select(step =>
+                step is "P" or "Q"
+                    ? $"target:{step}@{Mesh}/{Topic}[tenant=blue][trace=42]"
+                    : $"target:{step}"
+            )
             .ToArray();
+
+    private static Pb.MetadataFrame? PublishMetadata() =>
+        ZLinkMeshMetadataCodec.CreateWireMetadata(
+            new Dictionary<string, string> { ["tenant"] = "blue", ["trace"] = "42" }
+        );
 
     private static ZLinkServiceWireCodec.FrozenRecord Publish(
         string value,
@@ -211,7 +254,8 @@ public sealed class SpotPublishRelocationTests
                         PayloadDescriptor = JsonDescriptor("published-step"),
                     },
                 },
-                Json(value)
+                Json(value),
+                metadata: PublishMetadata()
             );
 
     private static ZLinkServiceWireCodec.FrozenRecord Publish<T>(
@@ -238,7 +282,8 @@ public sealed class SpotPublishRelocationTests
                         PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
                     },
                 },
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts),
+                metadata: PublishMetadata()
             );
         }
         finally
@@ -304,7 +349,8 @@ public sealed class SpotPublishRelocationTests
     private static ZLinkServiceWireCodec.FrozenRecord Frozen(
         Pb.FrozenRecordBody body,
         byte[]? payload,
-        ulong operation = 0
+        ulong operation = 0,
+        Pb.MetadataFrame? metadata = null
     )
     {
         var head = new Pb.FrozenRecord
@@ -320,6 +366,7 @@ public sealed class SpotPublishRelocationTests
                 },
             },
             OperationId = operation == 0 ? null : new() { High = 1, Low = operation },
+            Metadata = metadata,
             Body = body,
         };
         Assert.Null(ServiceWireValidator.Validate(head));
@@ -344,6 +391,11 @@ public sealed class SpotPublishRelocationTests
         private ZLinkAuthoritySnapshot? _initial;
         private Task<ZLinkFrameworkRelocationResult>? _relocation;
 
+        internal static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
+
+        internal SpotRelocationSettlementTests.AdvancingClock SourceClock { get; } = new();
+        internal SpotRelocationSettlementTests.AuthorityStoreProxy TargetStore { get; } =
+            SpotRelocationSettlementTests.AuthorityStoreProxy.Create();
         internal bool HoldPrepare { get; init; }
         internal StepLog Steps { get; } = new();
         internal ConcurrentQueue<Exception> TargetErrors { get; } = new();
@@ -388,7 +440,7 @@ public sealed class SpotPublishRelocationTests
                     new ZLinkFrameworkRelocationOptions
                     {
                         Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                        Deadline = TimeSpan.FromSeconds(60),
+                        Deadline = Deadline,
                     }
                 )
                 .AsTask();
@@ -514,7 +566,6 @@ public sealed class SpotPublishRelocationTests
         {
             Transport?.ReleasePrepareCall.TrySetResult();
             Transport?.ReleaseCutoverSend.TrySetResult();
-            // A refused relay leaves the relocation undecided until the source stops.
             if (_relocation is { IsCompleted: false })
                 await _source!
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
@@ -557,8 +608,18 @@ public sealed class SpotPublishRelocationTests
                 _store,
                 _roots,
                 registerTargetSpot: false,
+                timeProvider: node == "source" ? SourceClock : null,
+                locationTimeProvider: node == "source" ? TimeProvider.System : null,
                 canonicalTransportProbe: Transport,
                 configureServices: services => services.AddSingleton(Steps),
+                beforeStart: services =>
+                {
+                    if (node == "target")
+                        TargetStore.Install(
+                            services,
+                            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(_spotId)
+                        );
+                },
                 configureObjects: (mesh, objects) =>
                 {
                     mesh.Channel(Mesh).Server();
@@ -678,7 +739,14 @@ public sealed class SpotPublishRelocationTests
             CancellationToken cancellationToken
         )
         {
-            steps.Add($"{node.Name}:{message.Value}@{context.ChannelName}/{context.Topic}");
+            var metadata = string.Concat(
+                context
+                    .Metadata.Values.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                    .Select(static pair => $"[{pair.Key}={pair.Value}]")
+            );
+            steps.Add(
+                $"{node.Name}:{message.Value}@{context.ChannelName}/{context.Topic}{metadata}"
+            );
             return ValueTask.CompletedTask;
         }
     }

@@ -46,6 +46,8 @@ jobs:
   resolve:
     name: Resolve Target/Version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       target: ${{ steps.resolve.outputs.target }}
       node_version: ${{ steps.resolve.outputs.node_version }}
@@ -60,6 +62,8 @@ jobs:
       core_abi_soversion: ${{ steps.resolve.outputs.core_abi_soversion }}
       core_tag: ${{ steps.resolve.outputs.core_tag }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
+      node_platforms: ${{ steps.node-platforms.outputs.all }}
+      node_prebuild_platforms: ${{ steps.node-platforms.outputs.prebuild }}
     steps:
       - uses: actions/checkout@v5
 
@@ -176,9 +180,20 @@ jobs:
             exit 1
           fi
 
+      # The one list of release platforms and their runners. Linux x64 is built where the binding
+      # tests run (release-node) and Windows x64 by prepare-node-windows-prebuild.
+      - name: Resolve the Node platforms
+        id: node-platforms
+        run: |
+          list=framework/languages/cpp/packaging/prebuilt-platforms.json
+          echo "all=$(jq -c . "${list}")" >> "${GITHUB_OUTPUT}"
+          echo "prebuild=$(jq -c '.include |= map(select(.platform | IN("linux-x64", "windows-x64") | not))' "${list}")" >> "${GITHUB_OUTPUT}"
+
   prepare-node-windows-prebuild:
     name: Prepare Node Windows Prebuild
     runs-on: windows-2022
+    permissions:
+      contents: read
     needs: resolve
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     steps:
@@ -218,43 +233,69 @@ jobs:
           $extractRoot = Join-Path $env:RUNNER_TEMP "node-win32-x64-extract"
           New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
           tar.exe -xzf $package -C $extractRoot
-          $prebuild = Join-Path $extractRoot "package\prebuilds\win32-x64"
-          if (-not (Test-Path -LiteralPath (Join-Path $prebuild "zlink.node") -PathType Leaf)) {
+          if (-not (Test-Path -LiteralPath (Join-Path $extractRoot "package\prebuilds\win32-x64\zlink.node") -PathType Leaf)) {
             throw "Extracted package is missing prebuilds\win32-x64\zlink.node"
           }
-          $out = Join-Path $env:RUNNER_TEMP "win32-x64-prebuild"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item -Path (Join-Path $prebuild "*") -Destination $out -Recurse -Force
 
       - uses: actions/upload-artifact@v6
         with:
-          name: binding-node-windows-prebuild-${{ needs.resolve.outputs.node_version }}
-          path: ${{ runner.temp }}/win32-x64-prebuild
+          name: binding-node-prebuild-windows-x64-${{ needs.resolve.outputs.node_version }}
+          path: ${{ runner.temp }}/node-win32-x64-extract/package/prebuilds
           if-no-files-found: error
 
-  release-node:
-    name: Release Node Binding
-    runs-on: ubuntu-24.04
-    needs: [resolve, prepare-node-windows-prebuild]
+  prepare-node-prebuilds:
+    name: Prepare Node Prebuild (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: resolve
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.node_prebuild_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
-        run: npm install -g npm@latest
+      - name: Build the prebuild from the verified Core release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${{ needs.resolve.outputs.core_version }}" \
+            --platform "${{ matrix.platform }}" \
+            --cache-dir "${RUNNER_TEMP}/zlink-core")
+          cd bindings/node
+          npm ci --ignore-scripts
+          ZLINK_CORE_INSTALL_PREFIX="${core_prefix}" npm run rebuild-native
+          bash scripts/stage_prebuild.sh "${core_prefix}"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-node-prebuild-${{ matrix.platform }}-${{ needs.resolve.outputs.node_version }}
+          path: bindings/node/prebuilds
+          if-no-files-found: error
+
+  release-node:
+    name: Test and Package Node Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, prepare-node-windows-prebuild, prepare-node-prebuilds]
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
 
       - name: Install native build dependencies
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libssl-dev
@@ -271,13 +312,6 @@ jobs:
             --version "${ZLINK_CORE_RELEASE_VERSION}" \
             --platform linux-x64 \
             --cache-dir "${ZLINK_CORE_CACHE_DIR}")
-          mkdir -p bindings/node/prebuilds/linux-x64
-          abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          install -m755 \
-            "${core_prefix}/lib/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
-            "bindings/node/prebuilds/linux-x64/libzlink.so.${abi_soversion}"
-          cp "${core_prefix}/share/zlink/core-package-provenance.json" \
-            bindings/node/provenance/core-package-provenance.json
           echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
 
       - name: Validate version
@@ -289,11 +323,12 @@ jobs:
             exit 1
           fi
 
-      - name: Download Windows win32-x64 prebuild
+      - name: Download the prebuilds of the other platforms
         uses: actions/download-artifact@v7
         with:
-          name: binding-node-windows-prebuild-${{ needs.resolve.outputs.node_version }}
-          path: bindings/node/prebuilds/win32-x64
+          pattern: binding-node-prebuild-*
+          merge-multiple: true
+          path: bindings/node/prebuilds
 
       - name: Build and test
         env:
@@ -303,9 +338,9 @@ jobs:
           cd bindings/node
           npm ci
           abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          cp "prebuilds/linux-x64/libzlink.so.${abi_soversion}" "build/Release/libzlink.so.${abi_soversion}"
+          cp "${ZLINK_CORE_PACKAGE_PREFIX}/lib/libzlink.so.${abi_soversion}" build/Release/
           npm test
-          cp build/Release/zlink.node prebuilds/linux-x64/zlink.node
+          bash scripts/stage_prebuild.sh "${ZLINK_CORE_PACKAGE_PREFIX}"
           npm run verify:prebuilds
 
       - name: Package
@@ -314,16 +349,82 @@ jobs:
           cd bindings/node
           npm pack --pack-destination ../../dist/node
 
-      - name: Publish to npm
-        if: needs.resolve.outputs.publish_registry == 'true'
-        run: |
-          cd bindings/node
-          npm publish --provenance --access public
-
       - uses: actions/upload-artifact@v6
         with:
           name: binding-node-${{ needs.resolve.outputs.node_version }}
           path: dist/node/*.tgz
+          if-no-files-found: error
+
+      # The compiled public sample that verify-node-package runs against the package.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-node-samples-${{ needs.resolve.outputs.node_version }}
+          path: bindings/node/dist-tools/samples
+          if-no-files-found: error
+
+  # publish-node publishes the file that this job installed on every release platform.
+  verify-node-package:
+    name: Verify Node Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: [resolve, release-node]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/node
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-samples-${{ needs.resolve.outputs.node_version }}
+          path: dist/node-samples
+
+      - name: Install the package in an empty folder and exchange one request
+        shell: bash
+        run: |
+          bash bindings/node/scripts/verify_package_install.sh \
+            "dist/node/zlink-systems-zlink-${{ needs.resolve.outputs.node_version }}.tgz" \
+            dist/node-samples
+
+  publish-node:
+    name: Publish Node Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, release-node, verify-node-package]
+    if: needs.resolve.outputs.publish_registry == 'true' || needs.resolve.outputs.create_release == 'true'
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      # No registry-url here: it would write an empty _authToken into .npmrc and
+      # npm would then use token auth (404) instead of OIDC trusted publishing.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install npm with Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/node
+
+      - name: Publish to npm
+        if: needs.resolve.outputs.publish_registry == 'true'
+        run: >-
+          npm publish "./dist/node/zlink-systems-zlink-${{ needs.resolve.outputs.node_version }}.tgz"
+          --provenance --access public
 
       - name: Create GitHub Release
         if: needs.resolve.outputs.create_release == 'true'

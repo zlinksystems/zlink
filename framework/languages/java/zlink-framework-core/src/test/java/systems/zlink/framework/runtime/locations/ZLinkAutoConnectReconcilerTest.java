@@ -10,6 +10,7 @@ import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.*;
 
 import java.time.Duration;
@@ -167,7 +168,7 @@ final class ZLinkAutoConnectReconcilerTest {
                                 initial.role(),
                                 "inproc://replacement",
                                 initial.weight(),
-                                initial.draining(),
+                                initial.hostState(),
                                 initial.generation(),
                                 initial.metadata(),
                                 initial.capabilities(),
@@ -423,7 +424,7 @@ final class ZLinkAutoConnectReconcilerTest {
                                 ZLinkLocationRole.ROUTER,
                                 "inproc://client-b",
                                 100,
-                                false,
+                                ZLinkFrameworkRuntimeState.SERVING,
                                 3,
                                 Map.of(),
                                 List.of(),
@@ -442,6 +443,8 @@ final class ZLinkAutoConnectReconcilerTest {
         reconciler.tick().toCompletableFuture().join();
         assertEquals(1, executor.notRequiredClears);
         assertEquals(1, executor.forgottenAdmissionExpectations);
+        // While the expectation is known, the peer is always marked as not required.
+        assertEquals(List.of("mark", "observe", "forget", "clear"), executor.peerCalls);
     }
 
     private static ZLinkAutoConnectReconciler reconciler(
@@ -477,7 +480,7 @@ final class ZLinkAutoConnectReconcilerTest {
                 ZLinkLocationRole.ROUTER,
                 "inproc://" + name,
                 100,
-                false,
+                ZLinkFrameworkRuntimeState.SERVING,
                 9,
                 Map.of(),
                 List.of(),
@@ -504,6 +507,7 @@ final class ZLinkAutoConnectReconcilerTest {
         private CompletableFuture<Void> removal = CompletableFuture.completedFuture(null);
         private int connects;
         private int disconnects;
+        private final List<String> peerCalls = new java.util.ArrayList<>();
         private int notRequiredMarks;
         private int notRequiredClears;
         private int admissionExpectations;
@@ -533,17 +537,20 @@ final class ZLinkAutoConnectReconcilerTest {
         @Override
         public void markNotRequired(ZLinkAutoConnectPlanner.Target target) {
             notRequiredMarks++;
+            peerCalls.add("mark");
         }
 
         @Override
         public void clearNotRequired(ZLinkAutoConnectPlanner.Target target) {
             notRequiredClears++;
+            peerCalls.add("clear");
         }
 
         @Override
         public CompletionStage<Void> observeAdmissionExpectation(
                 ZLinkAutoConnectPlanner.Target target) {
             admissionExpectations++;
+            peerCalls.add("observe");
             return registration;
         }
 
@@ -551,6 +558,7 @@ final class ZLinkAutoConnectReconcilerTest {
         public CompletionStage<Void> forgetAdmissionExpectation(
                 ZLinkAutoConnectPlanner.Target target) {
             forgottenAdmissionExpectations++;
+            peerCalls.add("forget");
             return removal;
         }
     }

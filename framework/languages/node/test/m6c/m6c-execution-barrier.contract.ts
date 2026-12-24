@@ -156,7 +156,7 @@ test('PerActor lifecycle barrier quiesces Actor, Spot, and timer lanes together'
   );
   await Promise.all([actorStarted.promise, spotStarted.promise, timerStarted.promise]);
 
-  const seal = state.sealExecution();
+  const seal = state.sealExecution('close');
   let quiescent = false;
   const waiting = state.waitForExecutionQuiescence(seal).then(() => {
     quiescent = true;
@@ -268,3 +268,67 @@ test('relocation abort restores only its exact barrier generation', async () => 
   assert.equal(admitted, true);
   await timers.dispose();
 });
+
+for (const executionMode of [
+  ZLinkUserSpotExecutionMode.PerActor,
+  ZLinkUserSpotExecutionMode.SpotWide
+]) {
+  test(`${executionMode} relocation seal and its member Actor turns`, async () => {
+    const perActor = executionMode === ZLinkUserSpotExecutionMode.PerActor;
+    const spotSerial = new ZLinkSpotSerialTurnExecutor(!perActor);
+    const serialExecutor = new ZLinkSpotSerialExecutor(spotSerial, executionMode, 'spot-barrier');
+    const timers = new ZLinkSpotTimerRegistry();
+    const state = activation(spotSerial, timers, executionMode, serialExecutor);
+    const events: string[] = [];
+    const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const actorTurn = (label: string, operation?: () => Promise<void>) =>
+      state.executeActor('actor-a', (serial) =>
+        serial.execute(async () => {
+          events.push(label);
+          await operation?.();
+        })
+      );
+    const release = deferred();
+    const running = actorTurn('running', () => release.promise);
+    await settle();
+    const capturing = state.captureRelocation().then((capture) => {
+      events.push('sealed');
+      return capture;
+    });
+    const spotTurn = spotSerial
+      .execute(() => events.push('spot'))
+      .catch(() => events.push('moved'));
+    await settle();
+    // Only a PerActor Spot reaches its seal while a member Actor's turn runs.
+    assert.deepEqual(events, perActor ? ['running', 'sealed'] : ['running']);
+    release.resolve();
+    await running;
+    const capture = await capturing;
+    assert.equal(state.isRelocated, false);
+    assert.equal(await state.commitRelocation(capture), true);
+    assert.equal(state.isRelocated, true);
+    await spotTurn;
+    assert.deepEqual(events, ['running', 'sealed', 'moved']);
+
+    if (perActor) {
+      await actorTurn('after');
+      await spotSerial.executeForMember(() => events.push('disconnected'));
+      await spotSerial.executeDeparture(() => events.push('departed'));
+      assert.deepEqual(events.slice(3), ['after', 'disconnected', 'departed']);
+    } else {
+      await assert.rejects(actorTurn('after'), /execution barrier is committed/);
+      await assert.rejects(
+        spotSerial.executeForMember(() => events.push('disconnected')),
+        /execution barrier is committed/
+      );
+      await assert.rejects(
+        spotSerial.executeDeparture(() => events.push('departed')),
+        /execution barrier is committed/
+      );
+    }
+    await assert.rejects(
+      spotSerial.executeLifecycleOperation(() => undefined),
+      /execution barrier is committed/
+    );
+  });
+}

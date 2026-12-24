@@ -2,6 +2,8 @@ import {
   stringifyFrameworkJsonV1,
   parseFrameworkJsonV1,
   readFrameworkPacketJsonContract,
+  protobufMessageTypes,
+  rejectProtobufDecode,
   isPrototypeKey
 } from '@zlink-systems/stream-wire/internal/json';
 import { ZlinkStreamCodec } from './ZlinkStreamEnums';
@@ -57,6 +59,7 @@ export function fromJson<T>(payload: ZlinkStreamEncodedPayload): T {
 
 function decodeJson<T>(payload: ZlinkStreamEncodedPayload, messageType?: Function): T {
   ensureJson(payload);
+  rejectProtobufDecode(protobufMessageTypes.ofDeclaredType(messageType));
   return parseFrameworkJsonV1(
     decoder.decode(payload.payload),
     { rejectPropertyName: isPrototypeKey },
