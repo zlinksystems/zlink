@@ -352,7 +352,62 @@ RELOCATION_CHECKPOINT="$(curl -fsS -X POST "${SHOPPINGMALL_API_A_HTTP_URL}/self-
   -H 'Content-Type: application/json' \
   --data "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"order-relocation-${RUN_ID}\"}")"
 RELOCATION_ORDER_ID="$(zlink_json_field "${RELOCATION_CHECKPOINT}" orderId)"
+SUCCESS_ORDER_ID="$(zlink_json_field "${ORDERS_JSON}" SuccessfulOrderId)"
+post_json "${SHOPPINGMALL_API_A_HTTP_URL}/self-check/projection/${SUCCESS_ORDER_ID}/delete" '{}'
 relocate_planned_order "${RELOCATION_ORDER_ID}"
+
+# Start orders on both APIs while the source workflow drains.
+for ((attempt = 0; attempt < WAIT_ATTEMPTS; attempt++)); do
+  relocation_status="$(curl -fsS "${RELOCATION_SOURCE_ENDPOINT}/self-check/relocation-status")"
+  [[ "$(zlink_json_field "${relocation_status}" outcome)" == NotStarted ]] || break
+  sleep 0.02
+done
+drain_pids=()
+for number in 0 1 2 3 4 5; do
+  drain_api="${SHOPPINGMALL_API_A_HTTP_URL}"
+  if (( number % 2 == 1 )); then drain_api="${SHOPPINGMALL_API_B_HTTP_URL}"; fi
+  (
+    sleep "0.${number}"
+    curl -fsS --max-time 70 -X POST "${drain_api}/orders/start" \
+      -H 'Content-Type: application/json' \
+      --data "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"order-drain-${number}\"}"
+  ) >"${LOG_DIR}/drain-order-${number}.json" &
+  drain_pids+=("$!")
+done
+
+for ((attempt = 0; attempt < WAIT_ATTEMPTS; attempt++)); do
+  relocation_status="$(curl -fsS "${RELOCATION_SOURCE_ENDPOINT}/self-check/relocation-status")"
+  case "$(zlink_json_field "${relocation_status}" outcome)" in
+    Relocated) break ;;
+    NotStarted|InProgress) sleep 0.1 ;;
+    *) echo "Workflow drain failed: ${relocation_status}" >&2; exit 1 ;;
+  esac
+done
+if [[ "$(zlink_json_field "${relocation_status}" outcome)" != Relocated ]]; then
+  echo "Timed out waiting for workflow drain: ${relocation_status}" >&2
+  exit 1
+fi
+
+rebuilt="$(curl -fsS --max-time 70 -X POST "${SHOPPINGMALL_API_B_HTTP_URL}/orders/${SUCCESS_ORDER_ID}/rebuild")"
+if [[ "$(zlink_json_field "${rebuilt}" status)" != Confirmed ]]; then
+  echo "Projection rebuild did not restore Confirmed: ${rebuilt}" >&2
+  exit 1
+fi
+drain_order_ids=()
+for number in 0 1 2 3 4 5; do
+  wait "${drain_pids[number]}" || { echo "Order ${number} did not start during the drain." >&2; exit 1; }
+  order_id="$(zlink_json_field "$(cat "${LOG_DIR}/drain-order-${number}.json")" orderId)"
+  [[ -n "${order_id}" && "${order_id}" != null ]] || { echo "Drain order ${number} has no order ID." >&2; exit 1; }
+  drain_order_ids+=("\"${order_id}\"")
+done
+drain_assertion="$(IFS=,; curl -fsS -X POST "${SHOPPINGMALL_API_A_HTTP_URL}/self-check/assert-drain" \
+  -H 'Content-Type: application/json' --data "[${drain_order_ids[*]}]")"
+echo "shoppingmall-drain ${drain_assertion}"
+[[ "$(zlink_json_field "${drain_assertion}" passed)" == true ]]
+# Both APIs may repeat a request for one order once each, so count per API log.
+repeated="$(grep -HoE 'requested-again order=[^ ]+ request=[^ ]+' "${LOG_DIR}"/api-{a,b}.log | sort | uniq -d || true)"
+[[ -z "${repeated}" ]] || { echo "A refused request was repeated more than once: ${repeated}" >&2; exit 1; }
+
 wait_relocated_order_owner "${RELOCATION_ORDER_ID}"
 wait_relocated_order_completed "${RELOCATION_ORDER_ID}"
 # Planned relocation is intentionally required. Do not print replay evidence from
