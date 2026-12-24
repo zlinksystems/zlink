@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -12,9 +13,20 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class MessageFlowFailureTests
 {
-    [Fact]
-    public async Task Actor_send_reports_the_serializer_failure_without_sent()
+    [Theory]
+    [InlineData("send", "winner", "nullable")]
+    [InlineData("send", "$.Body", "Protobuf message 'Google.Protobuf.WellKnownTypes.ListValue'")]
+    [InlineData("request", "$.Body", "Protobuf message 'Google.Protobuf.WellKnownTypes.ListValue'")]
+    public async Task Actor_call_reports_the_serializer_failure_without_sent(
+        string call,
+        string field,
+        string cause
+    )
     {
+        var refused =
+            field == "winner"
+                ? new Snapshot(null!)
+                : new Snapshot("refused", ProtobufInJsonTests.Message());
         var delivered = new TaskCompletionSource<string>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -56,17 +68,16 @@ public sealed partial class MessageFlowFailureTests
 
             var client = host.Services.GetRequiredService<IZLinkActorClient>();
             var error = await Assert.ThrowsAsync<JsonException>(() =>
-                client.SendToActor(actorId, new Snapshot(null!)).Async().AsTask()
+                call == "send"
+                    ? client.SendToActor(actorId, refused).Async().AsTask()
+                    : client.RequestToActor(actorId, refused).Async<Snapshot>().AsTask()
             );
             Assert.Contains(nameof(Snapshot), error.Message);
-            Assert.Contains("winner", error.Message);
-            Assert.Contains("nullable", error.Message);
+            Assert.Contains(field, error.Message);
+            Assert.Contains(cause, error.Message);
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.DoesNotContain(flow.Events, activity => Tag(activity, "phase") == "sent");
-            var failed = Assert.Single(
-                flow.Events,
-                activity => Tag(activity, "outcome") == "failed"
-            );
+            var failed = Assert.Single(flow.Events, IsFailure);
             AssertFailure(failed, "encode_error", "fail_caller");
             Assert.Equal(error.Message, Tag(failed, "error_message"));
 
@@ -74,13 +85,18 @@ public sealed partial class MessageFlowFailureTests
             Assert.Equal("valid", await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10)));
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Single(flow.Events, activity => Tag(activity, "phase") == "sent");
-            Assert.Single(flow.Events, activity => Tag(activity, "outcome") == "failed");
+            Assert.Single(flow.Events, IsFailure);
         }
         finally
         {
             await host.StopAsync();
         }
-        stderr.AssertFailure("encode_error", "fail_caller", "winner");
+        stderr.AssertFailure("encode_error", "fail_caller", field);
+
+        // A request also records its own failed completion in zlink.message_flow.
+        bool IsFailure(Activity activity) =>
+            Tag(activity, "outcome") == "failed"
+            && (call == "send" || activity.OperationName == "zlink.dispatch_error");
     }
 
     [Theory]
@@ -119,6 +135,12 @@ public sealed partial class MessageFlowFailureTests
                 await peer.WaitForPeerAsync(owner, cancellation.Token);
             var client = (peer ?? owner).Runtime.Services.GetRequiredService<IZLinkSpotClient>();
 
+            await AssertRefusedAsync(refused =>
+                client.SendToSpot(spotId, refused).Async().AsTask()
+            );
+            await AssertRefusedAsync(refused =>
+                client.RequestToSpot(spotId, refused).Async<Snapshot>().AsTask()
+            );
             await client.SendToSpot(spotId, new ProbePacket(true)).Async();
             try
             {
@@ -164,6 +186,14 @@ public sealed partial class MessageFlowFailureTests
         }
         stderr.AssertFailure("handler_exception", "drop", "async handler failure");
     }
+
+    private static async Task AssertRefusedAsync(Func<Snapshot, Task> call) =>
+        ProtobufInJsonTests.AssertRefusal(
+            typeof(ListValue),
+            await Record.ExceptionAsync(() =>
+                call(new Snapshot("refused", ProtobufInJsonTests.Message()))
+            )
+        );
 
     private sealed class StderrObservation : IDisposable
     {
@@ -266,7 +296,7 @@ public sealed partial class MessageFlowFailureTests
         public void Dispose() => _listener.Dispose();
     }
 
-    public sealed record Snapshot(string Winner);
+    public sealed record Snapshot(string Winner, ListValue? Body = null);
 
     internal sealed class SnapshotEntrySpot(IZLinkEntrySpotContext context)
         : IZLinkEntrySpot<SpotCloseActor>
