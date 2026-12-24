@@ -917,9 +917,11 @@ void check_large_tail_behind_unread_message (record_kind_t kind_, bool manual_,
 
     if (kind_ != reply_record) {
         zlink_completion_id_t request_id = 0;
-        send_from_dealer (pair.dealer, kind_, small, 'a');
+        //  The neighbours are data: a large REQUEST is not admitted while
+        //  another REQUEST waits for its reply.
+        send_from_dealer (pair.dealer, data_record, small, 'a');
         send_from_dealer (pair.dealer, kind_, record, 'b', &request_id);
-        send_from_dealer (pair.dealer, kind_, small, 'c');
+        send_from_dealer (pair.dealer, data_record, small, 'c');
         //  The first parts are in the queue, so the record started behind 'a'.
         wait_accounted_bytes (pair.limited_ctx, bytes_before_tail);
         receive_at_router (pair.router, small, 'a');
