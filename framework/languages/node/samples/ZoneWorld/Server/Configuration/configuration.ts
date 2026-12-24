@@ -19,7 +19,6 @@ type ZoneNodeSettings = {
   faultTickSignalPath?: string;
   disableBots?: boolean;
   botStartSignalPath?: string;
-  waitForPlacementPeer?: boolean;
   placementWeightAfterZoneCreation?: number;
 };
 
