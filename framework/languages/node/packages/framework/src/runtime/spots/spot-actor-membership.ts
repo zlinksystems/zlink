@@ -99,7 +99,6 @@ export class ZLinkSpotActorMembership {
         actor,
         request,
         commit,
-        signal,
         leaveSource,
         contentType
       );
@@ -111,7 +110,6 @@ export class ZLinkSpotActorMembership {
     actor: ZLinkActor,
     request: Message,
     commit: (spot: ZLinkSpot) => Promise<void> | void,
-    signal: AbortSignal | undefined,
     leaveSource: (() => Promise<void>) | undefined,
     contentType: string
   ): Promise<ZLinkSpotActorJoinResult> {
@@ -132,7 +130,8 @@ export class ZLinkSpotActorMembership {
         );
       }
       if (leaveSource === undefined) {
-        void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
+        // The Join is committed: a cancelled wait does not skip the source's OnLeaveActor.
+        void this.options.entrySpotCallbacks?.onLeaveActor(actor).catch((error) => {
           this.options.dispatchErrors?.report({
             surface: ZLinkDispatchErrorSurface.SpotActor,
             messageKind: ZLinkDispatchMessageKind.ActorSend,

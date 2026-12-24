@@ -229,7 +229,8 @@ for (const { from, to, remote } of [
             ['completed:accepted'],
             line
           );
-          assert.ok(events.includes(`joined:${to}`) && events.includes(`left:${from}`), line);
+          for (const callback of [`joined:${to}`, `left:${from}`])
+            assert.equal(events.filter((event) => event === callback).length, 1, line);
           assert.equal(facts.reports.length, throws ? 1 : 0, line);
           assert.equal(reply.spot, to, line);
           assert.equal(reply.spotId, facts.memorySpot, line);

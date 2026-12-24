@@ -3181,6 +3181,7 @@ test('source leave gate error is reported after target commit without blocking a
 test('spot manager reports a failed joined callback and keeps the committed Join accepted', async () => {
   const events = [];
   let committed = false;
+  const caller = new AbortController();
   class StageSpot {
     async onActorJoin() {
       events.push('admission');
@@ -3188,6 +3189,8 @@ test('spot manager reports a failed joined callback and keeps the committed Join
     }
     async onJoinedActor() {
       events.push('joined');
+      // The caller gives up after the commit; the source still learns that the Actor left.
+      caller.abort();
       throw new Error('joined failed');
     }
   }
@@ -3200,7 +3203,9 @@ test('spot manager reports a failed joined callback and keeps the committed Join
       }
     },
     entrySpotCallbacks: {
-      async onLeaveActor() { events.push('entry-left'); }
+      async onLeaveActor(_actor, signal) {
+        events.push(signal?.aborted ? 'entry-left: aborted' : 'entry-left');
+      }
     }
   });
   await manager.getOrCreate('test.mesh', StageSpot, 'stage-rollback');
@@ -3225,7 +3230,7 @@ test('spot manager reports a failed joined callback and keeps the committed Join
       committed = false;
       events.push('rollback');
     };
-  });
+  }, caller.signal);
 
   assert.equal(response.accepted, true);
   assert.equal(committed, true);
