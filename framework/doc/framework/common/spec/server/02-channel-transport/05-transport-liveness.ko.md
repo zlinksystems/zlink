@@ -183,8 +183,8 @@ ClientServer client는 채널마다 `DEALER` 하나로 여러 Server에 연결�
 
 **상대가 살아 있어도 읽지 않으면 Linux는 끊을 수 있다.** 보낸 것을 상대가 15초 동안 받지 못하면, Linux는 상대의 운영체제가 응답하고
 있어도 연결을 끊는다. Process가 멈췄거나, 읽지 않거나, 아주 느리게 읽을 때 그렇다. Windows는 이때 끊지 않는다. Client와 Server 어느 쪽이
-읽지 않아도 같으며, 끊긴 뒤는 표의 첫 행과 같다. Reply를 꺼내지 않는 Client는 두 운영체제에서 모두
-[60초 규칙](03-client-server-channel.ko.md#reply-wait-stall)으로 끝난다.
+읽지 않아도 같으며, 끊긴 뒤는 표의 첫 행과 같다. 먼저 끊기지 않은 연결에 기다리는 reply가
+남아 있으면 두 운영체제에서 모두 [60초 규칙](03-client-server-channel.ko.md#reply-wait-stall)이 적용된다.
 
 Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core option](../../../../../../../core/doc/spec/core/socket/README.ko.md)을
 설정한다. 값은 §2의 5초와 15초에 맞춘 것이며 application이 바꿀 수 없다.

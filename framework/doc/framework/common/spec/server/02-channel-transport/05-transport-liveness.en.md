@@ -209,8 +209,8 @@ connecting, disconnecting, and reconnecting entirely to Core.**
 **Linux can drop the connection of a peer that is alive but does not read.** When the peer cannot take in what was sent for 15
 seconds, Linux drops the connection even though the peer's operating system answers. This happens when the process is hung, does
 not read, or reads very slowly. Windows does not drop it in that case. It is the same whichever of the Client and the Server does
-not read, and what follows is as in the first row of the table. A Client that does not take its replies ends on both operating
-systems by the [60-second rule](03-client-server-channel.en.md#reply-wait-stall).
+not read, and what follows is as in the first row of the table. When replies still wait on a connection that
+was not dropped before, the [60-second rule](03-client-server-channel.en.md#reply-wait-stall) applies on both operating systems.
 
 The framework sets the following [Core options](../../../../../../../core/doc/spec/core/socket/README.en.md) on both the
 Client and the Server socket of ClientServer. The values match the 5 and 15 seconds of §2, and the application can't
