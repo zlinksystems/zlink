@@ -13,14 +13,14 @@ const {
 } = require('./helpers/stream-connect-token-fixture.cjs');
 
 // The opener resolves the bundled addon relative to its own file: <package>/dist/runtime/streams
-// -> <package>/native/lib (native/bin on Windows). Staging copies of the compiled opener and its
+// -> <package>/native/<platform>. Staging copies of the compiled opener and its
 // one dependency next to a native folder exercises that path without touching the package.
 const compiled = join(__dirname, '../../packages/framework/dist');
 const files = [
   'runtime/streams/connect-token-opener.js',
   'contracts/Configuration/ConfigurationException.js'
 ];
-const bundleFolder = process.platform === 'win32' ? 'bin' : 'lib';
+const bundleFolder = ({ win32: 'win', darwin: 'macos' }[process.platform] ?? process.platform) + '-' + process.arch;
 
 function stage(t, nativeFiles) {
   const root = mkdtempSync(join(tmpdir(), 'zlink-bundle-'));
@@ -68,6 +68,7 @@ test('a missing bundled addon fails with a configuration error that names the fo
     message.includes(join(root, 'native', bundleFolder, 'zlink_connect_token.node')),
     message
   );
+  assert.ok(message.includes('linux-x64, linux-arm64, macos-arm64, win-x64'), message);
   assert.ok(message.includes('not found'), message);
   assert.ok(message.includes('ZLINK_UDP_NATIVE_DIR'), message);
 });
