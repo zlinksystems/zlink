@@ -174,13 +174,14 @@ public sealed class EntrySpotGateTests
     )
     {
         await using var host = await StartAsync("create");
+        // Only the short deadline can end the wait, whatever it takes to reach the gate.
         var brief = TimeSpan.FromMilliseconds(300);
         var events = new ConcurrentQueue<string>();
         var creationEnded = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        ZLinkFrameworkErrorKind? request = null;
-        ZLinkFrameworkErrorKind? creation = null;
+        Exception? request = null;
+        Exception? creation = null;
         host.Probe.OnCreate = () =>
         {
             events.Enqueue("callback started");
@@ -192,7 +193,7 @@ public sealed class EntrySpotGateTests
                 turn,
                 async () =>
                 {
-                    request = await FailureKindAsync(
+                    request = await Record.ExceptionAsync(() =>
                         host.RequestActorAsync(
                             DestroyHost.Other,
                             CreateAsync,
@@ -203,11 +204,13 @@ public sealed class EntrySpotGateTests
                 }
             )
         );
+        AssertDeadline(requestEndsFirst, request);
         await Bounded(creationEnded.Task);
-
-        Assert.Equal("turn ended", events.First());
-        ZLinkFrameworkErrorKind? deadline = ZLinkFrameworkErrorKind.DeadlineExceeded;
-        Assert.Equal(requestEndsFirst ? (deadline, null) : (null, deadline), (request, creation));
+        AssertDeadline(!requestEndsFirst, creation);
+        string[] order = requestEndsFirst
+            ? ["turn ended", "callback started", "creation ended"]
+            : ["creation ended", "turn ended"];
+        Assert.Equal(order, events.Take(order.Length));
 
         await Bounded(host.RunInTurnAsync("handler", () => Task.CompletedTask));
         var next = await host.GetOrCreateAsync(Created).WaitAsync(DestroyHost.Limit);
@@ -216,28 +219,26 @@ public sealed class EntrySpotGateTests
 
         async Task CreateAsync()
         {
-            creation = await FailureKindAsync(
+            creation = await Record.ExceptionAsync(() =>
                 host.Actors.Create(Created, DestroyHost.ActorType)
                     .InMesh(DestroyHost.Mesh)
                     .Timeout(requestEndsFirst ? DestroyHost.Limit : brief)
                     .Async()
                     .AsTask()
             );
+            events.Enqueue("creation ended");
             creationEnded.SetResult();
         }
     }
 
-    private static async Task<ZLinkFrameworkErrorKind?> FailureKindAsync(Task call)
+    private static void AssertDeadline(bool expected, Exception? result)
     {
-        try
-        {
-            await call;
-            return null;
-        }
-        catch (ZLinkFrameworkException failure)
-        {
-            return failure.Kind;
-        }
+        var deadline =
+            result is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DeadlineExceeded };
+        Assert.True(
+            expected ? deadline : result is null,
+            $"Expected {(expected ? "DeadlineExceeded" : "success")}, but was: {result}"
+        );
     }
 
     private static async Task<DestroyHost> StartAsync(string callback)

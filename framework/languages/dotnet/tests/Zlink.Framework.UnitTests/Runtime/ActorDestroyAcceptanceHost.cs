@@ -43,6 +43,7 @@ internal sealed class DestroyHost : IAsyncDisposable
         Runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
         Probe = app.Services.GetRequiredService<DestroyProbe>();
         Actors = app.Services.GetRequiredService<IZLinkActorManager>();
+        Spots = app.Services.GetRequiredService<IZLinkSpotManager>();
         Repository = new ZLinkProviderLocationRepository(store.Inner);
         Runtime.ErrorSink.UnhandledCallbackException += Failures.Enqueue;
     }
@@ -51,6 +52,7 @@ internal sealed class DestroyHost : IAsyncDisposable
     internal DestroyProbe Probe { get; }
     internal DestroyStore Store { get; }
     internal IZLinkActorManager Actors { get; }
+    internal IZLinkSpotManager Spots { get; }
 
     /// <summary>Reads the shared records without the steps that a test put on the host's store.</summary>
     internal ZLinkProviderLocationRepository Repository { get; }
