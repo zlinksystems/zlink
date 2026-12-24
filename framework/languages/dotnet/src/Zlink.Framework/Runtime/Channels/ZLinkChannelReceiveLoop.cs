@@ -109,20 +109,14 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     received = receiveStoragePool.Rent();
                                     if (!router.Recv(received, RecvFlags.DontWait))
                                         break;
-                                    admission = reservation.Claim()!;
-                                    records++;
                                     var isSinglePart = received.IsSinglePart;
                                     var firstPart = isSinglePart ? received.FirstPart() : null;
-                                    bytes = checked(
-                                        bytes
-                                        + (
-                                            isSinglePart
-                                                ? Math.Max(firstPart!.Size, 0)
-                                                : ZLinkReceiveBatchBudget.MeasureParts(
-                                                    received.Parts
-                                                )
-                                        )
-                                    );
+                                    var recordBytes = isSinglePart
+                                        ? Math.Max(firstPart!.Size, 0)
+                                        : ZLinkReceiveBatchBudget.MeasureParts(received.Parts);
+                                    admission = reservation.Claim(recordBytes)!;
+                                    records++;
+                                    bytes = checked(bytes + recordBytes);
 
                                     if (
                                         received.ReplyToken is null
@@ -590,7 +584,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                         .AcquireBatchAsync(
                             ZLinkReceiveBatchBudget.MaximumRecords,
                             cancellationToken,
-                            ZLinkApplicationJobOrigin.Remote
+                            ZLinkApplicationJobOrigin.RemoteWithoutPause
                         )
                         .ConfigureAwait(false);
                     await receivePoller.ResumeAsync().ConfigureAwait(false);
@@ -610,10 +604,11 @@ internal sealed class ZLinkChannelReceiveLoop(
                         {
                             if (!subscriber.Subscribe(topicMessage!, RecvFlags.DontWait))
                                 break;
-                            admission = reservation.Claim()!;
-                            bytes = checked(
-                                bytes + ZLinkReceiveBatchBudget.MeasureParts(topicMessage!.Parts)
+                            var recordBytes = ZLinkReceiveBatchBudget.MeasureParts(
+                                topicMessage!.Parts
                             );
+                            admission = reservation.Claim(recordBytes)!;
+                            bytes = checked(bytes + recordBytes);
                             // Beacons share the PUB socket but never enter application queues.
                             if (ZLinkFanoutLivenessProtocol.IsReservedTopic(topicMessage.Topic))
                             {

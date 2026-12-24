@@ -325,7 +325,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var requests = calls.Select(static call => call.Reply).ToArray();
 
         // Fill the queue, and stand in line for every permit the held loop will return.
-        var taken = jobs.TryReserveBatch(int.MaxValue);
+        var taken = jobs.TryReserveBatch(int.MaxValue, ZLinkApplicationJobOrigin.Remote);
         var line = Enumerable
             .Range(0, (int)jobs.GetStatus().ReservedSupplyPermits - taken)
             .Select(_ =>
@@ -345,7 +345,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         Assert.InRange(requests.Count(static request => !request.IsCompleted), 2, 3);
         Assert.False(shutdown.IsCompleted);
 
-        jobs.ReleaseReserved(taken);
+        jobs.ReleaseReserved(taken, ZLinkApplicationJobOrigin.Remote);
         foreach (var permit in permits)
             permit.Dispose();
         foreach (var request in requests)

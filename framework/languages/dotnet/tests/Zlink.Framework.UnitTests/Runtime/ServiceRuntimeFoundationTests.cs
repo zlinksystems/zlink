@@ -18,6 +18,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -3185,7 +3186,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         // The process owns this poller until both logical node sources leave it.
         using var receivePoller = new PausedReceivePoller(
@@ -3305,7 +3307,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: capacity,
                 EffectiveProcessorCount: capacity,
                 EffectiveMaxQueuedApplicationJobs: capacity
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(capacity)
         );
         var resumePermitCount = applicationJobQueue.GetStatus().ResumePermitCount;
         await using var source = new ZLinkManagedMeshNode(context, "orders");
@@ -3360,7 +3363,8 @@ public sealed class ServiceRuntimeFoundationTests
             }
         );
 
-        Task batchReady;
+        // Spec 04 §1: permits reserved for a receive are not waiting jobs, so
+        // only the queued ones pause the flow.
         using (
             var reservation = await applicationJobQueue.AcquireBatchAsync(
                 capacity,
@@ -3369,19 +3373,24 @@ public sealed class ServiceRuntimeFoundationTests
             )
         )
         {
-            await pausedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var reserved = applicationJobQueue.GetStatus();
-            Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, reserved.PressureState);
-            Assert.Equal((ulong)capacity, reserved.ReservedSupplyPermits);
-            Assert.Equal(0UL, reserved.QueuedApplicationJobs);
-            Assert.Equal(0UL, target.Status().PendingApplicationMessages);
-
-            // Spec 04 §6: the receive reservation counts as permits in use, so
-            // flow pauses before any record reaches the mailbox.
-            batchReady = WaitUntilAsync(() =>
-                target.Status().PendingApplicationMessages > resumePermitCount
-            );
+            Assert.Equal((ulong)capacity, applicationJobQueue.GetStatus().ReservedSupplyPermits);
+            Assert.False(pausedFlow.Task.IsCompleted);
         }
+        var occupied = new List<ZLinkApplicationJobQueueLease>();
+        for (var index = 0; index < capacity; index++)
+            occupied.Add(
+                await applicationJobQueue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.Remote
+                )
+            );
+        await pausedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        foreach (var lease in occupied)
+            lease.Dispose();
+        Assert.Equal(0UL, target.Status().PendingApplicationMessages);
+        var batchReady = WaitUntilAsync(() =>
+            target.Status().PendingApplicationMessages > resumePermitCount
+        );
         await resumedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var resumed = applicationJobQueue.GetStatus();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, resumed.PressureState);
@@ -3399,8 +3408,8 @@ public sealed class ServiceRuntimeFoundationTests
         }
         await batchReady;
         // Spec 04 §3: the preadmitted records retain their queued permits
-        // until the pump starts their handlers; §6 keeps flow paused while
-        // permits in use stay above the resume count.
+        // until the pump starts their handlers; §6 pauses the flow at the pause
+        // count and keeps it paused above the resume count.
         var paused = applicationJobQueue.GetStatus();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, paused.PressureState);
         Assert.InRange(paused.PermitsInUse, paused.ResumePermitCount + 1, (ulong)capacity);
@@ -3432,7 +3441,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         var requesterPeers = new Dictionary<RoutingId, ZLinkMeshPeer>();
         var replierPeers = new Dictionary<RoutingId, ZLinkMeshPeer>();
@@ -3630,7 +3640,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var target = new ZLinkManagedMeshNode(
             context,
@@ -3703,7 +3714,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
@@ -3813,7 +3825,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
@@ -3924,7 +3937,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
