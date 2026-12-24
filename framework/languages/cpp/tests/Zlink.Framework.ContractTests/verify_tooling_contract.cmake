@@ -52,17 +52,28 @@ if(NOT list_result EQUAL 0)
   message(FATAL_ERROR "cmake --list-presets=all failed: ${list_error}")
 endif()
 
-foreach(required
-    "\"linux-ninja-debug\""
-    "\"linux-ninja-release\""
-    "\"linux-ninja-vcpkg-debug\""
-    "\"macos-ninja-debug\""
-    "\"windows-msvc-debug\""
-    "\"windows-msvc-release\""
-    "\"windows-msvc-vcpkg-debug\"")
-  if(NOT list_output MATCHES "${required}")
-    message(FATAL_ERROR "cmake --list-presets=all did not list ${required}")
+foreach(section IN ITEMS configurePresets buildPresets testPresets)
+  string(JSON preset_count LENGTH "${presets_text}" "${section}")
+  set(section_names)
+  math(EXPR last_index "${preset_count} - 1")
+  if(last_index GREATER_EQUAL 0)
+    foreach(index RANGE 0 ${last_index})
+      string(JSON preset_name GET "${presets_text}" "${section}" ${index} name)
+      list(APPEND section_names "${preset_name}")
+    endforeach()
   endif()
+  foreach(required
+      "linux-ninja-debug"
+      "linux-ninja-release"
+      "linux-ninja-vcpkg-debug"
+      "macos-ninja-debug"
+      "windows-msvc-debug"
+      "windows-msvc-release"
+      "windows-msvc-vcpkg-debug")
+    if(NOT required IN_LIST section_names)
+      message(FATAL_ERROR "CMakePresets.json ${section} is missing ${required}")
+    endif()
+  endforeach()
 endforeach()
 
 set(smoke_generator_args -G Ninja)

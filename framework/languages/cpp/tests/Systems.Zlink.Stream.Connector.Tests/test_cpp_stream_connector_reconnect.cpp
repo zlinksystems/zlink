@@ -60,6 +60,7 @@ int verify_reconnect_and_endpoint_scheme (
     reserved_reconnect_acceptor.open (boost::asio::ip::tcp::v4 ());
     reserved_reconnect_acceptor.set_option (boost::asio::socket_base::reuse_address (true));
     reserved_reconnect_acceptor.bind ({boost::asio::ip::make_address ("127.0.0.1"), 0});
+    reserved_reconnect_acceptor.listen ();
     const auto reconnect_success_port = reserved_reconnect_acceptor.local_endpoint ().port ();
     const auto reconnect_success_endpoint =
       std::string ("tcp://127.0.0.1:") + std::to_string (reconnect_success_port);
@@ -71,10 +72,13 @@ int verify_reconnect_and_endpoint_scheme (
     reconnect_success_options.reconnect.max_attempts = 4;
     auto reconnect_success_connector =
       zlink::stream_connector::connector_factory_t::create (reconnect_success_options);
+    // Close the listener before connecting so macOS and Linux both refuse the
+    // first attempt immediately instead of stalling on a bound-only socket.
+    reserved_reconnect_acceptor.close ();
     std::atomic_bool reconnect_success_connect_finished{false};
     joining_thread_t reconnect_success_server_thread (
-      [acceptor = std::move (reserved_reconnect_acceptor), &reconnect_success_connector,
-       &reconnect_success_connect_finished, &reconnect_success_send_seen] () mutable {
+      [reconnect_success_port, &reconnect_success_connector, &reconnect_success_connect_finished,
+       &reconnect_success_send_seen] () mutable {
           while (!reconnect_success_connect_finished
                  && reconnect_success_connector.state ()
                       != zlink::stream_connector::connection_state_t::reconnecting) {
@@ -83,6 +87,11 @@ int verify_reconnect_and_endpoint_scheme (
           if (reconnect_success_connect_finished) {
               return;
           }
+          boost::asio::io_context accept_io;
+          boost::asio::ip::tcp::acceptor acceptor (accept_io);
+          acceptor.open (boost::asio::ip::tcp::v4 ());
+          acceptor.set_option (boost::asio::socket_base::reuse_address (true));
+          acceptor.bind ({boost::asio::ip::make_address ("127.0.0.1"), reconnect_success_port});
           acceptor.listen ();
           boost::asio::ip::tcp::socket socket (acceptor.get_executor ());
           acceptor.accept (socket);

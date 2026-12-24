@@ -813,6 +813,16 @@ class exercise_t final : public zf::hosted_service_t
         }
         auto route = _app->advanced ().zlink ().route_client (
           services.get_required<zf::serializer_registry_t> ());
+        // Activate the initial Instance Spot while this host is the only Ready
+        // candidate, instead of relying on std::hash order across platforms.
+        const auto warmed = route.request_to_spot (zf::spot_id_t (spot_id), warm_request_t{})
+                              .instance_spot (stable_type)
+                              .timeout (request_timeout)
+                              .async<reply_t> ()
+                              .result ();
+        if (!warmed)
+            throw std::runtime_error ("initial public Instance activation failed");
+        original_reply = warmed.value ();
         if (_evidence->branch == branch_t::relocating) {
             if (!_evidence->complete_relocation) {
                 auto &manager = services.get_required<zf::spot_manager_t> ();
@@ -851,14 +861,6 @@ class exercise_t final : public zf::hosted_service_t
             require_ready (observed, "target host peer did not become Ready");
             observation->close ();
         }
-        const auto warmed = route.request_to_spot (zf::spot_id_t (spot_id), warm_request_t{})
-                              .instance_spot (stable_type)
-                              .timeout (request_timeout)
-                              .async<reply_t> ()
-                              .result ();
-        if (!warmed)
-            throw std::runtime_error ("initial public Instance activation failed");
-        original_reply = warmed.value ();
         auto &locations = services.get_required<zf::location_repository_t> ();
         const auto initial =
           locations.read_authority (zf::runtime::spot_authority_key (spot_id)).result ().value ();

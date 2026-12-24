@@ -2,6 +2,8 @@
 
 #include "runtime/execution/state_lane.hpp"
 
+#include <utility>
+
 namespace zlink::framework::runtime
 {
 
@@ -48,7 +50,7 @@ bool state_lane_t::try_post (std::function<void ()> work,
     }
     if (!abandon)
         abandon = [] (std::exception_ptr) {};
-    if (!enqueue (std::move (work), std::move (abandon)))
+    if (!enqueue (std::exchange (work, nullptr), std::exchange (abandon, nullptr)))
         return false;
     schedule_drain (false);
     return true;

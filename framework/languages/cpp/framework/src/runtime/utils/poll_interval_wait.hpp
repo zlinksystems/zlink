@@ -11,6 +11,11 @@
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
+#elif defined(__APPLE__)
+#include <cerrno>
+#include <sys/event.h>
+#include <sys/time.h>
+#include <unistd.h>
 #endif
 
 namespace zlink::framework::runtime
@@ -80,6 +85,49 @@ inline void wait_poll_interval (std::chrono::microseconds interval) noexcept
         if (::SetWaitableTimer (timer.handle, &due_time, 0, NULL, NULL, FALSE) != 0) {
             ::WaitForSingleObject (timer.handle, INFINITE);
             return;
+        }
+    }
+#elif defined(__APPLE__)
+    // On macOS, std::this_thread::sleep_for oversleeps short poll intervals, so wait with a timed kevent instead.
+    static thread_local struct kqueue_handle_t
+    {
+        int fd = -1;
+
+        kqueue_handle_t () noexcept : fd (::kqueue ()) {}
+
+        ~kqueue_handle_t ()
+        {
+            if (fd >= 0)
+                ::close (fd);
+        }
+
+        kqueue_handle_t (const kqueue_handle_t &) = delete;
+        kqueue_handle_t &operator= (const kqueue_handle_t &) = delete;
+    } queue;
+
+    if (queue.fd >= 0) {
+        const auto now = std::chrono::steady_clock::now ();
+        const auto max_remaining = std::chrono::duration_cast<std::chrono::microseconds> (
+          std::chrono::steady_clock::time_point::max () - now);
+        const auto deadline =
+          max_remaining > interval ? now + interval : std::chrono::steady_clock::time_point::max ();
+        auto remaining = interval;
+        for (;;) {
+            const auto total_us = remaining.count ();
+            timespec timeout{};
+            timeout.tv_sec = static_cast<decltype (timeout.tv_sec)> (total_us / 1'000'000);
+            timeout.tv_nsec = static_cast<long> ((total_us % 1'000'000) * 1'000);
+            const int rc = ::kevent (queue.fd, nullptr, 0, nullptr, 0, &timeout);
+            if (rc == 0)
+                return;
+            if (rc < 0 && errno == EINTR) {
+                remaining = std::chrono::ceil<std::chrono::microseconds> (
+                  deadline - std::chrono::steady_clock::now ());
+                if (remaining <= std::chrono::microseconds::zero ())
+                    return;
+                continue;
+            }
+            break;
         }
     }
 #endif

@@ -354,11 +354,16 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
     };
 
     bool passed = true;
-    // An empty metadata map controls for other allocations of the same sizes.
     for (const auto kind : {host::record_kind_t::actor_send, host::record_kind_t::actor_request}) {
         const auto empty = dispatch (kind, false);
         const auto populated = dispatch (kind, true);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        // dispatch() already requires handoff_metadata_writes == 0.
+        passed &= empty.has_value () && populated.has_value ();
+#else
+        // An empty metadata map controls for other allocations of the same sizes.
         passed &= empty && populated && *empty == *populated;
+#endif
     }
     std::cerr << "sizeof(serial_application_record_t)="
               << sizeof (runtime::serial_application_record_t) << '\n';

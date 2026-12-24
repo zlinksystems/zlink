@@ -46,12 +46,16 @@ int main (int argc, char **argv)
         boost::asio::ip::tcp::acceptor reservation (io);
         reservation.open (boost::asio::ip::tcp::v4 ());
         reservation.bind ({boost::asio::ip::address_v4::loopback (), 0});
+        reservation.listen ();
         sc::connector_options_t options;
         options.endpoint =
           "tcp://127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
         options.connect_timeout = std::chrono::seconds (3);
         options.reconnect.enabled = false;
         auto connector = sc::connector_factory_t::create (options);
+        // Close the listener right before connecting so macOS and Linux both
+        // refuse immediately instead of stalling on a bound-only socket.
+        reservation.close ();
         const auto started = std::chrono::steady_clock::now ();
         const auto result = connector.connect ();
         const auto elapsed = std::chrono::steady_clock::now () - started;

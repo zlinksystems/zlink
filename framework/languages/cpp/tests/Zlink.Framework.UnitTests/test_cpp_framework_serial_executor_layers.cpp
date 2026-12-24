@@ -103,7 +103,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently
     std::promise<void> both;
     for (const auto *id : {"a", "b"}) {
         ASSERT_TRUE (fixture.spot->ensure_actor_queue (id));
-        ASSERT_TRUE (fixture.spot->execute_actor (id, id, [&] (auto resume) {
+        ASSERT_TRUE (fixture.spot->execute_actor (id, id, [&, gate] (auto resume) {
             if (++started == 2)
                 both.set_value ();
             gate.wait ();
@@ -126,7 +126,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueI
     auto gate = release.get_future ().share ();
     ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
     ASSERT_TRUE (fixture.spot->ensure_actor_queue ("b"));
-    ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
+    ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&, gate] (auto resume) {
         first_started.set_value ();
         gate.wait ();
         resume ([] {});
@@ -155,7 +155,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
         std::mutex mutex;
         std::vector<int> order;
         ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
-        ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
+        ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&, gate] (auto resume) {
             first_started.set_value ();
             gate.wait ();
             {
@@ -190,7 +190,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorTimerNamesOverlapAndRetainFifo
     auto second_future = second_started.get_future ();
     auto other_future = other_started.get_future ();
     auto gate = release.get_future ().share ();
-    ASSERT_TRUE (fixture.spot->execute_timer ("tick", "tick-first", [&] (auto resume) {
+    ASSERT_TRUE (fixture.spot->execute_timer ("tick", "tick-first", [&, gate] (auto resume) {
         first_started.set_value ();
         gate.wait ();
         resume ([] {});

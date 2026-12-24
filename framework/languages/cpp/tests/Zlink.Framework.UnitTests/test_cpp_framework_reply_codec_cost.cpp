@@ -22,7 +22,12 @@ void verify_reply_header_cost ()
     const std::vector<std::uint8_t> golden{0xa2, 0x01, 0x08, 0x08, 0x07, 0x10,
                                            0x01, 0x22, 0x02, 0x42, 0x00};
     std::vector<std::uint8_t> baseline;
-    const auto budget = tests::measure_allocations ([&] { baseline.reserve (golden.size ()); });
+    const void *volatile baseline_sink = nullptr;
+    const auto budget = tests::measure_allocations ([&] {
+        baseline.reserve (golden.size ());
+        baseline_sink = baseline.data ();
+    });
+    require (baseline_sink != nullptr, "reply header baseline reserve did not allocate");
     std::vector<std::uint8_t> encoded;
     const auto encode = [&] {
         encoded = wire::encode_route_mesh_reply (
@@ -89,7 +94,12 @@ void verify_borrowed_decode_cost ()
     const auto base = reinterpret_cast<std::uintptr_t> (source.bytes ().data ());
     const auto end = base + source.size ();
     std::vector<zlink::message_t> vector_baseline;
-    const auto vector_cost = tests::measure_allocations ([&] { vector_baseline.reserve (1); });
+    const void *volatile vector_baseline_sink = nullptr;
+    const auto vector_cost = tests::measure_allocations ([&] {
+        vector_baseline.reserve (1);
+        vector_baseline_sink = vector_baseline.data ();
+    });
+    require (vector_baseline_sink != nullptr, "borrowed decode baseline reserve did not allocate");
     const auto owner_cost = tests::measure_allocations ([] {
         void *(*volatile allocate) (std::size_t) = &::operator new;
         auto *memory = allocate (1);
