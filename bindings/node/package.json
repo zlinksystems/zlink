@@ -1,7 +1,7 @@
 {
   "name": "@zlink-systems/zlink",
   "version": "1.32.0",
-  "description": "zlink Node.js bindings \u2014 high-performance async messaging library",
+  "description": "zlink Node.js bindings — high-performance async messaging library",
   "license": "MPL-2.0",
   "author": "Zlink Systems",
   "repository": {
@@ -36,6 +36,7 @@
     "prebuilds/linux-*/libzlink.so.0",
     "prebuilds/darwin-*/*.dylib",
     "prebuilds/win32-*/*.dll",
+    "config/prebuild-platforms.json",
     "provenance/core-package-provenance.json",
     "native/src/**/*",
     "scripts/install.js",

@@ -9,6 +9,9 @@ const { execFileSync } = require('node:child_process');
 
 const packageRoot = path.resolve(__dirname, '..');
 const prebuildRoot = path.join(packageRoot, 'prebuilds');
+const requiredPlatforms = JSON.parse(
+  fs.readFileSync(path.join(packageRoot, 'config', 'prebuild-platforms.json'), 'utf8')
+).platforms;
 const packageVersion = JSON.parse(
   fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')
 ).version;
@@ -184,6 +187,10 @@ const entries = fs
   .filter((entry) => fs.existsSync(path.join(prebuildRoot, entry, 'zlink.node')))
   .sort();
 
+const missing = requiredPlatforms.filter((entry) => !entries.includes(entry));
+if (missing.length > 0) {
+  fail(`missing required zlink.node prebuilds: ${missing.join(', ')}`);
+}
 if (entries.length === 0) {
   fail('no zlink.node prebuilds found');
 }
@@ -195,3 +202,5 @@ for (const entry of entries) {
 console.log(
   `[prebuilds] verified package ${packageVersion} with Core ${coreVersion}: ${entries.join(', ')}`
 );
+
+
