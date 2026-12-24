@@ -43,8 +43,8 @@ The sample scripts have not been verified on macOS.
 | Docker Desktop | each runner starts one Redis container. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
 | `curl` | included since Windows 10 | distribution package |
 
-Nothing else is needed: no zlink repository, package manager, or Node.js. Even ZoneWorld's ZW-B8
-fault proxy is C++ built with the sample. The bootstrap downloads and extracts the published prefix;
+Nothing else is needed: no zlink repository, package manager, or Node.js.
+The bootstrap downloads and extracts the published prefix;
 later installs reuse it locally.
 
 ## Download and install
@@ -75,7 +75,7 @@ cmake -P bootstrap.cmake
 cmake --build build --config Release --parallel
 ```
 
-28 role executables and the ZoneWorld proxy come out -- under `build\Release\` on Windows,
+28 role executables come out -- under `build\Release\` on Windows,
 `build/` on Linux. On Windows the Core `zlink.dll` and the third-party DLLs are copied next to
 the executables. The Linux runners rebuild their own sample's targets before running, so
 `cmake --build` can be skipped when only one sample is of interest.
