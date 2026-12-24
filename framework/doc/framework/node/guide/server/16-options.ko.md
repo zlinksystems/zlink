@@ -76,8 +76,8 @@ host가 시작된 뒤에 builder를 다시 호출하는 표면은 없다. 잘못
 
 ## 3. Core HWM과 Application job queue 상한
 
-Core HWM은 ordinary queue가 보유한 byte를, Application job queue는 handler 시작을 기다리는 job
-수를 host 전체에서 제한한다. 두 상한의 동작은
+Core HWM은 ordinary queue가 보유한 byte를 제한한다. Application job queue는 받아 둔 채 handler 시작을 기다리는 job을 host 전체에서
+세어, 수로는 상대에게 그만 보내라고 알리고 memory로는 받기를 멈춘다. Memory의 상한은 설정하지 않는다. 둘의 동작은
 [Backpressure — Core HWM과 Application job queue](33-backpressure.ko.md#2-core-hwm과-application-job-queue)가 다룬다.
 
 | 옵션 | 무엇을 정하나 | 기본값 |
@@ -85,13 +85,13 @@ Core HWM은 ordinary queue가 보유한 byte를, Application job queue는 handle
 | `coreHwmMemoryLimitBytes` | Core budget 계산과 연결 수용 판정에 쓰는 양수 memory limit | 지정 안 함 |
 | `coreHwmBudgetBytes` | profile 계산보다 우선하는 manual Core budget | 지정 안 함 |
 | `CoreHwmProfile` | Core Auto-budget profile | `Balanced` |
-| `ApplicationJobQueueProfile` | job 상한을 계산할 profile | `Balanced` |
-| `maxQueuedApplicationJobs` | profile 계산을 대체하는 정확한 job 상한 | 지정 안 함 |
-| `applicationJobQueuePauseThresholdPercent` | 유입을 멈추는 사용률 | 80 |
-| `applicationJobQueueResumeThresholdPercent` | 유입을 다시 여는 사용률 | 60 |
+| `ApplicationJobQueueProfile` | job 수를 계산할 profile | `Balanced` |
+| `maxQueuedApplicationJobs` | profile 계산을 대체하는 정확한 job 수. 아래 두 경계를 이 수로 계산한다. STREAM·PUB/SUB·Classic fanout에는 셋을 합해 받아 두는 수의 상한 | 지정 안 함 |
+| `applicationJobQueuePauseThresholdPercent` | 상대에게 그만 보내라고 알리는 비율 | 80 |
+| `applicationJobQueueResumeThresholdPercent` | 다시 보내도 된다고 알리는 비율 | 60 |
 
-Memory limit과 Core budget은 양수만 허용한다. Manual job 상한의 범위는 `1..2,147,483,647`이며
-`0`은 무제한이 아니라 시작 단계 설정 오류다. 사용률은 각각 `1..100`과 `0..99`이고 다시 여는 값이
+Memory limit과 Core budget은 양수만 허용한다. Manual job 수의 범위는 `1..2,147,483,647`이며
+`0`은 무제한이 아니라 시작 단계 설정 오류다. 비율은 각각 `1..100`과 `0..99`이고 다시 여는 값이
 멈추는 값보다 작아야 한다. 두 profile은 같은 label을 쓰지만 독립된 값이며 `Balanced`는
 프로세서당 128 job이다.
 

@@ -544,26 +544,26 @@ sizes without a separate Framework message-size setting?
   ceiling is defined separately in
   [STREAM Session — internal recv loop and application surface](../spec/server/04-session/01-stream-session.en.md).
 
-#### RM-C9 Resume Receiving After Application Job Queue Capacity
+#### RM-C9 Continue Processing When The Receiving Host Leaves `paused`
 
 Priority: `P2`
 
-When all shared application job queue permits are reserved, the framework waits
-cancellably for new ordinary ingress. Receiving on the same connection must resume when
-an actual handler starts and returns a permit.
+When the jobs that wait for a handler to start reach the threshold, the provider tells its peers to
+stop sending. What was sent before that is still received, and when a handler starts and the provider
+returns to `running`, the waiting request must continue on the same connection.
 
-**Verification question:** When provider queue capacity is reserved, does public status
-show reserved/queued/waiter values, then normal processing after handler start?
+**Verification question:** While the provider is `paused`, does public status show it, and are both
+what arrived before and the waiting request processed after handler start?
 
 - Start condition: Provider `MaxQueuedApplicationJobs` is 1 and a public handler-start
   gate is closed immediately before the first callback enters. A baseline request succeeded.
-- Procedure: Send the first command, confirm one reserved permit and queued job in public
-  status, then start a second request and confirm it is pending. Open the gate and read both
-  terminals and queue status.
-- Verification: While gated, effective max is 1, reserved/queued is 1, and a capacity waiter
-  is observed. Opening the gate returns the permit at the callback's first instruction and
-  both requests run exactly once. There is no drop or generic capacity error and RouteMesh
-  status remains ready.
+- Procedure: Send the first command and confirm `queued` 1 and pressure state `paused` in public status.
+  Start requests one at a time until one stays pending at the consumer. Open the gate and read the
+  terminal of every request and the queue status.
+- Verification: While gated, effective max is 1 and `queued` is at least 1. `queued` above the effective
+  max is not a failure. Work from RouteMesh alone creates no capacity waiter. Opening the gate returns the
+  provider to `running`, and every request runs exactly once. There is no drop or generic capacity error,
+  and RouteMesh status remains ready.
 - Detailed behavior: verifies
   [Framework API §2.1](../spec/server/00-foundation/06-framework-api.en.md),
   [Runtime Monitoring §2.1](../spec/server/06-observability/01-runtime-monitoring.en.md),

@@ -441,22 +441,21 @@ Actor handler가 `Yield`한 continuation도 같은 Actor turn의 일부다. Relo
 - 검증: Final state가 정해진 두 변경과 follow-up을 모두 포함하고 handler active count는 전체 node에서 1이다.
 - 계약 근거: [비동기 실행 정책](../spec/server/01-execution/README.ko.md)
 
-#### ST-G2 SpotWide durable backlog와 lazy job admission
+#### ST-G2 Job 수보다 큰 SpotWide durable backlog
 
 우선순위: `P0`
 
-`SpotWide` relocation은 durable ordered backlog 전체에 해당하는 live Application Job Queue permit을 먼저
-예약하지 않는다. Compatible target은 `EffectiveMaxQueuedApplicationJobs`보다 큰 backlog도 보관한 채 owner
-전환을 완료하고, target CAS 뒤 dispatch가 가능해지면 다음 turn 또는 bounded chunk에 필요한 shared permit만
-순차적으로 얻는다. Ordinary placement eligibility와 resource 제한은 유지하지만 relocation을 위해 별도로
+`SpotWide` relocation은 durable ordered backlog 전체를 Application Job Queue에 한꺼번에 넣지 않는다. Compatible target은 `EffectiveMaxQueuedApplicationJobs`보다 큰 backlog도 보관한 채 owner
+전환을 완료하고, target CAS 뒤 dispatch가 가능해지면 실행할 차례가 된 record부터 자리를 기다리지 않고
+차례로 실행한다. Ordinary placement eligibility와 resource 제한은 유지하지만 relocation을 위해 별도로
 복제한 Spot·Actor·stable-type slot이나 record·byte capacity blocker는 없다.
 
-**검증 질문:** Target의 live job 상한보다 큰 SpotWide backlog도 capacity blocker 없이 owner 전체를
-target으로 바꾸고, post-CAS lazy permit으로 target에서 순서대로 계속 처리되는가.
+**검증 질문:** Target의 `EffectiveMaxQueuedApplicationJobs`보다 큰 SpotWide backlog도 capacity blocker 없이 owner 전체를
+target으로 바꾸고, target에서 순서대로 계속 처리되는가.
 
 - 시작 조건: 여러 Actor가 속한 SpotWide Spot과 compatible target factory·application version을 준비한다.
   Source가 public operation ID `N`개를 수락한 뒤 relocation을 시작하며,
-  `N > target.EffectiveMaxQueuedApplicationJobs`가 되도록 target의 public Application Job Queue 상한을 작게
+  `N > target.EffectiveMaxQueuedApplicationJobs`가 되도록 target의 `MaxQueuedApplicationJobs`를 작게
   설정한다. 별도 no-candidate variant에서는 compatible target이 없도록 factory·application version을 구성한다.
   별도 selected-target variant에서는 eligibility를 만족해 target을 선택한 뒤 Restore가 전달된 state
   schema/type adapter 불일치를 반환하도록 구성한다.
@@ -465,8 +464,8 @@ target으로 바꾸고, post-CAS lazy permit으로 target에서 순서대로 계
   follow-up request를 보낸다. 두 failure variant는 terminal result 뒤 source의 Spot과 각 Actor에 state
   request를 보내고 target staging cleanup evidence를 확인한다.
 - 검증: Compatible variant는 relocation 전용 capacity blocker 없이 Spot과 모든 Actor의 owner를 target으로
-  바꾸며, 일부 member만 source에 남지 않는다. Target handler는 backlog 전체가 live cap에 동시에 들어갈 수
-  없어도 accepted operation ID를 기존 순서대로 한 번씩 처리하고 bounded 관찰 구간마다 진행한다. Follow-up도
+  바꾸며, 일부 member만 source에 남지 않는다. Target handler는 backlog가 그 수보다
+  커도 accepted operation ID를 기존 순서대로 한 번씩 처리하고 bounded 관찰 구간마다 진행한다. Follow-up도
   target에서 같은 state와 generation으로 성공한다. No-candidate variant는 preflight에서
   `Blocked/TargetUnavailable`, selected-target state mismatch variant는 owner CAS 전에
   `Blocked/StateIncompatible`로 끝나고 owner, state와 generation을 source에 유지한다. 모든 variant는

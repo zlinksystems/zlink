@@ -54,11 +54,13 @@ or queue length.
 
 ## 3. Common Backpressure And Judgment Method
 
-A backpressure scenario creates shared-permit capacity wait with public
-`MaxQueuedApplicationJobs` and a handler-start gate. It reads only public effective-max,
-reserved/queued, and waiter status. Pending is confirmed by bounded-polling whether
-the public awaitable the source endpoint started isn't yet terminal.
-If the needed pending state isn't created within the common setup
+A backpressure scenario makes the receiving host `paused` so that the sending side waits. The
+receiving host uses public `MaxQueuedApplicationJobs = 1` and a handler-start gate. One blocker job is
+sent, and public status shows `queued` 1 and pressure state `paused`. The state takes time to reach the
+sending side, so before it starts the operation under test, the source endpoint sends probe sends one at
+a time and confirms by bounded polling that one stays without a terminal. Probes that completed before
+that were received normally, and each must run once after the gate opens. Only the public effective max,
+`queued`, pressure state, and waiter are read. If the needed pending state isn't created within the common setup
 timeout, it ends as a scenario setup failure, without growing the
 payload size, socket buffer, repeat count, or queue cap during the run.
 
@@ -98,21 +100,20 @@ while ready, with the target handler running once?
 - Detailed behavior: verifies normal send completion from
   [Error Model §4](../spec/server/00-foundation/07-framework-error-model.en.md#4-send-completion-and-failure).
 
-#### SA-E2E-02 Accept A Pending Send Once Shared Job Capacity Recovers
+#### SA-E2E-02 Accept A Pending Send Once The Receiving Host Is `running` Again
 
 Priority: `P0`
 
-Even if all target shared permits are reserved, if a handler starts and returns one,
-the application must not call
+When a handler starts and a `paused` target returns to `running`, the application must not
+call
 the same operation again — the original awaitable must complete.
 
-**Verification question:** After shared job capacity recovers, does the pending send
+**Verification question:** After the receiving host returns to `running`, does the pending send
 complete normally, processed at most once by the handler?
 
-- Start condition: Set target `MaxQueuedApplicationJobs = 1` and close a handler-start
-  gate. Reserve the permit with a blocker job and confirm reserved/queued 1 in public status.
+- Start condition: Make the target `paused` with the method of §3.
 - Procedure: The source sends the next marker and confirms its awaitable is pending. Open
-  the gate so the blocker handler starts and returns its permit.
+  the gate so the blocker handler starts and the target returns to `running`.
 - Verification: The original send completes normally with no result
   payload, and the marker appears only once in handler evidence. The
   application doesn't call send again.
@@ -123,7 +124,7 @@ complete normally, processed at most once by the handler?
 
 Priority: `P0`
 
-A send in a shared job capacity wait stays pending regardless of elapsed
+A send that waits because the receiving host is `paused` stays pending regardless of elapsed
 time, and gets a terminal only from capacity recovery or Shutdown. This
 scenario doesn't verify the size of an internal pending waiter.
 
@@ -131,9 +132,8 @@ scenario doesn't verify the size of an internal pending waiter.
 end with `DeadlineExceeded`, and end exactly once with normal completion
 after capacity recovers or with `ShuttingDown` after Shutdown?
 
-- Start condition: Set `MaxQueuedApplicationJobs = 1` and a handler-start
-  gate on two different target processes. Send a blocker job to each
-  target first and confirm reserved/queued 1.
+- Start condition: Make two different target processes `paused`, each with
+  the method of §3.
 - Procedure: Start a send with a different operation ID to each target.
   Hold both gates for 3 seconds and confirm both awaitables are pending.
   Open the first target's gate. Shut down the second source host.
@@ -247,9 +247,7 @@ pending regardless of time before capacity recovers, and do they complete
 normally after it recovers?
 
 - Start condition: Configure RouteMesh and ClientServer as genuinely
-  separate topologies. Set `MaxQueuedApplicationJobs = 1` and a
-  handler-start gate on each target, and confirm the blocker job's
-  reserved/queued state. The ClientServer ready-wait variant uses a
+  separate topologies. Make each target `paused` with the method of §3. The ClientServer ready-wait variant uses a
   separate ChannelName whose server process isn't started.
 - Procedure: Start a send in each topology, hold the gate for 3 seconds,
   then open it. The ready-wait variant starts a send and starts the
@@ -362,12 +360,18 @@ Session owner and Actor owner are local or remote.
 Actor relay use the same wait, Shutdown, and non-replay rule?
 
 - Start condition: Configure a local binding and a remote binding on
-  fresh Sessions each. The pending variants place each Session on a
-  separate gateway process so they don't share host job capacity, and create the capacity
-  wait with that gateway's `MaxQueuedApplicationJobs = 1` and handler-start gate.
+  fresh Sessions each. There are three pending variants, each on separate
+  hosts so they don't share the number or memory of jobs.
+  - The two remote ones make the receiving host `paused` with the method of §3.
+  - A local bound Session send creates a job on the same host, which isn't
+    stopped by number. That host sets a small `CoreHwmMemoryLimitBytes` to lower
+    the limit on job memory, and blocker jobs fill it while the handler-start
+    gate is closed.
+  - A local Session Actor relay doesn't wait for room for a packet already
+    received, so it has no pending variant.
 - Procedure: Run a normal send once for each of the four combinations.
-  A separate pending send keeps capacity closed for 3 seconds, and then
-  the source gateway is shut down.
+  A separate pending send keeps the gate closed for 3 seconds, and then
+  the source host is shut down.
 - Verification: Normal sends complete with no result payload, and
   target evidence appears once each. Pending sends have no terminal at
   3 seconds, end with `ShuttingDown` after Shutdown, and don't replay
@@ -498,8 +502,8 @@ remote handler is still waiting?
   status, and the role server's application evidence.
 - Transport attempt, send-ready signal, private waiter, snapshot pass,
   socket buffer, and raw frame aren't an E2E pass condition.
-- A pending state is created via the public awaitable's incomplete
-  state combined with public `MaxQueuedApplicationJobs` and handler-start gate, and fails
+- A pending state is confirmed by the public awaitable's incomplete
+  state and created with the method of §3, and fails
   if not reproduced within the setup timeout. It isn't retried by
   changing a runtime value.
 - Exactly one of normal terminal, route removal, or Shutdown

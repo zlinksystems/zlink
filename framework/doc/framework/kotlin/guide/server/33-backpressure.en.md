@@ -24,8 +24,8 @@ View in another language — [C++](../../../cpp/guide/server/33-backpressure.en.
     backpressure, and the metrics that show them.
     The code in this chapter comes from the [per-language example repositories](https://github.com/zlinksystems/zlink-kotlin-examples).
 
-Core HWM limits bytes in Core queues, and the application job queue limits jobs waiting to start a
-handler. This chapter explains how those limits become sender waits and observable metrics.
+Core HWM limits bytes in Core queues, and the application job queue limits the memory of received
+jobs that wait to start a handler. This chapter explains how those limits become sender waits and observable metrics.
 
 ## 1. Options When Inflow Exceeds Processing Capacity
 
@@ -46,10 +46,16 @@ symptom isn't "the message vanished" — it's "`send` got slow." A Classic fanou
 ## 2. Core HWM and the Application Job Queue
 
 Framework host backpressure limits two different resources. Core HWM limits accounted bytes
-held by ordinary send/receive queues per origin. The framework's application job queue limits
-the number of jobs waiting to start a handler across the whole host instance.
+held by ordinary send/receive queues per origin. The framework's application job queue counts the
+received jobs that wait to start a handler across the whole host instance. It counts two things, for
+two purposes.
 
-Bytes and jobs aren't combined into one ceiling or converted into each other.
+- **By their number** it tells peers to stop sending. What arrives until a peer stops is still received.
+- **By their memory** it stops receiving. At the limit, no new message is received.
+
+A RouteMesh or ClientServer peer can be told, so these stop by memory only. There is no way to tell a
+STREAM, PUB/SUB, or Classic fanout peer, so these also stop by number. The exact rules are in the
+[application job queue specification](../../../common/spec/server/01-execution/04-application-job-queue-and-backpressure.en.md#job-memory).
 
 When a Core queue hands an application record to the binding/framework, Core receive-HWM
 accounting for that record ends.
@@ -64,11 +70,10 @@ it does not continue to occupy Core HWM budget.
 <iframe class="zlink-diagram" src="/common/diagrams/04-flow-en.html" title="Backpressure path — send to receive, replies dashed" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/04-flow-en.html" target="_blank">↗ View larger</a></p>
 
-When the application job queue reaches its limit, every ordinary ingress record other than a
-terminal reply/error completion identifiable before receive waits cancellably for a permit
-before a new receive/claim.
-Load does not turn an accepted message into a drop or capacity error. As Core ordinary receive
-queues fill, their per-origin byte HWMs propagate pressure back to the sender.
+When the memory of the received jobs reaches its limit, no ordinary message other than a terminal
+reply/error completion identifiable before receive is received until room appears. Load does not turn an
+accepted message into a drop or capacity error. What is not received stays in the Core ordinary receive
+queues, and as they fill, their per-origin byte HWMs propagate pressure back to the sender.
 
 ## 3. How It Works
 
@@ -89,13 +94,20 @@ ceiling gets reached.
 
 ### 3.2 How Receive-Side Delay Propagates to Sends
 
-It passes through three stages. The receiving framework and Core handle the first two; the
-sending application encounters a wait only at the last stage.
+Two things happen in turn. The receiver first tells its peers to stop sending, and if work still piles
+up, it stops receiving.
 
-**Stage 1 — application job queue permits fill.** If ordinary ingress outpaces handler
-processing, reserved supply and jobs waiting for handler start reach the host-instance limit.
-The framework waits for a permit before receiving/claiming the next ordinary record. It does
-not turn saturation into reject/drop or an unbounded temporary queue.
+**First — it tells the peers.** When handlers fall behind and the number of waiting jobs reaches its
+threshold (80% by default), the receiver tells its RouteMesh and ClientServer peers to stop sending. A
+new `send` on a peer that was told waits. What was already sent keeps arriving, and the receiver takes
+all of it through to a handler. When the number falls to the other threshold (60% by default), it tells
+them that they can send again. Most overloads stop here.
+
+When a peer can't be told, or work still piles up afterwards, it passes through three stages.
+
+**Stage 1 — the memory of the received jobs reaches its limit.** The framework does not receive the next
+ordinary message. STREAM, PUB/SUB, and Classic fanout also stop when their combined number reaches its
+limit. Saturation does not turn into reject/drop or an unbounded temporary queue.
 
 **Stage 2 — Core receive queues fill.** When the framework stops taking ordinary ingress,
 accounted bytes accumulate in Core queues. A queue reaching its per-origin receive HWM slows
@@ -110,7 +122,8 @@ the route of a waiting operation. Deadline expiry or target detach is terminal f
 
 ```text
 The receiving handler can't keep up
-  → application job queue permits fill and ordinary receiving waits
+  → the number of waiting jobs reaches its threshold and peers are told to stop (RouteMesh, ClientServer)
+  → if work still piles up, job memory reaches its limit and ordinary receiving waits
   → Core ordinary receive queues reach their accounted-byte HWM
   → per-origin backpressure propagates into the sender's Core queue
   → send waits until it can be accepted
@@ -125,8 +138,8 @@ Core HWM and application job queue status on both sides
 
 An application job queue permit is returned immediately before the user's callback's first
 instruction, not when a queue publishes a job or an executor task is created. A returned
-permit is handed to the oldest live waiting ingress source, and a new acquire cannot overtake
-an existing waiter. A handler does not reacquire the permit after it starts and awaits.
+permit goes to the source that has waited longest among those that can receive now. A STREAM source
+that waits because of the limit on the number does not hold back RouteMesh. A handler does not reacquire the permit after it starts and awaits.
 
 Terminal reply/error completion identifiable before receive uses neither an ordinary-ingress
 permit nor the ordinary Core byte HWM. A record received first on an ordinary connection does
@@ -219,8 +232,9 @@ to a flow that sends another request from inside a handler.**
 ```
 
 A timeout isn't a knob to tune backpressure — it's **the boundary where you stop waiting.**
-Even when the caller ends on a timeout, the remote handler's execution, if already started,
-is neither cancelled nor rolled back.
+When the timeout passes, or you cancel, while the request waits for a send slot, the framework withdraws
+it, so it isn't sent even after a slot opens. When the caller ends on a timeout after the request was
+sent, the remote handler's execution isn't cancelled or rolled back.
 
 ## 5. Options That Affect This
 
@@ -231,7 +245,7 @@ is neither cancelled nor rolled back.
 | `sendHighWaterMark` | Bytes that can be held **to send**, per peer. `0` means unlimited | `configureRouterSocket()` |
 | `receiveHighWaterMark` | Bytes that can be held **after receiving**, per peer. `0` means unlimited | `configureRouterSocket()` |
 | `coreHwmMemoryLimitBytes` · `coreHwmBudgetBytes` · `CoreHwmProfile` | The Core context's ordinary-queue byte budget | root inbound-dispatch configuration |
-| `ApplicationJobQueueProfile` · `maxQueuedApplicationJobs` · pause/resume thresholds | The host instance's queued-application-job limit and flow-transition boundaries | root inbound-dispatch configuration |
+| `ApplicationJobQueueProfile` · `maxQueuedApplicationJobs` · pause/resume thresholds | The number of jobs at which peers are told to stop sending. For STREAM, PUB/SUB, and Classic fanout, also the limit on the number received and waiting | root inbound-dispatch configuration |
 
 Send, reply, relay, and each target submission of a committed Logical Multicast have no time limit
 or caller cancellation. Route resolution and ClientServer ready waits follow the same contract.
@@ -259,7 +273,7 @@ check the following.
 Leaving manual socket HWMs unset does not make the framework calculate a connection-count
 bucket table. The framework root forwards Core memory settings to the same Core context;
 Core computes its physical-queue census and directional HWMs. The application job queue
-limits job count independently of that byte calculation.
+counts received jobs independently of that byte calculation.
 
 ### 5.1 Core HWM — The Byte Budget Owned by Core
 
@@ -297,35 +311,42 @@ budget.
 - **It does not apply to the completion lane.** Public send/receive HWMs are not copied to
   progress identifiable before receive as terminal reply/error completion.
 
-### 5.3 Application Job Queue HWM — The Host-Wide Job Limit
+### 5.3 Application Job Queue HWM — The Jobs a Host Has Received
 
-The application job queue HWM limits the number of jobs waiting for handler start across a
-framework host instance. It participates in backpressure alongside Core HWM, but does not
-count bytes or a memory ratio.
+The jobs that were received and wait for a handler to start are counted across a framework host
+instance. **Telling peers to stop is decided by their number, and stopping to receive by their memory.**
+This participates in backpressure alongside Core HWM, but does not count the bytes of a Core queue.
+
+- **The memory limit** is not a setting. It is 5% of the memory limit that Core uses, and at most 512 MiB.
+  Java and Kotlin also look at the maximum size of the JVM heap and use 5% of the smaller value. One job
+  counts as twice its payload plus 4 KiB.
+- **The thresholds on the number** are set with the options in the table below.
 
 | | Core HWM | Application Job Queue HWM |
 | --- | --- | --- |
 | Owner | A Core context's per-origin ordinary queues | The framework host instance's shared queue |
-| Unit | Accounted bytes | Reserved supply plus queued application jobs |
-| Acquisition | Core queue admission | Immediately before ordinary receive/claim |
+| Unit | Accounted bytes | The number and the memory of received jobs |
+| Counted from | Core queue admission | When a received job enters an execution queue |
 | Release | When the Core queue releases frame ownership | Immediately before the user callback's actual first instruction |
-| Saturation result | The sender for that origin waits | The ordinary ingress source waits for a permit |
+| Saturation result | The sender for that origin waits | Threshold on the number: peers are told to stop sending. Memory limit: the next ordinary message is not received |
 | Settings | `coreHwmMemoryLimitBytes` · `coreHwmBudgetBytes` · `CoreHwmProfile` | `ApplicationJobQueueProfile` · `maxQueuedApplicationJobs` · `applicationJobQueuePauseThresholdPercent` · `applicationJobQueueResumeThresholdPercent` |
 
-Manual `maxQueuedApplicationJobs` is an exact limit in `1..2,147,483,647`. `0` is not
-unlimited; it is a startup configuration error. Without a manual value, the framework
+Manual `maxQueuedApplicationJobs` is an exact number of jobs in `1..2,147,483,647`, and the two
+thresholds below are calculated from it. It does not limit what RouteMesh and ClientServer receive, so
+more jobs than this can wait. For STREAM, PUB/SUB, and Classic fanout it is the limit on their combined
+number received and waiting. `0` is not unlimited; it is a startup configuration error. Without a manual value, the framework
 calculates the value once at startup from the effective processor count and profile.
 
-By default, the framework changes to `paused` when the number of permits in use reaches 80% of
-the limit and back to `running` at or below 60%. It rounds the pause permit count up and the
-resume permit count down. Tune these boundaries with `applicationJobQueuePauseThresholdPercent`
+By default, the framework changes to `paused` when the waiting jobs reach 80% of this number
+and back to `running` at or below 60%. It rounds the pause value up and the resume value down.
+Permits secured before receiving are not counted. Tune these boundaries with `applicationJobQueuePauseThresholdPercent`
 (`1..100`) and `applicationJobQueueResumeThresholdPercent` (`0..99`); resume must be below
 pause.
 
 Pressure state itself does not change readiness or liveness.
 
-Receive-flow coupling applies only to paired DEALER/ROUTER sockets for RouteMesh and
-ClientServer; it does not apply this pressure state to PUB/SUB or STREAM.
+Only the RouteMesh ROUTER and the ClientServer Server ROUTER tell their peers. This pressure state is
+not applied to PUB/SUB or STREAM.
 
 | Profile | Jobs per effective processor |
 | --- | ---: |
@@ -337,16 +358,13 @@ ClientServer; it does not apply this pressure state to PUB/SUB or STREAM.
 `CoreHwmProfile` and `ApplicationJobQueueProfile` use the same labels but are different
 public types and calculations. A profile is a bootstrap value for starting a benchmark.
 
-In production, measure the `reserved + queued` permit distribution, payload-size distribution,
-and process memory at the target CPU usage and acceptable latency, then set the manual job
-limit.
+In production, measure the distribution of `queued` jobs, payload-size distribution, and process
+memory at the target CPU usage and acceptable latency, then set the manual number of jobs.
 
-For a workload that retains large payloads for longer, lower `maxQueuedApplicationJobs` to
-reduce the number of records owned concurrently by the framework instead of changing the Core
-profile.
+There is no need to lower this number for large payloads. When the memory of the received jobs reaches
+its limit, receiving stops even when they are few.
 
-At the limit, new ordinary ingress waits for a returned permit in oldest-waiter order. Batch
-and 1:N local dispatch do not create more handler jobs than the permits already secured.
+At a limit, new ordinary ingress waits for room in oldest-waiter order.
 Terminal reply/error completion identifiable before receive does not use this permit, and
 `maxMessageSize` remains an independent single-message cap.
 
@@ -387,14 +405,14 @@ settings and status/reset semantics.
 | --- | --- |
 | Continuously sending flow-control signals (FLOWSTATE) can leave ordinary `DONTWAIT` sends `BACKPRESSURED` | Flow-control frames bypass HWM admission but share the socket's byte accounting with ordinary sends. Send flow-control signals in step with send progress ([ZMP §4.1](../../../../../../core/doc/spec/core/protocol/01-zmp.en.md#41-request-reply-lane)). |
 | Classic fanout publish ends in `DeadlineExceeded` | A send slot never opened up. Before raising the ceiling, inspect the receiver's Core `blocked_ratio`, application job queue waiters, and handler execution time. |
-| Core-accounted bytes are low, but receiving waits | Application job queue permits may be full. Inspect `reserved`, `queued`, `in_use`, and capacity waiters. |
-| Application job queue `queued` is low, but the limit is reached | `in_use` also counts the short pre-receive `reserved` permits. Size a manual limit from `reserved + queued`. |
+| Core-accounted bytes are low, but receiving waits | The memory of the received jobs may be at its limit, or the combined number of STREAM, PUB/SUB, and Classic fanout. Inspect `queued` and capacity waiters. |
+| `queued` is larger than `limit` | This is normal. `limit` is the number the thresholds are calculated from and does not limit what RouteMesh and ClientServer receive. Receiving stops at the memory limit. |
 | A handler appears scheduled, but the job count has not dropped | Permit release occurs at the user's actual first callback instruction, not executor task publication. Check the handler-start gate. |
 | `MaxQueuedApplicationJobs = 0` fails startup | `0` is not unlimited. Omit the manual value to select Auto. |
 | The same profile label does not move byte and job limits by the same ratio | `CoreHwmProfile` and `ApplicationJobQueueProfile` share labels only; their units and calculations are independent. |
 | Replies still complete while the application job queue is full | Terminal reply/error completion identifiable before receive bypasses the shared permit and ordinary Core HWM, so this is expected. |
 | Raising the ceiling made the symptom show up later | Congestion absorbed into memory surfaces the failure later. Review the queue ceiling and receiver throughput together. Set the Classic fanout publisher's admission wait limit on the channel's fanout builder; see [Channel messaging §7](../../../common/spec/server/02-channel-transport/02-channel-messaging.en.md#7-the-boundary-with-classic-fanout-reserved-liveness-beacon-topic). |
-| `publish` completed normally, but the subscriber never received it | Publish completion means only that it was ready to send and the runtime accepted the submission. Delivery, resend, and ack aren't provided ([Channel Messaging](30-channel-patterns.en.md#7-what-it-means-for-a-call-to-be-finished)). |
+| `Publish` completed normally, but the subscriber never received it | Publish completion means only that it was ready to send and the runtime accepted the submission. Delivery, resend, and ack aren't provided ([Channel Messaging](30-channel-patterns.en.md#7-what-it-means-for-a-call-to-be-finished)). |
 | A request inside a handler hangs for a long time | If both sides' processing is delayed at the same time, a finite timeout is where recovery starts. Give a nested request a `timeout(...)`. |
 | One slow node is also delaying other calls | The send queue is separate per peer, but waiting inside the same handler also occupies that handler's execution slot. Do not put a call to a slow-responding target in the same handler as other calls. |
 

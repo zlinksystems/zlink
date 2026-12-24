@@ -556,8 +556,8 @@ be rolled back or the same publish auto-re-run.
 target process the marker exactly once?
 
 - Starting condition: One remote target uses `MaxQueuedApplicationJobs = 1` and a handler-start
-  gate. A blocker job reserves its permit and public status shows reserved/queued 1. The other
-  target is ready.
+  gate. A blocker job is sent, public status shows `queued` 1 and pressure state `paused`, and a probe
+  send to that target is confirmed to stay pending. The other target is ready.
 - Procedure: A marker is published once.
 - Verification: The public terminal ends in a formal meaning with no per-target result, and the ready
   target processes the marker exactly once. Private snapshots/attempt counts are not read.

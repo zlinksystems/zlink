@@ -489,7 +489,8 @@ Publish terminal은 remote 수신 확인이 아니다. E2E는 target handler evi
 **검증 질문:** Blocked target과 ready target이 함께 있을 때 ready target만 marker를 한 번 처리하는가.
 
 - 시작 조건: One remote target은 `MaxQueuedApplicationJobs = 1`과 handler-start gate를 사용한다.
-  Blocker job으로 permit을 예약하고 public status에서 reserved/queued 1을 확인한다. 다른 target은 ready다.
+  Blocker job을 보내 public status에서 `queued` 1과 pressure state `paused`를 확인하고, 그 target으로 보낸 probe send가 pending으로
+  남는 것을 확인한다. 다른 target은 ready다.
 - 절차: Marker를 한 번 publish한다.
 - 검증: Public terminal은 target별 result 없이 정식 의미로 끝나고 ready target은 marker를 한 번 처리한다.
   Private snapshot·attempt count는 읽지 않는다.
