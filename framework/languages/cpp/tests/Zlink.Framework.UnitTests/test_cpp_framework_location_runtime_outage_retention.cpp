@@ -186,7 +186,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     const auto check_store_closed = [&] {
         const auto check = [] (const auto &result) {
             ASSERT_FALSE (result);
-            EXPECT_EQ (framework_error_kind_t::unavailable, result.error_kind ());
+            EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
         };
         check (store ().reserve ({}).result ());
         check (store ().read_authority (actor_authority_key ("rejoined-actor")).result ());
@@ -489,7 +489,7 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
                 if (!result) {
                     EXPECT_NE (nullptr, result.error ());
                     if (result.error ())
-                        EXPECT_EQ (framework_error_kind_t::unavailable, result.error_kind ());
+                        EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
                 }
             };
             check (store ().read_authority ({"uncached-route"}).result ());
@@ -508,6 +508,131 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
         bound->cancel_pending ();
         scheduler.run_all ();
     }
+}
+
+TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
+{
+    location_runtime_t runtime (store (), options, "route-owner");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    lease_access::wait_reply_renewal (runtime);
+    const auto owner = *lease_access::snapshot (runtime)->token;
+
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "route-mesh";
+    descriptor.rid = zlink::routing_id_t::from ("route-node");
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.security_identity = "default";
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.owner_id = owner.owner_id;
+    descriptor.lease_generation = owner.lease_generation;
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_role = object_role_t::server;
+    descriptor.object_capabilities = {
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::snapshot, true, 0},
+      {placement_object_kind_t::user_spot, "room", maintenance_policy_kind_t::snapshot, true, 1}};
+    descriptor.capacity.actors.limit = 1;
+    descriptor.capacity.spots.limit = 1;
+    descriptor.capacity.spot_types.push_back (
+      {placement_object_kind_t::user_spot, "room", {0, 0, 1}});
+    ASSERT_EQ (location_write_status_t::stored,
+               store ()
+                 .update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    const auto node_rid = node_rid_t::from_string ("route-node");
+    const auto lease_generation = static_cast<std::uint64_t> (owner.lease_generation);
+    const auto publish = [&] (object_reserve_request_t request, std::vector<std::byte> ready) {
+        request.target = {descriptor.mesh_name, node_rid, 1, owner};
+        request.creating_payload = {std::byte{0}};
+        const auto reserved = store ().reserve (request).result ().value ();
+        const auto *winner = std::get_if<object_reserved_t> (&reserved);
+        ASSERT_TRUE (winner);
+        const auto committed =
+          store ().commit ({request.key, winner->fence, std::move (ready)}).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<object_committed_t> (committed));
+    };
+    object_reserve_request_t spot;
+    spot.key = {placement_object_kind_t::user_spot, "cached-spot"};
+    spot.intent.stable_type = "room";
+    spot.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    publish (spot, encode_user_spot_authority_payload (
+                     user_spot_authority_payload_t{.state = user_spot_authority_state_t::ready,
+                                                   .stable_type = "room",
+                                                   .spot_id = "cached-spot",
+                                                   .owner_id = owner.owner_id,
+                                                   .owner_lease_generation = lease_generation,
+                                                   .mesh_name = descriptor.mesh_name,
+                                                   .node_rid = node_rid,
+                                                   .node_generation = 1}));
+    object_reserve_request_t actor;
+    actor.key = {placement_object_kind_t::actor, "cached-actor"};
+    actor.intent.stable_type = "player";
+    actor.capacity_bundle.actor_slots = 1;
+    publish (actor, encode_actor_authority_payload (actor_authority_payload_t{
+                      .state = actor_authority_state_t::ready,
+                      .stable_type = "player",
+                      .actor_id = "cached-actor",
+                      .current_spot_id = "entry",
+                      .current_spot_generation = 1,
+                      .current_spot_kind = actor_authority_spot_kind_t::entry,
+                      .owner_id = owner.owner_id,
+                      .owner_lease_generation = lease_generation,
+                      .mesh_name = descriptor.mesh_name,
+                      .node_rid = node_rid,
+                      .node_generation = 1}));
+
+    store_location_resolvers_t resolvers (store (), options);
+    const auto spot_before = resolvers.resolve_spot_address ({}, "cached-spot").result ().value ();
+    const auto actor_before = resolvers.resolve_actor_address ("cached-actor").result ().value ();
+    ASSERT_TRUE (spot_before);
+    ASSERT_TRUE (actor_before);
+
+    lease_access::communication_failure (runtime);
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    provider.forbid_io = memory.forbid_io = true;
+    const auto same_route = [] (const auto &before, const auto &found) {
+        ASSERT_TRUE (found);
+        ASSERT_TRUE (found.value ());
+        EXPECT_EQ (before->node_rid, found.value ()->node_rid);
+        EXPECT_EQ (before->spot_id, found.value ()->spot_id);
+        EXPECT_EQ (before->store_version, found.value ()->store_version);
+        EXPECT_EQ (before->authority_owner_generation, found.value ()->authority_owner_generation);
+    };
+    const auto shutting_down = [] (const auto &result) {
+        ASSERT_FALSE (result);
+        EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
+    };
+    same_route (spot_before, resolvers.resolve_spot_address ({}, "cached-spot").result ());
+    same_route (actor_before, resolvers.resolve_actor_address ("cached-actor").result ());
+    shutting_down (resolvers.resolve_spot_address ({}, "new-spot").result ());
+    shutting_down (resolvers.resolve_actor_address ("new-actor").result ());
+    EXPECT_EQ (0, provider.forbidden_calls.load ());
+    EXPECT_EQ (0, memory.forbidden_calls.load ());
+    provider.forbid_io = memory.forbid_io = false;
+
+    // Location runtime §7.4: operational queries report the Store, not the owner admission.
+    store_location_runtime_query_t query (store (), runtime, options);
+    const auto location = query.find_actor_location (actor_id_t ("cached-actor")).result ();
+    ASSERT_TRUE (location);
+    ASSERT_TRUE (location.value ());
+    EXPECT_EQ (location_object_state_t::ready, location.value ()->state);
+    const auto topology = query.list_topology ({.mesh_name = "route-mesh"}).result ();
+    ASSERT_TRUE (topology);
+    EXPECT_EQ (1u, topology.value ().items.size ());
+    const auto summaries = query.list_service_summaries ({.mesh_name = "route-mesh"}).result ();
+    ASSERT_TRUE (summaries);
+    ASSERT_EQ (1u, summaries.value ().items.size ());
+    EXPECT_EQ (1u, summaries.value ().items.front ().ready_count);
+    memory.failed_authority = actor_authority_key ("cached-actor").value;
+    provider.failed_authority = std::string ("authority") + '\0' + "actor" + '\0' + "cached-actor";
+    const auto failed = query.find_actor_location (actor_id_t ("cached-actor")).result ();
+    ASSERT_FALSE (failed);
+    EXPECT_EQ (framework_error_kind_t::unavailable, failed.error_kind ());
 }
 
 TEST_F (StoreOutageRetention, AdmissionGuardCountsEveryMemoryStoreEntry)

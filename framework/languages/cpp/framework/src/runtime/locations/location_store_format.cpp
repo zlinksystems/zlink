@@ -1459,7 +1459,7 @@ task_t<location_page_t<location_topology_entry_t>>
 store_location_runtime_query_t::list_topology (location_topology_filter_t filter,
                                                location_page_request_t page)
 {
-    auto rows = co_await _store->list_mesh_nodes (filter.mesh_name.value_or (""), {});
+    auto rows = co_await _store->list_stored_live_mesh_nodes (filter.mesh_name.value_or (""), {});
     std::vector<location_topology_entry_t> entries;
     entries.reserve (rows.items.size ());
     for (const auto &row : rows.items) {
@@ -1637,7 +1637,7 @@ store_location_runtime_query_t::scan_object_locations (location_object_filter_t 
 task_t<std::optional<location_object_entry_t>>
 store_location_runtime_query_t::find_object (authority_key_t key, std::string global_id)
 {
-    auto read = co_await _store->read_authority (std::move (key));
+    auto read = co_await _store->read_stored_authority (std::move (key));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (snapshot == nullptr)
         co_return std::optional<location_object_entry_t>{};

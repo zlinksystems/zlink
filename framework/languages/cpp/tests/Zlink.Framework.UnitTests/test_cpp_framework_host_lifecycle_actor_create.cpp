@@ -329,6 +329,38 @@ bool verify_remote_actor_create_target_owns_completion ()
                   << " live-actors=" << configuration_actor_t::live_count.load ()
                   << " before=" << live_actors << '\n';
 
+    // Location runtime §5.1: the host that receives the call ends the creation before the Store
+    // is read, so an unreadable Store cannot replace the result with Unavailable.
+    auto closed_source = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    closed_source->admit = [] { return false; };
+    location_repository.configure_access (std::move (closed_source));
+    const auto closed_terminal_reads = source_location_store->terminal_reads.load ();
+    const auto ended_shutting_down = [] (const auto &result) {
+        return !result
+               && result.error_kind () == zlink::framework::framework_error_kind_t::shutting_down;
+    };
+    const bool closed_source_actor_ended =
+      ended_shutting_down (
+        actors.create (zlink::framework::actor_id_t ("actor-closed-source"), "remote-create-actor")
+          .timeout (std::chrono::seconds (5))
+          .async ()
+          .result ())
+      && ended_shutting_down (
+        actors
+          .get_or_create (zlink::framework::actor_id_t ("actor-closed-source"),
+                          "remote-create-actor")
+          .timeout (std::chrono::seconds (5))
+          .async ()
+          .result ())
+      && source_location_store->terminal_reads.load () == closed_terminal_reads;
+    const bool closed_source_spot_ended =
+      ended_shutting_down (source_services.get_required<zlink::framework::spot_manager_t> ()
+                             .create ("remote-create-room")
+                             .timeout (std::chrono::seconds (5))
+                             .async ()
+                             .result ());
+    location_repository.configure_access ({});
+
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
     source_thread.join ();
@@ -338,7 +370,7 @@ bool verify_remote_actor_create_target_owns_completion ()
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
       && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
       && closed_authority_missing && closed_capacity_returned && closed_terminal_absent
-      && source_terminal_reads == 1
+      && closed_source_actor_ended && closed_source_spot_ended && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && created_callbacks == 2 && joined_callbacks == 0 && late_accept_cleaned
       && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
@@ -366,7 +398,9 @@ bool verify_remote_actor_create_target_owns_completion ()
           << " closed-admission=" << closed_admission_reported
           << " closed-authority-missing=" << closed_authority_missing
           << " closed-capacity-returned=" << closed_capacity_returned
-          << " closed-terminal-absent=" << closed_terminal_absent << " closed-pending-reservation="
+          << " closed-terminal-absent=" << closed_terminal_absent
+          << " closed-source-actor=" << closed_source_actor_ended
+          << " closed-source-spot=" << closed_source_spot_ended << " closed-pending-reservation="
           << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
           << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
           << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';

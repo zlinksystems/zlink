@@ -82,6 +82,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             current.allocation.target.node_rid, current.allocation.stable_type,
             std::string (actor_id.value ()), current.object_generation)});
     };
+    // The terminal lookup below also serves submitted work, so it has no admission check of its own.
+    _location_store->require_admission ();
     const auto terminal = co_await _location_store->read_creation_terminal (operation);
     if (terminal || !exclusive) {
         live_location_reader_t reader (*_location_store);

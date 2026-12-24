@@ -77,16 +77,7 @@ class live_location_reader_t final
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
     {
-        try {
-            auto result =
-              co_await _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
-            co_await filter_live (result.items);
-            co_return std::move (result);
-        }
-        catch (const std::invalid_argument &error) {
-            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
-              framework_error_kind_t::internal_failure, error.what ());
-        }
+        return live_page (_store->list_mesh_nodes (std::move (mesh_name), std::move (page)));
     }
 
     struct mesh_source_t
@@ -250,12 +241,25 @@ class live_location_reader_t final
     }
 
   public:
+    /* Location runtime §7.4: the operational queries report what the Store holds, so a closed
+     * owner admission does not end these three reads and a failed Store read is Unavailable. */
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_stored_live_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    {
+        return live_page (_store->list_mesh_nodes_core (std::move (mesh_name), std::move (page)));
+    }
+
     /* Every stored descriptor, including those whose owner lease is gone.
      * Location runtime §7.4 service summaries classify these by the lease. */
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_stored_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
     {
-        return _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
+        return _store->list_mesh_nodes_core (std::move (mesh_name), std::move (page));
+    }
+
+    task_t<authority_read_result_t> read_stored_authority (authority_key_t key)
+    {
+        return _store->read_stored_authority (std::move (key));
     }
 
     task_t<authority_read_result_t> read_authority (authority_key_t key)
@@ -282,6 +286,20 @@ class live_location_reader_t final
     }
 
   private:
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    live_page (task_t<location_page_t<mesh_node_descriptor_t>> listed)
+    {
+        try {
+            auto result = co_await std::move (listed);
+            co_await filter_live (result.items);
+            co_return std::move (result);
+        }
+        catch (const std::invalid_argument &error) {
+            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
+              framework_error_kind_t::internal_failure, error.what ());
+        }
+    }
+
     template <typename T> task_t<void> filter_live (std::vector<T> &rows)
     {
         std::map<std::string, owner_lease_read_result_t> leases;
