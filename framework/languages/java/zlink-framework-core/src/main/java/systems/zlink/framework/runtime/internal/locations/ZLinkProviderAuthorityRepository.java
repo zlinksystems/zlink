@@ -2073,9 +2073,10 @@ final class ZLinkProviderAuthorityRepository {
                                                 current.authorityOwnerGeneration(),
                                                 current.ownerId(),
                                                 current.ownerLeaseGeneration(),
-                                                withState(
-                                                        current.allocation(),
-                                                        ZLinkPlacementAllocationState.ACTIVE),
+                                                current.allocation()
+                                                        .withState(
+                                                                ZLinkPlacementAllocationState
+                                                                        .ACTIVE),
                                                 Optional.empty());
                                 mutations.add(new ZLinkStorePut(key, encode(next), null));
                             }
@@ -5306,17 +5307,6 @@ final class ZLinkProviderAuthorityRepository {
                         .map(ZLinkPendingObjectCreation::reservationId)
                         .filter(reservation.reservationVersion()::equals)
                         .isPresent();
-    }
-
-    private static ZLinkPlacementAllocation withState(
-            ZLinkPlacementAllocation value, ZLinkPlacementAllocationState state) {
-        return new ZLinkPlacementAllocation(
-                state,
-                value.objectKind(),
-                value.stableType(),
-                value.descriptor(),
-                value.descriptorLifecycleGeneration(),
-                value.capacityBundle());
     }
 
     // --- Authority record canonical JSON (21-location-runtime.md#2.4) ---
