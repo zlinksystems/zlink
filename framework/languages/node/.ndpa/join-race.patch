@@ -1,0 +1,68 @@
+--- a/framework/languages/node/test/contract/per-actor-spot-relocation.test.js
++++ b/framework/languages/node/test/contract/per-actor-spot-relocation.test.js
+@@ -221,6 +221,31 @@
+     joins,
+     leaves,
+     disconnects,
++    pauseHostActorTarget(host) {
++      const runtime = running.get(host).host.serviceRelocation;
++      const select = runtime.selectTarget;
++      const started = deferred();
++      const release = deferred();
++      holds.set('host actor target', { release });
++      runtime.selectTarget = async function (...args) {
++        if (args[5] !== undefined) {
++          started.resolve();
++          await release.promise;
++        }
++        return select.apply(this, args);
++      };
++      return { started: started.promise, release: () => release.resolve() };
++    },
++    pauseActorRestore() {
++      const started = deferred();
++      const release = deferred();
++      holds.set('actor restore', { release });
++      hooks.restoreActor = () => {
++        started.resolve();
++        return release.promise;
++      };
++      return { started: started.promise, release: () => release.resolve() };
++    },
+     async start(host, { actorType = 'player' } = {}) {
+       const builder = nest
+         .zlinkFramework()
+@@ -632,3 +657,33 @@
+   await hold.reply;
+   assert.equal(await relocation, 'Relocated/None');
+ });
++
++test('host relocation waits for a member Join started during target selection', { timeout }, async (t) => {
++  const hosts = await sourceWithActors(t, ['member'], { spots: ['room', 'busy-room'] });
++  const [otherSpot] = hosts.probes;
++  const spotHold = await hosts.hold('busy-room', hosts.askSpot);
++  const selection = hosts.pauseHostActorTarget('A');
++  const relocation = hosts.relocate('A');
++  await until(async () => (await hosts.askSpot('room')).host === 'B', 'the Spot did not move');
++
++  spotHold.release();
++  await spotHold.reply;
++  await selection.started;
++  const restore = hosts.pauseActorRestore();
++  const join = hosts.requestJoin('member', otherSpot);
++  try {
++    await restore.started;
++    assert.equal(hosts.actorSealed('A', 'member'), true);
++    selection.release();
++    // A competing relocation must not complete while the Join still owns the move.
++    await until(() => hosts.state('A') !== 'Relocating', 'host relocation waited for the Join', 2000)
++      .catch(() => undefined);
++  } finally {
++    restore.release();
++    selection.release();
++  }
++
++  assert.equal(await join, 'accepted');
++  assert.equal(await relocation, 'Relocated/None');
++  assert.deepEqual(await hosts.askActor('member'), { host: 'B', spot: otherSpot, turns: 1 });
++});
