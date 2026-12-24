@@ -109,19 +109,9 @@ item_parts (messaging::message_kind_t kind, const char *packet_name, int item)
       .take_items ();
 }
 
-// A publisher sends its header and body in one part behind the reserved prefix.
-zlink::message_t publish_frame (int item)
+std::vector<zlink::message_t> publish_parts (int item)
 {
-    const auto parts =
-      item_parts (messaging::message_kind_t::publish, published_t::packet_name, item);
-    const auto header = parts.front ().to_bytes ();
-    const auto body = parts.back ().to_bytes ();
-    std::vector<std::uint8_t> frame{'Z', 'L', 'F', 'E'};
-    for (const int shift : {24, 16, 8, 0})
-        frame.push_back (static_cast<std::uint8_t> (header.size () >> shift));
-    frame.insert (frame.end (), header.begin (), header.end ());
-    frame.insert (frame.end (), body.begin (), body.end ());
-    return zlink::message_t::from (frame);
+    return item_parts (messaging::message_kind_t::publish, published_t::packet_name, item);
 }
 
 // A publish carries only its sender's node, so the relocating host is the record's source.
@@ -153,10 +143,8 @@ wire::relocation_object_t member_object ()
 TEST (RelocationPublishRecord, EnvelopeKeepsEveryField)
 {
     const wire::request_source_fence_t source{"source-owner", source_lease, {'s'}, 7};
-    std::vector<zlink::message_t> parts;
-    parts.push_back (publish_frame (1));
     const auto stored =
-      wire::freeze_saved_record (publish_record (source, topic, std::move (parts), "abc"));
+      wire::freeze_saved_record (publish_record (source, topic, publish_parts (1), "abc"));
     const wire::relocation_envelope_t envelope{
       {1, 2}, room_object (), 1, {{1, false, {}}}, {{1, 1, stored}}, {}, {}, {}};
     std::uint32_t checksum = 0;
@@ -181,8 +169,10 @@ TEST (RelocationPublishRecord, EnvelopeKeepsEveryField)
     EXPECT_FALSE (record.target);
     ASSERT_TRUE (record.application);
     const auto received = wire::decode_application_parts (*record.application);
-    ASSERT_EQ (received.size (), 1u);
-    EXPECT_EQ (received.front ().to_bytes (), publish_frame (1).to_bytes ());
+    const auto sent = publish_parts (1);
+    ASSERT_EQ (received.size (), sent.size ());
+    for (std::size_t part = 0; part < sent.size (); ++part)
+        EXPECT_EQ (received[part].to_bytes (), sent[part].to_bytes ()) << part;
 }
 
 TEST (RelocationPublishRecord, MatchesTheBytesOfAnIndependentEncoder)
@@ -211,10 +201,8 @@ TEST (RelocationPublishRecord, MatchesTheBytesOfAnIndependentEncoder)
 
 TEST (RelocationPublishRecord, OnlyAUserSpotParticipantTakesIt)
 {
-    std::vector<zlink::message_t> parts;
-    parts.push_back (publish_frame (1));
     const auto stored = wire::freeze_saved_record (
-      publish_record ({"source-owner", source_lease, {'s'}, 7}, topic, std::move (parts), "abc"));
+      publish_record ({"source-owner", source_lease, {'s'}, 7}, topic, publish_parts (1), "abc"));
     EXPECT_TRUE (sf::frozen_matches_relocation_participant (stored.record, room_object ()));
     EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, member_object ()));
     const wire::relocation_object_t instance{wire::relocation_object_kind_t::instance_spot,
@@ -379,10 +367,8 @@ class RelocationPublishReceive : public testing::Test
 
     wire::stored_frozen_record_t publish (int item, std::string published_topic = topic) const
     {
-        std::vector<zlink::message_t> parts;
-        parts.push_back (publish_frame (item));
         return wire::freeze_saved_record (publish_record (
-          sender (), std::move (published_topic), std::move (parts), std::to_string (item)));
+          sender (), std::move (published_topic), publish_parts (item), std::to_string (item)));
     }
 
     wire::stored_frozen_record_t member_message () const
