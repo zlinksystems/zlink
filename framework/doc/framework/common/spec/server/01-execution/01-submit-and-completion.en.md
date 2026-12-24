@@ -203,6 +203,8 @@ the runtime stops accepting new admissions. When a binding operation waits on Co
 notification, and the binding owns resubmission of the payload it kept and completion of the per-operation
 completion awaitable (the binding result object's `admitted`). The Framework does not
 create a separate readiness callback, retry waiter, or separate binding adapter, and follows these rules.
+The one exception is a ClientServer reply: a raw reply has no Core wait token, so it follows
+[ClientServer §5.4](../02-channel-transport/03-client-server-channel.en.md#reply-wait).
 
 - [`Backpressured`](../00-foundation/02-glossary.en.md#backpressured) — an internal state in
   which a send path or queue's capacity is temporarily unavailable — is not a public terminal
@@ -699,7 +701,9 @@ Publish is HWM-free and uses a synchronous terminal. Raw reply depends on peer
 topology. A RouteMesh ROUTER-ROUTER reply is HWM-free on the separate [Completion
 connection](../00-foundation/02-glossary.en.md#completion-connection). A raw reply from a ClientServer ROUTER to a Client DEALER is subject
 to HWM, `PAUSED`, and `SNDTIMEO` admission on the single Application connection,
-so it can end as `BACKPRESSURED`. The binding spec owns the synchronous one-shot
+so it can end as `BACKPRESSURED`.
+[ClientServer §5.4](../02-channel-transport/03-client-server-channel.en.md#reply-wait) defines how the
+Framework submits that reply again. The binding spec owns the synchronous one-shot
 terminal in both cases. After a raw reply enters the Framework completion queue,
 the Application Job Queue permit bypass and first-terminal rules continue to
 apply.

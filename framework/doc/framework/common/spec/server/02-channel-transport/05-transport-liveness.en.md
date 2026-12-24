@@ -203,8 +203,14 @@ connecting, disconnecting, and reconnecting entirely to Core.**
 |---|---|---|
 | The Server process ended or the connection was reset | Core knows of the disconnect at once. | The Server leaves the selection candidates, and only requests waiting on that connection end with `Unavailable`. Core reconnects. |
 | The disconnect isn't delivered, as with a power loss or a network cut | TCP keepalive and the TCP retransmission limit | The operating system drops the connection in about 15 seconds, and the rest is as above. |
-| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. |
-| The process is hung but its operating system still answers | Not checked separately. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. The exception below the table applies. |
+| The process is hung but its operating system still answers | Not checked separately. The exception below the table applies. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+
+**Linux can drop the connection of a peer that is alive but does not read.** When the peer cannot take in what was sent for 15
+seconds, Linux drops the connection even though the peer's operating system answers. This happens when the process is hung, does
+not read, or reads very slowly. Windows does not drop it in that case. It is the same whichever of the Client and the Server does
+not read, and what follows is as in the first row of the table. When replies still wait on a connection that
+was not dropped before, the [60-second rule](03-client-server-channel.en.md#reply-wait-stall) applies on both operating systems.
 
 The framework sets the following [Core options](../../../../../../../core/doc/spec/core/socket/README.en.md) on both the
 Client and the Server socket of ClientServer. The values match the 5 and 15 seconds of §2, and the application can't
@@ -216,7 +222,7 @@ change them.
 | `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | Starts checking after 5 seconds with no traffic. |
 | `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | Checks again every 5 seconds. |
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | Drops the connection after two checks with no answer. |
-| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. On Linux, also when the peer has no room to receive for 15 seconds. |
 
 An option the operating system doesn't support follows that system's default behavior. Windows doesn't allow the number of
 checks to be changed (10), so it takes about a minute to notice the loss of a connection with no traffic. When data has been
