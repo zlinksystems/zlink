@@ -199,6 +199,7 @@ public sealed class CustomSerializerEnvelopeTests
             Assert.Null(message.Snapshot(codecs).Decode<T>());
 
             using var raw = message.ToRawMessage(codecs, out var contentType);
+            Assert.Equal("application/json", contentType);
             Assert.Null(ZLinkMessage.FromEnvelopePayload(contentType, raw, codecs).Decode<T>());
         }
     }
