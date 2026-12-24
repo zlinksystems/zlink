@@ -160,6 +160,30 @@ class WorkflowTest(unittest.TestCase):
                 needs = re.search(r"^    needs:\n((?:      - [\w-]+\n)+)", result_job, re.M).group(1)
                 self.assertEqual(sorted(table), sorted(re.findall(r"- ([\w-]+)", needs)))
 
+    def test_a_run_that_publishes_uses_the_published_binding(self):
+        steps = {
+            "framework-release": {
+                "Wait for the binding package on npm": True,
+                "Build the Node binding of this commit": False,
+                "Pin the workspace to the Node binding of this commit": False,
+                "Materialize the published Java binding": True,
+                "Build the Java binding of this commit": False,
+            },
+            "release-dotnet": {
+                "Download the published .NET binding": True,
+                "Build the .NET binding of this commit": False,
+            },
+        }
+        for workflow, expected in steps.items():
+            text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
+            for name, published in expected.items():
+                with self.subTest(workflow=workflow, step=name):
+                    step = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  \S|\Z)",
+                                     text, re.M | re.S).group(1)
+                    condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
+                    self.assertRegex(condition, r"^(needs\.resolve\.outputs\.publish_registry|env\.PUBLISH_REGISTRY)"
+                                                rf" {'==' if published else '!='} 'true'$")
+
 
 if __name__ == "__main__":
     unittest.main()
