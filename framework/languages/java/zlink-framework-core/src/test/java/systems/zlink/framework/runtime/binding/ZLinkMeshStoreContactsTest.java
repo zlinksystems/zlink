@@ -73,8 +73,7 @@ final class ZLinkMeshStoreContactsTest {
         assertEquals(State.CLOSED, right.decision().state());
         // A lost probe is repeated with the same ID, so its ACK still confirms.
         assertEquals(
-                afterStall,
-                liveness.tick(now + INTERVAL.toNanos()).probes().getFirst().probeId());
+                afterStall, liveness.tick(now + INTERVAL.toNanos()).probes().getFirst().probeId());
         acknowledge(afterStall, null);
         assertEquals(State.OPEN, right.decision().state());
         assertEquals(List.of(), contacts.renewProbes(liveness, now));

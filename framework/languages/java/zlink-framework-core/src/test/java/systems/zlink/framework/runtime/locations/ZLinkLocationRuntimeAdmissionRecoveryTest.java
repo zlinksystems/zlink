@@ -156,12 +156,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             .toCompletableFuture()
                             .join());
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
-            var next =
-                    runtime.execution(
-                            key,
-                            () -> true,
-                            () -> null,
-                            () -> {});
+            var next = runtime.execution(key, () -> true, () -> null, () -> {});
             next.ready(
                             ZLinkLocationRuntimeTestAccess.committed(
                                     ZLinkAuthorityKeyCodec.actor("isolated"),
@@ -239,7 +234,9 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             publications.incrementAndGet() == 1
                                     ? runtime.writeDescriptor(() -> storePublication)
                                     : CompletableFuture.completedFuture(null));
-            var scheduled = scheduler.nextTask();
+            var scheduled =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == timeout.toNanos());
             var publication = runtime.publishWithStartupOwnerLease().toCompletableFuture();
             assertFalse(publication.isDone());
             var deadline = scheduled.get(1, TimeUnit.SECONDS);

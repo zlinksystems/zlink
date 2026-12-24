@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
@@ -28,14 +31,23 @@ final class ZLinkExecutionRightCostTest {
         assertEquals(ZLinkExecutionRight.Admission.ALLOWED, right.check(0));
     }
 
-    /** Reports the time of a turn check and of the decision inside it. Time decides nothing here. */
+    /**
+     * Reports the time of a turn check and of the decision inside it. Time decides nothing here.
+     */
     @Test
     void reportsTheTimeOfOneCheck() {
         var right = openRight();
-        try (var fixture = new ZLinkLocationStoreOutageTest.Fixture(true)) {
+        // The runtime of a real host: the clocks it reads are most of the cost.
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(
+                                new ZLinkProviderLocationRepository(
+                                        new ZLinkInMemoryProviderLocationStore())),
+                        new ZLinkLocationOptions(),
+                        true)) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
             var execution =
-                    ZLinkLocationStoreOutageTest.objectExecution(
-                            fixture.runtime, () -> true, () -> {});
+                    ZLinkLocationStoreOutageTest.objectExecution(runtime, () -> true, () -> {});
             execution.ready().toCompletableFuture().join();
             execution.check(true);
             double turn = nanosPerCall(() -> execution.check(true));

@@ -93,9 +93,10 @@ final class LocationStoreContractTest {
                         .updateMeshNode(descriptor(ownerA, 1), ZLinkLocationWriteIntent.NEW_CLAIM)
                         .toCompletableFuture()
                         .get();
+        // Another process: each process start draws its own node lifecycle.
         ZLinkLocationWriteResult conflict =
                 repository
-                        .updateMeshNode(descriptor(ownerB, 1), ZLinkLocationWriteIntent.NEW_CLAIM)
+                        .updateMeshNode(descriptor(ownerB, 2), ZLinkLocationWriteIntent.NEW_CLAIM)
                         .toCompletableFuture()
                         .get();
         ZLinkLocationPage<ZLinkMeshNodeDescriptor> page =

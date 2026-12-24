@@ -30,6 +30,9 @@ public final class ZLinkReplaceableStore implements ZLinkLocationStore {
     /** The next batch commits, but its reply is lost. */
     public volatile boolean loseNextReply;
 
+    /** Every call fails and changes nothing. */
+    public volatile boolean unavailable;
+
     private volatile ZLinkLocationStore namespace = new ZLinkInMemoryProviderLocationStore();
 
     public void empty() {
@@ -39,12 +42,14 @@ public final class ZLinkReplaceableStore implements ZLinkLocationStore {
     @Override
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+        if (unavailable) return noAnswer();
         return namespace.read(key, cancellation);
     }
 
     @Override
     public CompletionStage<ZLinkStoreWriteResult> write(
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+        if (unavailable) return noAnswer();
         writes.add(request);
         var before = beforeNextWrite;
         beforeNextWrite = null;
@@ -59,7 +64,12 @@ public final class ZLinkReplaceableStore implements ZLinkLocationStore {
     @Override
     public CompletionStage<ZLinkStoreScanResult> scan(
             ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+        if (unavailable) return noAnswer();
         return namespace.scan(request, cancellation);
+    }
+
+    private static <T> CompletionStage<T> noAnswer() {
+        return CompletableFuture.failedFuture(new IllegalStateException("Store unavailable"));
     }
 
     public List<String> keys() {

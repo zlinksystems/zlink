@@ -387,8 +387,7 @@ public final class ZLinkLocationStoreOutageTest {
             f.now.addAndGet(ZLinkTimerAdmissionTestRuntime.STALL.toNanos() - 1);
             execution.check(true);
             f.now.incrementAndGet();
-            var closed =
-                    assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
+            var closed = assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, closed.kind());
             assertTrue(ZLinkLocationRuntime.isExecutionPaused(closed));
         }

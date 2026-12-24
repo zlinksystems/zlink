@@ -644,7 +644,7 @@ public final class ZLinkActorCreationCoordinator
                             // §5.1: a result under an ended lease is neither recorded nor used.
                             if (creation != null) creation.requireHeld(reservation.targetOwner());
                             return completeTarget(
-                                    request, operation, snapshot, reservation, result);
+                                    request, operation, creation, snapshot, reservation, result);
                         })
                 .exceptionallyCompose(
                         failure -> {
@@ -673,6 +673,7 @@ public final class ZLinkActorCreationCoordinator
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completeTarget(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             ZLinkObjectReservation reservation,
             ZLinkActorCreateResult result) {
@@ -746,8 +747,11 @@ public final class ZLinkActorCreationCoordinator
                         node.status().routingId(),
                         node.status().lifecycleGeneration());
         actors.locations.ensureOwnerAdmissionOpen();
-        return locations
-                .commit(reservation, ready, terminal, request.intent().deadlineUnixMs())
+        Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
+                () ->
+                        locations.commit(
+                                reservation, ready, terminal, request.intent().deadlineUnixMs());
+        return (creation == null ? write.get() : creation.writeReady(write))
                 .thenCompose(
                         status -> {
                             if (status == ZLinkObjectCommitResult.COMMITTED

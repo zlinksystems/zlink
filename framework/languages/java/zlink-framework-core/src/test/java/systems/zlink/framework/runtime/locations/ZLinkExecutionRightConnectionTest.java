@@ -173,8 +173,7 @@ final class ZLinkExecutionRightConnectionTest {
             assertEquals(1, mesh.probes.get());
             assertEquals(0L, host.nextHeartbeatDelay(), "the renewal does not wait its interval");
             var closed =
-                    assertThrows(
-                            ZLinkFrameworkException.class, () -> host.runtime.startCreation());
+                    assertThrows(ZLinkFrameworkException.class, () -> host.runtime.startCreation());
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, closed.kind());
 
             host.renew();
@@ -290,16 +289,13 @@ final class ZLinkExecutionRightConnectionTest {
                     next.objectGeneration(),
                     assertInstanceOf(
                                     ZLinkAuthoritySnapshot.class,
-                                    await(
-                                            host.repository.read(
-                                                    next.authorityKey(), () -> false)))
+                                    await(host.repository.read(next.authorityKey(), () -> false)))
                             .objectGeneration());
         }
     }
 
     private static ZLinkFrameworkException failureOf(CompletableFuture<?> stage) {
-        var failure =
-                assertThrows(ExecutionException.class, () -> stage.get(30, TimeUnit.SECONDS));
+        var failure = assertThrows(ExecutionException.class, () -> stage.get(30, TimeUnit.SECONDS));
         return assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
     }
 
@@ -355,6 +351,7 @@ final class ZLinkExecutionRightConnectionTest {
 
         void renew() {
             assertTrue(await(runtime.renewOwnerLeaseOnce()), runtime::lastError);
+            await(runtime.objectHostScanCompletion());
         }
 
         void failRenewalsFor(Duration elapsed) {
@@ -485,8 +482,7 @@ final class ZLinkExecutionRightConnectionTest {
         private final AtomicLong nanos = new AtomicLong();
         private final ZLinkLocationStore inner =
                 new ZLinkInMemoryProviderLocationStore(
-                        new ZLinkMonotonicClock(
-                                Instant.parse("2026-01-01T00:00:00Z"), nanos::get));
+                        new ZLinkMonotonicClock(Instant.parse("2026-01-01T00:00:00Z"), nanos::get));
 
         void advance(Duration elapsed) {
             nanos.addAndGet(elapsed.toNanos());
@@ -526,8 +522,7 @@ final class ZLinkExecutionRightConnectionTest {
             namespaceScans.incrementAndGet();
             // A Store may return fewer rows than asked for.
             return inner.scan(
-                    new ZLinkStoreScanRequest(request.prefix(), request.cursor(), 1),
-                    cancellation);
+                    new ZLinkStoreScanRequest(request.prefix(), request.cursor(), 1), cancellation);
         }
 
         private static <T> CompletionStage<T> unavailable() {

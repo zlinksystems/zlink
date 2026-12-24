@@ -264,7 +264,15 @@ final class ZLinkSpotLifecycle {
         return (activation.context.execution == null
                         ? CompletableFuture.<Void>completedFuture(null)
                         : activation.context.execution.ready(committed))
-                .thenCompose(ignored -> activation.context.finishActivationPreparation());
+                .handle(
+                        (ignored, lost) ->
+                                lost == null
+                                        ? activation.context.finishActivationPreparation()
+                                        // The discard that ready started waits for this item.
+                                        : SpotActivationBase.finishCleanup(
+                                                lost,
+                                                activation.context.discardActivationPreparation()))
+                .thenCompose(stage -> stage);
     }
 
     /** Ties one User Spot creation to the owner lease that admits it now. */

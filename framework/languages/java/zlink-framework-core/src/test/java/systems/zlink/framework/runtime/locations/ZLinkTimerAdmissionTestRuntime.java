@@ -5,7 +5,9 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Location runtimes whose clock moves by hand and whose scheduled tasks never run by themselves. */
+/**
+ * Location runtimes whose clock moves by hand and whose scheduled tasks never run by themselves.
+ */
 public final class ZLinkTimerAdmissionTestRuntime {
     public static final Duration RENEW_INTERVAL = Duration.ofSeconds(5);
     public static final Duration RENEW_TIMEOUT = Duration.ofSeconds(3);

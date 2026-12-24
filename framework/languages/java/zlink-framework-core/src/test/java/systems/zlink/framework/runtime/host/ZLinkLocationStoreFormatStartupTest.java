@@ -415,7 +415,9 @@ final class ZLinkLocationStoreFormatStartupTest {
         ProbeStore oversized = new ProbeStore();
         put(oversized.inner, legacy("a"), legacyUsage(types(2046, 1), "{}", 1, 0));
         try (var host = start(oversized)) {
-            assertInstanceOf(ZLinkConfigurationException.class, startupFailure(host));
+            var failure = startupFailure(host);
+            assertInstanceOf(ZLinkConfigurationException.class, failure);
+            assertTrue(failure.getMessage().contains("batch key limit"), failure.toString());
         }
         assertNull(value(oversized.inner, FORMAT));
         assertNotNull(value(oversized.inner, legacy("a")));

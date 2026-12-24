@@ -17,11 +17,11 @@ import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
@@ -146,7 +146,7 @@ final class ZLinkLocationFirstHeartbeatTest {
     }
 
     static final class RecordingScheduler extends ScheduledThreadPoolExecutor {
-        final List<ScheduledTask<?>> tasks = new ArrayList<>();
+        final List<ScheduledTask<?>> tasks = new CopyOnWriteArrayList<>();
         private volatile CompletableFuture<ScheduledTask<?>> nextScheduled;
         private volatile java.util.function.Predicate<ScheduledTask<?>> nextFilter = task -> true;
 

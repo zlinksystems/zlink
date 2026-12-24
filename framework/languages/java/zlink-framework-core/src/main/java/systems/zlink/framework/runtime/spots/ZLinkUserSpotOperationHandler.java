@@ -46,6 +46,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
@@ -166,10 +167,7 @@ final class ZLinkUserSpotOperationHandler
                                     "User Spot '" + intent.spotId() + "'",
                                     () ->
                                             readReserved(
-                                                    request,
-                                                    operation,
-                                                    creation,
-                                                    snapshot,
+                                                    request, operation, creation, snapshot,
                                                     admission),
                                     full -> abortCreation(admission.reservation(), full));
                         });
@@ -197,11 +195,7 @@ final class ZLinkUserSpotOperationHandler
                         (stored, failure) ->
                                 failure == null
                                         ? createFromRecord(
-                                                request,
-                                                operation,
-                                                creation,
-                                                snapshot,
-                                                admission,
+                                                request, operation, creation, snapshot, admission,
                                                 stored)
                                         : abortCreation(admission.reservation(), unwrap(failure)))
                 .thenCompose(stage -> stage);
@@ -273,9 +267,7 @@ final class ZLinkUserSpotOperationHandler
                                         request.intent().deadlineUnixMs()))
                 .thenCompose(
                         prepared ->
-                                finish(
-                                        request, operation, creation, snapshot, admission,
-                                        prepared))
+                                finish(request, operation, creation, snapshot, admission, prepared))
                 .exceptionallyCompose(
                         failure -> {
                             var cause = unwrap(failure);
@@ -916,8 +908,11 @@ final class ZLinkUserSpotOperationHandler
                         meshName,
                         node.status().routingId(),
                         node.status().lifecycleGeneration());
-        return authorityStore
-                .commit(admission.reservation(), ready, request.intent().deadlineUnixMs())
+        Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
+                () ->
+                        authorityStore.commit(
+                                admission.reservation(), ready, request.intent().deadlineUnixMs());
+        return (creation == null ? write.get() : creation.writeReady(write))
                 .thenCompose(
                         result -> {
                             if (result != ZLinkObjectCommitResult.COMMITTED

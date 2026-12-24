@@ -16,7 +16,7 @@ public final class ZLinkLocationStoreResolver {
         return ZLinkRegisteredLocationStores.fromUnified(
                 new ZLinkProviderLocationRepository(
                         registration.storeInstance(),
-                        ZLinkLocationRuntime.SYSTEM_MONOTONIC_NANOS,
+                        System::nanoTime,
                         ZLinkLocationTimeRules.releaseWait(registration.options()),
                         registration.lifetime(registration.storeInstance())));
     }

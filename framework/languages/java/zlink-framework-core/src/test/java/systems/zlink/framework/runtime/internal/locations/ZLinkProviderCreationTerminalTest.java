@@ -1124,6 +1124,11 @@ final class ZLinkProviderCreationTerminalTest {
             elapsedNanos = Math.addExact(elapsedNanos, elapsed.toNanos());
         }
 
+        /** The Store was restored to an earlier point. */
+        void goBack(Duration elapsed) {
+            elapsedNanos = Math.subtractExact(elapsedNanos, elapsed.toNanos());
+        }
+
         @Override
         public ZoneId getZone() {
             return ZoneOffset.UTC;

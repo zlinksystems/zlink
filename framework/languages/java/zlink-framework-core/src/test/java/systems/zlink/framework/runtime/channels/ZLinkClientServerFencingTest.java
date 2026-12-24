@@ -246,8 +246,7 @@ class ZLinkClientServerFencingTest {
      * failed renewal is neither.
      */
     @Test
-    void oneFailedRenewalKeepsServerOpenAndAStaleRenewalOrAStallClosesIt()
-            throws Exception {
+    void oneFailedRenewalKeepsServerOpenAndAStaleRenewalOrAStallClosesIt() throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkInMemoryLocationStore backing =
                 new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
@@ -372,7 +371,8 @@ class ZLinkClientServerFencingTest {
             ServerAdmission afterLateSuccess =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
 
-            // The Store refuses the lease after a failed renewal. The same renewal claims a new one.
+            // The Store refuses the lease after a failed renewal. The same renewal claims a new
+            // one.
             failRenew.set(true);
             assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
             failRenew.set(false);
@@ -394,9 +394,7 @@ class ZLinkClientServerFencingTest {
                     () -> assertEquals(open, afterLateSuccess, "renewed after the stall"),
                     () ->
                             assertEquals(
-                                    open,
-                                    afterFailureThenNewClaim,
-                                    "failure, then a new claim"));
+                                    open, afterFailureThenNewClaim, "failure, then a new claim"));
         }
     }
 

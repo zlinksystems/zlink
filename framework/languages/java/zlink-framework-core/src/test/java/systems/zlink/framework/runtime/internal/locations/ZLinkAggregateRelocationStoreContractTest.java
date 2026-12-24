@@ -180,7 +180,9 @@ final class ZLinkAggregateRelocationStoreContractTest {
                 () -> assertTrue(source.sameIncarnation(member), state),
                 () ->
                         assertEquals(
-                                source.ownerLeaseGeneration(), member.ownerLeaseGeneration(), state),
+                                source.ownerLeaseGeneration(),
+                                member.ownerLeaseGeneration(),
+                                state),
                 () -> assertArrayEquals(source.payload(), member.payload(), state),
                 () -> assertEquals(source.allocation(), member.allocation(), state));
     }

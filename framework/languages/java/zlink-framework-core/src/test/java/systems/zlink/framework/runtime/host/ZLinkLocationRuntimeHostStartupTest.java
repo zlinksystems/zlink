@@ -37,6 +37,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRelease
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -65,7 +66,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BooleanSupplier;
 
 final class ZLinkLocationRuntimeHostStartupTest {
     @Test
@@ -140,27 +140,46 @@ final class ZLinkLocationRuntimeHostStartupTest {
         RecoveringLocationStore store = new RecoveringLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMillis(20));
-        options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofMillis(500));
+        var locationStores =
+                ZLinkRegisteredLocationStores.fromUnified(
+                        new ZLinkProviderLocationRepository(store));
+        var locationRuntime =
+                ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
+                        locationStores,
+                        Duration.ofSeconds(30),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
+                        new AtomicLong());
         options.addRouteMesh("game")
                 .listen("inproc://degraded-host-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("degraded-host"));
 
         try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
-            assertTrue(store.unavailableObserved.await(1, TimeUnit.SECONDS));
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                                .reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .locationStores(locationStores)
+                                .locationRuntime(locationRuntime))) {
+            assertTrue(store.unavailableObserved.await(5, TimeUnit.SECONDS));
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
-                    .get(1, TimeUnit.SECONDS);
-            await(() -> store.failedRequests.get() >= 3, Duration.ofSeconds(1));
+                    .get(5, TimeUnit.SECONDS);
+            int failedDuringStartup = store.failedRequests.get();
+            assertFalse(renew(locationRuntime));
+            assertTrue(store.failedRequests.get() > failedDuringStartup);
 
             assertFalse(runtime.isReady());
             assertTrue(store.descriptors().isEmpty());
 
             store.available.set(true);
 
-            await(() -> runtime.isReady() && !store.descriptors().isEmpty(), Duration.ofSeconds(2));
+            assertTrue(renew(locationRuntime));
+            assertTrue(runtime.isReady());
+            assertFalse(store.descriptors().isEmpty());
         }
     }
 
@@ -203,11 +222,7 @@ final class ZLinkLocationRuntimeHostStartupTest {
                         new ZLinkProviderLocationRepository(store));
         var locationRuntime =
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
-                        locationStores,
-                        leaseTtl,
-                        renewInterval,
-                        renewTimeout,
-                        monotonicNanos);
+                        locationStores, leaseTtl, renewInterval, renewTimeout, monotonicNanos);
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -336,6 +351,10 @@ final class ZLinkLocationRuntimeHostStartupTest {
         }
     }
 
+    private static boolean renew(ZLinkLocationRuntime runtime) throws Exception {
+        return runtime.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
     private static void assertShuttingDown(CompletionStage<?> operation) {
         assertEquals(
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN,
@@ -372,15 +391,6 @@ final class ZLinkLocationRuntimeHostStartupTest {
                                 Duration.ofMillis(100)))
                 .toCompletableFuture()
                 .get(1, TimeUnit.SECONDS);
-    }
-
-    private static void await(BooleanSupplier condition, Duration timeout)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-            Thread.sleep(1);
-        }
-        assertTrue(condition.getAsBoolean());
     }
 
     private static final class PendingStartupStore implements ZLinkLocationStore {
@@ -477,10 +487,7 @@ final class ZLinkLocationRuntimeHostStartupTest {
         }
 
         private boolean has(String authorityKey) {
-            return repository
-                            .read(authorityKey, () -> false)
-                            .toCompletableFuture()
-                            .join()
+            return repository.read(authorityKey, () -> false).toCompletableFuture().join()
                     instanceof ZLinkAuthoritySnapshot;
         }
 

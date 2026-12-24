@@ -117,9 +117,7 @@ final class ZLinkStoreObservationTest {
     @Test
     void anUnreadableCounterIsNoRollback() {
         observation.read(COUNTER).accept(counter(9));
-        observation
-                .read(COUNTER)
-                .accept(found("damaged".getBytes(StandardCharsets.UTF_8)));
+        observation.read(COUNTER).accept(found("damaged".getBytes(StandardCharsets.UTF_8)));
         assertEquals(0, rollbacks());
         observation.read(COUNTER).accept(counter(8));
         assertEquals(1, rollbacks());

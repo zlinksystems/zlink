@@ -77,8 +77,7 @@ final class ZLinkStoreRejoinTest {
                             null);
             await(
                     store.write(
-                            new ZLinkStoreWriteRequest(List.of(), List.of(counter)),
-                            () -> false));
+                            new ZLinkStoreWriteRequest(List.of(), List.of(counter)), () -> false));
             // This process learns of it the next time it reads the counter.
             await(repository.claimOwnerLease("somebody", Duration.ofHours(1)));
             awaitAdmissionUnderAnotherOwnerId(host, original.ownerId());
@@ -102,8 +101,7 @@ final class ZLinkStoreRejoinTest {
             var other = publishOtherNode(others, original);
             await(
                     others.releaseOwnerLease(
-                            new ZLinkLocationOwnerToken(
-                                    other.ownerId(), other.leaseGeneration())));
+                            new ZLinkLocationOwnerToken(other.ownerId(), other.leaseGeneration())));
 
             renew(host);
             assertEquals(List.of(other), descriptors(store));

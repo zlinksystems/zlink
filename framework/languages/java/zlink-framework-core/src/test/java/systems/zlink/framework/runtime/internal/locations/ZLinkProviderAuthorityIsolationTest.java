@@ -348,6 +348,23 @@ final class ZLinkProviderAuthorityIsolationTest {
         assertTrue(restarted.cleanup(key));
     }
 
+    /** A Store that went back shows leases from before the isolation. */
+    @Test
+    void aLeaseScanFromBeforeTheIsolationDoesNotStartTheWait() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("store-went-back");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        var host = new CleaningHost(fixture);
+        fixture.clock.goBack(Duration.ofMinutes(1));
+        assertFalse(host.cleanup(key));
+
+        host.advance(Duration.ofMinutes(1).plus(RELEASE_WAIT));
+        assertFalse(host.cleanup(key), "The first scan after the isolation starts the wait");
+        host.advance(RELEASE_WAIT);
+        assertTrue(host.cleanup(key));
+    }
+
     /** A second host whose Store clock and own clock move separately. */
     private static final class CleaningHost {
         private final ZLinkProviderCreationTerminalTest.Fixture fixture;

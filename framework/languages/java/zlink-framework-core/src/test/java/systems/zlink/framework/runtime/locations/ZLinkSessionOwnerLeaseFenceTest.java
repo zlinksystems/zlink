@@ -44,7 +44,7 @@ final class ZLinkSessionOwnerLeaseFenceTest {
                 assertTrue(f.runtime.acceptsSessionOwnerLease("owner", first, first));
                 f.outage();
                 f.at(Duration.ofSeconds(35).toNanos());
-                assertTrue(f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                f.recover();
                 long second = f.runtime.currentOwnerToken().leaseGeneration();
                 int reads = f.store.reads;
                 assertRawOwnerFence(f, provider, second, first, second + 1);

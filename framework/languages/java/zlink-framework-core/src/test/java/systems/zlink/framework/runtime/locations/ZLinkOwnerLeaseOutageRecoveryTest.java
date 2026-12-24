@@ -14,6 +14,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
@@ -221,30 +222,30 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     /**
      * Location runtime §5.1: a renewal of the same token asks no object, so an outage that begins
-     * and ends before this host reads its Ready commit back changes nothing for that object.
+     * and ends before this host gets the answer to its Ready commit changes nothing for that
+     * object. The Store is asked again about a commit whose answer is lost (§10).
      */
     @ParameterizedTest
     @CsvSource({
         "room-1,false",
         "room-1,true",
         "instance-1,false",
-        "instance-1,true",
         "lobby-actor,false",
         "lobby-actor,true"
     })
-    void recoveryKeepsAnObjectWhoseReadyCommitWasNotReadBack(String id, boolean readFails)
+    void recoveryKeepsAnObjectWhoseReadyCommitWasNotAnswered(String id, boolean answerLost)
             throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            var readBack = f.holdReadAfterReady(id);
+            var answer = f.holdReadyAnswer(id);
             var created = f.start(id);
-            get(readBack.started());
+            get(answer.started());
             var ready = f.authorityOf(id);
             f.failRenewal();
             f.recover();
-            if (readFails)
-                readBack.release()
+            if (answerLost)
+                answer.release()
                         .completeExceptionally(new IllegalStateException("Store unavailable"));
-            else readBack.release().complete(null);
+            else answer.release().complete(null);
 
             Reply first = get(created);
             assertEquals(new Reply(RetainedState.OBJECTS.get(), first.handled()), first);
@@ -331,26 +332,31 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /**
-     * Location runtime §5.1: a creation whose lease ended fails at once, also when its Ready is
-     * already in the Store. The record is then removed like that of any discarded object (§10).
+     * Location runtime §5.1: a creation whose lease ended ends at once, also when its Ready is
+     * already in the Store. The record is then removed like that of any discarded object (§10). For
+     * an Actor the Store holds the result Created with that Ready, and the caller reads it (§7).
      */
     @ParameterizedTest
     @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.LOBBY_ACTOR})
-    void aLostLeaseCleansUpAnObjectWhoseReadyCommitWasNotReadBack(String id) throws Exception {
+    void aLostLeaseCleansUpAnObjectWhoseReadyCommitWasNotAnswered(String id) throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            var readBack = f.holdReadAfterReady(id);
-            var created = f.start(id);
-            get(readBack.started());
+            var answer = f.holdReadyAnswer(id);
+            var created = f.submitCreate(id);
+            get(answer.started());
             var ready = f.authorityOf(id);
 
             f.replaceLease();
-            var lost = assertThrows(ExecutionException.class, () -> get(created));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+            if (id.equals(RetainedHost.LOBBY_ACTOR)) {
+                assertInstanceOf(ZLinkActorCreateResult.Created.class, get(created));
+            } else {
+                var lost = assertThrows(ExecutionException.class, () -> get(created));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+            }
             f.assertRecordRemoved(id);
 
-            readBack.release().complete(null);
+            answer.release().complete(null);
             RetainedHost.awaitCondition(
                     () -> "the lost object stayed: " + f.describe(id), () -> !f.isLocal(id));
             f.assertRecordRemoved(id);
@@ -554,8 +560,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /** A Store read that waits for {@code release} after it reported {@code started}. */
-    private record HeldRead(CompletableFuture<Void> started, CompletableFuture<Void> release) {
-        HeldRead() {
+    private record HeldAnswer(CompletableFuture<Void> started, CompletableFuture<Void> release) {
+        HeldAnswer() {
             this(new CompletableFuture<>(), new CompletableFuture<>());
         }
     }
@@ -594,6 +600,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         final AtomicLong now = new AtomicLong(1);
+        private HeldAnswer heldAnswer;
         final ZLinkLocationRepository provider;
         final LeaseStore store;
         final RetainedState state = new RetainedState();
@@ -715,13 +722,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         /** Creates the object and sends it its first request. */
         CompletableFuture<Reply> start(String id) {
-            CompletionStage<?> created =
-                    id.equals(ROOM)
-                            ? host.spotManager().getOrCreate(ROOM, "room").submit()
-                            : id.equals(INSTANCE)
-                                    ? CompletableFuture.completedFuture(null)
-                                    : host.actorManager().create(id, "player").submit();
-            return created.thenApplyAsync(
+            return submitCreate(id)
+                    .thenApplyAsync(
                             ignored -> {
                                 try {
                                     return Reply.parse(request(id));
@@ -732,20 +734,30 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     .toCompletableFuture();
         }
 
-        /** Holds the first read of the authority after the Store applied its steady Ready. */
-        HeldRead holdReadAfterReady(String id) {
-            var held = new HeldRead();
+        /** An Instance Spot has no call of its own: its first request creates it. */
+        CompletionStage<?> submitCreate(String id) {
+            if (id.equals(ROOM)) return host.spotManager().getOrCreate(ROOM, "room").submit();
+            if (id.equals(INSTANCE)) return CompletableFuture.completedFuture(null);
+            return host.actorManager().create(id, "player").submit();
+        }
+
+        /** Holds the answer to the commit of Ready, which the Store has applied. */
+        HeldAnswer holdReadyAnswer(String id) {
+            var held = new HeldAnswer();
+            heldAnswer = held;
             String key = key(id);
             calls =
                     (ignored, method, arguments, call) -> {
-                        if (!method.equals("read")
-                                || !arguments[0].equals(key)
-                                || !(provider.read(key, () -> false).toCompletableFuture().join()
-                                        instanceof ZLinkAuthoritySnapshot stored)
-                                || !stored.steadyReady()) return call.get();
-                        if (held.started().complete(null))
-                            return held.release().thenCompose(released -> call.get());
-                        return call.get();
+                        CompletionStage<?> answer = call.get();
+                        if (!method.equals("commit")
+                                || !((ZLinkObjectReservation) arguments[0])
+                                        .authorityKey()
+                                        .equals(key)) return answer;
+                        return answer.<Object>thenCompose(
+                                result ->
+                                        held.started().complete(null)
+                                                ? held.release().<Object>thenApply(done -> result)
+                                                : CompletableFuture.completedFuture(result));
                     };
             return held;
         }
@@ -761,8 +773,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                 .toCompletableFuture()
                                                 .join()
                                         instanceof ZLinkAuthoritySnapshot stored)
-                                || !stored.ownerId()
-                                        .equals(locations.ownerId())
+                                || !stored.ownerId().equals(locations.ownerId())
                                 || !running.compareAndSet(false, true)) return call.get();
                         // Recovery can wait for the turn that issued this read, so the read waits
                         // only until recovery has started.
@@ -1047,6 +1058,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         public void close() throws Exception {
             calls = PASS;
             if (state.closing != null) state.closing.complete(null);
+            // A failed test must not leave the shutdown waiting for its creation.
+            if (heldAnswer != null) heldAnswer.release().complete(null);
             try {
                 if (store.renew != null) {
                     store.renew = null;
@@ -1730,8 +1743,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-    void aStallHoldsAcceptedWorkUntilRenewal(boolean provider, boolean actor)
-            throws Exception {
+    void aStallHoldsAcceptedWorkUntilRenewal(boolean provider, boolean actor) throws Exception {
         try (var f = new Fixture(provider)) {
             var scheduled = new LinkedBlockingQueue<Runnable>();
             var queue =
@@ -1845,7 +1857,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 var claim = new CompletableFuture<ZLinkOwnerLeaseClaimResult>();
                 f.store.renew = CompletableFuture.completedFuture(new ZLinkOwnerLeaseRenewStale());
                 f.store.claim = claim;
+                var claiming = new CompletableFuture<Void>();
+                f.store.onClaim = () -> claiming.complete(null);
                 var renewal = f.runtime.renewOwnerLeaseOnce();
+                await(claiming);
                 assertFalse(renewal.toCompletableFuture().isDone());
 
                 f.at(ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT.toNanos());

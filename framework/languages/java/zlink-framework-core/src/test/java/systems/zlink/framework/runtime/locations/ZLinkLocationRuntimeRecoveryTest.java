@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -65,8 +66,7 @@ import java.util.logging.Logger;
 
 final class ZLinkLocationRuntimeRecoveryTest {
     private static final Duration HEARTBEAT = Duration.ofSeconds(1);
-    // Together with the interval this is also the stall limit of rule 4, so a slow run stays open.
-    private static final Duration CLAIM_TIMEOUT = Duration.ofMillis(500);
+    private static final Duration CLAIM_TIMEOUT = Duration.ofSeconds(5);
 
     @Test
     void descriptorPublicationDeadlineEndsOnlyTheWaitAndNextRenewalCanRepublish() throws Exception {
@@ -487,17 +487,18 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(5),
                         clock::get,
                         scheduler)) {
+            var claimTimeout =
+                    scheduler.nextTask(task -> task.getDelay(TimeUnit.MILLISECONDS) == 5000);
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
+            claimTimeout.get(3, TimeUnit.SECONDS);
             clock.addAndGet(Duration.ofMillis(150).toNanos());
             assertFalse(startup.isDone());
             assertEquals(0, renewCount.get());
-            // The judgment task after interval and timeout (5.1 s) is no heartbeat either.
-            var waiting =
+            // Beside the claim timeout only the judgment task of rule 4 (at most 5.1 s) waits.
+            assertTrue(
                     scheduler.tasks.stream()
-                            .filter(task -> task.getDelay(TimeUnit.MILLISECONDS) <= 5000)
-                            .toList();
-            assertEquals(1, waiting.size(), "only the claim timeout is scheduled");
-            assertEquals(5000, waiting.getFirst().getDelay(TimeUnit.MILLISECONDS));
+                            .allMatch(task -> task.getDelay(TimeUnit.MILLISECONDS) > 1000),
+                    "no heartbeat is scheduled while the claim is pending");
             Instant now = Instant.now();
             claim.complete(
                     new ZLinkOwnerLeaseClaimed(
@@ -539,28 +540,33 @@ final class ZLinkLocationRuntimeRecoveryTest {
             throws Exception {
         ToggleClaimStore store = new ToggleClaimStore();
         CountDownLatch republished = new CountDownLatch(1);
+        var clock = new AtomicLong();
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         try (ZLinkLocationRuntime runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(store),
                         "owner-a",
-                        Duration.ofSeconds(1),
-                        Duration.ofMillis(20),
-                        CLAIM_TIMEOUT)) {
+                        Duration.ofSeconds(15),
+                        HEARTBEAT,
+                        CLAIM_TIMEOUT,
+                        clock::get,
+                        scheduler)) {
             runtime.setOwnerLeaseRecoveryListener(
                     published -> {
                         republished.countDown();
                         return CompletableFuture.completedFuture(null);
                     });
 
-            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            var heartbeat = startWithoutClaimAnswer(runtime, clock, scheduler);
 
             assertFalse(runtime.ownerLeaseHealthy());
             assertOwnerAdmissionClosed(runtime);
             assertEquals(1L, republished.getCount());
 
             store.available.set(true);
+            heartbeat.run();
 
-            assertTrue(republished.await(1, TimeUnit.SECONDS));
+            assertTrue(republished.await(3, TimeUnit.SECONDS));
             assertTrue(runtime.ownerLeaseHealthy());
             assertEquals(1L, runtime.currentOwnerToken().leaseGeneration());
         }
@@ -570,25 +576,30 @@ final class ZLinkLocationRuntimeRecoveryTest {
     void heartbeatAdoptsLateCommittedClaimAfterConflict() throws Exception {
         LateConflictStore store = new LateConflictStore();
         CountDownLatch republished = new CountDownLatch(1);
+        var clock = new AtomicLong();
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         try (ZLinkLocationRuntime runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(store),
                         "owner-a",
-                        Duration.ofSeconds(1),
-                        Duration.ofMillis(20),
-                        CLAIM_TIMEOUT)) {
+                        Duration.ofSeconds(15),
+                        HEARTBEAT,
+                        CLAIM_TIMEOUT,
+                        clock::get,
+                        scheduler)) {
             runtime.setOwnerLeaseRecoveryListener(
                     published -> {
                         republished.countDown();
                         return CompletableFuture.completedFuture(null);
                     });
 
-            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            var heartbeat = startWithoutClaimAnswer(runtime, clock, scheduler);
             assertFalse(runtime.ownerLeaseHealthy());
 
             store.commitLateClaim();
+            heartbeat.run();
 
-            assertTrue(republished.await(1, TimeUnit.SECONDS));
+            assertTrue(republished.await(3, TimeUnit.SECONDS));
             assertEquals(7L, runtime.currentOwnerToken().leaseGeneration());
             assertEquals(0, store.releaseCount.get());
         }
@@ -764,7 +775,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     runtime.startWithStopDeadline(
                                     RoutingId.from("node-a"), () -> stopDeadline, null)
                             .toCompletableFuture();
-            var expiry = scheduler.nextTask();
+            store.claimCalled.get(5, TimeUnit.SECONDS);
+            var expiry = scheduler.nextTask(task -> task.getDelay(TimeUnit.MILLISECONDS) == 10_000);
             assertTrue(startup.cancel(true));
             var stopping = runtime.stopAt(stopDeadline).toCompletableFuture();
             assertFalse(stopping.isDone());
@@ -812,7 +824,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                     .locationStores(stores)
                                     .locationRuntime(locations));
             store.claimCalled.get(5, TimeUnit.SECONDS);
-            var expiry = scheduler.nextTask();
+            // Neither the claim timeout nor the judgment task, which both come much earlier.
+            var expiry = scheduler.nextTask(task -> task.getDelay(TimeUnit.SECONDS) > 2);
             var closing = CompletableFuture.runAsync(runtime::close);
             var timer = expiry.get(5, TimeUnit.SECONDS);
             clock.addAndGet(timer.getDelay(TimeUnit.NANOSECONDS));
@@ -921,10 +934,15 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
+            store.claimCalled.get(5, TimeUnit.SECONDS);
+            var claimWait =
+                    scheduler.nextTask(task -> task.getDelay(TimeUnit.MILLISECONDS) == 10_000);
             var stopping =
                     runtime.stopAt(runtime.monotonicNow.getAsLong() + TimeUnit.SECONDS.toNanos(10))
                             .toCompletableFuture();
-            var releaseTimeout = scheduler.nextTask();
+            claimWait.get(5, TimeUnit.SECONDS);
+            var releaseTimeout =
+                    scheduler.nextTask(task -> task.getDelay(TimeUnit.MILLISECONDS) == 10_000);
             store.completeClaim();
             var timer = releaseTimeout.get(5, TimeUnit.SECONDS);
             clock.addAndGet(timer.getDelay(TimeUnit.NANOSECONDS));
@@ -1287,10 +1305,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
             var disposed = new AtomicInteger();
             var freshIncarnation =
                     runtime.execution(
-                            "actor\0isolated",
-                            () -> false,
-                            () -> null,
-                            disposed::incrementAndGet);
+                            "actor\0isolated", () -> false, () -> null, disposed::incrementAndGet);
             freshIncarnation
                     .ready(
                             ZLinkLocationRuntimeTestAccess.committed(
@@ -1502,6 +1517,25 @@ final class ZLinkLocationRuntimeRecoveryTest {
             ZLinkLocationFirstHeartbeatTest.RecordingScheduler scheduler) {
         return scheduler.nextTask(
                 task -> task.getDelay(TimeUnit.NANOSECONDS) == HEARTBEAT.toNanos());
+    }
+
+    /** Lets the first claim time out and returns the heartbeat that follows the startup. */
+    private static ZLinkLocationFirstHeartbeatTest.ScheduledTask<?> startWithoutClaimAnswer(
+            ZLinkLocationRuntime runtime,
+            AtomicLong clock,
+            ZLinkLocationFirstHeartbeatTest.RecordingScheduler scheduler)
+            throws Exception {
+        var claimTimeout =
+                scheduler.nextTask(
+                        task -> task.getDelay(TimeUnit.NANOSECONDS) == CLAIM_TIMEOUT.toNanos());
+        var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
+        var timeout = claimTimeout.get(3, TimeUnit.SECONDS);
+        // The claim took longer than the interval, so the heartbeat is due at once.
+        var heartbeat = scheduler.nextTask(task -> task.getDelay(TimeUnit.NANOSECONDS) == 0);
+        clock.addAndGet(CLAIM_TIMEOUT.toNanos());
+        timeout.run();
+        startup.get(3, TimeUnit.SECONDS);
+        return heartbeat.get(3, TimeUnit.SECONDS);
     }
 
     private static void assertInitialClaimRejected(

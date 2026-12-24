@@ -77,7 +77,9 @@ final class ZLinkLocationRecoveryShutdownTest {
                             publications.incrementAndGet() == 1
                                     ? runtime.writeDescriptor(() -> storeWrite)
                                     : CompletableFuture.completedFuture(null));
-            var scheduled = scheduler.nextTask();
+            var scheduled =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == timeout.toNanos());
             var publication = runtime.publishWithStartupOwnerLease();
             // A terminal observer may immediately submit the next operation. The lane remains
             // available while this observer waits for that operation's completion.

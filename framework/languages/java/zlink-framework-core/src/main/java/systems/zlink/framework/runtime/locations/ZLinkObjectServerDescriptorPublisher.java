@@ -101,12 +101,10 @@ public final class ZLinkObjectServerDescriptorPublisher {
             writes.add(
                     CompletableFuture.completedFuture(null)
                             .thenCompose(
-                                    ignored ->
-                                            runtime.writeDescriptor(() -> writeClaim(attempt))));
+                                    ignored -> runtime.writeDescriptor(() -> writeClaim(attempt))));
         }
         // §5: only the complete batch confirms the lease that every descriptor names.
-        return requirePublicationResults(writes)
-                .thenRun(() -> runtime.descriptorPublished(owner));
+        return requirePublicationResults(writes).thenRun(() -> runtime.descriptorPublished(owner));
     }
 
     private static Claim nextClaim(

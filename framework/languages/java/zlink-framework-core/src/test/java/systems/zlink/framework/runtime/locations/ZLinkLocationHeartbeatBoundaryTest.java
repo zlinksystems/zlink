@@ -95,11 +95,7 @@ final class ZLinkLocationHeartbeatBoundaryTest {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();
             var execution =
                     runtime.executionAsync(
-                            () -> null,
-                            () -> false,
-                            () -> false,
-                            () -> null,
-                            () -> pending);
+                            () -> null, () -> false, () -> false, () -> null, () -> pending);
             execution.ready().toCompletableFuture().join();
             var cleanup = execution.discardAsync().toCompletableFuture();
             runtime.setOwnerLeaseRecoveryListener(
@@ -132,8 +128,7 @@ final class ZLinkLocationHeartbeatBoundaryTest {
     }
 
     @Test
-    void renewalsAfterAStallKeepTheObjectsAndTheDescriptorOfTheSameLease()
-            throws Exception {
+    void renewalsAfterAStallKeepTheObjectsAndTheDescriptorOfTheSameLease() throws Exception {
         var clock = new AtomicLong(1L);
         var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();

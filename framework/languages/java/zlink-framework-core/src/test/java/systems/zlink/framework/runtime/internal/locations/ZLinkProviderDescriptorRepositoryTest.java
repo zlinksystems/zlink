@@ -190,7 +190,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                                         .toCompletableFuture()
                                         .get())
                         .token();
-        var replacement = descriptor(successor, 1);
+        var replacement = ofAnotherProcess(descriptor(successor, 1));
 
         var waiting =
                 assertThrows(
@@ -318,7 +318,8 @@ class ZLinkProviderDescriptorRepositoryTest {
                 ZLinkLocationWriteStatus.REJECTED_CONFLICT,
                 descriptors
                         .updateMeshNode(
-                                descriptor(contender, 1), ZLinkLocationWriteIntent.NEW_CLAIM)
+                                ofAnotherProcess(descriptor(contender, 1)),
+                                ZLinkLocationWriteIntent.NEW_CLAIM)
                         .toCompletableFuture()
                         .get()
                         .status());
@@ -382,7 +383,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                         ? ZLinkLocationWriteStatus.REJECTED_CONFLICT
                         : ZLinkLocationWriteStatus.IGNORED_STALE,
                 descriptors
-                        .updateMeshNode(descriptor(other, 1), intent)
+                        .updateMeshNode(ofAnotherProcess(descriptor(other, 1)), intent)
                         .toCompletableFuture()
                         .get()
                         .status());
@@ -656,11 +657,21 @@ class ZLinkProviderDescriptorRepositoryTest {
                 Instant.parse("2026-07-29T00:00:00Z"));
     }
 
+    /** The descriptor of another process: each process start draws its own node lifecycle. */
+    private static ZLinkMeshNodeDescriptor ofAnotherProcess(ZLinkMeshNodeDescriptor d) {
+        return copy(d, d.lifecycleGeneration() + 1, d.updatedAt());
+    }
+
     private static ZLinkMeshNodeDescriptor writtenAt(ZLinkMeshNodeDescriptor d, Instant at) {
+        return copy(d, d.lifecycleGeneration(), at);
+    }
+
+    private static ZLinkMeshNodeDescriptor copy(
+            ZLinkMeshNodeDescriptor d, long lifecycleGeneration, Instant at) {
         return new ZLinkMeshNodeDescriptor(
                 d.meshName(),
                 d.rid(),
-                d.lifecycleGeneration(),
+                lifecycleGeneration,
                 d.descriptorRevision(),
                 d.endpoint(),
                 d.channelWeights(),

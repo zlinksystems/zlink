@@ -2,6 +2,7 @@
 package systems.zlink.framework.runtime.binding;
 
 import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.PeerConnection;
@@ -77,8 +78,7 @@ final class ZLinkMeshStoreContacts {
                         contact ->
                                 liveness.renewProbe(
                                         contact.node(),
-                                        contact.connectionId()
-                                                .substring(connectionPrefix.length()),
+                                        contact.connectionId().substring(connectionPrefix.length()),
                                         confirmation.number(),
                                         nowNanos))
                 .flatMap(Optional::stream)

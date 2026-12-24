@@ -1038,7 +1038,14 @@ final class ZLinkEndedSpotRecreationTest {
     })
     void endedSpotRecreationRaceHasOneReservationWinner(
             String backend, ZLinkPlacementObjectKind kind) {
-        var fixture = fixture(backend, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
+        // The two reads may be handled in the other order, so Store time stands still.
+        var storeClock = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneId.of("UTC"));
+        ZLinkLocationRepository store =
+                backend.equals("provider")
+                        ? new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore(storeClock))
+                        : new ZLinkInMemoryLocationStore(storeClock);
+        var fixture = fixture(store, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         var request = request(fixture, fixture.newOwner, fixture.newDescriptor);
         var first =

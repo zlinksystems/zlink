@@ -107,7 +107,7 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     @Test
-    void unconfirmedPublicationKeepsPublicOwnerAdmissionOpen() throws Exception {
+    void unconfirmedPublicationStillAdmitsAPlacementWeightChange() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
         try (var runtime = start(options(store, "publication-admission", Duration.ofSeconds(10)))) {
@@ -162,7 +162,10 @@ final class ZLinkStartupDescriptorPublicationTest {
                 int attemptsBeforeRenewal = store.publicationRequests.get();
                 assertTrue(renew(runtime));
                 assertTrue(store.publicationRequests.get() > attemptsBeforeRenewal);
-                assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
+                // Location runtime §5.1: open once the Preparing descriptor names the lease.
+                assertEquals(
+                        failedState == ZLinkFrameworkRuntimeState.SERVING,
+                        ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
                 assertFalse(runtime.isReady());
             }
@@ -197,8 +200,7 @@ final class ZLinkStartupDescriptorPublicationTest {
                 ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                         .toCompletableFuture()
                         .get(WAIT_SECONDS, TimeUnit.SECONDS);
-                if (synchronous) assertThrows(ExecutionException.class, () -> renew(runtime));
-                else assertFalse(renew(runtime));
+                assertFalse(renew(runtime));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
                 assertFalse(runtime.isReady());
                 store.failing.set(false);
@@ -238,7 +240,7 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     @Test
-    void invalidDescriptorStartupIsObservedBeforeOwnerAdmissionCloses() throws Exception {
+    void invalidDescriptorStartupNeverOpensOwnerAdmission() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
         store.failure = new IllegalArgumentException("invalid descriptor request");
@@ -247,13 +249,13 @@ final class ZLinkStartupDescriptorPublicationTest {
             var startup =
                     ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                             .toCompletableFuture();
-            // Completing the provider response runs this observer before the owner-lease
-            // publication continuation can revoke admission. Shutdown must see a recovered store.
+            // Completing the provider response runs this observer. No descriptor ever named the
+            // lease (Location runtime §5.1). Shutdown must see a recovered store.
             var observation =
                     startup.handle(
                             (ignored, error) -> {
                                 assertInvalidDescriptorStartupFailure(runtime, store);
-                                assertTrue(
+                                assertFalse(
                                         ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(
                                                 runtime));
                                 runtime.closeAsync();

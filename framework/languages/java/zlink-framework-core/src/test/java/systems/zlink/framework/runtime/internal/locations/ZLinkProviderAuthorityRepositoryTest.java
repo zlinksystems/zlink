@@ -2281,10 +2281,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     }
                 };
         var provider = new ZLinkInMemoryProviderLocationStore(clock);
-        var owners = new ZLinkProviderOwnerLeaseRepository(provider);
+        var endedHost = new ZLinkProviderLocationRepository(provider);
         var endedOwner =
                 ((ZLinkOwnerLeaseClaimed)
-                                owners.claim("ended-owner", Duration.ofSeconds(10))
+                                endedHost
+                                        .claimOwnerLease("ended-owner", Duration.ofSeconds(10))
                                         .toCompletableFuture()
                                         .get())
                         .token();
@@ -2298,7 +2299,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 .updateMeshNode(endedDescriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
-        var repository = new ZLinkProviderLocationRepository(provider);
         var codec =
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
         String endedKey = ZLinkAuthorityKeyCodec.spot("ended-other-rid-spot");
@@ -2315,7 +2315,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         1);
         assertInstanceOf(
                 ZLinkObjectReserved.class,
-                repository
+                endedHost
                         .reserve(
                                 new ZLinkObjectReservationRequest(
                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
@@ -2335,9 +2335,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
         // Advance past endedOwner's lease expiry without touching liveOwner.
         now.set(now.get().plusSeconds(20));
+        var repository = new ZLinkProviderLocationRepository(provider);
         var liveOwner =
                 ((ZLinkOwnerLeaseClaimed)
-                                owners.claim("live-owner", Duration.ofMinutes(5))
+                                repository
+                                        .claimOwnerLease("live-owner", Duration.ofMinutes(5))
                                         .toCompletableFuture()
                                         .get())
                         .token();

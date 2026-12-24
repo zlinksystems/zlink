@@ -125,9 +125,12 @@ final class ZLinkUnansweredDescriptorPublicationTest {
                 assertEquals(renewTimeout.toNanos(), deadline.getDelay(TimeUnit.NANOSECONDS));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, host.status().state());
                 assertFalse(host.isReady());
-                assertFalse(
+                // §5.1: READ stops the Serving publication, after the Preparing one named the
+                // lease.
+                assertEquals(
+                        phase == Phase.READ,
                         ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host),
-                        "no confirmed descriptor names the lease yet (§5)");
+                        "a confirmed descriptor that names the lease opens the host");
                 assertFalse(store.pending.isDone(), "timeout must preserve the Store operation");
                 assertFalse(store.cancellation.isCancellationRequested());
 

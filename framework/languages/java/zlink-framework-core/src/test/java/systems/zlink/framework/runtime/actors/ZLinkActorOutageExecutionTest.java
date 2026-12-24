@@ -272,9 +272,7 @@ final class ZLinkActorOutageExecutionTest {
                                 .join();
                 actors.publishPreparedTransferredActor(prepared);
                 var context = (ZLinkActorRuntime.DefaultActorContext) prepared.actor().context();
-                var firstFailure =
-                        context.moveCompletion()
-                                .thenRun(f::failRenewal);
+                var firstFailure = context.moveCompletion().thenRun(f::failRenewal);
                 actors.completePreparedTransferredActor(prepared);
                 firstFailure.toCompletableFuture().join();
                 var removed = new CompletableFuture<Void>();
