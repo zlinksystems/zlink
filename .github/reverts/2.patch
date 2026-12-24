@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+index 07c0cd4f98..cff42e4d74 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/route_mesh_runtime_service.cpp
+@@ -670,7 +670,7 @@ project_snapshot (snapshot_builder_t &output,
+         auto projected =
+           location_blocks
+             ? project_unavailable_peer (
+-                rid, other_generation ? framework_runtime_state_t::serving : location->state, false)
++                rid, location->state, false)
+             : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready, true,
+                                              topology_reason_t::no_ready_peer);
+         if (projected.state == peer_state_t::ready) {
