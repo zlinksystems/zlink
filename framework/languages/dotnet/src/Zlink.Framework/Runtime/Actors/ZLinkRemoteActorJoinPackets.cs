@@ -560,9 +560,9 @@ internal static class ZLinkRemoteActorJoinPackets
         ulong receiveChunkLimitBytes = 0
     )
     {
-        var replyContentType = ZLinkEnvelopeCodec.DefaultContentType;
+        string? replyContentType = null;
         Message? encodedReply = null;
-        if (reply is not null)
+        if (reply is not null && !ReferenceEquals(reply, ZLinkMessage.Empty))
         {
             var encoded = reply.Encode(codecs);
             replyContentType = encoded.ContentType;
@@ -623,8 +623,11 @@ internal static class ZLinkRemoteActorJoinPackets
         ZLinkCodecRegistryBuilder codecs
     )
     {
-        using var payload = Message.From(reply.Reply);
-        return ZLinkMessage.FromEnvelopePayload(reply.ReplyContentType, payload, codecs);
+        return ZLinkMessage.FromCanonicalActorJoinReply(
+                reply.RecoveryReplyContentType ?? reply.ReplyContentType,
+                reply.Reply,
+                codecs
+            ) ?? ZLinkMessage.Empty;
     }
 
     private static RoutingId? ToRoutingId(byte[]? bytes)
@@ -684,7 +687,7 @@ internal sealed record ZLinkRemoteActorAdmissionRequest(
 
 internal sealed record ZLinkRemoteActorAdmissionReply(
     bool Accepted,
-    string ReplyContentType,
+    string? ReplyContentType,
     byte[] Reply,
     long DeadlineUnixTimeMilliseconds = 0,
     string ReservationToken = "",

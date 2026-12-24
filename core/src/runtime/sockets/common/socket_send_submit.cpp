@@ -811,6 +811,7 @@ int zlink::socket_base_t::prepare_request_submit_target (
         if (options.type == ZLINK_CORE_SOCKET_DEALER
             && !selection_->logical_endpoint)
             selection_->logical_endpoint.emplace ();
+        const uint64_t observed_progress = observe_submit_progress ();
         int selection_errno = 0;
         {
             socket_public_send_scope_t selection_scope (
@@ -847,7 +848,9 @@ int zlink::socket_base_t::prepare_request_submit_target (
             errno = selection_errno;
             return -1;
         }
-        if (process_commands (timeout_.timeout_ms, false) != 0)
+        if (process_commands (timeout_.timeout_ms, false, false, NULL, false, false,
+                              &submit_progress_runtime ().epoch, observed_progress)
+            != 0)
             return -1;
         (void) timeout_.refresh_timeout ();
     }
@@ -884,15 +887,15 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
   submit_timeout_budget_t &timeout_)
 {
     while (true) {
-        socket_public_send_scope_t physical_scope (
-          lifecycle_coordinator (), true, socket_send_admission_complete);
-        if (!physical_scope.acquired ())
+        const uint64_t observed_progress = observe_submit_progress ();
+        std::optional<socket_public_send_scope_t> physical_scope;
+        if (!begin_complete_send_scope (&physical_scope))
             return -1;
         const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, target_, true, physical_scope, true, false,
-          admission_observer_, admission_observer_userdata_, true);
+          parts_, part_count_, target_, true, *physical_scope, true, false, admission_observer_,
+          admission_observer_userdata_, true);
         const int saved_errno = errno;
-        physical_scope.unlock_sync ();
+        physical_scope->unlock_sync ();
         if (rc == 0) {
             dispatch_request_deferred_command (admission_observer_, admission_observer_userdata_);
             if (part_count_ > 1)
@@ -929,7 +932,12 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
             errno = EAGAIN;
             return -1;
         }
-        if (process_commands (timeout_.timeout_ms, false) != 0)
+        // Every attempt is admitted on its own, so close stays admissible
+        // while this request waits.
+        physical_scope.reset ();
+        if (process_commands (timeout_.timeout_ms, false, false, NULL, false, false,
+                              &submit_progress_runtime ().epoch, observed_progress)
+            != 0)
             return -1;
         if (timeout_.timeout_ms > 0
             && timeout_.refresh_timeout () == 0) {

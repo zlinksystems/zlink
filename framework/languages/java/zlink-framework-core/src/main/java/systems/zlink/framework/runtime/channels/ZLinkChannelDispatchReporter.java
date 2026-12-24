@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
+import static systems.zlink.framework.runtime.channels.ZLinkChannelCallRuntime.SOCKET_SUBMISSIONS;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
@@ -22,42 +24,36 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class ZLinkChannelDispatchReporter {
-    private static final String REPLIES = "replies";
-
     private final ZLinkDispatchErrorReporter reporter;
     private final ZLinkCodecRegistration codecs;
-    // Counts the reply submits that are inside a binding call.
-    private final ZLinkMeshDrainCoordinator replySubmits =
-            new ZLinkMeshDrainCoordinator(List.of(REPLIES));
+    private final ZLinkMeshDrainCoordinator socketSubmissions;
 
     ZLinkChannelDispatchReporter(
             ZLinkDispatchErrorReporter reporter, ZLinkCodecRegistration codecs) {
-        this.reporter = reporter;
-        this.codecs = codecs;
+        this(reporter, codecs, new ZLinkMeshDrainCoordinator(List.of(SOCKET_SUBMISSIONS)));
     }
 
-    /**
-     * Refuses later replies and completes once no reply submit is inside a binding call. Core
-     * refuses to close a ROUTER while a reply waits for its peer, so the socket owner closes it
-     * after this. Each submit ends within the send timeout it started with.
-     */
-    CompletionStage<Void> closeReplies() {
-        return replySubmits.sealAndAwaitZero(REPLIES);
+    ZLinkChannelDispatchReporter(
+            ZLinkDispatchErrorReporter reporter,
+            ZLinkCodecRegistration codecs,
+            ZLinkMeshDrainCoordinator socketSubmissions) {
+        this.reporter = reporter;
+        this.codecs = codecs;
+        this.socketSubmissions = socketSubmissions;
     }
 
     private void beginReply() {
-        if (!replySubmits.tryAcquire(REPLIES)) {
+        if (!socketSubmissions.tryAcquire(SOCKET_SUBMISSIONS)) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN, "channel runtime is closed");
         }
     }
 
     private void endReply() {
-        replySubmits.release(REPLIES);
+        socketSubmissions.release(SOCKET_SUBMISSIONS);
     }
 
     void replyRegisteredPayloadAndClose(

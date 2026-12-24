@@ -383,7 +383,7 @@ test('source retirement detaches before handler disposal and releases the ActorI
   });
 
   let completed = false;
-  const completion = manager.completeRelocationSource('alice').then(() => { completed = true; });
+  const completion = manager.completeRelocationSource(manager.getState('alice')).then(() => { completed = true; });
   try {
     await cleanupStarted;
     assert.equal(manager.getState('alice'), undefined);
@@ -442,7 +442,8 @@ test('source retirement continues application cleanup after native discard fails
   const sourceRef = { nodeRid: rid('source'), actorId: 'native-failure', generation: 9n, meshName: 'play' };
   const actor = await manager.getOrCreateWithNativeRef('native-failure', 'player', sourceRef);
   await resolveLifecycleHandler(actor, FailingHandler, { create: (type) => new type() });
-  await assert.rejects(manager.completeRelocationSource('native-failure'), (error) => {
+  const source = manager.getState('native-failure');
+  await assert.rejects(manager.completeRelocationSource(source), (error) => {
     assert.ok(error instanceof AggregateError);
     assert.deepEqual(error.errors, [nativeFailure, disposeFailure]);
     return true;
