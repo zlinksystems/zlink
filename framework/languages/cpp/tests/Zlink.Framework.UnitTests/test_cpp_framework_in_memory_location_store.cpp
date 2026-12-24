@@ -415,6 +415,17 @@ TEST (ZLinkFrameworkInMemoryLocationStore, SpotWideSourceCaptureSealsInventoryAt
     EXPECT_FALSE (store.seal_relocation_inventory (sealed, std::string (64, '0'), *inventory)
                     .result ()
                     .value ());
+    // §8.3: sealing the same inventory again succeeds; another inventory does not replace it.
+    EXPECT_TRUE (store.seal_relocation_inventory (sealed, digest, *inventory).result ().value ());
+    const std::vector other_inventory (inventory->begin (), inventory->begin () + 1);
+    EXPECT_FALSE (store
+                    .seal_relocation_inventory (sealed,
+                                                aggregate_inventory::build_tree (other_inventory)
+                                                  .root.at ("digestSha256")
+                                                  .get<std::string> (),
+                                                other_inventory)
+                    .result ()
+                    .value ());
 
     const auto target_rid = zlink::routing_id_t::from ("node-b").to_bytes ();
     protocol::relocation_prepare_t prepare{

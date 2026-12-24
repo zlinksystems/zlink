@@ -103,6 +103,11 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void snapshot_peer_routing_id (blob_t *routing_id_) const;
     transport_lane_t transport_lane () const { return _transport_lane; }
     uint64_t transport_pair_id () const { return _transport_pair_id; }
+    // The delay before the next dial. A connecter lives only until it has a
+    // transport connection, so the backoff belongs to its session.
+    int next_reconnect_ivl ();
+    // The pipe end that belongs to the socket, or NULL while there is none.
+    const pipe_t *socket_pipe () const { return _socket_pipe; }
     uint64_t transport_pair_generation () const { return _transport_pair_generation; }
     // Claims a physical engine connection through the socket endpoint's
     // existing atomic publication claim, including before READY.
@@ -207,6 +212,8 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     uint64_t _transport_pair_generation;
     bool _socket_pipe_bound;
     bool _transport_pair_reconnect_in_progress;
+    // Backoff of the retries since the connection was last ready, or -1.
+    int _current_reconnect_ivl;
     enum transport_pair_owner_request_state_t
     {
         transport_pair_owner_idle,

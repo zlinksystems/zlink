@@ -47,7 +47,6 @@ process terminates. The full scope of failure and automatic reselection is defin
 | Target runtime | Prepares the temporary queue first, then creates and restores the object. Only after verifying the pre-boundary relay batch and cutover (§4.4), runs the Location Store CAS and opens the target queue only on success. For a bound Actor, then tells the Session owner to apply the target route and release the seal. |
 | Session owner | Keeps the bound Actor's physical Session. The role this handoff asks of it is defined in §7; the actual handling is owned by [Session and Actor Binding "8. The Session's Responsibility During Actor Relocation"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |
 | Location Store | Stores current owner, object generation, and membership. Applies the target's requested values in one step only when the expected source values still match. |
-| [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) | Doesn't hold the Actor/Spot relocation handoff payload of state, existing work, and timers. Holds only the first message and creation information of Instance Spot cold activation and the reply payload and terminal result of a pending request completed after relocation. Doesn't decide owner. |
 | Transport | Validates authenticated peer, node run generation, and frame shape. Preserves the order of relay and the cutover boundary sent on the same TCP connection. |
 
 One participant doesn't repeat another participant's decision. Transport peer
@@ -386,7 +385,7 @@ of the suffix that has not started are transferred atomically to the next handof
 barrier's boundary. A running or finished record is not part of the suffix, and the next handoff
 does not wait for the handler terminals of the whole earlier prefix.
 
-Permit acquisition and return for runnable backlog turns follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). Items waiting for a permit remain owned by the backlog payload owner. A timer keeps its original timer lifecycle and follows the relevant ingress rule
+Permit acquisition and return for runnable backlog turns follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). Items that cannot run yet remain owned by the backlog payload owner. A timer keeps its original timer lifecycle and follows the relevant ingress rule
 when its callback turn becomes runnable.
 
 The target sends no separate completion reply to the source after finishing owner
@@ -566,7 +565,7 @@ window is Framework memory that occupies no pipe, so it isn't counted against th
 budget (§4.4).
 
 Permit handoff for the staging backlog and runnable callbacks follows [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). So even when the ordered backlog is larger
-than the target's live job limit, it executes progressively without failure or an
+than the target's `MaxQueuedApplicationJobs`, it executes progressively without failure or an
 all-at-once reservation. The backlog payload's retained-byte ownership is kept until the
 last item's ownership transfers to ordinary terminal ownership or is cleaned up.
 
@@ -760,7 +759,7 @@ relocation-specific state or a new public setting.
 |---|---|
 | Owner is never simultaneously source and target. | Before the target-only Location Store CAS succeeds, source is recognized as owner; after it succeeds, target is. |
 | Target doesn't run a message before preparation. | Dispatch opens only after factory, Restore, and temporary queue are ready and, after verification of the complete relay and cutover, CAS succeeds. |
-| Relocation backlog doesn't bypass the live job limit. | Permit handoff and runnable-turn accounting follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). |
+| Relocation backlog that became runnable is also counted in the host's number of jobs and job memory. | Permit handoff and runnable-turn accounting follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). |
 | On normal cutover, order is kept on the same relay connection. | Within a TCP connection, cutover arrives after the pre-boundary relay. |
 | A bound Session's physical connection is kept conditionally. | If the route update for that binding arrives within `SessionRelocationSealTimeout`, only the route changes. On timeout, the connection is closed. |
 | Global order across different connections isn't guaranteed. | The relative order of a Message Follow relay and a direct target message isn't defined. |
@@ -839,7 +838,7 @@ test.
 
 - Existing work transferred in the payload enters the target queue before the relay
   before the cutover boundary.
-- Even when the target backlog is larger than the live job limit, the backlog's handler
+- Even when the target backlog is larger than `MaxQueuedApplicationJobs`, the backlog's handler
   turns process in order and don't fail because of capacity.
 - `send` is handled with no application response, and `request` keeps operation
   identity, reply route, and deadline.

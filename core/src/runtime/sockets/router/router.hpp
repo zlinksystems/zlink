@@ -136,9 +136,6 @@ class router_t : public routing_socket_base_t
                                                             target_out_);
     }
     int get_peer_state (const void *routing_id_, size_t routing_id_size_) const ZLINK_FINAL;
-    pipe_t *retain_current_transport_pair_pipe (
-      const zlink_routing_id_t *peer_rid_, int peer_socket_type_,
-      transport_lane_t lane_) const ZLINK_OVERRIDE;
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_peer_weight (zlink::pipe_t *pipe_) const;
 #endif

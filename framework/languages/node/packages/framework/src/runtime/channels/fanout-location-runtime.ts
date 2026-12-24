@@ -29,7 +29,7 @@ interface FanoutTarget {
 
 interface ActiveFanoutConnection {
   readonly connectionId: string;
-  stopReceiver: () => Promise<void>;
+  stopReceiver: (signal?: AbortSignal) => Promise<void>;
   state: 'connecting' | 'ready';
 }
 
@@ -59,7 +59,7 @@ export class ZLinkFanoutLocationRuntime {
       channelName: string,
       connectionId: string,
       subscriber: ZLinkBackendSubscriberSocket
-    ) => () => Promise<void>
+    ) => (signal?: AbortSignal) => Promise<void>
   ) {
     if (stores.fanoutStore === undefined) {
       throw new ZLinkConfigurationException(
@@ -103,7 +103,7 @@ export class ZLinkFanoutLocationRuntime {
     if (timer !== undefined) timer.cancel();
     const targets = await this.lane.run(() => [...this.targets]);
     const targetResults = await Promise.allSettled(
-      targets.map(([id, target]) => this.removeTarget(id, target))
+      targets.map(([id, target]) => this.removeTarget(id, target, signal))
     );
     const publisherResults = await Promise.allSettled([this.removeLocalPublishers(signal)]);
     finishResourceCleanup(
@@ -362,13 +362,17 @@ export class ZLinkFanoutLocationRuntime {
     );
   }
 
-  private async removeTarget(connectionId: string, target: FanoutTarget): Promise<void> {
+  private async removeTarget(
+    connectionId: string,
+    target: FanoutTarget,
+    signal?: AbortSignal
+  ): Promise<void> {
     const detached = await this.lane.run(() => {
       if (this.targets.get(connectionId) !== target) return undefined;
       this.targets.delete(connectionId);
       return this.detachConnection(target);
     });
-    await this.closeDetachedConnection(target.descriptor, detached);
+    await this.closeDetachedConnection(target.descriptor, detached, signal);
   }
 
   private async closeConnection(target: FanoutTarget): Promise<void> {
@@ -384,12 +388,13 @@ export class ZLinkFanoutLocationRuntime {
 
   private async closeDetachedConnection(
     descriptor: ZLinkFanoutPublisherDescriptor,
-    current: ActiveFanoutConnection | undefined
+    current: ActiveFanoutConnection | undefined,
+    signal?: AbortSignal
   ): Promise<void> {
     if (current === undefined) return;
     this.sockets.removeFanoutPublisher(descriptor, current.connectionId);
     await closeResources([
-      { close: () => current.stopReceiver() },
+      { close: () => current.stopReceiver(signal) },
       { close: () => this.sockets.closeFanoutSubscriberConnection(current.connectionId) }
     ]);
   }
