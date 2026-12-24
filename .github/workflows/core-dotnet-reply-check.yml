@@ -140,11 +140,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        version: ['0.36.2.100', '0.36.2.101']
-        runs: ['4:50 16:50 16:1 16:20', '16:0 16:0 16:0 16:0 16:0', '4:50 16:50 4:50 16:50']
+        version: ['0.36.2.100', '0.36.2.102']
+        runs: ['4:50 16:50 16:1 16:20', '16:0 16:0 16:0 16:0 16:0', '4:50 16:50 4:50 16:50', '16:1 16:20 16:1 16:20']
         include:
-          - { os: windows-2022, version: '0.36.2.101', runs: '4:50 16:50 16:1 16:0' }
-          - { os: ubuntu-24.04, version: '0.36.2.101', runs: '4:50 16:50 16:1 16:0' }
+          - { os: windows-2022, version: '0.36.2.102', runs: '4:50 16:50 16:1 16:0' }
+          - { os: ubuntu-24.04, version: '0.36.2.102', runs: '4:50 16:50 16:1 16:0' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -170,7 +170,7 @@ jobs:
         with: { dotnet-version: 8.0.x }
       - run: |
           cp -r tools-tmp/app tools-tmp/feed "$RUNNER_TEMP/"; cd "$RUNNER_TEMP/app"; dotnet nuget add source "$RUNNER_TEMP/feed" -n local
-          dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.101 -o out | tail -3
+          dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.102 -o out | tail -3
           for o in 0 3 0 3; do echo "open $o"; OPEN=$o PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16; done
   tcphold:
     if: ${{ inputs.tcphold }}
