@@ -662,17 +662,13 @@ project_snapshot (snapshot_builder_t &output,
     for (const auto &[id, peer] : peers) {
         const auto rid = zlink::routing_id_t::from (id);
         const auto *location = locations && location_is_healthy ? locations->find (id) : nullptr;
-        // The record of another lifecycle generation doesn't tell the state of this peer.
-        const bool other_generation =
-          location && location->lifecycle_generation != peer.descriptor.lifecycle_generation;
-        const bool location_blocks =
-          other_generation || (location && location->state != framework_runtime_state_t::serving);
-        auto projected =
-          location_blocks
-            ? project_unavailable_peer (
-                rid, other_generation ? framework_runtime_state_t::serving : location->state, false)
-            : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready, true,
-                                             topology_reason_t::no_ready_peer);
+        // The record of another lifecycle generation tells nothing about this peer.
+        if (location && location->lifecycle_generation != peer.descriptor.lifecycle_generation)
+            location = nullptr;
+        auto projected = location && location->state != framework_runtime_state_t::serving
+                           ? project_unavailable_peer (rid, location->state, false)
+                           : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready,
+                                                            true, topology_reason_t::no_ready_peer);
         if (projected.state == peer_state_t::ready) {
             for (std::size_t index = 0; index < ready_targets.size (); ++index) {
                 const auto &name = output.channel_name_at (index);

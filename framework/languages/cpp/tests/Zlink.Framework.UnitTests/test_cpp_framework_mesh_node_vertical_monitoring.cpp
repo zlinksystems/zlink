@@ -401,7 +401,8 @@ void verify_snapshot_location_order ()
 }
 
 // Runtime monitoring §5: a connected peer whose host relocates, has relocated or drains is draining
-// and leaves the RouteMesh ready. Only the record of the peer's own lifecycle generation says so.
+// and leaves the RouteMesh ready. The record of another lifecycle generation says nothing: such a
+// peer is as its connection is.
 void verify_snapshot_peer_host_state ()
 {
     namespace fw = zlink::framework;
@@ -440,9 +441,10 @@ void verify_snapshot_peer_host_state ()
     };
     const auto own = peer.lifecycle_generation;
     check (state::serving, own, fw::peer_state_t::ready, fw::topology_state_t::ready);
+    check (state::serving, own + 1, fw::peer_state_t::ready, fw::topology_state_t::ready);
     for (const auto host : {state::relocating, state::relocated, state::draining}) {
         check (host, own, fw::peer_state_t::draining, fw::topology_state_t::ready);
-        check (host, own + 1, fw::peer_state_t::not_connected, fw::topology_state_t::degraded);
+        check (host, own + 1, fw::peer_state_t::ready, fw::topology_state_t::ready);
     }
     node->stop ();
 }
