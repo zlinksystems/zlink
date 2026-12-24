@@ -394,8 +394,10 @@ public final class ZLinkActorCreationCoordinator
                                                                             terminal)))
                                     .exceptionallyCompose(
                                             failure -> {
-                                                return locations
-                                                        .readCreationTerminal(operation, OPEN)
+                                                return ZLinkStoreLifetime.afterFailure(
+                                                                unwrap(failure),
+                                                                locations.readCreationTerminal(
+                                                                        operation, OPEN))
                                                         .thenCompose(
                                                                 read ->
                                                                         read

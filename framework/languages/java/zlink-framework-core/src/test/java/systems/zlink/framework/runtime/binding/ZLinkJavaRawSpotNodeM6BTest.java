@@ -51,6 +51,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -79,6 +80,7 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -2488,41 +2490,42 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
     @Test
     void remoteLogicalMulticastPostsEachChildWithItsOwnReceivePermit() throws Exception {
-        assertRemoteMulticastPermits(3, 1, node -> {});
+        assertRemoteMulticastPermits(3, node -> {});
     }
 
     @Test
     void remoteLogicalMulticastAcceptsAdmittedSourceWithZeroWeight() throws Exception {
-        assertRemoteMulticastPermits(3, 1, node -> node.setChannelWeight("events", 0));
+        assertRemoteMulticastPermits(3, node -> node.setChannelWeight("events", 0));
     }
 
     @Test
     void remoteLogicalMulticastAcceptsAdmittedSourceBeforeDescriptorUpdate() throws Exception {
-        assertRemoteMulticastPermits(3, 1, ZLinkJavaRawMeshNode::deferServiceReadyPublication);
+        assertRemoteMulticastPermits(3, ZLinkJavaRawMeshNode::deferServiceReadyPublication);
     }
 
     @Test
     void remoteLogicalMulticastResumesPastBatchWithoutAnotherRecord() throws Exception {
-        int childCount = ZLinkJavaRawMeshNode.ingressBatchLimit() + 1;
-        assertRemoteMulticastPermits(childCount, childCount, node -> {});
+        assertRemoteMulticastPermits(ZLinkJavaRawMeshNode.ingressBatchLimit() + 1, node -> {});
     }
 
     private static void assertRemoteMulticastPermits(
-            int childCount,
-            int capacity,
-            java.util.function.Consumer<ZLinkJavaRawMeshNode> configureSource)
+            int childCount, java.util.function.Consumer<ZLinkJavaRawMeshNode> configureSource)
             throws Exception {
-        // Spec 04 application job queue: a source has one outstanding permit waiter, and a 1:N
-        // fanout posts no more application jobs than the permits it holds. With one permit, the
-        // receiving node posts each child with its own permit, one after another.
+        // Spec 04 application job queue §3: every child of a 1:N record has its own permit and is
+        // counted, and only the record itself waits. The first child reaches the job memory limit
+        // here, so the other children are posted past it and the next record waits as the source's
+        // single waiter. The job count stays below PAUSED, which would stop the source's publish.
         String endpoint = "inproc://jvm-m6b-multicast-permit-" + System.nanoTime();
         RoutingId leftRid = RoutingId.from("jvm-m6b-multicast-permit-left");
         RoutingId rightRid = RoutingId.from("jvm-m6b-multicast-permit-right");
         var queue =
-                new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
                         ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(capacity),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                        OptionalLong.of(2L * childCount),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
+                        80,
+                        60,
+                        4096L);
         LinkedBlockingQueue<ZLinkApplicationJobContext.QueuedOwnership> children =
                 new LinkedBlockingQueue<>();
         AtomicInteger childrenWithoutPermit = new AtomicInteger();
@@ -2573,34 +2576,53 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             assertEquals(leftRid, awaitPlacementTarget(right));
 
             var source = (ZLinkJavaRawSpot) right.spotNode().createSpot("jvm-m6b-permit-source");
-            try (Message packet = Message.from("Packet");
-                    Message payload = Message.from("multicast")) {
-                right.publishLogicalMulticast(
-                        source,
-                        "events",
-                        "orders",
-                        MetadataFrame.getDefaultInstance(),
-                        List.of(packet, payload));
-            }
+            publishMulticast(right, source);
+            var held = takeMulticastChildren(children, childCount);
+            assertEquals(childCount, queue.snapshot().queuedApplicationJobs());
 
+            publishMulticast(right, source);
+            awaitCapacityWaiters(queue, 1);
+            assertNull(children.poll(), "the next record was received past the job memory limit");
             for (int child = 0; child < childCount; child++) {
-                var ownership = children.poll(MULTICAST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-                assertNotNull(ownership, "child " + child + " was not posted with a permit");
-                if (capacity == 1 && child < childCount - 1) {
-                    // The held permit is the only one, so the next child waits for its own
-                    // permit as the source's single waiter.
-                    awaitCapacityWaiters(queue, 1);
-                    assertNull(children.poll(), "a child was posted beyond the held permits");
-                }
                 assertEquals(0, childrenWithoutPermit.get(), "a child was posted without a permit");
                 assertTrue(queue.snapshot().capacityWaiters() <= 1, "more than one source waiter");
+                assertNull(children.poll(), "the next record did not wait for every child");
+                assertEquals(childCount - child, queue.snapshot().queuedApplicationJobs());
                 // Handler entry returns the child's permit.
-                ownership.close();
+                held.get(child).close();
             }
+            // The last return wakes the source without another record.
+            takeMulticastChildren(children, childCount)
+                    .forEach(ZLinkApplicationJobContext.QueuedOwnership::close);
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
             assertEquals(0, childrenWithoutPermit.get(), "a child was posted without a permit");
         } finally {
             queue.close();
         }
+    }
+
+    private static void publishMulticast(ZLinkJavaRawMeshNode node, ZLinkJavaRawSpot source) {
+        try (Message packet = Message.from("Packet");
+                Message payload = Message.from("multicast")) {
+            node.publishLogicalMulticast(
+                    source,
+                    "events",
+                    "orders",
+                    MetadataFrame.getDefaultInstance(),
+                    List.of(packet, payload));
+        }
+    }
+
+    private static List<ZLinkApplicationJobContext.QueuedOwnership> takeMulticastChildren(
+            LinkedBlockingQueue<ZLinkApplicationJobContext.QueuedOwnership> children, int count)
+            throws InterruptedException {
+        var taken = new ArrayList<ZLinkApplicationJobContext.QueuedOwnership>();
+        for (int child = 0; child < count; child++) {
+            var ownership = children.poll(MULTICAST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertNotNull(ownership, "child " + child + " was not posted with a permit");
+            taken.add(ownership);
+        }
+        return taken;
     }
 
     private static void awaitCapacityWaiters(ZLinkApplicationJobQueue queue, long expected) {

@@ -118,12 +118,14 @@ pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 
 **이 host가 permit을 얻지 못해 읽지 않는 동안에는 deadline이 멈춘다.** [Job memory나 합한 수가 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에
 닿으면 host가 스스로 읽기를 멈추고, probe와 ACK도 같은 connection에 쌓인다. 그 침묵은 상대의 상태를 말해 주지 않는다.
 
-- 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 어느 lane도 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을 읽지 못할
-  때만 멈춘다. Permit을 바로 얻었으면 멈춘 적이 없다.
-- 멈춤은 다시 읽게 된 뒤 **그 대상을 처음 읽는 차례**에 끝난다. RouteMesh는 그 pair의 읽을 수 있는 lane, fanout은 그 publisher의
+- 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 Application lane을 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을
+  읽지 못할 때만 멈춘다. Completion lane은 permit 없이 늘 읽으므로 멈춤을 정하지 않는다. Permit을 바로 얻었으면 멈춘 적이 없다.
+- 멈추려는 때 deadline이 이미 지났으면 멈추지 않고 만료로 처리한다.
+- 멈춤은 다시 읽게 된 뒤 **그 대상을 처음 읽는 차례**에 끝난다. RouteMesh는 그 pair의 Application lane, fanout은 그 publisher의
   SUB socket이다. 다른 대상을 읽었거나 수신 회전의 한도에 닿은 것은 그 대상의 차례가 아니다. 그 차례에 record를 받으면 deadline을
-  15초로 다시 설정하고, 비어 있으면 멈추기 전에 남아 있던 시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는
-  상대는 결국 닫힌다.
+  15초로 다시 설정하고, 비어 있으면 남아 있던 시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는 상대는 결국
+  닫힌다.
+- 멈춘 동안 Completion lane에서 record를 받으면 남은 시간을 15초로 되돌린다. 멈춤은 끝나지 않으며, 그 15초는 멈춤이 끝난 뒤부터 잰다.
 - 멈춘 동안에도 자기 probe는 5초마다 보낸다. 상대의 deadline은 상대가 자기 수신에 같은 규칙을 적용해 잰다.
 - Disconnect event와 선택 route의 변화는 멈춘 동안에도 바로 처리한다.
 
