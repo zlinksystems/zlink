@@ -1,3 +1,4 @@
+import { validateJsonDecodeType } from '../messaging/payload-codec';
 import {
   decodeRecord,
   decodeRecordBuffer,
@@ -550,6 +551,7 @@ export function decodeChannelPayload(
       return payload;
     }
     if (contentType === JSON_CONTENT_TYPE) {
+      validateJsonDecodeType(messageType);
       return materializeZLinkMessageValue(
         parseWireJson(payload.toString(), schemaForInboundChannelEnvelope(header, contract)),
         messageType
