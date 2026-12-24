@@ -49,6 +49,13 @@ $LocalPackageRoot = $Inputs.LocalPackageRoot
 $CorePrefix = $Inputs.CorePackagePrefix
 $CppPrefix = $Inputs.CppPackagePrefix
 $VcpkgInstalledDir = $Inputs.VcpkgInstalledDir
+if (Test-Path (Join-Path $BuildDir "CMakeCache.txt") -PathType Leaf) {
+    $GeneratorEntry = Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") `
+        -Pattern '^CMAKE_GENERATOR:INTERNAL=(.*)$' | Select-Object -First 1
+    if ($GeneratorEntry -and $GeneratorEntry.Matches[0].Groups[1].Value -ne "Ninja") {
+        throw "Build directory '$BuildDir' uses a non-Ninja CMake generator; remove it or specify a new -BuildDir."
+    }
+}
 foreach ($Prefix in @($CorePrefix, $CppPrefix)) {
     if (-not (Test-Path $Prefix)) {
         throw "Missing local package: $Prefix. Publish Core and the C++ binding locally first."
@@ -104,14 +111,12 @@ endif()
     [IO.File]::WriteAllText($CoreConfigVersionPath, $CoreConfigVersion, $Utf8NoBom)
 }
 
-$VcpkgRoot = if ($env:VCPKG_ROOT) {
-    $env:VCPKG_ROOT
-} else {
-    "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/vcpkg"
-}
+# Loads VSINSTALLDIR, whose vcpkg is the default.
+Import-ZlinkMsvcEnvironment
+$VcpkgRoot = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } else { Join-Path $env:VSINSTALLDIR "VC/vcpkg" }
 $Toolchain = Join-Path $VcpkgRoot "scripts/buildsystems/vcpkg.cmake"
 if (-not (Test-Path $Toolchain)) {
-    throw "vcpkg toolchain was not found at $Toolchain. Set VCPKG_ROOT."
+    throw "vcpkg toolchain was not found at $Toolchain. Set VCPKG_ROOT or install vcpkg with Visual Studio 2022."
 }
 
 if ($IncludeTests -and $Install) {
@@ -120,7 +125,6 @@ if ($IncludeTests -and $Install) {
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
 
-Import-ZlinkMsvcEnvironment
 $ConfigureArguments = @(
     "-S", $CppRoot, "-B", $BuildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=$Configuration",
     # Without a name CMake takes the first compiler on PATH, which can be MinGW.

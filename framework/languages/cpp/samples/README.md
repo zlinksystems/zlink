@@ -117,7 +117,8 @@ chosen per run from 20100-21999 on `127.0.0.1`.
 
 Set `ZLINK_CPP_BUILD_DIR` to use the executables of another build tree instead of `build/`. If
 Ninja made that tree on Windows, the runner builds with Ninja too, so run it from an x64 Visual
-Studio developer shell.
+Studio developer shell. A Ninja tree has one configuration, so Debug and Release need separate
+trees.
 
 ## Verify
 

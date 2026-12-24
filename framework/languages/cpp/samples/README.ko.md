@@ -113,7 +113,8 @@ client self-check와 정리를 순서대로 수행한다. application 포트는 
 안에서 실행마다 새로 고른다.
 
 `ZLINK_CPP_BUILD_DIR`을 지정하면 `build/` 대신 그 빌드 트리의 실행 파일을 쓴다. Windows에서 그 트리를
-Ninja로 만들었으면 runner도 Ninja로 빌드하므로 x64 Visual Studio 개발자 셸에서 실행한다.
+Ninja로 만들었으면 runner도 Ninja로 빌드하므로 x64 Visual Studio 개발자 셸에서 실행한다. Ninja 트리는 구성이 하나이므로
+Debug와 Release를 함께 쓰려면 트리를 따로 만든다.
 
 ## 검증
 
