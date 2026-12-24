@@ -2076,6 +2076,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
 
+  zlink_framework_cpp_add_test_program(test_cpp_framework_relocation_publish_receive
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_publish_receive.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_publish_receive)
+  target_compile_features(test_cpp_framework_relocation_publish_receive PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_relocation_publish_receive PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_relocation_publish_receive zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_relocation_publish_receive PRIVATE
+    zlink_framework protobuf::libprotobuf opentelemetry-cpp::metrics Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_relocation_publish_receive
+    COMMAND test_cpp_framework_relocation_publish_receive
+    LABELS "framework-unit;framework-m6-runtime;spot;relocation"
+    TIER unit
+    TIMEOUT 60)
+
   zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_request_identity
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
   target_compile_features(test_cpp_framework_instance_spot_request_identity PRIVATE cxx_std_20)
