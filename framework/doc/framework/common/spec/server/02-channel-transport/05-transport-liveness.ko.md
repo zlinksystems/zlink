@@ -115,10 +115,18 @@ pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 
 읽지 않은 record는 갱신하지 않는다.
 
 <a id="receive-wait-deadline"></a>
-**이 host가 permit을 기다리며 읽지 않은 동안에는 deadline이 가지 않는다.** [Job memory나 합한 수가 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에
-닿으면 host가 스스로 읽기를 멈추고, probe와 ACK도 같은 connection에 쌓인다. 그 침묵은 상대의 상태를 말해 주지 않는다. 다시 읽기
-시작하면 그때부터 15초를 새로 잰다. 기다리는 동안에도 자기 probe는 5초마다 보내므로 상대의 deadline은 이어진다. Disconnect event와
-선택 route의 변화는 기다리는 동안에도 바로 처리한다. 그동안 event 없이 멈춘 상대는 다시 읽기 시작한 뒤에 알게 된다.
+**이 host가 permit을 얻지 못해 읽지 않는 동안에는 deadline이 멈춘다.** [Job memory나 합한 수가 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에
+닿으면 host가 스스로 읽기를 멈추고, probe와 ACK도 같은 connection에 쌓인다. 그 침묵은 상대의 상태를 말해 주지 않는다.
+
+- 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 어느 lane도 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을 읽지 못할
+  때만 멈춘다. Permit을 바로 얻었으면 멈춘 적이 없다.
+- Permit을 얻으면 deadline을 판정하기 전에 먼저 한 번 읽는다. Record를 받으면 15초로 다시 설정하고, 비어 있으면 멈추기 전에 남아 있던
+  시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는 상대는 결국 닫힌다.
+- 멈춘 동안에도 자기 probe는 5초마다 보낸다. 상대의 deadline은 상대가 자기 수신에 같은 규칙을 적용해 잰다.
+- Disconnect event와 선택 route의 변화는 멈춘 동안에도 바로 처리한다.
+
+이 문서가 적은 15초는 모두 이 규칙으로 잰 시간이다.
+
 
 | 받은 입력 | 현재 connection에 미치는 영향 |
 |---|---|
@@ -127,7 +135,7 @@ pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 
 | 다른 admitted pair 또는 이전 connection lifetime의 record | 현재 connection의 증거로 사용하지 않는다. |
 | Request·reply·error reply·일반 application message | deadline을 다시 15초로 설정한다. |
 
-현재 admitted connection을 읽고 있는데 15초 동안 아무 record도 받지 못하면 해당 connection을 not-ready로
+현재 admitted connection에서 15초 동안 아무 record도 받지 못하면 해당 connection을 not-ready로
 바꾸고 닫는다. 판정 범위는 다음과 같다.
 
 - 한쪽 방향이 끊겨 그 방향의 수신 쪽이 같은 admitted connection의 다른 경로로도 record를 받지
@@ -224,8 +232,8 @@ ready로 표시한다.
 
 이후 둘 중 하나를 받을 때마다 마지막 수신 시각을 갱신한다. 15초 동안 아무것도 받지
 못하면 해당 publisher만 not-ready로 바꾸고 전용 socket을 닫는다. 현재 연결 설정에 따라
-새 socket으로 다시 연결한다. **Permit을 기다리며 읽지 않은 동안에는 이 15초가 가지 않고, 다시 읽기 시작한 때부터 새로
-잰다**([§3](#receive-wait-deadline)과 같은 규칙). Socket을 새로 만들면 옛 socket에 도착해 있던 record를 잃기 때문이다.
+새 socket으로 다시 연결한다. Permit을 얻지 못해 읽지 않는 동안에는 이 15초도 멈춘다([§3](#receive-wait-deadline)). Socket을 새로
+만들면 옛 socket에 도착해 있던 record를 잃기 때문이다.
 
 Beacon은 application record와 같은 PUB socket을 사용하므로 그 socket의 Classic fanout 손실
 규칙([Channel messaging](02-channel-messaging.ko.md))을 함께 따른다. 기본값에서는 subscriber의
@@ -287,7 +295,7 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 - ClientServer·Fanout connection에서 transport 오류 또는 disconnect event를 받았다. RouteMesh의
   disconnect event는 snapshot을 다시 조회하는 계기이며, 판정은 아래 선택 route 조건으로 한다.
 - RouteMesh peer deadline을 넘겼다.
-- Fanout publisher의 socket을 읽고 있는데 15초 동안 아무 record도 받지 못했다.
+- Fanout publisher에게서 15초 동안 아무 record도 받지 못했다.
 - Identity, 같은 RID를 사용한 서로 다른 process 실행을 구분하는
   [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation) 또는 security 확인에
   실패했다.
@@ -437,7 +445,8 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
   Completion connection으로 reply를 받고 상대가 그 node의 request를 받으며 각 수신 간격이 15초
   미만이면 양쪽 모두 연결을 유지한다.
 - Handler를 막아 job memory를 상한에 둔 채 20초를 지낸 뒤 풀면, 그동안 RouteMesh connection이 닫히지 않고 기다리던
-  record가 모두 한 번씩 처리된다. 상한에 있는 동안 상대 process를 끝내면 disconnect event로 바로 제외된다.
+  record가 모두 한 번씩 처리된다. 상한에 있는 동안 상대 process를 끝내면 disconnect event로 바로 제외된다. 응답 없이 멈춘 상대는,
+  상한에 닿았다 풀리기를 10초마다 되풀이해도 읽을 수 있던 시간의 합이 15초가 되면 닫힌다.
 
 **ClientServer**
 

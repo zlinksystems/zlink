@@ -130,13 +130,22 @@ The framework resets the deadline when it actually receives the record; a record
 doesn't reset it.
 
 <a id="receive-wait-deadline"></a>
-**The deadline doesn't run while this host waits for a permit and doesn't read.** When
+**The deadline stops while this host can't get a permit and doesn't read.** When
 [job memory or the combined number reaches its limit](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory),
 the host itself stops reading, and probes and ACKs pile up on the same connection too. That silence says
-nothing about the peer. When the host resumes reading, 15 seconds are measured anew from that moment. It keeps
-sending its own probes every 5 seconds while it waits, so the peer's deadline continues. A disconnect event
-and a change of the selected route are handled at once even while it waits. A peer that stopped without an
-event in the meantime is noticed after reading resumes.
+nothing about the peer.
+
+- Each target stops separately. A RouteMesh peer stops only when no lane of its pair can be read, and a Classic
+  fanout publisher only when its SUB socket can't be read. When a permit is granted at once, nothing stopped.
+- Once a permit is granted, the host reads once before it judges the deadline. If it receives a record, it resets
+  the deadline to 15 seconds. If there is nothing, it continues with the time that was left before the stop.
+  Repeated stops add no time, so a peer that doesn't respond is closed in the end.
+- It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
+  the same rule to its own receiving.
+- A disconnect event and a change of the selected route are handled at once even while stopped.
+
+Every 15 seconds in this document is measured by this rule.
+
 
 | Input received | Effect on the current connection |
 |---|---|
@@ -145,7 +154,7 @@ event in the meantime is noticed after reading resumes.
 | A record from another admitted pair, or from a previous connection lifetime | Not used as evidence for the current connection. |
 | A request, reply, error reply, or regular application message | Resets the deadline to 15 seconds. |
 
-If no record is received for 15 seconds while the current admitted connection is being read, that connection
+If no record is received on the current admitted connection for 15 seconds, that connection
 is switched to not-ready and closed. The detection scope is as follows.
 
 - If one direction fails and its receiving side receives no record through any other path
@@ -252,9 +261,8 @@ of the following.
 Afterward, it updates the last-receive time whenever it receives either. If nothing is
 received for 15 seconds, only that publisher is switched to not-ready and its dedicated
 socket is closed. It reconnects with a new socket per the current connection configuration.
-**These 15 seconds don't run while the host waits for a permit and doesn't read, and they start again
-when it resumes reading** (the same rule as in [§3](#receive-wait-deadline)). A new socket would lose the
-records that had already arrived at the old one.
+These 15 seconds also stop while the host can't get a permit and doesn't read ([§3](#receive-wait-deadline)),
+because a new socket would lose the records that had already arrived at the old one.
 
 Since the beacon uses the same PUB socket as application records, it also follows that
 socket's Classic fanout loss rule
@@ -327,7 +335,7 @@ confirmed.
   disconnect event is a trigger to query the snapshot again, and the decision uses the selected-route
   condition below.
 - The RouteMesh peer deadline was exceeded.
-- No record was received for 15 seconds while the socket of a fanout publisher was being read.
+- No record was received from a fanout publisher for 15 seconds.
 - Identity, [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation) (which
   distinguishes different process runs using the same RID), or security verification failed.
 - Core's selected route disappeared or changed to a new route generation. The new route goes
@@ -486,7 +494,9 @@ contract test.
   the peer receives that node's requests, and each receive interval stays under 15 seconds.
 - When handlers are held so that job memory stays at its limit for 20 seconds and are then released, the
   RouteMesh connection isn't closed meanwhile and every waiting record is processed once. If the peer
-  process ends while the limit holds, the peer is removed at once by the disconnect event.
+  process ends while the limit holds, the peer is removed at once by the disconnect event. A peer that stopped
+  responding is closed once the time during which it could be read adds up to 15 seconds, even if the limit is
+  reached and released every 10 seconds.
 
 **ClientServer**
 
