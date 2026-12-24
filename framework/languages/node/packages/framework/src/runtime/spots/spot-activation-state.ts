@@ -102,7 +102,9 @@ export class ZLinkSpotActivation {
     this.serialExecutor =
       options.serialExecutor ??
       new ZLinkSpotSerialExecutor(this.serial, this.executionMode, options.spotId);
-    this.executionBarrier = options.executionBarrier ?? new ZLinkExecutionBarrier();
+    this.executionBarrier =
+      options.executionBarrier ??
+      new ZLinkExecutionBarrier(this.executionMode === ZLinkUserSpotExecutionMode.SpotWide);
     this.serialExecutor.setExecutionBarrier(this.executionBarrier);
     if (typeof options.timers.setExecutionBarrier === 'function') {
       options.timers.setExecutionBarrier(this.executionBarrier);
@@ -299,6 +301,23 @@ export class ZLinkSpotActivation {
     if (!this.commitExecutionSeal(capture.seal)) return false;
     await this.timers.commitRelocation();
     return true;
+  }
+
+  /** The Spot's authority left this node; only members and message forwarding remain here. */
+  get isRelocated(): boolean {
+    return this.executionBarrier.isRelocated;
+  }
+
+  get hasMembers(): boolean {
+    return this.joinedActors.size > 0;
+  }
+
+  memberActorIds(): IterableIterator<string> {
+    return this.joinedActors.keys();
+  }
+
+  get departedActors(): ReadonlySet<string> {
+    return this.departedActorIds;
   }
 
   resolveJoinedActor(actorId: string): ZLinkActor | undefined {

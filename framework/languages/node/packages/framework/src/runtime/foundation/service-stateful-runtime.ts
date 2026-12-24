@@ -1650,9 +1650,10 @@ export class ServiceStatefulRuntime {
     channelName: string,
     topic: string,
     payload: ServiceApplicationPayload,
-    sourceSpotId = this.nodeRid
+    sourceSpotId = this.nodeRid,
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
-    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload);
+    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload, metadataFrame);
     const targets = this.raw.topology
       .peers()
       .filter(
@@ -1661,7 +1662,13 @@ export class ServiceStatefulRuntime {
             (channel) => channel.name === channelName && channel.weight > 0
           ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
       );
-    const header = encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload);
+    const header = encodeLogicalMulticastHeader(
+      channelName,
+      topic,
+      sourceSpotId,
+      payload,
+      metadataFrame
+    );
     const payloadFrame = payloadView(payload.payload);
     const reporter = this.dispatchErrors;
     const captureFailures = reporter?.captureEnabled() === true;
@@ -4780,7 +4787,7 @@ export class ServiceStatefulRuntime {
     topic: string,
     sourceSpotId: string,
     payload: ServiceApplicationPayload,
-    sourceNodeRid = this.nodeRid
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     const applicationJobOwner = await this.raw.reserveLocalIngress();
     try {
@@ -4789,8 +4796,9 @@ export class ServiceStatefulRuntime {
         topic,
         sourceSpotId,
         payload,
-        sourceNodeRid,
-        applicationJobOwner
+        this.nodeRid,
+        applicationJobOwner,
+        metadataFrame
       );
     } finally {
       applicationJobOwner.close();
@@ -4826,7 +4834,7 @@ export class ServiceStatefulRuntime {
         owner: `spot:${spotId}`,
         domain: 'application',
         parts: [
-          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload),
+          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload, metadataFrame),
           payloadView(payload.payload)
         ],
         sourceRoutingId: sourceNodeRid,

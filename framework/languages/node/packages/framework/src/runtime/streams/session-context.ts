@@ -87,7 +87,8 @@ interface ZLinkSessionContextRuntime {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult>;
   decompressPayload(payload: Message, maxMessageSize: number): Message;
   bind(
@@ -325,7 +326,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult> {
     const reply = this.runtime.submitReply(
       this,
@@ -333,7 +335,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       kind,
       metadata,
       compressed,
-      payload
+      payload,
+      onEncoded
     );
     const complete =
       this.currentDispatchHeader === requestHeader ? this.completeDispatchAdmission : undefined;
