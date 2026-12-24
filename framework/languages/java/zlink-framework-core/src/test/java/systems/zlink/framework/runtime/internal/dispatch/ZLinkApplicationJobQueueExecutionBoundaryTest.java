@@ -42,7 +42,9 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
                 new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.generic());
         CompletableFuture<Void> handlerContinuation = new CompletableFuture<>();
         ZLinkApplicationJobQueue.Permit first =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
 
         try (var ignored = ZLinkApplicationJobContext.enter(first)) {
             serial.enqueue(
@@ -58,8 +60,11 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
             first.abandonReservation();
         }
 
+        // The job runs on another thread. The limit of one makes this wait for its return.
         ZLinkApplicationJobQueue.Permit second =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         assertEquals(1, queue.snapshot().permitsInUse());
         assertFalse(handlerContinuation.isDone());
         second.close();
