@@ -11,9 +11,12 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/fanout/fanout_location_runtime.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/fanout_location_runtime_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -913,4 +916,60 @@ TEST (CppFrameworkFanoutSubscription, ManualSubscriberReportsResumedHandlerFailu
 TEST (CppFrameworkFanoutSubscription, ManualSubscriberDrainsSuspendedHandlerScopes)
 {
     verify_manual_subscriber_suspend (false, true);
+}
+
+TEST (CppFrameworkFanoutSubscription, PumpTicksSilentPublisherAndReconnectsAtDeadline)
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::service_collection_t services;
+    auto provider = services.build_provider ();
+    fw::serializer_registry_t serializers;
+    fw::handler_registry_t handlers;
+    rt::in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    rt::location_runtime_t locations (store);
+    fw::channel_snapshot_t channel;
+    channel.name = "silent-pub";
+    channel.subscriber.enabled = true;
+    channel.subscriber.discovery = true;
+    channel.subscriber.subscription_topics = configured_subscription_topics ({"order"});
+    auto executor = std::make_shared<rt::offload_executor_t> ();
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
+    fanout::fanout_location_runtime_t runtime (
+      builder.message_bus (), {channel}, locations, store, store, provider, serializers, handlers,
+      [] { return fw::framework_runtime_state_t::serving; }, executor, {}, {}, jobs);
+
+    fanout::raw_fanout_publisher_t publisher ("tcp://127.0.0.1:0", {}, false, std::nullopt,
+                                              std::make_shared<rt::runtime_failure_collector_t> ());
+    publisher.start ();
+    const auto publisher_id = bytes ("silent-publisher");
+
+    fanout::fanout_location_runtime_test_access_t::start_subscriber (runtime, channel);
+    auto subscriber =
+      fanout::fanout_location_runtime_test_access_t::subscriber (runtime, channel.name);
+    subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+      publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
+
+    const auto receive_now = std::chrono::steady_clock::now ();
+    wait_for_beacon (publisher, *subscriber, publisher_id, receive_now);
+    publisher.close ();
+
+    // No POLLIN arrives after the publisher disappears, yet pump() must still
+    // run subscriber->tick(now) so the dead connection is closed and reopened.
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline - 1ms);
+    EXPECT_TRUE (subscriber->ready (publisher_id));
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline);
+    EXPECT_FALSE (subscriber->ready (publisher_id));
+    const auto snapshots = subscriber->connection_snapshots ();
+    ASSERT_EQ (1u, snapshots.size ());
+    EXPECT_EQ (fanout::raw_fanout_connection_state_t::reconnecting, snapshots.front ().state);
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+    executor->drain ();
 }

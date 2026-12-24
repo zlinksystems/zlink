@@ -50,6 +50,7 @@ struct fanout_received_t
     // Keep the binding receive envelope alive through the caller's dispatch
     // terminal path so its native payload storage remains valid.
     std::shared_ptr<zlink::topic_message_t> retained;
+    std::size_t wire_bytes = 0;
 };
 
 struct fanout_publisher_intent_t
@@ -135,6 +136,7 @@ class raw_fanout_subscriber_t
     try_receive (std::chrono::steady_clock::time_point now);
     std::vector<std::vector<std::uint8_t>> tick (std::chrono::steady_clock::time_point now);
     bool ready (const std::vector<std::uint8_t> &publisher_routing_id) const;
+    void set_pollin_enabled (bool enabled) noexcept;
     std::size_t publisher_count () const;
     std::vector<raw_fanout_connection_snapshot_t> connection_snapshots () const;
 
@@ -188,6 +190,7 @@ class raw_fanout_subscriber_t
     std::size_t _receive_cursor = 0;
     // One caller-owned binding envelope is reused across subscriber sockets.
     zlink::topic_message_t _received;
+    bool _pollin_enabled = true;
     bool _closed = false;
 };
 

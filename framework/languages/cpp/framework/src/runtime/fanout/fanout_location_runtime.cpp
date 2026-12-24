@@ -13,6 +13,7 @@
 #include <zlink/Contracts/Messaging/message.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -198,7 +199,8 @@ void fanout_location_runtime_t::start ()
         _lane.run ([&] { _subscriber_poller = std::move (poller); }).get ();
         _wake_timer.attach (*_subscriber_poller);
         _application_supply = std::make_unique<application_supply_slot_t> (
-          _application_jobs, [this] { _wake_timer.signal (); });
+          _application_jobs, [this] { _wake_timer.signal (); },
+          application_job_queue_t::source_kind_t::unpausable);
         for (const auto &channel : _channels) {
             _locations->register_metric_scope ("channel", channel.name);
             if (channel.publisher.enabled && channel.publisher.discovery)
@@ -284,6 +286,7 @@ void fanout_location_runtime_t::start_subscriber (const channel_snapshot_t &chan
     entry->owner = std::make_shared<raw_fanout_subscriber_t> (
       _channel_runtime.core_context (), _subscriber_poller.get (),
       channel.subscriber.subscription_topics, _channel_runtime.runtime_failures ());
+    entry->owner->set_pollin_enabled (_subscriber_pollin_enabled);
     _lane
       .run ([&] {
           _subscribers.emplace (channel.name, std::move (entry));
@@ -309,6 +312,7 @@ void fanout_location_runtime_t::publish_resources_on_lane ()
 void fanout_location_runtime_t::run ()
 {
     auto next_reconcile = std::chrono::steady_clock::now ();
+    bool had_pollin = false;
     while (!_stop.stop_requested ()) {
         const auto now = std::chrono::steady_clock::now ();
         if (now >= next_reconcile) {
@@ -329,7 +333,8 @@ void fanout_location_runtime_t::run ()
             }
             next_reconcile = now + _locations->options ().polling_interval;
         }
-        pump ();
+        pump (had_pollin);
+        had_pollin = false;
         request_snapshot_changes ();
         if (_stop.stop_requested ())
             break;
@@ -340,23 +345,32 @@ void fanout_location_runtime_t::run ()
         const auto after_pump = std::chrono::steady_clock::now ();
         if (wake_at <= after_pump)
             continue;
-        wait_for_activity (
+        had_pollin = wait_for_activity (
           std::chrono::duration_cast<std::chrono::milliseconds> (wake_at - after_pump));
     }
 }
 
-void fanout_location_runtime_t::wait_for_activity (std::chrono::milliseconds timeout) noexcept
+bool fanout_location_runtime_t::wait_for_activity (std::chrono::milliseconds timeout) noexcept
 {
     if (!_subscriber_poller || timeout <= std::chrono::milliseconds::zero ())
-        return;
+        return false;
+    bool had_pollin = false;
     try {
-        zlink::poll_event_t readiness;
-        const auto count = _subscriber_poller->wait (&readiness, 1, timeout);
-        if (count == 1 && _wake_timer.is_event (readiness))
-            _wake_timer.consume ();
+        std::array<zlink::poll_event_t, 8> readiness;
+        const auto count = _subscriber_poller->wait (readiness.data (), readiness.size (), timeout);
+        for (std::size_t index = 0; index < count; ++index) {
+            if (_wake_timer.is_event (readiness[index])) {
+                _wake_timer.consume ();
+            } else if ((static_cast<short> (readiness[index].revents)
+                        & static_cast<short> (zlink::poll_event_flag_t::pollin))
+                       != 0) {
+                had_pollin = true;
+            }
+        }
     }
     catch (...) {
     }
+    return had_pollin;
 }
 
 task_t<bool> fanout_location_runtime_t::publish_descriptors (
@@ -640,24 +654,63 @@ void fanout_location_runtime_t::request_snapshot_changes ()
     }
 }
 
-void fanout_location_runtime_t::pump ()
+void fanout_location_runtime_t::pump (
+  bool had_pollin, std::optional<std::chrono::steady_clock::time_point> now_override)
 {
-    const auto now = std::chrono::steady_clock::now ();
+    const auto now = now_override.value_or (std::chrono::steady_clock::now ());
     const auto resources = std::atomic_load_explicit (&_resources, std::memory_order_acquire);
     for (const auto &publisher : resources->publishers)
         (void) publisher->tick (now);
     const auto &subscribers = resources->subscribers;
     if (subscribers.empty ())
         return;
+    const auto set_pollin = [&] (bool enabled) {
+        if (_subscriber_pollin_enabled == enabled)
+            return;
+        _subscriber_pollin_enabled = enabled;
+        for (const auto &subscriber : subscribers)
+            subscriber.owner->set_pollin_enabled (enabled);
+    };
+    bool readable = had_pollin;
+    if (!_subscriber_pollin_enabled) {
+        if (_application_supply->has_supply ()) {
+            set_pollin (true);
+            readable = true;
+        }
+    } else if (!readable && _subscriber_poller) {
+        try {
+            std::array<zlink::poll_event_t, 8> readiness;
+            const auto count = _subscriber_poller->wait (readiness.data (), readiness.size (),
+                                                         std::chrono::milliseconds::zero ());
+            for (std::size_t index = 0; index < count; ++index) {
+                if (_wake_timer.is_event (readiness[index])) {
+                    _wake_timer.consume ();
+                } else if ((static_cast<short> (readiness[index].revents)
+                            & static_cast<short> (zlink::poll_event_flag_t::pollin))
+                           != 0) {
+                    readable = true;
+                }
+            }
+        }
+        catch (...) {
+        }
+    }
+    // Only acquire unpausable permits after observing POLLIN so idle
+    // subscribers never consume slots from the combined unpausable limit.
+    // Still run tick() and advance the cursor for every subscriber below so
+    // silent publishers time out and reconnect.
     const auto start = _subscriber_pump_cursor % subscribers.size ();
     for (std::size_t offset = 0; offset < subscribers.size (); ++offset) {
         const auto &subscriber = subscribers[(start + offset) % subscribers.size ()];
         receive_batch_budget_t budget;
-        while (budget.can_receive ()) {
+        while (readable && budget.can_receive ()) {
             _application_supply->ensure_waiter ();
             auto reserved = _application_supply->take ();
-            if (!reserved)
+            if (!reserved) {
+                set_pollin (false);
+                readable = false;
                 break;
+            }
             auto application_permit =
               std::make_shared<application_job_queue_t::permit_t> (std::move (*reserved));
             auto [status, received] = subscriber.owner->try_receive (now);
@@ -666,14 +719,16 @@ void fanout_location_runtime_t::pump ()
                                        : std::chrono::system_clock::time_point{};
             if (status == fanout_receive_status_t::no_data)
                 break;
-            budget.account (received ? received->payload.payload_bytes ().size () : 0);
+            budget.account (received ? received->wire_bytes : 0);
             if (status != fanout_receive_status_t::application || !received) {
                 if (budget.exhausted ())
                     break;
                 continue;
             }
             try {
-                application_permit->mark_queued ();
+                application_permit->mark_queued (received->wire_bytes);
+                if (_application_jobs)
+                    _application_jobs->publish_pressure ();
                 const auto message = zlink::message_t::from (received->payload.payload_bytes ());
                 detail::inbound_message_context_t inbound{.message = {.received_at = received_at}};
                 inbound.before_application_handler = [permit = application_permit] () mutable {

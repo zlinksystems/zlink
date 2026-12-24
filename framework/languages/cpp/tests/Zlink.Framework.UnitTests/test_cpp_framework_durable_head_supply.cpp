@@ -23,10 +23,10 @@ void occupied_handler_capacity (bool durable)
     actor->attach_spot_gate (spot);
     auto jobs =
       std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto reserved = jobs->try_reserve_supply ();
+    auto reserved = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (reserved);
     auto initial = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*reserved));
-    initial->mark_queued ();
+    initial->mark_queued (0);
     auto prefix = std::make_shared<rt::serial_application_record_t> ();
     prefix->admission.jobs = jobs;
     auto ordinary = std::make_shared<rt::serial_application_record_t> ();
@@ -84,7 +84,8 @@ void occupied_handler_capacity (bool durable)
                   finish ([] {});
               }
           },
-          rt::application_job_queue_t::origin_t::local));
+          rt::application_job_queue_t::origin_t::local,
+          rt::application_job_queue_t::source_kind_t::pausable));
         // The handler retains its turn until capacity arrives; it does not Yield.
     });
     if (!posted)
@@ -149,7 +150,7 @@ TEST (DurableHeadSupply, PendingActorTicketReleasesGateAndReconnectsOnSupply)
     actor->attach_spot_gate (spot);
     auto jobs =
       std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto held = jobs->try_reserve_supply ();
+    auto held = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
     auto record = std::make_shared<rt::serial_application_record_t> ();
     record->admission.jobs = jobs;
@@ -204,10 +205,10 @@ void acceptance_before_gate_import (bool durable)
     actor->attach_spot_gate (spot);
     auto jobs =
       std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto reserved = jobs->try_reserve_supply ();
+    auto reserved = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (reserved);
     auto initial = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*reserved));
-    initial->mark_queued ();
+    initial->mark_queued (0);
     int initial_releases = 0, native_releases = 0, owner_transfers = 0;
     int prefix_native_releases = 0, prefix_terminals = 0, ordinary_terminals = 0;
     int retained_releases = 0;

@@ -1685,10 +1685,10 @@ bool verify_durable_policy_late_grant (bool transfer)
     fw::test::manual_internal_scheduler_t worker;
     auto source = std::make_shared<rt::serial_execution_queue_t> (worker);
     auto target = std::make_shared<rt::serial_execution_queue_t> (worker);
-    auto held = jobs->try_reserve_supply ();
+    auto held = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     if (!held)
         return false;
-    held->mark_queued ();
+    held->mark_queued (0);
     const auto make_record = [&] {
         auto record = std::make_shared<rt::serial_application_record_t> ();
         record->payload ().emplace ();

@@ -83,10 +83,13 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         node (std::move (node)),
         registration (std::move (registration)),
         receive_permit (std::move (receive_permit)),
-        supply (host._application_jobs, [weak = this->node->native_node ().weak_from_this ()] {
-            if (const auto native = weak.lock ())
-                native->transport ().wake_activity_waiter ();
-        })
+        supply (
+          host._application_jobs,
+          [weak = this->node->native_node ().weak_from_this ()] {
+              if (const auto native = weak.lock ())
+                  native->transport ().wake_activity_waiter ();
+          },
+          application_job_queue_t::source_kind_t::pausable)
     {
     }
 
@@ -260,6 +263,8 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       const auto accepted =
                         node->native_node ().transport ().mailbox ().try_enqueue (
                           std::move (mailbox_record));
+                      if (accepted && host._application_jobs)
+                          host._application_jobs->publish_pressure ();
                       if (!accepted) {
                           reject_application_request (
                             application.record.kind, application.record.reply_token,

@@ -881,7 +881,8 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
         auto application_jobs =
           std::make_shared<zlink::framework::runtime::application_job_queue_t> (
             zlink::framework::runtime::application_job_queue_configuration_t{});
-        auto held_permit = application_jobs->try_reserve_supply ();
+        auto held_permit = application_jobs->try_reserve_supply (
+          zlink::framework::runtime::application_job_queue_t::source_kind_t::unpausable);
         if (!held_permit)
             return 333;
         permit_wait_session_t permit_session;

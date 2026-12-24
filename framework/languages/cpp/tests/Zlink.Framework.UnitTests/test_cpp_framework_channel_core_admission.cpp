@@ -342,7 +342,8 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
         ASSERT_TRUE (handler.wait_until_entered (2s));
         // Request 1 returned its permit at handler entry; the test now holds
         // the only permit, so request 2 waits for supply.
-        auto held = jobs->try_reserve_supply ();
+        auto held = jobs->try_reserve_supply (
+          zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
         ASSERT_TRUE (held.has_value ());
         auto second = submit (2);
         std::this_thread::sleep_for (100ms);

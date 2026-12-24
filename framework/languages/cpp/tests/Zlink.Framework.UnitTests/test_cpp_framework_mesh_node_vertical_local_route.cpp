@@ -196,7 +196,8 @@ void verify_local_node_submit_bridge ()
           [released_capacity] (std::optional<permit_t> permit) {
               released_capacity->set_value (std::move (permit));
           },
-          zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+          zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+          zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
         assert (available.wait_for (1s) == std::future_status::ready);
         auto permit = available.get ();
         assert (permit);

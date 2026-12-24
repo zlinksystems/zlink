@@ -397,7 +397,7 @@ mesh_node_host_service_t::submit_local_node_send (std::shared_ptr<detail::mesh_n
           supplied->complete (result_t<std::shared_ptr<permit_t>>::success (
             permit ? std::make_shared<permit_t> (std::move (*permit)) : nullptr));
       },
-      application_job_queue_t::origin_t::local);
+      application_job_queue_t::origin_t::local, application_job_queue_t::source_kind_t::pausable);
     auto application_job = co_await supplied->task ();
     if (!application_job)
         co_return zlink::submit_result_t::terminated;
@@ -406,7 +406,7 @@ mesh_node_host_service_t::submit_local_node_send (std::shared_ptr<detail::mesh_n
         if (!_accept_application_dispatch.load (std::memory_order_relaxed)
             || (_location_runtime && !_location_runtime->owner_lease_usable ()))
             co_return zlink::submit_result_t::terminated;
-        application_job->mark_queued ();
+        application_job->mark_queued (0);
     }
 
     host::ready_record_t owner;

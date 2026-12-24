@@ -2770,8 +2770,11 @@ raw_mesh_node_owner_t::enqueue_received (service_mailbox_record_t record,
     catch (const protocol::service_wire_error_t &) {
         // Body parsing and rejection belong to the mailbox consumer.
     }
-    if (_mailbox.try_enqueue (std::move (record), admitted))
+    if (_mailbox.try_enqueue (std::move (record), admitted)) {
+        if (_options.application_jobs)
+            _options.application_jobs->publish_pressure ();
         return accepted_result;
+    }
     return raw_mesh_pump_result_t::backpressured;
 }
 

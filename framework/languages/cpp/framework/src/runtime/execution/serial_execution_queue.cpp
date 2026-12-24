@@ -1575,7 +1575,7 @@ bool serial_execution_queue_t::prepare_application_head_owned ()
                               state.supply.emplace<application_job_queue_t::permit_t> (
                                 std::move (**grant));
                               std::get<application_job_queue_t::permit_t> (state.supply)
-                                .mark_queued ();
+                                .mark_queued (0);
                           }
                       }
                   }
@@ -1594,7 +1594,7 @@ bool serial_execution_queue_t::prepare_application_head_owned ()
               });
           });
       },
-      application_job_queue_t::origin_t::local);
+      application_job_queue_t::origin_t::local, application_job_queue_t::source_kind_t::pausable);
     // A stopped registration owns its callback locally during delivery.
     if (registration.immediate && !*registration.immediate) {
         record->admission.jobs->deliver_immediate (registration, registration.waiter);
@@ -1626,7 +1626,7 @@ bool serial_execution_queue_t::prepare_application_head_owned ()
                         retired = std::move (supply);
                         supply.emplace<application_job_queue_t::permit_t> (
                           (**registration.immediate).take ());
-                        std::get<application_job_queue_t::permit_t> (supply).mark_queued ();
+                        std::get<application_job_queue_t::permit_t> (supply).mark_queued (0);
                     }
                 }
             }

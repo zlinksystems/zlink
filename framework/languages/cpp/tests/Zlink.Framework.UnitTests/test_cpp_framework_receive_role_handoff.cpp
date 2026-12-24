@@ -1009,7 +1009,7 @@ TEST (ReceiveRoleHandoff, T06ReceiveAndPublicationReturnBeforePermitEntry)
     auto jobs =
       std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{
         zlink::framework::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
-    auto permit = jobs->try_reserve_supply ();
+    auto permit = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (permit);
     auto terminal = std::make_shared<rt::application_dispatch_terminal_owner_t> (
       nullptr, std::function<void ()>{}, rt::host::mailbox_callback_t{},

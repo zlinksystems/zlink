@@ -551,9 +551,12 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       },
       [&] (const auto &record) { return target.reply (record, reply_payload); });
 
-    auto held_permit = application_jobs->try_reserve_supply ();
+    auto held_permit = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     require (held_permit.has_value (), "source application permit was not reserved");
-    require (!application_jobs->try_reserve_supply (), "source application permits were not full");
+    require (!application_jobs->try_reserve_supply (
+               zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable),
+             "source application permits were not full");
     const auto deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 2s)
@@ -646,7 +649,8 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     require (!find_sample (provider, "zlink.mesh_node.request.timeouts",
                            {{"mesh_name", "metrics-requests"}, {"surface", "instance_spot"}}),
              "failed instance activation emitted a timeout counter");
-    require (!application_jobs->try_reserve_supply (),
+    require (!application_jobs->try_reserve_supply (
+               zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable),
              "cold completion released another operation's application permit");
     held_permit.reset ();
 

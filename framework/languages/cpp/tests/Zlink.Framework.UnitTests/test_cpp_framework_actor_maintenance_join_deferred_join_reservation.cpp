@@ -102,9 +102,10 @@ void restore_probe (replay_case_t test_case, bool multiple_packets = false)
       .object_stable_types = {"framework.spot", "probe"}});
     native->start ();
     node->native_node = native;
-    auto held = mesh->application_jobs->try_reserve_supply ();
+    auto held = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
 
     auto spot = std::make_shared<detail::spot_context_state_t> ();
     spot->node = node;
@@ -440,9 +441,10 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
       .object_stable_types = {"framework.spot", "probe"}});
     native->start ();
     node->native_node = native;
-    auto held = mesh->application_jobs->try_reserve_supply ();
+    auto held = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
 
     auto spot = std::make_shared<detail::spot_context_state_t> ();
     spot->node = node;
@@ -613,10 +615,11 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
         return;
     held.reset ();
     ASSERT_TRUE (until ([&] { return first_started.load (); }));
-    auto supply = mesh->application_jobs->try_reserve_supply ();
+    auto supply = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (supply);
     ordinary_permit = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*supply));
-    ordinary_permit->mark_queued ();
+    ordinary_permit->mark_queued (0);
     auto ordinary = detail::spot_node_runtime_t (node).relay_actor_packet (
       actor, detail::actor_gateway_runtime_t{}.actor_context (actor),
       detail::stream_message_kind_t::send, packet_name, zlink::message_t::from ("{}"),
@@ -626,9 +629,10 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
       zlink::routing_id_t::from ("probe-source"), {1, 3}, 0, std::nullopt, {}, 0, {},
       accepted_record (mesh->application_jobs, 3));
     ASSERT_TRUE (until ([&] { return mesh->application_jobs->snapshot ().permits_in_use == 0; }));
-    held = mesh->application_jobs->try_reserve_supply ();
+    held = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
     release_first.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (until ([&] {
         return second_started.load () || mesh->application_jobs->snapshot ().capacity_waiters == 1;
@@ -646,7 +650,8 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
     ASSERT_TRUE (ordinary.result ());
     spot->ensure_spot_serial_executor ()->actor_executor (actor_key)->queue ()->drain ();
     if (extra_supply) {
-        auto extra = mesh->application_jobs->try_reserve_supply ();
+        auto extra = mesh->application_jobs->try_reserve_supply (
+          rt::application_job_queue_t::source_kind_t::pausable);
         ASSERT_TRUE (extra);
         extra.reset ();
     }

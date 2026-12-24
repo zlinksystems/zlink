@@ -143,7 +143,8 @@ pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
         progressed = true;
         if (budget.exhausted ())
             break;
-        if (auto next = application_jobs->try_reserve_supply ())
+        if (auto next = application_jobs->try_reserve_supply (
+              application_job_queue_t::source_kind_t::pausable))
             application_permit =
               std::make_shared<application_job_queue_t::permit_t> (std::move (*next));
     }
@@ -718,6 +719,7 @@ task_t<void> client_server_location_runtime_t::pump ()
             if (can_start) {
                 _application_supply->ensure_waiter ();
                 if (auto reserved = _application_supply->take ()) {
+                    raw->set_receive_pollin_enabled (true);
                     auto state = std::make_shared<pump_task_state_t> ();
                     bool installed = false;
                     {
@@ -740,6 +742,8 @@ task_t<void> client_server_location_runtime_t::pump ()
                         }
                         observe_pump (state);
                     }
+                } else {
+                    raw->set_receive_pollin_enabled (false);
                 }
             }
         }

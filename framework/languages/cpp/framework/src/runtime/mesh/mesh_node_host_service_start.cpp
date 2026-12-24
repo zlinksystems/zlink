@@ -853,7 +853,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             "Application owner enqueue requires a receive permit");
                       record.application_permit.emplace (std::move (**receive_permit));
                       receive_permit->reset ();
-                      record.application_permit->mark_queued ();
+                      const auto single = record.single_received_size ();
+                      const auto bytes = single ? *single : sum_part_bytes (record.parts ());
+                      record.application_permit->mark_queued (bytes);
                   }
                   node->application_work_enqueued ();
               },
