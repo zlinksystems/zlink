@@ -267,6 +267,7 @@ public sealed class DEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<DAc
         Context.Handlers.AddActorPacket<DOrderedHandler, DActor>();
         Context.Handlers.AddActorPacket<DEntryWhereHandler, DActor>();
         Context.Handlers.AddActorPacket<DEntryDropHandler, DActor>();
+        Context.Handlers.AddActorPacket<DEntryHoldHandler, DActor>();
     }
 
     public ValueTask OnJoinedActorAsync(DActor actor, CancellationToken ct) =>
@@ -330,6 +331,7 @@ public sealed class DRoom(IZLinkSpotContext context) : IZLinkSpot<DActor>
     {
         Context.Handlers.AddActorPacket<DWhereHandler, DActor>();
         Context.Handlers.AddActorPacket<DDropHandler, DActor>();
+        Context.Handlers.AddActorPacket<DRoomHoldHandler, DActor>();
     }
 
     public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(

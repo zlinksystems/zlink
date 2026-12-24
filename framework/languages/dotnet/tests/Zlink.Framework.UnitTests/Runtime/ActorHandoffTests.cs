@@ -456,7 +456,8 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     {
         var origin = local ? ZLinkApplicationJobOrigin.Local : ZLinkApplicationJobOrigin.Remote;
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         using var permit = await queue.AcquireAsync(default, origin);
         using var scope = ZLinkApplicationJobQueueInvocation.Enter(permit);
