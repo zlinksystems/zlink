@@ -151,6 +151,158 @@ public sealed class test_request_writable_contract
     }
 
     [Fact]
+    public async Task withdrawn_requests_are_never_sent_and_the_live_one_behind_them_is()
+    {
+        if (!CoreTestSupport.IsNativeAvailable())
+            return;
+
+        const int withdrawn = 20;
+        using var context = Zlink.CreateContext();
+        context.Options.AutoHwmEnabled = false;
+        using var dealer = context.CreateDealerSocket();
+        using var router = context.CreateRouterSocket();
+        dealer.Options.SendHighWaterMark = RecordHwm;
+        router.Options.ReceiveHighWaterMark = RecordHwm;
+        string endpoint = CoreTestSupport.NewEndpoint(
+            "inproc", "request-withdraw");
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        Handshake(dealer, router);
+
+        using Message occupying = Message.From(LargePayload);
+        dealer.Send().Message(occupying).Submit();
+        var timeout = TimeSpan.FromSeconds(10);
+        var requests = new List<RequestSubmission>();
+        for (var i = 0; i <= withdrawn; i++)
+        {
+            using Message part = Message.From(LargePayload + "-" + i);
+            requests.Add(dealer.Request().Message(part).Timeout(timeout).Async());
+            Assert.Equal(SubmitResult.Backpressured, requests[i].Result);
+        }
+        foreach (var request in requests.Take(withdrawn))
+        {
+            Assert.True(request.TryWithdraw());
+            Assert.False(request.TryWithdraw());
+            Assert.True(request.Admitted.IsCanceled);
+            Assert.True(request.Reply.IsCanceled);
+        }
+
+        // Room appears only now, and the withdrawn requests asked for it first.
+        using (Received first = Receive(router))
+            Assert.Equal(LargePayload, first.SinglePartOrThrow().GetString());
+        using var completions = new CompletionPollerDriver(dealer);
+        var live = requests[withdrawn];
+        await live.Admitted.WaitAsync(timeout);
+        using (Received arrived = Receive(router))
+        {
+            Assert.Equal(LargePayload + "-" + withdrawn,
+                arrived.SinglePartOrThrow().GetString());
+            // It was sent, so withdrawing changes nothing and the reply arrives.
+            Assert.False(live.TryWithdraw());
+            Reply(router, arrived, "live-reply");
+        }
+        IReadOnlyList<Message> reply = await live.Reply.WaitAsync(timeout);
+        Assert.Equal("live-reply", reply.Single().GetString());
+        Zlink.MultipartClose(reply);
+        Assert.False(live.TryWithdraw());
+
+        using Message last = Message.From("after-withdraw");
+        dealer.Send().Message(last).Submit();
+        using Received next = Receive(router);
+        Assert.Equal("after-withdraw", next.SinglePartOrThrow().GetString());
+    }
+
+    [Fact]
+    public void withdraw_of_an_admitted_request_changes_nothing()
+    {
+        RequestSubmission none = default;
+        Assert.False(none.TryWithdraw());
+        if (!CoreTestSupport.IsNativeAvailable())
+            return;
+
+        using var context = Zlink.CreateContext();
+        using var dealer = context.CreateDealerSocket();
+        using var router = context.CreateRouterSocket();
+        string endpoint = CoreTestSupport.NewEndpoint(
+            "inproc", "request-withdraw-admitted");
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        Handshake(dealer, router);
+        using Message part = Message.From("admitted");
+        var request = dealer.Request().Message(part)
+            .Timeout(TimeSpan.FromSeconds(3)).Async();
+        Assert.Equal(SubmitResult.Ok, request.Result);
+        Assert.False(request.TryWithdraw());
+        Assert.False(request.Reply.IsCompleted);
+        using Received received = Receive(router);
+        Assert.Equal("admitted", received.SinglePartOrThrow().GetString());
+    }
+
+    // Withdrawal and the retry that a WRITABLE record starts run at the same time.
+    // Whichever is first, the two sides agree: withdrawn and never sent, or sent
+    // and answered.
+    [Fact]
+    public async Task withdraw_racing_the_retry_has_one_result()
+    {
+        if (!CoreTestSupport.IsNativeAvailable())
+            return;
+
+        const int rounds = 300;
+        using var context = Zlink.CreateContext();
+        context.Options.AutoHwmEnabled = false;
+        using var dealer = context.CreateDealerSocket();
+        using var router = context.CreateRouterSocket();
+        dealer.Options.SendHighWaterMark = RecordHwm;
+        router.Options.ReceiveHighWaterMark = RecordHwm;
+        string endpoint = CoreTestSupport.NewEndpoint(
+            "inproc", "request-withdraw-race");
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        Handshake(dealer, router);
+        using var completions = new CompletionPollerDriver(dealer);
+        var timeout = TimeSpan.FromSeconds(10);
+        var taken = 0;
+        for (var round = 0; round < rounds; round++)
+        {
+            using Message occupying = Message.From(LargePayload);
+            await dealer.Send().Message(occupying).Async().Admitted
+                .WaitAsync(timeout);
+            using Message part = Message.From(LargePayload + "-raced");
+            var request = dealer.Request().Message(part).Timeout(timeout).Async();
+            Assert.Equal(SubmitResult.Backpressured, request.Result);
+
+            using (Received first = Receive(router))
+                Assert.Equal(LargePayload, first.SinglePartOrThrow().GetString());
+            // Shift the withdrawal over the time in which the retry runs.
+            Thread.SpinWait(round * 40);
+            var withdrawn = request.TryWithdraw();
+            using Message marker = Message.From("marker");
+            var marked = dealer.Send().Message(marker).Async();
+            using Received next = Receive(router);
+            var text = next.SinglePartOrThrow().GetString();
+            if (withdrawn)
+            {
+                taken++;
+                Assert.Equal("marker", text);
+                Assert.True(request.Admitted.IsCanceled);
+                Assert.True(request.Reply.IsCanceled);
+                await marked.Admitted.WaitAsync(timeout);
+                continue;
+            }
+            Assert.Equal(LargePayload + "-raced", text);
+            Reply(router, next, "raced-reply");
+            IReadOnlyList<Message> reply = await request.Reply.WaitAsync(timeout);
+            Assert.Equal("raced-reply", reply.Single().GetString());
+            Zlink.MultipartClose(reply);
+            Assert.True(request.Admitted.IsCompletedSuccessfully);
+            await marked.Admitted.WaitAsync(timeout);
+            using Received last = Receive(router);
+            Assert.Equal("marker", last.SinglePartOrThrow().GetString());
+        }
+        Assert.InRange(taken, 0, rounds);
+    }
+
+    [Fact]
     public async Task connect_before_bind_waits_for_writable_then_replies()
     {
         if (!CoreTestSupport.IsNativeAvailable())

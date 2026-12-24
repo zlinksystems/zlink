@@ -14,6 +14,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration.Builders;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Handlers;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -2822,7 +2823,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         using var heldPermit = await applicationJobQueue.AcquireAsync(
             CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
         );
         var firstPoll = new TaskCompletionSource<(int ThreadId, bool Pool)>(
             TaskCreationOptions.RunContinuationsAsynchronously
