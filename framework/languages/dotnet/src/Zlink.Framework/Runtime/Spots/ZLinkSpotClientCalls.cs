@@ -155,7 +155,16 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Send,
+                        header.MessageName,
+                        MeshName: target.MeshName,
+                        SpotId: target.SpotId,
+                        InstanceSpotType: target.InstanceSpotType
+                    ),
                     header,
                     message,
                     registration.Codecs
@@ -350,7 +359,17 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     activationTimeout
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Request,
+                        header.MessageName,
+                        MeshName: target.MeshName,
+                        SpotId: target.SpotId,
+                        InstanceSpotType: target.InstanceSpotType,
+                        CorrelationId: header.CorrelationId
+                    ),
                     header,
                     request,
                     runtime.Registration.Codecs
@@ -584,7 +603,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
                 metadata: metadata.Header
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request);
+            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request, terminal);
             var submitTimeout = timeout;
             if (clientServer)
             {
