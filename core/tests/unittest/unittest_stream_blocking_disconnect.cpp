@@ -211,16 +211,15 @@ bool refused_for_lack_of_a_peer (void *socket_)
 void blocking_send_waits_for_the_next_peer (zlink_socket_type_t sender_type_,
                                             zlink_socket_type_t peer_type_)
 {
-    const int reconnect_ivl = 20;
+    //  The sender binds: a socket that connects may keep its queue for the
+    //  reconnect and accept messages meanwhile.
     void *sender = test_context_socket (sender_type_);
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_set_option (sender, ZLINK_OPT_RECONNECT_IVL, &reconnect_ivl, sizeof (reconnect_ivl)));
     set_send_timeout (sender, 2 * event_timeout_ms);
 
     char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (sender, endpoint, sizeof (endpoint));
     void *peer = test_context_socket (peer_type_);
-    test_bind_own_port (peer, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sender, endpoint));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
     send_string_expect_success (sender, "first", 0);
     if (peer_type_ == ZLINK_SOCKET_ROUTER)
         recv_routed_string_expect_success (peer, "first");
@@ -250,10 +249,10 @@ void blocking_send_waits_for_the_next_peer (zlink_socket_type_t sender_type_,
     const bool blocked = sender_type_ != ZLINK_SOCKET_PAIR || wait_for_blocked_send (sender);
 
     void *next = test_context_socket (peer_type_);
-    const zlink_bind_result_t bound = zlink_bind (next, endpoint);
+    const zlink_connect_result_t connected = zlink_connect (next, endpoint);
     waiting.join ();
     TEST_ASSERT_TRUE (blocked);
-    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, bound);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, connected);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
     if (peer_type_ == ZLINK_SOCKET_ROUTER)
         recv_routed_string_expect_success (next, "second");
