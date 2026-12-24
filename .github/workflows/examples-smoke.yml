@@ -390,11 +390,22 @@ jobs:
         run: bash ../run_readme_step.sh README.ko.md 빌드 windows
       # Windows owns the build lane; Linux owns the Redis-backed run and verify lane.
 
-  dotnet-linux:
-    name: dotnet / ubuntu-24.04 (no checkout)
+  dotnet:
+    name: dotnet / ${{ matrix.runner }} (no checkout)
     needs: [resolve, export]
     if: contains(fromJSON(needs.resolve.outputs.languages), 'dotnet')
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, runner: ubuntu-24.04 }
+          # The Linux Docker below needs WSL2, which the windows-2022 image does not have.
+          - { platform: windows, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -404,17 +415,54 @@ jobs:
         run: tar -xf examples-trees.tar
 
       - name: Confirm this job never checked out the repository and ZLINK_* is unset
-        shell: bash
         run: |
-          set -euo pipefail
           test ! -e .git
-          if env | grep -q '^ZLINK_'; then
-            echo "::error::ZLINK_* leaked into the environment"; env | grep '^ZLINK_'; exit 1
+          if env | grep '^ZLINK_'; then
+            echo "::error::ZLINK_* leaked into the environment"; exit 1
           fi
 
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
+
+      # run_readme_step.sh needs python3, which the Windows image does not have.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}
+          path: packages
+
+      # MSBuild reads RestoreConfigFile from the environment, so every build that a README or a sample
+      # runner starts restores with this file instead of the nuget.config next to the examples.
+      # The mapping allows Zlink.* only from this run; the binding (Zlink) is already published.
+      - name: Make the examples restore the packages this run built
+        if: inputs.packages_artifact != ''
+        run: |
+          cat > unpublished.nuget.config <<'XML'
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="this-run" value="packages" />
+            </packageSources>
+            <packageSourceMapping>
+              <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+              <packageSource key="this-run"><package pattern="Zlink.*" /></packageSource>
+            </packageSourceMapping>
+          </configuration>
+          XML
+          echo 'RestoreConfigFile=${{ github.workspace }}/unpublished.nuget.config' >> "$GITHUB_ENV"
+
+      # The tutorial and every sample use Redis as a Linux container.
+      - name: Start Linux Docker
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./examples/start-linux-docker.ps1
 
       # Quickstart: the page's own §5 command. Build only — the two processes
       # need no Redis, but the tutorial run below already proves the runtime.
@@ -422,24 +470,21 @@ jobs:
         working-directory: examples/zlink-dotnet-examples/quickstart
         run: dotnet build
 
-      - name: Tutorial build (README's own 빌드/linux block)
+      - name: Tutorial build (README's own 빌드 block)
         working-directory: examples/zlink-dotnet-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
+        run: bash ../../run_readme_step.sh README.ko.md 빌드 ${{ matrix.platform }}
 
-      - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
-        run: |
-          set -euo pipefail
-          redis_name="zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-$$"
-          docker run -d --rm --name "${redis_name}" -p 6379:6379 redis:7
-          printf '%s\n' "${redis_name}" > examples/zlink-dotnet-examples/tutorial/redis.container
+      # The README's 종료 block removes this container.
+      - name: Start Redis for the tutorial (README's 전제 조건)
+        run: docker run --rm -d -p 6379:6379 --name zlink-tutorial-dotnet-redis redis:7.2-alpine
 
-      - name: Tutorial run (README's own 실행/linux block)
+      - name: Tutorial run (README's own 실행 block)
         working-directory: examples/zlink-dotnet-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
+        run: bash ../../run_readme_step.sh README.ko.md 실행 ${{ matrix.platform }}
 
-      - name: Tutorial verify (README's own 검증/linux block)
+      - name: Tutorial verify (README's own 검증 block)
         working-directory: examples/zlink-dotnet-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
+        run: bash ../../run_readme_step.sh README.ko.md 검증 ${{ matrix.platform }}
 
       - name: Tutorial logs (on failure)
         if: failure()
@@ -452,146 +497,75 @@ jobs:
       - name: Stop tutorial processes and Redis
         if: always()
         working-directory: examples/zlink-dotnet-examples/tutorial
+        run: bash ../../run_readme_step.sh README.ko.md 종료 ${{ matrix.platform }}
+
+      - name: Samples root solution build (Samples.sln)
+        working-directory: examples/zlink-dotnet-examples/samples
+        run: dotnet build Samples.sln
+
+      - name: Sample build (README's own 빌드 block)
+        working-directory: examples/zlink-dotnet-examples/samples
+        run: bash ../../run_readme_step.sh README.ko.md 빌드 ${{ matrix.platform }}
+
+      - name: Prepare sample run artifact directory
+        run: mkdir -p sample-run
+
+      - name: Sample run (README's own 실행 block, one sample at a time)
+        working-directory: examples/zlink-dotnet-examples/samples
+        env:
+          TMPDIR: ${{ github.workspace }}/sample-run
+          TEMP: ${{ github.workspace }}/sample-run
+          TMP: ${{ github.workspace }}/sample-run
+        run: bash ../../run_readme_step.sh README.ko.md 실행 ${{ matrix.platform }} each
+
+      - name: Sample verify (README's own 검증 block)
+        working-directory: examples/zlink-dotnet-examples/samples
+        run: bash ../../run_readme_step.sh README.ko.md 검증 ${{ matrix.platform }}
+
+      # After the samples, because their runners restore as well. NuGet keeps every package it
+      # restored in ~/.nuget/packages; nuget.org signs what it serves, so its files differ from ours.
+      - name: Confirm the examples were built with nothing but the packages of this run
+        if: inputs.packages_artifact != '' && !cancelled()
         run: |
-          bash ../../run_readme_step.sh README.ko.md 종료 linux
-          if [ -f redis.container ]; then
-            redis_name="$(cat redis.container)"
-            case "${redis_name}" in
-              zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
-            esac
+          shopt -s nullglob
+          restored=(~/.nuget/packages/zlink.*/*/*.nupkg)
+          if [ "${#restored[@]}" -eq 0 ]; then
+            echo "::error::the examples restored no Zlink.* package"; exit 1
           fi
-      - name: Samples root solution build (Samples.sln)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: dotnet build Samples.sln
+          for package in "${restored[@]}"; do
+            built="$(find packages -iname "${package##*/}")"
+            if [ -z "${built}" ] || ! cmp "${built}" "${package}"; then
+              echo "::error::${package##*/} is not the file this run built"; exit 1
+            fi
+            sha256sum "${built}"
+          done
 
-      - name: Sample build (README's own 빌드/linux block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
-
-      - name: Sample run (README's own 실행/linux block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
-
-      - name: Sample verify (README's own 검증/linux block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
-
-  dotnet-windows:
-    name: dotnet / windows-2022 (no checkout)
-    needs: [resolve, export]
-    if: contains(fromJSON(needs.resolve.outputs.languages), 'dotnet')
-    runs-on: windows-2022
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.export.outputs.trees_artifact }}
-
-      - name: Unpack the trees
-        shell: pwsh
-        run: tar -xf examples-trees.tar
-
-      - name: Confirm this job never checked out the repository and ZLINK_* is unset
-        shell: pwsh
-        run: |
-          if (Test-Path -LiteralPath ".git") { throw ".git present -- this job checked out the repository" }
-          $leaked = Get-ChildItem Env: | Where-Object { $_.Name -like 'ZLINK_*' }
-          if ($leaked) { throw "ZLINK_* leaked into the environment: $($leaked.Name -join ', ')" }
-
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      # windows-2022 has no python3 on PATH by default; run_readme_step.sh needs it.
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-
-      - name: Tutorial build (README's own 빌드/windows block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
-
-      - name: Samples root solution build (Samples.sln)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: dotnet build Samples.sln
-
-      # GitHub-hosted windows-2022 runners cannot run Linux Docker containers
-      # (Docker there is Windows-container-only; switching to Linux containers
-      # needs a reboot, which a running job cannot do — see PR description for
-      # citations). The tutorial and every dotnet sample's run_sample.ps1 need
-      # a real Redis on 6379 and neither has an "external endpoint" override
-      # (framework/** is out of this PR's scope, so we cannot add one here).
-      # Memurai is a Windows-native, Redis-protocol-compatible server that
-      # satisfies that without touching the framework. If its install fails, the
-      # job fails: skipping the steps that need it would report a pass for a
-      # tutorial that never ran.
-      - name: Install a Windows-native Redis-compatible server (Memurai)
-        run: choco install memurai-developer -y --no-progress
-
-      - name: Wait for the Redis-compatible server on 6379
-        shell: pwsh
-        run: |
-          $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
-          if ($svc) { Write-Host "Memurai service: $($svc.Status)"; if ($svc.Status -ne 'Running') { Start-Service -Name Memurai } }
-          $ready = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 6379); $c.Close(); $ready = $true; break } catch { Start-Sleep -Seconds 1 }
-          }
-          if (-not $ready) { throw "no Redis-compatible server on 127.0.0.1:6379 after 60 s" }
-          Write-Host "127.0.0.1:6379 accepts connections"
-
-      - name: Tutorial run (README's own 실행/windows block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: pwsh
-        run: bash ../../run_readme_step.sh README.ko.md 실행 windows
-
-      - name: Tutorial verify (README's own 검증/windows block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
-
-      - name: Tutorial logs (on failure)
+      # A sample keeps its run directory only when it fails.
+      - name: Upload sample run directory on failure
         if: failure()
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: pwsh
-        run: |
-          foreach ($file in @('server.log', 'server.err.log', 'client.log', 'client.err.log')) {
-            if (Test-Path $file) { Write-Host "::group::$file"; Get-Content $file -Tail 200; Write-Host "::endgroup::" }
-          }
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-run-dotnet-${{ matrix.platform }}
+          path: sample-run
+          retention-days: 7
+          if-no-files-found: warn
 
-      - name: Stop tutorial processes
-        if: always()
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 종료 windows
-      - name: Sample build (README's own 빌드/windows block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
-
-      # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
-      # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. The build still runs.
-      - name: Sample run (README's own 실행/windows block)
-        if: false
-        working-directory: examples/zlink-dotnet-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 실행 windows
-
-      # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
-      # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. The build still runs.
-      - name: Sample verify (README's own 검증/windows block)
-        if: false
-        working-directory: examples/zlink-dotnet-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
-
-  node-linux:
-    name: node / ubuntu-24.04 (no checkout)
+  node:
+    name: node / ${{ matrix.runner }} (no checkout)
     needs: [resolve, export]
     if: contains(fromJSON(needs.resolve.outputs.languages), 'node')
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, runner: ubuntu-24.04 }
+          # The Linux Docker below needs WSL2, which the windows-2022 image does not have.
+          - { platform: windows, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -602,38 +576,89 @@ jobs:
 
       - name: Confirm this job never checked out the repository and ZLINK_* is unset
         run: |
-          set -euo pipefail
           test ! -e .git
-          if env | grep -q '^ZLINK_'; then
-            echo "::error::ZLINK_* leaked into the environment"; env | grep '^ZLINK_'; exit 1
+          if env | grep '^ZLINK_'; then
+            echo "::error::ZLINK_* leaked into the environment"; exit 1
           fi
 
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
+      # run_readme_step.sh needs python3, which the Windows image does not have.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}
+          path: packages
+
+      # npm has no setting that maps a package name to a local file, so this edits the exported copy of
+      # each manifest, as scripts/templates/use-local-packages.py does for the templates. `overrides`
+      # reaches the packages that ours depend on. The lock files pin the registry's files.
+      - name: Make the examples install the packages this run built
+        if: inputs.packages_artifact != ''
+        shell: node {0}
+        run: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const built = {};
+          const versions = {};
+          for (const file of fs.readdirSync('packages')) {
+            const [, name, version] = /^zlink-systems-(.+)-(\d+\.\d+\.\d+)\.tgz$/.exec(file) ?? [];
+            if (!name) continue;
+            built[`@zlink-systems/${name}`] = `file:${path.resolve('packages', file).replaceAll('\\', '/')}`;
+            versions[`@zlink-systems/${name}`] = version;
+          }
+          const root = 'examples/zlink-node-examples';
+          const samples = fs.readdirSync(`${root}/samples`).map((name) => `samples/${name}`);
+          for (const example of ['quickstart', 'tutorial', ...samples]) {
+            const manifest = `${root}/${example}/package.json`;
+            if (!fs.existsSync(manifest)) continue;
+            const json = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+            for (const [name, version] of Object.entries(json.dependencies)) {
+              if (!built[name]) continue;
+              // The path below would hide an example that still names an older version.
+              if (version !== versions[name]) throw new Error(`${example} names ${name} ${version}, but this run built ${versions[name]}`);
+              json.dependencies[name] = built[name];
+            }
+            json.overrides = { ...json.overrides, ...built };
+            fs.writeFileSync(manifest, JSON.stringify(json, null, 2));
+            fs.rmSync(`${root}/${example}/package-lock.json`, { force: true });
+            console.log(example, json.dependencies);
+          }
+
+      # The tutorial and every sample use Redis as a Linux container.
+      - name: Start Linux Docker
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./examples/start-linux-docker.ps1
+
       - name: Quickstart build (quickstart.ko.md §5)
         working-directory: examples/zlink-node-examples/quickstart
         run: |
-          set -euo pipefail
           npm install
           npm run build
 
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
+      - name: Tutorial install (README's own 내려받기와 설치 block)
         working-directory: examples/zlink-node-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
+        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" ${{ matrix.platform }}
 
-      - name: Tutorial build (README's own 빌드/linux block)
+      - name: Tutorial build (README's own 빌드 block)
         working-directory: examples/zlink-node-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
+        run: bash ../../run_readme_step.sh README.ko.md 빌드 ${{ matrix.platform }}
 
-      - name: Tutorial run (README's own 실행/linux block)
+      - name: Tutorial run (README's own 실행 block)
         working-directory: examples/zlink-node-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
+        run: bash ../../run_readme_step.sh README.ko.md 실행 ${{ matrix.platform }}
 
-      - name: Tutorial verify (README's own 검증/linux block)
+      - name: Tutorial verify (README's own 검증 block)
         working-directory: examples/zlink-node-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
+        run: bash ../../run_readme_step.sh README.ko.md 검증 ${{ matrix.platform }}
 
       - name: Tutorial logs (on failure)
         if: failure()
@@ -646,14 +671,59 @@ jobs:
       - name: Stop tutorial processes and Redis
         if: always()
         working-directory: examples/zlink-node-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md 종료 linux
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
+        run: bash ../../run_readme_step.sh README.ko.md 종료 ${{ matrix.platform }}
 
-      - name: Sample run (README's own 실행/linux block)
+      - name: Sample install (README's own 내려받기와 설치 block)
         working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
+        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" ${{ matrix.platform }}
+
+      # npm records the hash of every file it installed in node_modules/.package-lock.json.
+      - name: Confirm the examples installed nothing but the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: node {0}
+        run: |
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const hashes = new Map(fs.readdirSync('packages').map((file) =>
+            [`sha512-${crypto.createHash('sha512').update(fs.readFileSync(`packages/${file}`)).digest('base64')}`, file]));
+          const root = 'examples/zlink-node-examples';
+          const samples = fs.readdirSync(`${root}/samples`).map((name) => `samples/${name}`)
+            .filter((example) => fs.existsSync(`${root}/${example}/package.json`));
+          let failed = samples.length === 0;
+          for (const example of ['quickstart', 'tutorial', ...samples]) {
+            const { packages } = JSON.parse(fs.readFileSync(`${root}/${example}/node_modules/.package-lock.json`, 'utf8'));
+            // The binding, @zlink-systems/zlink, is already published.
+            const ours = Object.entries(packages).filter(([location]) => /node_modules\/@zlink-systems\/(?!zlink$)[^/]+$/.test(location));
+            if (ours.length === 0) failed = true;
+            console.log(`${example}: ${ours.length} packages`);
+            for (const [location, { integrity, resolved }] of ours) {
+              const file = hashes.get(integrity);
+              if (!file) failed = true;
+              console.log(file ? `  ${file} ${integrity}` : `::error::${example}/${location} is not a file this run built: ${resolved}`);
+            }
+          }
+          if (failed) { console.log('::error::the examples do not all use the packages of this run'); process.exit(1); }
+
+      - name: Prepare sample run artifact directory
+        run: mkdir -p sample-run
+
+      - name: Sample run (README's own 실행 block, one sample at a time)
+        working-directory: examples/zlink-node-examples/samples
+        env:
+          TMPDIR: ${{ github.workspace }}/sample-run
+          TEMP: ${{ github.workspace }}/sample-run
+          TMP: ${{ github.workspace }}/sample-run
+        run: bash ../../run_readme_step.sh README.ko.md 실행 ${{ matrix.platform }} each
+
+      # A sample keeps its logs only when it fails.
+      - name: Upload sample logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-run-node-${{ matrix.platform }}
+          path: sample-run
+          retention-days: 7
+          if-no-files-found: warn
 
   godot-linux:
     name: Godot / ubuntu-24.04 (no checkout)
