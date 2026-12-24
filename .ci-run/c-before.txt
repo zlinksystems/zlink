@@ -1,0 +1,2 @@
+build
+timeout 900 node --test $NEW > $OUT/b.log 2>&1; echo "before the fix rc=$?"; count $OUT/b.log; grep -E '^ *(✔|✖|ok|not ok)' $OUT/b.log | sed 's/([0-9.]*ms)//' | cut -c1-160; grep -E 'FACT|TypeError|is not a function|^  error:' $OUT/b.log | cut -c1-300 | sort | uniq -c | head -40

@@ -664,6 +664,14 @@ export class DefaultZLinkSpotManager {
   }
 
   async abortRelocationSpot(activation: ZLinkSpotActivation): Promise<void> {
+    if (activation.serialExecutor.isPreparing) {
+      // Messages queued for the discarded staging never reach a handler.
+      activation.actorDispatch?.closeSubscriptions();
+      activation.serial.closeAdmission();
+      activation.serial.visitPendingApplication((record) => {
+        record.operation = () => undefined;
+      });
+    }
     await this.activationLifecycle.discardPreparation(activation);
     this.activations.detachRelocated(activation.meshName, activation.spotId);
     await activation.timers.dispose();
@@ -2056,9 +2064,16 @@ export class DefaultZLinkSpotManager {
           record.topic!,
           record.parts,
           record.sourceNodeRid as unknown as RoutingId | null,
-          record.applicationMetadata
+          record.applicationMetadata,
+          record.spotTargetAdmission,
+          record.publishTurn
         );
-      await (admit === undefined ? dispatch() : admit(dispatch));
+      try {
+        await (admit === undefined ? dispatch() : admit(dispatch));
+      } finally {
+        // A publish that ended without a handler turn is no longer the Spot's work.
+        record.publishTurn?.take();
+      }
       return;
     }
     const tracer = this.options.dispatchErrors?.flow;
@@ -2107,8 +2122,9 @@ export class DefaultZLinkSpotManager {
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
-          if (record.kind === ReceiveKind.SpotSend) {
+          if (relocationAdmission === undefined)
             await this.ensureInstanceApplicationActivation(meshName, spotId);
+          if (record.kind === ReceiveKind.SpotSend) {
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
             return;
           }
@@ -2117,8 +2133,6 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          if (relocationAdmission === undefined)
-            await this.ensureInstanceApplicationActivation(meshName, spotId);
           const response = await this.routedSpotPackets.requestEncoded(
             spotId,
             packetName,
