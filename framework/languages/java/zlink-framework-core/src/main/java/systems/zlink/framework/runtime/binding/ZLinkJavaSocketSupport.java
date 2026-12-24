@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConnectResult;
 import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.PublishOperation;
 import systems.zlink.contracts.messaging.Received;
@@ -140,9 +141,7 @@ final class ZLinkJavaSocketSupport {
         if (result == SubmitResult.OK) return ZLinkOneWayCalls.immediateAdmission();
         if (result == SubmitResult.BACKPRESSURED) return admitted.apply(owner);
         return ZLinkOneWayCalls.adaptOneWay(
-                CompletableFuture.failedFuture(
-                        new systems.zlink.contracts.errors.ZlinkSubmitException(result)),
-                true);
+                CompletableFuture.failedFuture(new ZlinkSubmitException(result)), true);
     }
 
     /**
@@ -158,19 +157,25 @@ final class ZLinkJavaSocketSupport {
             submit.submit_sync();
             return true;
         }
-        var submission = submit.submit();
-        if (submission.result() == SubmitResult.OK) {
-            return true;
-        }
-        // The binding keeps resubmitting a backpressured send until the caller cancels it.
-        // A resubmission already in Core decides the result.
-        var admitted = submission.admitted().toCompletableFuture();
-        admitted.cancel(false);
         try {
+            var submission = submit.submit();
+            if (submission.result() == SubmitResult.OK) {
+                return true;
+            }
+            // The binding keeps resubmitting a backpressured send until the caller cancels it.
+            // A resubmission already in Core decides the result.
+            var admitted = submission.admitted().toCompletableFuture();
+            admitted.cancel(false);
             ZLinkCompletionBridge.await(admitted);
             return true;
         } catch (CancellationException withdrawn) {
             return false;
+        } catch (ZlinkSubmitException refused) {
+            // Core has no slot left to report writability, so the binding kept nothing.
+            if (refused.getResult() == SubmitResult.BACKPRESSURED) {
+                return false;
+            }
+            throw refused;
         }
     }
 
