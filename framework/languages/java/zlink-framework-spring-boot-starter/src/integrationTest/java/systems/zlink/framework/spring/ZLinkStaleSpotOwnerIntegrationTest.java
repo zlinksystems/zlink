@@ -365,11 +365,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                                                                         .decode(snapshot.payload())
                                                                         .orElseThrow();
                                                         if (authority.state()
-                                                                        == ZLinkServiceAuthorityPayloadCodec
-                                                                                .State.READY
-                                                                && authority
-                                                                        .activationRecoveryState()
-                                                                        .isEmpty())
+                                                                == ZLinkServiceAuthorityPayloadCodec
+                                                                        .State.READY)
                                                             steadyInstance.complete(null);
                                                     }
                                                     return result;

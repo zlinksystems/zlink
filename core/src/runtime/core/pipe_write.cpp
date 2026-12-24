@@ -27,7 +27,16 @@ std::atomic<zlink::pipe_write_commit_test_hook_fn> pipe_write_commit_test_hook (
   NULL);
 std::atomic<void *> pipe_write_commit_test_hook_userdata (NULL);
 thread_local zlink::pipe_credit_wait_test_hook_fn credit_wait_test_hook = NULL;
+thread_local zlink::pipe_credit_wait_test_hook_fn before_credit_wait_test_hook = NULL;
+thread_local void *before_credit_wait_test_userdata = NULL;
 thread_local void *credit_wait_test_userdata = NULL;
+}
+
+void zlink::test_set_pipe_before_credit_wait_hook (
+  pipe_credit_wait_test_hook_fn hook_, void *userdata_)
+{
+    before_credit_wait_test_hook = hook_;
+    before_credit_wait_test_userdata = userdata_;
 }
 
 void zlink::test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
@@ -208,17 +217,27 @@ bool zlink::pipe_t::wait_for_record_credit_unlocked (
         <= _peers_bytes_read.load (std::memory_order_acquire))
         return false;
 
+#ifdef ZLINK_BUILD_TESTS
+    if (before_credit_wait_test_hook)
+        before_credit_wait_test_hook (before_credit_wait_test_userdata);
+#endif
     arm_hwm_credit_wait_unlocked (record_bytes_, allow_empty_pipe_exception_);
     // Recheck planned_hwm after arming: if the target changed before the
     // seq_cst fence in arm_hwm_credit_wait_unlocked(), recompute and republish
     // required with a matching seq_cst fence before sampling peer credit.
     publish_credit_wait_unlocked ();
     refresh_peer_credit_snapshot_unlocked ();
-    // An ineligible oversize multipart still refuses this submission.
-    // A batched wait lets the pipe recover for a later record.
     if (_byte_credit_wait.required.load (std::memory_order_relaxed)
-          == credit_wait_batched
-        || !credit_wait_ready_unlocked ())
+        == credit_wait_batched) {
+        // No amount of credit admits this frame. A reader that drained the
+        // pipe before it could observe the wait has nothing left to read and
+        // sends no wake, so keep the pipe writable for a later record.
+        if (_bytes_written.load (std::memory_order_acquire)
+            <= _peers_bytes_read.load (std::memory_order_acquire))
+            clear_hwm_credit_wait_unlocked ();
+        return false;
+    }
+    if (!credit_wait_ready_unlocked ())
         return false;
 
     clear_hwm_credit_wait_unlocked ();
@@ -938,7 +957,7 @@ bool zlink::pipe_t::try_write_complete_record_and_flush (
         || _registry_accounting || _conflate || !_out_pipe
         || _out_incomplete_bytes != 0
         || _out_incomplete_payload_bytes != 0
-        || _out_multipart_started_empty || _out_owner_message_started
+        || _out_owner_message_started
         || _out_owner_message_start_pending)
         return false;
 
@@ -1055,7 +1074,6 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
                 && !msg_->is_delimiter ()
                 && _out_incomplete_bytes == 0
                 && _out_incomplete_payload_bytes == 0
-                && !_out_multipart_started_empty
                 && !_out_owner_message_started
                 && !_out_owner_message_start_pending)) {
         if (admission_out_)
@@ -1255,8 +1273,6 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
-    const bool multipart_started_empty_before =
-      _out_multipart_started_empty;
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         if (admission_out_)
             *admission_out_ = pipe_message_admission_too_large;
@@ -1276,7 +1292,6 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         && _out_incomplete_payload_bytes > max_message_bytes) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
-        _out_multipart_started_empty = multipart_started_empty_before;
         errno = EMSGSIZE;
         if (admission_out_)
             *admission_out_ = pipe_message_admission_too_large;
@@ -1288,12 +1303,8 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     const bool account_oversize =
       commits_bytes && counted_pending_message_ref (*msg_)
       && !_transport_pair_write_held;
-    if (more && incomplete_before == 0) {
+    if (more && incomplete_before == 0)
         refresh_peer_credit_snapshot_unlocked ();
-        _out_multipart_started_empty =
-          _bytes_written.load (std::memory_order_acquire)
-          <= _peers_bytes_read.load (std::memory_order_acquire);
-    }
     bool commit_credit_ready =
       write_mode_ == pipe_write_unchecked
       || (write_mode_ == pipe_write_final && !commits_bytes)
@@ -1301,13 +1312,13 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         _out_incomplete_bytes, _out_incomplete_payload_bytes, false,
         &max_message_bytes);
     if (!commit_credit_ready) {
-        // The first frame fixes empty-queue eligibility. All parts of an
-        // owner-submitted record are present; incremental input can extend
-        // the exception only to FINAL. Keep ordinary HWM admission above
-        // independent of this exceptional policy.
+        // A record may exceed the HWM once every earlier record has left the
+        // pipe, even if some were still queued at its first frame. All parts
+        // of an owner-submitted record are present; incremental input can
+        // extend the exception only to FINAL. Keep ordinary HWM admission
+        // above independent of this exceptional policy.
         const bool allow_empty_pipe_exception =
-          (_out_multipart_started_empty || (!more && incomplete_before == 0))
-          && (!more || write_mode_ == pipe_write_complete_record);
+          !more || write_mode_ == pipe_write_complete_record;
         commit_credit_ready =
           allow_empty_pipe_exception
           && can_commit_bytes_with_peer_snapshot_unlocked (
@@ -1319,7 +1330,6 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         if (!commit_credit_ready) {
             _out_incomplete_bytes = incomplete_before;
             _out_incomplete_payload_bytes = payload_before;
-            _out_multipart_started_empty = multipart_started_empty_before;
             errno = EAGAIN;
             if (admission_out_)
                 *admission_out_ = pipe_message_admission_hwm_full;
@@ -1367,7 +1377,6 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         }
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
         if (incomplete_before != 0)
             publish_outbound_provisional_unlocked ();
         // Publishing a conflated frame can lower the total read above.
@@ -1450,7 +1459,6 @@ void zlink::pipe_t::rollback_unlocked (bool publish_peer_control_)
           _out_physical_queue, _out_incomplete_bytes);
     _out_incomplete_bytes = 0;
     _out_incomplete_payload_bytes = 0;
-    _out_multipart_started_empty = false;
     _decoder_multipart_started_empty = false;
     //  The owner's accepted-but-unwritten part is gone with the rest of the
     //  message, so the in-progress exception ends here.

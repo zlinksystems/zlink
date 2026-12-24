@@ -1698,10 +1698,11 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             targetNodeGeneration: 5,
             targetOwnerLeaseGeneration: 9
         );
-        state.RecordRelocatedSessionAccepted(sessionRid);
+        Assert.True(state.RecordRelocatedSessionAccepted("binding-1", acceptedHighWater: 10));
 
-        Assert.True(state.TryGetBoundSession(out var beforeAck));
-        Assert.Equal((ulong)11, beforeAck.AuthorityOwnerGeneration);
+        // Command 44 has no reply, so the binding follows the commit and not the route update.
+        Assert.True(state.TryGetBoundSession(out var committed));
+        Assert.Equal((ulong)12, committed.AuthorityOwnerGeneration);
         Assert.True(state.TryGetCommittedRelocationSessionRoute("handoff-1", out var firstCommit));
         Assert.True(
             state.TryGetCommittedRelocationSessionRoute("handoff-1", out var retriedCommit)
@@ -1756,11 +1757,8 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             targetOwnerLeaseGeneration: 9
         );
 
-        state.RecordRelocatedSessionAccepted(sessionRid, acceptedHighWater: 13);
-        state.RecordRelocatedSessionAccepted(sessionRid, acceptedHighWater: 11);
-
-        Assert.True(state.TryGetCommittedRelocationSessionRoute("handoff-1", out var committed));
-        Assert.Equal((ulong)13, committed.Route.AcceptedHighWater);
+        Assert.True(state.RecordRelocatedSessionAccepted("binding-1", acceptedHighWater: 13));
+        Assert.False(state.RecordRelocatedSessionAccepted("binding-1", acceptedHighWater: 11));
 
         state.CompleteRelocationSessionRoute("handoff-1");
         Assert.True(state.TryGetBoundSession(out var completed));
@@ -1791,7 +1789,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             )
         );
 
-        Assert.False(state.TryGetBoundSessionForOutbound(out _));
+        Assert.False(state.TryGetBoundSession(out _));
         state.MarkRelocationSessionAuthorityCommitted(
             "handoff-1",
             new ZLinkBackendActorRef(targetNode, "actor-1", 7),
@@ -1801,17 +1799,16 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             targetOwnerLeaseGeneration: 9
         );
 
-        Assert.False(state.TryGetBoundSession(out _));
-        Assert.True(state.TryGetBoundSessionForOutbound(out var outbound));
+        var pushRoute = state.ResolveBoundSessionPush(close: false).Route;
+        Assert.NotNull(pushRoute);
+        Assert.Equal(pushRoute, state.ResolveBoundSessionPush(close: true).Route);
+        Assert.True(state.TryGetBoundSession(out var outbound));
         Assert.Equal(sessionNode, outbound.SessionNodeRid);
         Assert.Equal(sessionRid, outbound.SessionRid);
         Assert.Equal("binding-1", outbound.BindingToken);
         Assert.Equal((ulong)12, outbound.AuthorityOwnerGeneration);
-
-        Assert.True(state.TryGetBoundSessionForInbound(out var inbound));
-        Assert.Equal(outbound, inbound);
-        Assert.Equal((ulong)5, inbound.TargetNodeGeneration);
-        Assert.Equal((ulong)9, inbound.OwnerLeaseGeneration);
+        Assert.Equal((ulong)5, outbound.TargetNodeGeneration);
+        Assert.Equal((ulong)9, outbound.OwnerLeaseGeneration);
 
         state.CompleteRelocationSessionRoute("handoff-1");
         Assert.True(state.TryGetBoundSession(out var completed));
@@ -1864,14 +1861,14 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             targetOwnerLeaseGeneration: 9
         );
 
-        Assert.True(state.TryGetBoundSessionForOutbound(out var outbound));
+        Assert.True(state.TryGetBoundSession(out var outbound));
         Assert.Equal((ulong)12, outbound.AuthorityOwnerGeneration);
         Assert.Equal((ulong)5, outbound.TargetNodeGeneration);
         Assert.Equal((ulong)9, outbound.OwnerLeaseGeneration);
     }
 
     [Fact]
-    public void Pending_Relocation_Disconnect_Uses_The_Target_Projection_And_Cancels_It()
+    public void Pending_Relocation_Disconnect_Uses_The_Target_Projection_And_Keeps_The_Route_Update()
     {
         var state = new ZLinkActorRuntimeState("actor-1");
         var targetNode = RoutingId.From("target-node");
@@ -1922,8 +1919,9 @@ public sealed class ActorHandoffTests : IAsyncLifetime
 
         state.UnbindSession(bindingToken);
 
-        Assert.False(state.TryGetCommittedRelocationSessionRoute("handoff-1", out _));
-        Assert.False(state.TryGetBoundSessionForInbound(out _));
+        // The Session owner drops an update of a binding it no longer has.
+        Assert.True(state.TryGetCommittedRelocationSessionRoute("handoff-1", out _));
+        Assert.False(state.TryGetBoundSession(out _));
     }
 
     [Fact]

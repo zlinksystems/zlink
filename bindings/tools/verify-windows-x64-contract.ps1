@@ -133,7 +133,7 @@ Assert-SourceMatch -RelativePath "bindings/dotnet/src/Zlink/Zlink.csproj" `
     -Pattern "ZLinkBindingVersionFile.*\.\.\/\.\.\/VERSION" `
     -Message ".NET package must read bindings/dotnet/VERSION"
 Assert-SourceMatch -RelativePath "bindings/dotnet/src/Zlink/Zlink.csproj" `
-    -Pattern "(?s)ZLinkWindowsX64NativeRoot\)\\\*\.dll.*runtimes\\win-x64\\native\\%\(Filename\)" `
+    -Pattern '(?s)Rid="win-x64"[^>]*Root="\$\(ZLinkWindowsX64NativeRoot\)"[^>]*Include="zlink\.dll;' `
     -Message ".NET Windows payload must use win-x64"
 Assert-SourceMatch -RelativePath "bindings/java/build.gradle" `
     -Pattern ("(?m)^version = '" + [regex]::Escape($javaVersion) + "'$") `

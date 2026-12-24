@@ -46,7 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
-import systems.zlink.framework.runtime.locations.ZLinkInstanceActivationStartupRecovery;
+import systems.zlink.framework.runtime.locations.ZLinkEndedInstanceCreationCleanup;
 import systems.zlink.framework.runtime.locations.ZLinkLocationAutoConnectHost;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkLocationReadinessService;
@@ -177,7 +177,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private ZLinkLocationRuntimeQuery locationRuntimeQuery;
     private ZLinkLocationLifecycle locationLifecycle;
     ZLinkLocationAutoConnectHost locationAutoConnectHost;
-    private ZLinkInstanceActivationStartupRecovery instanceActivationStartupRecovery;
+    private ZLinkEndedInstanceCreationCleanup endedInstanceCreationCleanup;
     private systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher
             objectDescriptors;
     private volatile ZLinkRouteMeshRuntimeOptions routeMeshRuntimeOptions;
@@ -549,13 +549,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             if (spots != null) pendingCalls.add(spots);
             if (spots != null) spots.setCountChanged(routeMeshRuntime::signalAll);
 
-            this.instanceActivationStartupRecovery =
+            this.endedInstanceCreationCleanup =
                     this.locationStores != null
                                     && this.locationStores.authorityStore() != null
                                     && !this.meshNodes.nodesByName().isEmpty()
-                            ? new ZLinkInstanceActivationStartupRecovery(
+                            ? new ZLinkEndedInstanceCreationCleanup(
                                     this.locationStores.authorityStore(),
-                                    this.registration.relocationStore(),
                                     this.meshNodes.nodesByName())
                             : null;
 
@@ -1039,9 +1038,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         : this.spotRetire.startup())
                 .thenCompose(
                         ignored ->
-                                this.instanceActivationStartupRecovery == null
+                                this.endedInstanceCreationCleanup == null
                                         ? CompletableFuture.completedFuture(null)
-                                        : this.instanceActivationStartupRecovery.start())
+                                        : this.endedInstanceCreationCleanup.start())
                 .thenCompose(
                         ignored ->
                                 ZLinkFrameworkAutoConnectSubsystem.start(

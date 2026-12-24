@@ -2055,7 +2055,8 @@ export class DefaultZLinkSpotManager {
         activation.actorDispatch!.dispatchSubscriptionRecord(
           record.topic!,
           record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null
+          record.sourceNodeRid as unknown as RoutingId | null,
+          record.applicationMetadata
         );
       await (admit === undefined ? dispatch() : admit(dispatch));
       return;
