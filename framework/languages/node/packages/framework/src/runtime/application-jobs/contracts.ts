@@ -7,7 +7,7 @@ export interface ApplicationJobPermitPort {
   reacquire?(signal: AbortSignal): Promise<ApplicationJobPermitPort>;
   readonly origin: ApplicationJobOrigin;
   readonly detachedForHandlerTurn: boolean;
-  markApplicationQueued(): void;
+  markApplicationQueued(payloadBytes?: number): void;
   /** Transfers ingress-record cleanup to a detached exact-target handler turn. */
   detachForHandlerTurn(): void;
   releaseBeforeHandler(): void;
@@ -29,7 +29,8 @@ export interface ApplicationJobQueuePort {
   ): ApplicationJobReceiveRotationPort;
   acquire(
     signal: AbortSignal | undefined,
-    origin: ApplicationJobOrigin
+    origin: ApplicationJobOrigin,
+    countBound?: boolean
   ): Promise<ApplicationJobPermitPort>;
   /** Returns a grant now, or registers one FIFO waiter that later calls resume. */
   acquireOrResume(
