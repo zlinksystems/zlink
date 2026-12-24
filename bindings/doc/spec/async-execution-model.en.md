@@ -178,14 +178,16 @@ High-level cancellation cancels the caller's wait on a language terminal, not th
   no difference whether the wait on `admitted` or on `reply` is cancelled. The binding document of each language defines which action is a
   cancellation.
   - Once the cancellation is decided, no new resubmission starts. If no resubmission is in progress, the operation is withdrawn at once:
-    the staging is released, and `admitted` and `reply` end as cancelled.
-  - If a resubmission is in progress, the result of that one attempt decides. If it was admitted, the message is sent, `admitted`
-    succeeds, and `reply` ends as cancelled. If it is `BACKPRESSURED` again, the operation is withdrawn as above. If the submit failed, the
-    operation ends with that error. A result object that the language's cancellation already ended as cancelled stays cancelled.
-  - The staging is released once and each stage ends once, and only then does the caller get the result.
-  - The wait token of a withdrawn operation is discarded when its WRITABLE is taken out later. Core holds one
-    [completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission) until that record is
-    taken out or the socket closes.
+    the staging is released, and `admitted` of a SEND, or `admitted` and `reply` of a REQUEST, end as cancelled.
+  - If a resubmission is in progress, the result of that one attempt decides. If it was admitted, the message is sent and `admitted`
+    succeeds, and only `reply` of a REQUEST ends as cancelled. If it is `BACKPRESSURED` again, the operation is withdrawn as above. If the
+    submit failed, the operation ends with that error.
+  - If the language's cancellation already ended a public result object as cancelled, that object stays as it is, and the result above
+    applies only to the stages that have not ended. Otherwise the caller gets the result after the staging is released and the stages are
+    decided. The staging and each stage end only once.
+  - If a wait token has not been taken out when the operation is withdrawn, the WRITABLE that comes later is taken out and discarded.
+    Core's [completion reservation](../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission) returns
+    then. When the socket or context closes, Core cleans up the token, so nothing waits for it.
 - A late completion releases the native payload and state but does not complete the public waiter again.
   A successful ID `0` send whose cancellation was decided first is also not completed again as success.
 - If socket close or context termination makes completion unavailable, the binding completes only the
@@ -237,10 +239,11 @@ Raw C completion observations follow the
 - A send/request canceled before invocation returns cancellation to the caller terminal and sends
   no corresponding message to the peer.
 - When a SEND or REQUEST that waits as `BACKPRESSURED` is cancelled before its resubmission starts, the peer does not receive that message
-  after room appears, and a message submitted later is sent. `admitted` and `reply` each end once as cancelled. For a REQUEST the result is
-  the same whichever wait is cancelled.
-- When the cancellation comes while a resubmission is in progress, only `reply` of an admitted REQUEST ends as cancelled, an operation that
-  was blocked again is not sent at the next WRITABLE either, and one whose submit failed ends with that error. Each stage ends only once.
+  after room appears, and a message submitted later is sent. `admitted` of a SEND, or `admitted` and `reply` of a REQUEST, each end once as
+  cancelled. For a REQUEST the result is the same whichever wait is cancelled.
+- When the cancellation comes while a resubmission is in progress, an admitted message is sent, `admitted` succeeds, and only `reply` of a
+  REQUEST ends as cancelled. An operation that was blocked again is not sent at the next WRITABLE either, and one whose submit failed ends
+  with that error. A public result object that already ended as cancelled does not change.
 - If caller wait cancellation wins after successful submit, a later reply neither changes the caller's
   cancellation result to success nor completes the terminal again.
 - Socket close finishes live waiters with the corresponding lifecycle error and cleans up Core tokens.

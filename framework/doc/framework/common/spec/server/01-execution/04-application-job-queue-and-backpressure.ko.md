@@ -436,8 +436,8 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   그대로 쌓인다. 그러면 Core가 byte 상한에 걸리고, 보내는 쪽이 거기서 막힌다(§1).
 
 내부 확인 조건 — 새 socket은 상태를 적용할 대상 registry에 먼저 게시하고, 자기 차례에 현재 host pressure 상태를
-적용한 뒤에 receive를 시작한다. 그래서 게시와 겹친 전이도 그 socket에 적용된다. Close는 먼저 registry에서 socket을 제거한 뒤 진행한다는 순서는 registry 구현의
-white-box 불변 조건이다. Binding 호출은 queue, registry와 user callback lock 밖에서
+적용한 뒤에 receive를 시작한다. 그래서 게시와 겹친 전이도 그 socket에 적용된다. Close는 먼저 registry에서 socket을 제거한 뒤
+진행한다. 이 순서는 registry 구현의 white-box 불변 조건이다. Binding 호출은 queue, registry와 user callback lock 밖에서
 수행한다. Close와 경쟁한 lifecycle 결과 외의 설정 실패는 진단과 metric에 기록한다.
 
 ## 7. Send completion과의 합성
