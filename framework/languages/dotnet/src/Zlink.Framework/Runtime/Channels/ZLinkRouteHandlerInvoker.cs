@@ -10,8 +10,7 @@ internal sealed class ZLinkRouteHandlerInvoker(
         string routerChannelId,
         RoutingId sourceRid,
         ZLinkEnvelopeHeader header,
-        IReadOnlyList<Message> parts,
-        ZLinkMultipartPayloadView? payloadView,
+        ZLinkMultipartPayloadView parts,
         CancellationToken cancellationToken,
         ZLinkMessageMetadata? metadata,
         DateTimeOffset? receivedAt,
@@ -19,9 +18,9 @@ internal sealed class ZLinkRouteHandlerInvoker(
         ZLinkDispatchErrorReporter dispatchErrors
     )
     {
-        var decoded = payloadView is { } view
-            ? scope.TryDecode(
-                view,
+        if (
+            !scope.TryDecode(
+                parts,
                 descriptor.MessageType,
                 header.ContentType,
                 codecs,
@@ -29,19 +28,10 @@ internal sealed class ZLinkRouteHandlerInvoker(
                 ZLinkDispatchErrorAction.Drop,
                 out var message
             )
-            : scope.TryDecode(
-                parts,
-                descriptor.MessageType,
-                header.ContentType,
-                codecs,
-                dispatchErrors,
-                ZLinkDispatchErrorAction.Drop,
-                out message
-            );
-        if (!decoded)
+        )
             return;
 
-        var ownedMessage = payloadView is not null ? message as Message : null;
+        var rawMessage = message as Message;
         try
         {
             var context = new ZLinkRouteMessageContext(
@@ -69,7 +59,7 @@ internal sealed class ZLinkRouteHandlerInvoker(
         }
         finally
         {
-            ownedMessage?.Dispose();
+            rawMessage?.Dispose();
         }
     }
 

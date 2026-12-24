@@ -217,7 +217,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             : null;
         using (received)
         {
-            if (received.PartCount == 0)
+            if (received.ApplicationPayloadView.Count == 0)
             {
                 HandleProtocolError(received, ZLinkEnvelopeCodec.MissingHeader());
                 return;
@@ -228,16 +228,9 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             {
                 header =
                     decodedHeader
-                    ?? (
-                        received.ApplicationPayloadView is { } view
-                            ? ZLinkEnvelopeCodec.DecodeHeader(
-                                view,
-                                _dispatchErrors.Flow.CaptureEnabled
-                            )
-                            : ZLinkEnvelopeCodec.DecodeHeader(
-                                received.Parts,
-                                _dispatchErrors.Flow.CaptureEnabled
-                            )
+                    ?? ZLinkEnvelopeCodec.DecodeHeader(
+                        received.ApplicationPayloadView,
+                        _dispatchErrors.Flow.CaptureEnabled
                     );
                 ZLinkEnvelopeCodec.ValidateDispatchHeader(header);
             }
@@ -327,22 +320,8 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                 if (received.ChannelName is { } channelName)
                     await DispatchChannelAsync(received, channelName, header, cancellationToken)
                         .ConfigureAwait(false);
-                else if (received.ApplicationPayloadView is { } payloadView)
-                    await DispatchNodeRouteAsync(
-                            received,
-                            header,
-                            received.Parts,
-                            cancellationToken,
-                            payloadView
-                        )
-                        .ConfigureAwait(false);
                 else
-                    await DispatchNodeRouteAsync(
-                            received,
-                            header,
-                            received.Parts,
-                            cancellationToken
-                        )
+                    await DispatchNodeRouteAsync(received, header, cancellationToken)
                         .ConfigureAwait(false);
             }
         }
@@ -359,9 +338,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
     private async ValueTask DispatchNodeRouteAsync(
         ZLinkBackendRouteReceived received,
         ZLinkEnvelopeHeader header,
-        IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken,
-        ZLinkMultipartPayloadView? payloadView = null
+        CancellationToken cancellationToken
     )
     {
         var isRequest = header.Kind == ZLinkMessageKind.Request;
@@ -411,8 +388,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                         _meshName.Value,
                         sourceRid,
                         header,
-                        parts,
-                        payloadView,
+                        received.ApplicationPayloadView,
                         cancellationToken,
                         received.Metadata,
                         received.ReceivedAt,
@@ -429,41 +405,28 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         }
 
-        object? message;
-        ZLinkFrameworkException? decodeError;
-        var decoded = payloadView is { } requestView
-            ? scope.TryDecode(
-                requestView,
+        if (
+            !scope.TryDecode(
+                received.ApplicationPayloadView,
                 descriptor.MessageType,
                 header.ContentType,
                 _codecs,
                 _dispatchErrors,
                 ZLinkDispatchErrorAction.ReplyError,
                 "node route request",
-                out message,
-                out decodeError
+                out var message,
+                out var decodeError
             )
-            : scope.TryDecode(
-                parts,
-                descriptor.MessageType,
-                header.ContentType,
-                _codecs,
-                _dispatchErrors,
-                ZLinkDispatchErrorAction.ReplyError,
-                "node route request",
-                out message,
-                out decodeError
-            );
-        if (!decoded)
+        )
         {
             await ReplyErrorAsync(received, header, decodeError!, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
-        // Decoding a raw Message from the view copies it, so this turn owns the copy
-        // until the reply is written; from parts it is the received part itself.
-        using var ownedRequest = payloadView is not null ? message as Message : null;
+        // Decoding a raw Message copies it, so this turn owns the copy until the reply is
+        // written. The reply may be the request itself.
+        using var ownedRequest = message as Message;
         ZLinkRouteHandlerReply reply;
         try
         {
@@ -512,90 +475,47 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         switch (header.Kind)
         {
             case ZLinkMessageKind.Request:
-                if (received.ApplicationPayloadView is { } requestView)
-                    await _channelRequestPipeline
-                        .DispatchAsync(
-                            channelName,
-                            requestView,
-                            header,
-                            (Self: this, received, cancellationToken),
-                            static (s, replyHeader, reply, replyType) =>
-                                s.Self.SubmitEnvelopeAsync(
-                                    s.received,
-                                    replyHeader,
-                                    reply,
-                                    replyType,
-                                    s.cancellationToken
-                                ),
-                            static (s, errorHeader) =>
-                                s.Self.SubmitEnvelopeAsync(
-                                    s.received,
-                                    errorHeader,
-                                    null,
-                                    null,
-                                    s.cancellationToken
-                                ),
-                            cancellationToken,
-                            metadata,
-                            received.SourceNodeRid,
-                            received.ReceivedAt
-                        )
-                        .ConfigureAwait(false);
-                else
-                    await _channelRequestPipeline
-                        .DispatchAsync(
-                            channelName,
-                            received.Parts,
-                            header,
-                            (Self: this, received, cancellationToken),
-                            static (s, replyHeader, reply, replyType) =>
-                                s.Self.SubmitEnvelopeAsync(
-                                    s.received,
-                                    replyHeader,
-                                    reply,
-                                    replyType,
-                                    s.cancellationToken
-                                ),
-                            static (s, errorHeader) =>
-                                s.Self.SubmitEnvelopeAsync(
-                                    s.received,
-                                    errorHeader,
-                                    null,
-                                    null,
-                                    s.cancellationToken
-                                ),
-                            cancellationToken,
-                            metadata,
-                            received.SourceNodeRid,
-                            received.ReceivedAt
-                        )
-                        .ConfigureAwait(false);
+                await _channelRequestPipeline
+                    .DispatchAsync(
+                        channelName,
+                        received.ApplicationPayloadView,
+                        header,
+                        (Self: this, received, cancellationToken),
+                        static (s, replyHeader, reply, replyType) =>
+                            s.Self.SubmitEnvelopeAsync(
+                                s.received,
+                                replyHeader,
+                                reply,
+                                replyType,
+                                s.cancellationToken
+                            ),
+                        static (s, errorHeader) =>
+                            s.Self.SubmitEnvelopeAsync(
+                                s.received,
+                                errorHeader,
+                                null,
+                                null,
+                                s.cancellationToken
+                            ),
+                        cancellationToken,
+                        metadata,
+                        received.SourceNodeRid,
+                        received.ReceivedAt
+                    )
+                    .ConfigureAwait(false);
                 return;
             case ZLinkMessageKind.Command:
-                if (received.ApplicationPayloadView is { } commandView)
-                    await _channelCommandPipeline
-                        .DispatchAsync(
-                            channelName,
-                            commandView,
-                            header,
-                            cancellationToken,
-                            metadata,
-                            received.SourceNodeRid,
-                            received.ReceivedAt
-                        )
-                        .ConfigureAwait(false);
-                else
-                    await _channelCommandPipeline
-                        .DispatchAsync(
-                            channelName,
-                            received.Parts,
-                            header,
-                            cancellationToken,
-                            metadata,
-                            received.SourceNodeRid,
-                            received.ReceivedAt
-                        )
-                        .ConfigureAwait(false);
+                await _channelCommandPipeline
+                    .DispatchAsync(
+                        channelName,
+                        received.ApplicationPayloadView,
+                        header,
+                        cancellationToken,
+                        metadata,
+                        received.SourceNodeRid,
+                        received.ReceivedAt
+                    )
+                    .ConfigureAwait(false);
                 return;
         }
     }

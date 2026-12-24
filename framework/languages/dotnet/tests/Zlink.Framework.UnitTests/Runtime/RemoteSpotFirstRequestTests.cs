@@ -137,10 +137,10 @@ public sealed class RemoteSpotFirstRequestTests
         using var reply = Message.From("delayed-reply");
         Assert.Equal(SubmitResult.Ok, received.Reply([reply]));
         using var result = await request.WaitAsync(bound.Token);
-        Assert.Equal(1, result.PartCount);
+        Assert.Equal(1, result.ApplicationPayloadView.Count);
         Assert.Equal(
             "delayed-reply",
-            System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView!.Value.GetSpan(0))
+            System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView.GetSpan(0))
         );
         Assert.True(admission.IsAdmitted);
         var connected = requester.ObservePeerRoute(target);

@@ -1019,9 +1019,7 @@ public sealed class MeshApplicationWorkerTests
                             .ApplicationJobAdmission!.ReleaseForHandlerStartAsync()
                             .GetAwaiter()
                             .GetResult();
-                        var value = received.ApplicationPayloadView is { } view
-                            ? view.GetSpan(0)[0]
-                            : received.Parts[0].ToArray()[0];
+                        var value = received.ApplicationPayloadView.GetSpan(0)[0];
                         if (value == 0)
                         {
                             firstStarted.TrySetResult();
@@ -1061,12 +1059,8 @@ public sealed class MeshApplicationWorkerTests
             if (secondRequest)
             {
                 using var reply = await requests[^1].WaitAsync(TimeSpan.FromSeconds(1));
-                Assert.True(reply.ApplicationPayloadView.HasValue);
-                Assert.Equal(1, reply.ApplicationPayloadView.Value.Count);
-                Assert.Equal(
-                    new byte[] { 1 },
-                    reply.ApplicationPayloadView.Value.GetSpan(0).ToArray()
-                );
+                Assert.Equal(1, reply.ApplicationPayloadView.Count);
+                Assert.Equal(new byte[] { 1 }, reply.ApplicationPayloadView.GetSpan(0).ToArray());
                 requests.RemoveAt(requests.Count - 1);
             }
             if (firstRequest)
@@ -1080,12 +1074,8 @@ public sealed class MeshApplicationWorkerTests
         foreach (var request in requests)
             using (var reply = await request.WaitAsync(TimeSpan.FromSeconds(5)))
             {
-                Assert.True(reply.ApplicationPayloadView.HasValue);
-                Assert.Equal(1, reply.ApplicationPayloadView.Value.Count);
-                Assert.Equal(
-                    new byte[] { 0 },
-                    reply.ApplicationPayloadView.Value.GetSpan(0).ToArray()
-                );
+                Assert.Equal(1, reply.ApplicationPayloadView.Count);
+                Assert.Equal(new byte[] { 0 }, reply.ApplicationPayloadView.GetSpan(0).ToArray());
             }
         await pump.DisposeAsync();
         await runner.StopAsync();

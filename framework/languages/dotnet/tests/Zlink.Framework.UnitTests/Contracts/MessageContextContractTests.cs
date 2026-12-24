@@ -434,7 +434,7 @@ public sealed class MessageContextContractTests
         {
             await pipeline.DispatchAsync(
                 "channel-a",
-                parts,
+                new ZLinkMultipartPayloadView(parts),
                 header,
                 replyState: 0,
                 (_, _, _, _) =>

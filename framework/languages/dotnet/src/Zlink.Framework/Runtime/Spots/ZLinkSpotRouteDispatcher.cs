@@ -27,7 +27,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
             : null;
         using (received)
         {
-            if (received.Parts.Count == 0)
+            if (received.ApplicationPayloadView.Count == 0)
             {
                 HandleProtocolError(received, ZLinkEnvelopeCodec.MissingHeader());
                 return;
@@ -37,7 +37,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
             try
             {
                 header = ZLinkEnvelopeCodec.DecodeHeader(
-                    received.Parts,
+                    received.ApplicationPayloadView,
                     dispatchErrors.Flow.CaptureEnabled
                 );
                 ZLinkEnvelopeCodec.ValidateDispatchPacketHeader(header);
@@ -103,7 +103,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
             {
                 if (
                     !scope.TryDecode(
-                        received.Parts,
+                        received.ApplicationPayloadView,
                         descriptor.MessageType,
                         header.ContentType,
                         codecs,
@@ -124,7 +124,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
             {
                 if (
                     !scope.TryDecode(
-                        received.Parts,
+                        received.ApplicationPayloadView,
                         descriptor.MessageType,
                         header.ContentType,
                         codecs,
@@ -136,65 +136,80 @@ internal sealed class ZLinkSpotRouteDispatcher(
                     return;
             }
 
-            if (!descriptor.IsRequest)
+            var rawMessage = message as Message;
+            try
             {
-                await scope
-                    .RunOneWayHandlerAsync(
-                        dispatchErrors,
-                        (
-                            handlerInvoker,
-                            scope,
+                if (!descriptor.IsRequest)
+                {
+                    await scope
+                        .RunOneWayHandlerAsync(
                             dispatchErrors,
+                            (
+                                handlerInvoker,
+                                scope,
+                                dispatchErrors,
+                                descriptor,
+                                message,
+                                header,
+                                received,
+                                cancellationToken
+                            ),
+                            static state =>
+                            {
+                                var invoker = state.handlerInvoker();
+                                state.scope.Trace(
+                                    state.dispatchErrors,
+                                    ZLinkMessageFlowOutcome.Dispatched
+                                );
+                                return invoker.InvokeMessageAsync(
+                                    state.descriptor,
+                                    state.message,
+                                    state.header,
+                                    state.received,
+                                    state.cancellationToken
+                                );
+                            }
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                IReadOnlyList<Message> replyParts;
+                try
+                {
+                    var reply = await handlerInvoker()
+                        .InvokeMessageAsync(
                             descriptor,
                             message,
                             header,
                             received,
                             cancellationToken
-                        ),
-                        static state =>
-                        {
-                            var invoker = state.handlerInvoker();
-                            state.scope.Trace(
-                                state.dispatchErrors,
-                                ZLinkMessageFlowOutcome.Dispatched
-                            );
-                            return invoker.InvokeMessageAsync(
-                                state.descriptor,
-                                state.message,
-                                state.header,
-                                state.received,
-                                state.cancellationToken
-                            );
-                        }
-                    )
+                        )
+                        .ConfigureAwait(false);
+                    replyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(
+                        channelName,
+                        descriptor.MessageName,
+                        header.CorrelationId,
+                        reply,
+                        descriptor.ReplyType,
+                        codecs
+                    );
+
+                    scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+                }
+                catch (Exception ex)
+                {
+                    replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(channelName, header, ex);
+                    scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
+                }
+
+                await SubmitReplyAsync(received, replyParts, cancellationToken)
                     .ConfigureAwait(false);
-                return;
             }
-
-            IReadOnlyList<Message> replyParts;
-            try
+            finally
             {
-                var reply = await handlerInvoker()
-                    .InvokeMessageAsync(descriptor, message, header, received, cancellationToken)
-                    .ConfigureAwait(false);
-                replyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(
-                    channelName,
-                    descriptor.MessageName,
-                    header.CorrelationId,
-                    reply,
-                    descriptor.ReplyType,
-                    codecs
-                );
-
-                scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+                rawMessage?.Dispose();
             }
-            catch (Exception ex)
-            {
-                replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(channelName, header, ex);
-                scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
-            }
-
-            await SubmitReplyAsync(received, replyParts, cancellationToken).ConfigureAwait(false);
         }
     }
 

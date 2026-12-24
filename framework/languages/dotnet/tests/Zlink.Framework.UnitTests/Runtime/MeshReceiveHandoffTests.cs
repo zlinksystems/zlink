@@ -240,9 +240,7 @@ public sealed class MeshReceiveHandoffTests
                 _mailboxTurn = Interlocked.Increment(ref turns);
                 foreach (var record in records)
                 {
-                    var header = record.ApplicationPayloadView is { } view
-                        ? ZLinkEnvelopeCodec.DecodeHeader(view)
-                        : ZLinkEnvelopeCodec.DecodeHeader(record.Parts);
+                    var header = ZLinkEnvelopeCodec.DecodeHeader(record.ApplicationPayloadView);
                     capture.Claims[header.CorrelationId!] = (
                         Environment.CurrentManagedThreadId,
                         _mailboxTurn
@@ -557,9 +555,9 @@ public sealed class MeshReceiveHandoffTests
                     using (record)
                     {
                         Assert.Equal(sourceRid, record.SourceNodeRid);
-                        Assert.Equal(1, record.PartCount);
-                        Assert.True(record.ApplicationPayloadView.HasValue);
-                        var marker = record.ApplicationPayloadView.Value.GetSpan(0)[0];
+                        Assert.Empty(record.Parts);
+                        Assert.Equal(1, record.ApplicationPayloadView.Count);
+                        var marker = record.ApplicationPayloadView.GetSpan(0)[0];
                         Interlocked.Increment(ref handlerCount);
                         if (marker == 1)
                         {

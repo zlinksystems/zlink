@@ -70,7 +70,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         SourceNodeGeneration = sourceNodeGeneration;
         RequestSource = requestSource;
         DeadlineUnixMs = deadlineUnixMs;
-        ApplicationPayloadView = applicationPayloadView;
+        ApplicationPayloadView = applicationPayloadView ?? new ZLinkMultipartPayloadView(parts);
         ReadyInstanceRoute = readyInstanceRoute;
         InstanceIntent = readyInstanceRoute is null
             ? instanceIntent
@@ -83,9 +83,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
 
     public IReadOnlyList<Message> Parts { get; }
 
-    internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
-
-    internal int PartCount => ApplicationPayloadView?.Count ?? Parts.Count;
+    // The one way to read the application body, whichever storage carried it here.
+    internal ZLinkMultipartPayloadView ApplicationPayloadView { get; }
 
     // The immutable application-metadata snapshot decoded from the record's
     // application-metadata frame (S8-06A). Empty when the sender attached none.

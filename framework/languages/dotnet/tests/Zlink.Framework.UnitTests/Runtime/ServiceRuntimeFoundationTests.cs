@@ -488,7 +488,7 @@ public sealed class ServiceRuntimeFoundationTests
                 ]
             )
         )
-            Assert.NotNull(reply.ApplicationPayloadView);
+            Assert.Equal(new byte[] { 1, 2, 3 }, reply.ApplicationPayloadView.GetSpan(0).ToArray());
 
         using var largeReplyPayload = Message.From(
             ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
@@ -507,7 +507,7 @@ public sealed class ServiceRuntimeFoundationTests
                 ]
             )
         )
-            Assert.NotNull(reply.ApplicationPayloadView);
+            Assert.Equal((256 * 1024) + 1, reply.ApplicationPayloadView.GetSpan(0).Length);
 
         using var invalidReplyPayload = Message.From(new byte[] { 1, 2, 3 });
         Assert.Throws<ZlinkRequestException>(() =>
@@ -2178,11 +2178,8 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(SubmitResult.Ok, received[0].Reply([replyPart]));
 
         using var reply = await request;
-        Assert.Equal(1, reply.PartCount);
-        Assert.Equal(
-            new byte[] { 9, 8, 7 },
-            reply.ApplicationPayloadView!.Value.GetSpan(0).ToArray()
-        );
+        Assert.Equal(1, reply.ApplicationPayloadView.Count);
+        Assert.Equal(new byte[] { 9, 8, 7 }, reply.ApplicationPayloadView.GetSpan(0).ToArray());
     }
 
     [Fact]
