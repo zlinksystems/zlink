@@ -144,7 +144,7 @@ import { ZLinkSpotActivationRegistry } from './spot-activation-registry';
 import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
-import { ZLinkSpotActorMembership } from './spot-actor-membership';
+import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
 
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
@@ -424,6 +424,7 @@ export class DefaultZLinkSpotManager {
           : this.activations.resolve(meshName, spotId),
       providerResolver: options.providerResolver,
       messageSerializers: options.messageSerializers,
+      closeErrorSink: options.closeErrorSink,
       dispatchErrors: options.dispatchErrors,
       entrySpotCallbacks: options.entrySpotCallbacks,
       nodeRid: options.nodeRid,
@@ -3576,29 +3577,6 @@ function requireUserActorSerialExecutor(
     );
   }
   return activation.serialExecutor;
-}
-
-function reportActorJoinCallbackFailure(
-  options: ZLinkSpotManagerOptions,
-  meshName: string,
-  actorId: string,
-  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
-  error: unknown
-): void {
-  options.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
-  const reporter = options.dispatchErrors;
-  if (reporter?.captureEnabled() === true) {
-    reporter.report({
-      surface: ZLinkDispatchErrorSurface.ActorRelocation,
-      messageKind: ZLinkDispatchMessageKind.Control,
-      reason: dispatchReasonFromError(error),
-      action: ZLinkDispatchErrorAction.Drop,
-      packetName,
-      meshName,
-      actorId,
-      error
-    });
-  }
 }
 
 interface ZLinkFormalRemoteTransferRequest {
