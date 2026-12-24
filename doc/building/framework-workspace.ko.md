@@ -107,11 +107,11 @@ framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -
 
 ```bash
 cmake --preset linux-ninja -S framework/languages/cpp -DZLINK_FRAMEWORK_CPP_ONLY_TESTS='^test_cpp_framework_fanout_subscription$'
-cmake --build --preset linux-ninja --target zlink_framework zlink_cpp_picked_tests
+cmake --build framework/languages/cpp/build/linux-ninja --target zlink_framework zlink_cpp_picked_tests
 ```
 
 - 값은 시험 이름이나 시험 target 이름과 맞춰 보는 정규식입니다. 맞는 시험이 없으면 오류입니다.
-- CTest에는 모든 시험이 그대로 보입니다. 고른 시험만 `ctest -R '<정규식>'`으로 돌립니다. 고르지 않은 시험은 옛 실행 파일로 돌거나 실패합니다.
+- CTest에는 모든 시험이 그대로 보입니다. 고른 시험만 `ctest --test-dir <빌드 폴더> -R '<정규식>'`으로 돌립니다. 고르지 않은 시험은 옛 실행 파일로 돌거나 실패합니다.
 - 고른 시험이 통과해도 나머지는 확인하지 않은 것입니다. CI는 늘 전부 빌드하고 돌립니다.
 - `build-windows.ps1`은 `-OnlyTests` 없이 다시 돌리면 전부 빌드합니다. CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=`로 비울 때까지 값이 남습니다.
 
