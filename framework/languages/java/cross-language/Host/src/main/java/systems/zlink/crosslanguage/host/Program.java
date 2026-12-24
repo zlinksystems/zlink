@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,8 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.crosslanguage.host.SpotPublishContracts.TestHostProfileSend;
+import systems.zlink.crosslanguage.host.SpotPublishContracts.TestHostPublishedEvent;
 import systems.zlink.crosslanguage.host.SpotRouteContracts.TestHostSpotRouteFailRequest;
 import systems.zlink.crosslanguage.host.SpotRouteContracts.TestHostSpotRouteMissingRequest;
 import systems.zlink.crosslanguage.host.SpotRouteContracts.TestHostSpotRouteReply;
@@ -48,6 +51,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotManager;
+import systems.zlink.framework.spots.ZLinkSpotPublisherClient;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
@@ -381,6 +385,7 @@ public final class Program {
         ObjectProvider<ZLinkActorManager> actorsProvider,
         ObjectProvider<ZLinkActorClient> actorClientProvider,
         ObjectProvider<ZLinkRouteClient> routeClientProvider,
+        ObjectProvider<ZLinkSpotPublisherClient> publisherProvider,
         ObjectProvider<ZLinkRouteMeshRuntime> meshRuntimeProvider,
         ObjectProvider<ZLinkRouteMeshRuntimeOptions> runtimeOptionsProvider,
         ObjectProvider<ZLinkLocationStore> locationStoreProvider,
@@ -394,6 +399,8 @@ public final class Program {
                         sink,
                         actorsProvider.getObject(),
                         actorClientProvider.getObject(),
+                        routeClientProvider.getObject(),
+                        publisherProvider.getObject(),
                         meshRuntimeProvider.getObject(),
                         locationStoreProvider.getIfAvailable(),
                         lifecycleProvider.getObject()),
@@ -428,6 +435,8 @@ public final class Program {
         EventSink sink,
         ZLinkActorManager actors,
         ZLinkActorClient actorClient,
+        ZLinkRouteClient routes,
+        ZLinkSpotPublisherClient publisher,
         ZLinkRouteMeshRuntime meshRuntime,
         ZLinkLocationStore locationStore,
         ZLinkFrameworkLifecycle lifecycle) {
@@ -451,6 +460,12 @@ public final class Program {
             if (startFile != null && !startFile.isBlank()
                 && !awaitFile(Path.of(startFile), START_FILE_TIMEOUT)) {
                 sink.append("user-spot-source-start-timeout|file=" + startFile);
+                return;
+            }
+
+            String publishTopic = args.option("publish-topic", null);
+            if (publishTopic != null) {
+                publishToSpots(sink, publisher, routes, meshName, publishTopic, targetSpotId);
                 return;
             }
 
@@ -491,6 +506,37 @@ public final class Program {
             sink.append("user-spot-source-error|" + describe(error));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Each round is one publish and one Spot send to the subscribing Spot. A
+     * later marker that arrives without the publish proves the publish was lost.
+     */
+    private static void publishToSpots(
+        EventSink sink,
+        ZLinkSpotPublisherClient publisher,
+        ZLinkRouteClient routes,
+        String channelName,
+        String topic,
+        String spotId) throws InterruptedException, TimeoutException {
+        for (int round = 1; round <= 3; round++) {
+            String value = Integer.toString(round);
+            observeSend(sink, "spot-publish-sent|" + value,
+                publisher.publish(channelName, topic, new TestHostPublishedEvent(value)).submit());
+            Thread.sleep(200);
+            observeSend(sink, "spot-publish-marker-sent|" + value,
+                routes.sendToSpot(spotId, new TestHostProfileSend(value)).submit());
+        }
+    }
+
+    private static void observeSend(EventSink sink, String marker, CompletionStage<Void> send)
+        throws InterruptedException, TimeoutException {
+        try {
+            send.toCompletableFuture().get(20, TimeUnit.SECONDS);
+            sink.append(marker + "|ok");
+        } catch (ExecutionException error) {
+            sink.append(marker + "|" + describe(error));
         }
     }
 
