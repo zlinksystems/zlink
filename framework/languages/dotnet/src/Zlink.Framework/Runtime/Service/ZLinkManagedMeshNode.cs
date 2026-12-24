@@ -3062,7 +3062,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     state,
                     state == MeshPeerState.Closed || rid.IsEmpty
                         ? null
-                        : ChannelsForGeneration(peer, generation)
+                        : ChannelsForGeneration(peer, generation),
+                    peer is not null && peer.LifecycleGeneration == generation
+                        ? peer.Admission?.RuntimeState
+                        : null
                 );
         }
     }
@@ -3070,7 +3073,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal readonly record struct TopologyPeer(
         RoutingId Rid,
         MeshPeerState State,
-        IReadOnlyDictionary<string, uint>? Channels
+        IReadOnlyDictionary<string, uint>? Channels,
+        ZLinkFrameworkRuntimeState? HostState
     );
 
     private static RoutingId IntentRoutingId(ZLinkMeshConnectionIntent intent) =>
