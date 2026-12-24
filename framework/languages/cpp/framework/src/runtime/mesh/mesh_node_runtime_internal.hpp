@@ -8,6 +8,8 @@
 
 namespace zlink::framework::detail
 {
+
+class spot_node_builder_state_t;
 namespace mesh_node_runtime_internal
 {
 namespace mesh_endpoint_notation = zlink::framework::runtime::transport;
