@@ -50,8 +50,20 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     // Every reply of a ClientServer server passes this gate, and it owns their deadline.
     internal ZLinkChannelReplyGate ReplyGate { get; } = new();
 
-    public ValueTask DisposeAsync() =>
-        new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeCoreAsync));
+    internal void SubmitPublish<T>(Action<T> submit, T request)
+    {
+        if (!ReplyGate.TryInvoke(submit, request))
+            throw Messaging.ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                "Fanout publish"
+            );
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        // Seal admission before the disposal runner yields. CloseSocketAsync joins the same gate.
+        _ = ReplyGate.CloseAsync();
+        return new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeCoreAsync));
+    }
 
     private async Task DisposeCoreAsync()
     {
@@ -94,6 +106,7 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
             ((IRouterSocket)Socket).Options.Linger = remaining;
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(DetachReceiveFlowAsync).ConfigureAwait(false);
+        await ReplyGate.CloseAsync().ConfigureAwait(false);
         await failures.CaptureAsync(Socket.DisposeAsync).ConfigureAwait(false);
         failures.ThrowIfAny();
     }
