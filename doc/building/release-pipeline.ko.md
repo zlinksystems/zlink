@@ -15,8 +15,8 @@
 | Core (Conan) | recipe | ConanCenter | 없음(PR) | `conan-io/conan-center-index`에 `recipes/zlink/` PR | GitHub 계정 |
 | Core (vcpkg) | port | microsoft/vcpkg | 없음(PR) | `microsoft/vcpkg`에 `ports/zlink/` + `versions/` PR | GitHub 계정 |
 | Binding C++ | source archive(`bindings/cpp` 전체 + root LICENSE; vcpkg port·Conan recipe가 설치된 Core package에 맞춰 빌드) | GitHub Release `cpp/vX.Y.Z` | `bindings-release.yml` | `cpp/v*` 태그 또는 `create_release=true` dispatch | `GITHUB_TOKEN` |
-| Binding Node | `@zlink-systems/zlink` (linux-x64·win32-x64 prebuild 포함) | npm | `bindings-release.yml` | `node/v*` 태그 또는 `publish_registry=true` dispatch | npm Trusted Publishing(OIDC, provenance) |
-| Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` 태그 또는 `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*`(GPG) |
+| Binding Node | `@zlink-systems/zlink` (4개 지원 플랫폼의 prebuild 포함) | npm | `bindings-release.yml` | `node/v*` 태그 또는 `publish_registry=true` dispatch | npm Trusted Publishing(OIDC, provenance) |
+| Binding Java | `systems.zlink:zlink`(4개 지원 플랫폼의 Core 포함), `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` 태그 또는 `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*`(GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing(`NuGet/login`, 정책 `zlink-dotnet-release`) |
 | Framework C++ | source archive + sha256(`framework/languages/cpp/scripts/package-source.py`: `packaging/`을 뺀 `framework/languages/cpp` + `framework/runtime` + `framework/LICENSE`, 커밋에서 바이트 단위로 재현, generated protocol header를 `--check`로 검증, 해시는 태그의 레시피 값과 같아야 한다), 4개 지원 플랫폼의 shared prebuilt archive + sha256(Framework shared library·header·CMake config와 해당 플랫폼의 Core prebuilt·C++ binding 포함). 모든 자산은 하나로 결정한 릴리스 ref(태그 실행은 `framework/v*` 또는 `framework-cpp/v*`, 게시하는 dispatch는 `framework-cpp/vA.B.C`)에서 빌드하고, 모두 만들어진 뒤에 한 job이 GitHub Release에 올린다. 게시하지 않는 dispatch는 띄운 커밋을 쓰고 Release를 건드리지 않는다. 게시 전의 확인은 [§4](#4-채널별-동작-방식)에 있다. | 결정된 릴리스 ref의 GitHub Release | `framework-release.yml`, runner·compiler matrix는 `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*`·`framework-cpp/v*` 태그 또는 `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Framework Node | `@zlink-systems/*` 패키지 | npm | `framework-release.yml` | `framework/v*`·`framework-node/v*` 태그 또는 `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing(패키지별 등록) |
@@ -133,6 +133,8 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
   패키지마다 Trusted Publisher(GitHub 조직 `zlinksystems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
   framework는 `build-node`가 만든 tarball을 `publish-node`가 그대로 게시한다.
+  binding은 `release-node`가 만든 tarball을 네 플랫폼에서 설치해 요청 하나를 주고받은 뒤(`verify-node-package`)
+  `publish-node`가 그대로 게시한다. 한 플랫폼이라도 실패하면 게시하지 않는다.
   Trusted Publishing은 이미 npm에 있는 패키지에만 된다. 그래서 새 패키지는 출시 전에 첫 판을 npm 계정으로
   손으로 올리고 Trusted Publisher를 등록한다. 새로 등록한 것은 2일 안에 그것으로 한 번
   게시에 성공해야 하고, 아니면 만료되어 다시 등록해야 한다([npm 문서](https://docs.npmjs.com/trusted-publishers)). `framework-release.yml`은 Node를
@@ -142,6 +144,8 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
 - **Maven Central**: sources·javadoc·서명을 포함한 bundle을 `*/scripts/upload-central-bundle.sh`가
   Central Portal Publisher API에 `publishingType=AUTOMATIC`으로 올린다. binding은 Gradle이 서명(in-memory GPG)하고,
   framework는 `build-java`가 서명 없이 만든 것을 `publish-java`에서 이 script가 `gpg`로 서명하고 묶는다.
+  binding은 `release-java`가 만든 jar로 네 플랫폼의 빈 폴더에서 요청 하나를 주고받은 뒤(`verify-java-package`)
+  `publish-java`가 그 jar를 다시 만들지 않고 게시한다. 한 플랫폼이라도 실패하면 게시하지 않는다.
   검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
@@ -187,14 +191,11 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | 플랫폼 | Core 릴리스 | Framework C++ prebuilt | Node prebuild | .NET runtimes | 비고 |
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13, glibc ≥ 2.38 필요 |
-| linux-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | macos-15(arm64), Xcode 16.4 / Apple Clang. Core도 이 runner에서 빌드하고 시험한다. Framework C++ prebuilt는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
-| windows-x64 | ✅ | ✅ | ✅ | Core 아카이브 | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
+| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13, glibc ≥ 2.38 필요 |
+| macos-arm64 | ✅ | ✅ | ✅ | ✅ | macos-15(arm64), Xcode 16.4 / Apple Clang. Core도 이 runner에서 빌드하고 시험한다. Framework C++ prebuilt는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
+| windows-x64 | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | 미지원(2026-09-14 결정) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | Core부터 미지원(2026-09-09 결정) |
-
-"소스 빌드"는 패키지 설치 시 `ZLINK_CORE_SOURCE=release`와 `ZLINK_CORE_PACKAGE_PREFIX`로 가리킨 Core
-릴리스 아카이브에 대해 addon을 컴파일한다는 뜻이다.
 
 `macos-arm64` 사전 빌드 패키지를 사용하려면 Xcode 16.4의 Apple Clang이 필요하다. 공개 헤더가
 `std::stop_token`을 사용하므로 설치된 `zlink::framework` CMake target이 소비자의 컴파일·링크 명령

@@ -9,10 +9,10 @@ core_prefix="${ZLINK_CORE_PACKAGE_PREFIX:-}"
 
 usage() {
   cat <<'EOF'
-Usage: build-wsl.sh [--core-prefix ABSOLUTE_DIR]
+Usage: build-wsl.sh [--core-prefix ABSOLUTE_DIR[:ABSOLUTE_DIR...]]
 
 Publishes systems.zlink:zlink:<bindings/java/VERSION> to the local Maven
-repository.
+repository, with the Core of every given prefix.
 EOF
 }
 
@@ -25,22 +25,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$core_prefix" = /* ]] || { echo "--core-prefix must be absolute" >&2; exit 2; }
-core_prefix="$(readlink -f "$core_prefix")"
-core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' "$repo_root/VERSION")"
 binding_version="$(sed -n 's/^ZLINK_BINDING_VERSION=//p' "$repo_root/bindings/java/VERSION")"
-manifest="$core_prefix/share/zlink/core-package-provenance.json"
-manifest_sha="$(sha256sum "$manifest" | awk '{print $1}')"
-runtime_sha="$(sha256sum "$core_prefix/lib/libzlink.so.$core_version" | awk '{print $1}')"
-summary="$artifact_root/maven/core-package-summary.json"
 mkdir -p "$artifact_root/maven"
-cat >"$summary" <<EOF
-{
-  "version": "$core_version",
-  "prefix": "$core_prefix",
-  "provenanceSha256": "$manifest_sha",
-  "runtime": {"sha256": "$runtime_sha", "soname": "libzlink.so.0"}
-}
-EOF
+summary="$(python3 "$script_dir/core-summary.py" "$core_prefix")"
 
 # The binding targets JDK 25 (bindings/java/gradle/libs.versions.toml) and Gradle
 # toolchain auto-download stays off, so the JDK that runs Gradle must be 25+.
@@ -54,7 +41,7 @@ fi
 (
   cd "$repo_root/bindings/java"
   ZLINK_CORE_PACKAGE_PREFIX="$core_prefix" \
-  ZLINK_CORE_PACKAGE_SUMMARY="$(tr -d '\n' < "$summary")" \
+  ZLINK_CORE_PACKAGE_SUMMARY="$summary" \
   MAVEN_REPOSITORY_URL="file://$artifact_root/maven" \
     ./gradlew --no-daemon clean publishMavenJavaPublicationToReleaseRepoRepository
 )
