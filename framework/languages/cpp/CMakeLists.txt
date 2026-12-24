@@ -4083,6 +4083,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_subscribe)
   add_zlink_framework_test(
+    test_cpp_framework_spot_handler_same_name
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_first.cpp
+    "framework-unit;framework-contract;spot"
+    contract)
+  target_sources(test_cpp_framework_spot_handler_same_name PRIVATE
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_second.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_spot_handler_same_name)
+  add_zlink_framework_test(
     test_cpp_framework_instance_spot_activation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_admission_join.cpp
     "framework-unit;framework-regression;spot;instance-activation" STANDALONE)
