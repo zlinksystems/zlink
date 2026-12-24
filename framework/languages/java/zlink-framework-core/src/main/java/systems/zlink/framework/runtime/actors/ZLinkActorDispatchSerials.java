@@ -9,19 +9,23 @@ import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTur
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -155,10 +159,52 @@ final class ZLinkActorDispatchSerials {
         return stateLane.runNowOrQueue(work);
     }
 
+    /**
+     * Where a destroy was called.
+     *
+     * @param turn the live handler turn of the calling code, or null when it runs in no known turn
+     * @param actorId the Actor whose turn or callback it is, if any
+     * @param entryContext whether the Entry Spot context was called
+     */
+    record Caller(ZLinkHandlerTurn turn, String actorId, boolean entryContext) {
+        static Caller current(boolean entryContext) {
+            return new Caller(
+                    ZLinkSpotCloseCallAccess.currentHandlerTurn(),
+                    ZLinkSuspendInvocationContext.currentActorDispatch(),
+                    entryContext);
+        }
+    }
+
+    /**
+     * A call that returns when the teardown is accepted.
+     *
+     * @param turn the calling turn that the rest of the teardown can need the end of, or null
+     */
+    private record ReturnOnAcceptance(ZLinkHandlerTurn turn) {}
+
+    /**
+     * The one decision on where a teardown call returns (spec 03-spot-actor/04-actor-model §6.8).
+     * The rest of the teardown can need the end of the Actor's own turn, and of a turn of the Entry
+     * Spot that the Actor is in. A call from one of those two turns returns on acceptance, and so
+     * does every call of the Entry Spot context.
+     *
+     * @return null for a call that waits for the terminal
+     */
+    private static ReturnOnAcceptance returnOnAcceptance(
+            String actorId, ZLinkActorDispatchTarget place, Caller caller) {
+        if (caller == null) return null;
+        ZLinkHandlerTurn turn = caller.turn();
+        boolean needed =
+                turn != null
+                        && (actorId.equals(caller.actorId())
+                                || place != null && place.isEntrySpotTurn(turn));
+        return needed || caller.entryContext()
+                ? new ReturnOnAcceptance(needed ? turn : null)
+                : null;
+    }
+
     boolean isCurrent(String actorId) {
-        return actorId.equals(
-                systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
-                        .currentActorDispatch());
+        return actorId.equals(ZLinkSuspendInvocationContext.currentActorDispatch());
     }
 
     CompletionStage<QueuedTurn> prepareAsync(String actorId) {
@@ -299,7 +345,8 @@ final class ZLinkActorDispatchSerials {
                                             terminal,
                                             tracked == null ? null : tracked.incarnation(),
                                             null,
-                                            null));
+                                            null,
+                                            new HashSet<>()));
                             return new RemovalClaim(
                                     tracked == null ? null : tracked.target(),
                                     null,
@@ -480,15 +527,38 @@ final class ZLinkActorDispatchSerials {
                 .thenCompose(terminal -> terminal);
     }
 
+    /**
+     * What a create call must see before it reads the Location Store (spec
+     * 03-spot-actor/04-actor-model §6.5): the acceptance of the unfinished teardown that {@code
+     * turn} asked for, or null when it asked for none.
+     */
+    CompletionStage<Void> acceptanceAskedBy(String actorId, ZLinkHandlerTurn turn) {
+        return stateLane.awaitResult(
+                () -> {
+                    TeardownSetup running = teardowns.get(actorId);
+                    return running == null
+                                    || !running.turns().contains(turn)
+                                    || running.teardown().toCompletableFuture().isDone()
+                            ? null
+                            : teardownResult(running, new ReturnOnAcceptance(turn));
+                });
+    }
+
     CompletionStage<Void> beginTeardown(String actorId, Supplier<CompletionStage<Void>> cleanup) {
         return beginTeardown(actorId, null, cleanup);
     }
 
     CompletionStage<Void> beginTeardown(
             String actorId, Object incarnation, Supplier<CompletionStage<Void>> cleanup) {
-        boolean current = isCurrent(actorId);
-        return registerTeardown(actorId, incarnation, () -> COMPLETED, cleanup)
-                .thenCompose(terminal -> current ? COMPLETED : terminal);
+        return registerTeardown(
+                        actorId,
+                        incarnation,
+                        () -> COMPLETED,
+                        cleanup,
+                        null,
+                        null,
+                        returnOnAcceptance(actorId, null, Caller.current(false)))
+                .thenCompose(result -> result);
     }
 
     CompletionStage<CompletionStage<Void>> registerTeardown(
@@ -503,13 +573,18 @@ final class ZLinkActorDispatchSerials {
             Object incarnation,
             Supplier<CompletionStage<Void>> beforeStart,
             Supplier<CompletionStage<Void>> cleanup) {
-        return registerTeardown(actorId, incarnation, beforeStart, cleanup, null, null, false);
+        return registerTeardown(actorId, incarnation, beforeStart, cleanup, null, null, null);
     }
 
+    /**
+     * @param place the dispatch target of the Spot that the Actor is in, or null when unknown
+     * @param caller where the public call was made, or null for a command of another node
+     */
     CompletionStage<Void> destroy(
             String actorId,
             Object incarnation,
-            boolean ownTurn,
+            ZLinkActorDispatchTarget place,
+            Caller caller,
             Supplier<CompletionStage<Void>> publishClosing,
             Consumer<BooleanSupplier> closeAdmission,
             Supplier<CompletionStage<Void>> reopenAdmission,
@@ -521,8 +596,8 @@ final class ZLinkActorDispatchSerials {
                         cleanup,
                         closeAdmission,
                         reopenAdmission,
-                        ownTurn)
-                .thenCompose(terminal -> terminal);
+                        returnOnAcceptance(actorId, place, caller))
+                .thenCompose(result -> result);
     }
 
     private CompletionStage<CompletionStage<Void>> registerTeardown(
@@ -532,7 +607,8 @@ final class ZLinkActorDispatchSerials {
             Supplier<CompletionStage<Void>> cleanup,
             Consumer<BooleanSupplier> closeAdmission,
             Supplier<CompletionStage<Void>> reopenAdmission,
-            boolean ownTurn) {
+            ReturnOnAcceptance early) {
+        ZLinkHandlerTurn turn = early == null ? null : early.turn();
         return onRegistry(
                         () -> {
                             TeardownSetup existing = teardowns.get(actorId);
@@ -543,6 +619,11 @@ final class ZLinkActorDispatchSerials {
                                             : tracked == null ? incarnation : tracked.incarnation();
                             requireSameIncarnation(incarnation, current);
                             if (existing != null) {
+                                // A failed teardown stays registered; no turn waits for it.
+                                if (turn != null
+                                        && !existing.teardown().toCompletableFuture().isDone()) {
+                                    existing.turns().add(turn);
+                                }
                                 return new TeardownSetup(
                                         existing.accepted(),
                                         existing.teardown(),
@@ -550,7 +631,8 @@ final class ZLinkActorDispatchSerials {
                                         null,
                                         current,
                                         null,
-                                        null);
+                                        null,
+                                        existing.turns());
                             }
                             CompletableFuture<Void> terminal = new CompletableFuture<>();
                             TeardownSetup setup =
@@ -565,7 +647,9 @@ final class ZLinkActorDispatchSerials {
                                             closeAdmission == null
                                                     ? lifecycleBarriers.remove(actorId)
                                                     : lifecycleBarriers.get(actorId),
-                                            tracked == null ? null : tracked.activation());
+                                            tracked == null ? null : tracked.activation(),
+                                            new HashSet<>());
+                            if (turn != null) setup.turns().add(turn);
                             // Reserve the operation before consulting another registry or claiming
                             // a queue.
                             // Concurrent lifecycle requests join this terminal even while
@@ -577,7 +661,7 @@ final class ZLinkActorDispatchSerials {
                         setup -> {
                             if (setup.terminal() == null)
                                 return CompletableFuture.completedFuture(
-                                        teardownResult(setup, ownTurn));
+                                        teardownResult(setup, early));
                             if (closeAdmission == null && setup.barrier() != null) {
                                 setup.barrier().complete(null);
                             }
@@ -611,7 +695,8 @@ final class ZLinkActorDispatchSerials {
                                                                                 setup.terminal(),
                                                                                 current,
                                                                                 setup.barrier(),
-                                                                                setup.activation());
+                                                                                setup.activation(),
+                                                                                setup.turns());
                                                             }))
                                     .thenCompose(
                                             resolved -> {
@@ -643,7 +728,8 @@ final class ZLinkActorDispatchSerials {
                                                                             resolved.terminal(),
                                                                             resolved.incarnation(),
                                                                             resolved.barrier(),
-                                                                            accepted);
+                                                                            accepted,
+                                                                            resolved.turns());
                                                             return onRegistry(
                                                                             () ->
                                                                                     actorTargets
@@ -668,6 +754,7 @@ final class ZLinkActorDispatchSerials {
                                                                                                     closeAdmission,
                                                                                                     reopenAdmission,
                                                                                                     previousTurn,
+                                                                                                    turn,
                                                                                                     cleanup)
                                                                                             : startRegisteredTeardown(
                                                                                                     actorId,
@@ -689,13 +776,16 @@ final class ZLinkActorDispatchSerials {
                                                                 () -> {});
                                                     }
                                                 }
-                                                return teardownResult(setup, ownTurn);
+                                                return teardownResult(setup, early);
                                             });
                         });
     }
 
-    private static CompletionStage<Void> teardownResult(TeardownSetup setup, boolean ownTurn) {
-        return ownTurn && setup.accepted() != null ? setup.accepted() : setup.teardown();
+    /** A teardown without a Closing CAS (stop, ownership loss) is accepted by its registration. */
+    private static CompletionStage<Void> teardownResult(
+            TeardownSetup setup, ReturnOnAcceptance early) {
+        if (early == null) return setup.teardown();
+        return setup.accepted() == null ? COMPLETED : setup.accepted();
     }
 
     private void rejectDestroy(
@@ -763,6 +853,7 @@ final class ZLinkActorDispatchSerials {
             Consumer<BooleanSupplier> closeAdmission,
             Supplier<CompletionStage<Void>> reopenAdmission,
             QueuedTurn previousTurn,
+            ZLinkHandlerTurn startingTurn,
             Supplier<CompletionStage<Void>> cleanup) {
         var lane = claimed.activation().relocationLane();
         var attempt = registered.terminal();
@@ -811,7 +902,16 @@ final class ZLinkActorDispatchSerials {
                                 if (registered.barrier() != null) {
                                     registered.barrier().complete(null);
                                 }
-                                startTeardown(actorId, claimed, registered, cleanup);
+                                // The seal above already refuses new work. The rest of the
+                                // destroy follows the turn that started it (§6.8).
+                                (startingTurn == null ? COMPLETED : startingTurn.ended())
+                                        .whenComplete(
+                                                (ended, ignoredFailure) ->
+                                                        startTeardown(
+                                                                actorId,
+                                                                claimed,
+                                                                registered,
+                                                                cleanup));
                                 claimed.accepted().complete(null);
                             }
                             return null;
@@ -1115,7 +1215,9 @@ final class ZLinkActorDispatchSerials {
             CompletableFuture<Void> terminal,
             Object incarnation,
             CompletableFuture<Void> barrier,
-            ZLinkActorSerialExecutor activation) {}
+            ZLinkActorSerialExecutor activation,
+            // Registry lane only: the calling turns that the teardown can need the end of.
+            Set<ZLinkHandlerTurn> turns) {}
 
     private record RemovalClaim(
             ZLinkActorDispatchTarget target,

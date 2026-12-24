@@ -9,6 +9,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 
 import java.time.Duration;
@@ -58,7 +59,21 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
-        return ZLinkServiceCompletionDispatcher.deliverLifecycle(result);
+        return resumeOnCallingTurn(result);
+    }
+
+    /**
+     * Resumes the caller of a lifecycle call in the handler turn that made it, so the work it
+     * attaches stays in that turn (spec 01-execution/02-handler-turn-and-execution-gate §2). A call
+     * from no turn resumes in its own completion turn.
+     */
+    static <T> CompletionStage<T> resumeOnCallingTurn(CompletionStage<T> result) {
+        CompletionStage<T> managed = ZLinkSerialExecutionQueue.manageCurrentInTurn(result);
+        return managed == result
+                        && !(ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
+                                instanceof ZLinkSuspendInvocationContext.ApplicationTurn)
+                ? ZLinkServiceCompletionDispatcher.deliverLifecycle(result)
+                : managed;
     }
 
     private abstract class ActorCreationCall implements Runnable {
@@ -118,26 +133,22 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         }
 
         final CompletionStage<ZLinkActorCreateResult> submitOperation() {
+            return resumeOnCallingTurn(startOperation());
+        }
+
+        private CompletionStage<ZLinkActorCreateResult> startOperation() {
             CompletionStage<ZLinkActorCreateResult> failure =
                     systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.beginOneWay(
                             submitted, this);
-            CompletionStage<ZLinkActorCreateResult> result =
-                    failure != null
-                            ? failure
-                            : runtime.submitCreate(
-                                    actorId,
-                                    actorType,
-                                    request,
-                                    getOrCreate,
-                                    selectedMesh,
-                                    timeout);
-            return ZLinkServiceCompletionDispatcher.deliverLifecycle(result);
+            return failure != null
+                    ? failure
+                    : runtime.submitCreate(
+                            actorId, actorType, request, getOrCreate, selectedMesh, timeout);
         }
 
         final CompletionStage<ZLinkActorCreateResult> yieldOperation() {
-            systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
-                    .requireYieldAllowed("Actor creation");
-            return ZLinkSerialExecutionQueue.yieldCurrent(submitOperation());
+            ZLinkSuspendInvocationContext.requireYieldAllowed("Actor creation");
+            return ZLinkSerialExecutionQueue.yieldCurrent(startOperation());
         }
     }
 
