@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -81,6 +82,45 @@ public sealed class SpotMemberRelayRelocationTests
         Assert.Empty(await move.ReplyRowsAsync());
         Assert.Empty(move.Trace.DeliveredMarkers);
         Assert.False(request.IsCompleted);
+
+        move.SourceClock.Advance(MemberMove.Deadline);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, await move.OutcomeAsync());
+        Assert.Equal("prefix", (await request.WaitAsync(Limit)).Marker);
+        Assert.Equal(["prefix"], move.Trace.DeliveredMarkers);
+        Assert.Empty(await move.ReplyRowsAsync());
+    }
+
+    [Fact]
+    public async Task Source_completes_a_committed_move_that_it_reads_after_the_deadline()
+    {
+        await using var move = new MemberMove("target");
+        await move.StartAsync();
+        move.Transport.ReleasePrepareCall.SetResult();
+        await move.Transport.CutoverSendStarted.Task.WaitAsync(Limit);
+        var request = move.Request("prefix");
+        await move.HeldRecordAsync(keepAtSource: true);
+        var answers = 0;
+        var refused = 0;
+        move.SourceStore.Intercept = (call, invoke) =>
+        {
+            if (!call.IsRead || Volatile.Read(ref answers) != 0)
+                return invoke();
+            Interlocked.Increment(ref refused);
+            return SpotRelocationSettlementTests.Fail<ZLinkAuthorityReadResult>();
+        };
+        move.Transport.ReleaseCutoverSend.SetResult();
+        Assert.Null(await move.Transport.TargetCutoverFailure.Task.WaitAsync(Limit));
+        move.SourceClock.Advance(MemberMove.Deadline);
+        var before = Volatile.Read(ref refused);
+        await SpotRelocationSettlementTests.WaitAsync(() =>
+            Volatile.Read(ref refused) >= before + 2
+        );
+        Volatile.Write(ref answers, 1);
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, await move.OutcomeAsync());
+        Assert.Equal("prefix", (await request.WaitAsync(Limit)).Marker);
+        Assert.Equal(["prefix"], move.Trace.DeliveredMarkers);
+        Assert.Empty(move.SourceErrors);
     }
 
     /// <summary>One relocation of a SpotWide User Spot with one member Actor.</summary>
@@ -95,6 +135,12 @@ public sealed class SpotMemberRelayRelocationTests
         private RelocationBehaviorHost? _caller;
         private Task<ZLinkFrameworkRelocationResult>? _relocation;
 
+        internal static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
+
+        internal SpotRelocationSettlementTests.AdvancingClock SourceClock { get; } = new();
+        internal SpotRelocationSettlementTests.AuthorityStoreProxy SourceStore { get; } =
+            SpotRelocationSettlementTests.AuthorityStoreProxy.Create();
+        internal ConcurrentQueue<Exception> SourceErrors { get; } = new();
         internal RelocationBehaviorTrace Trace { get; } = new() { ExpectedDeliveryNode = runsOn };
         internal CanonicalRelocationTransportProbe Transport { get; private set; } = null!;
         internal ZLinkServiceWireCodec.FrozenRecord? SavedMemberWork { get; set; }
@@ -135,6 +181,7 @@ public sealed class SpotMemberRelayRelocationTests
                 .Async<BehaviorAck>();
             await Trace.WaitAsync("publicJoinCompleted");
 
+            _source.Runtime.ErrorSink.UnhandledCallbackException += SourceErrors.Enqueue;
             _target = await StartHostAsync("target", spot: true);
             _caller = await StartHostAsync("caller", spot: false);
             await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(
@@ -155,7 +202,7 @@ public sealed class SpotMemberRelayRelocationTests
                     new ZLinkFrameworkRelocationOptions
                     {
                         Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                        Deadline = TimeSpan.FromSeconds(60),
+                        Deadline = Deadline,
                     }
                 )
                 .AsTask();
@@ -244,7 +291,6 @@ public sealed class SpotMemberRelayRelocationTests
         {
             Transport?.ReleasePrepareCall.TrySetResult();
             Transport?.ReleaseCutoverSend.TrySetResult();
-            // A refused relay leaves the relocation undecided until the source stops.
             if (_relocation is { IsCompleted: false })
                 await _source!
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
@@ -275,8 +321,18 @@ public sealed class SpotMemberRelayRelocationTests
                 _store,
                 _roots,
                 registerTargetSpot: spot,
+                timeProvider: node == "source" ? SourceClock : null,
+                locationTimeProvider: node == "source" ? TimeProvider.System : null,
                 canonicalTransportProbe: Transport,
-                relocateSpots: true
+                relocateSpots: true,
+                beforeStart: services =>
+                {
+                    if (node == "source")
+                        SourceStore.Install(
+                            services,
+                            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(_spotId)
+                        );
+                }
             );
     }
 }
