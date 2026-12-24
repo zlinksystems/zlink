@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp
+@@ -865,7 +865,7 @@
+     auto context = fw::detail::spot_context_access_t::create (room);
+     // The callbacks are registered for the fixture's Actor type, not for its framework base.
+     const auto left =
+-      context.leave_actor (*static_cast<actor_maintenance_join::actor_t *> (instance.get ()))
++      context.leave_actor (*static_cast<fw::actor_t *> (instance.get ()))
+         .result_for (signal_limit);
+     ASSERT_TRUE (left && *left);
+     auto manager = target_services.get_required<fw::actor_manager_t> ();

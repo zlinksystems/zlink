@@ -1,0 +1,18 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
+@@ -593,7 +593,13 @@
+             // until the callback terminal.
+             runtime::start_owned_task_continuation<void> (
+               std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
+-              [completion] (const result_t<void> &value) { completion (value); });
++              [completion] (const result_t<void> &value) {
++                  completion (value ? result_t<void>::success ()
++                                    : result_t<void>::failure (
++                                        value.error_kind (), value.error () != nullptr
++                                                               ? value.error ()->what ()
++                                                               : "spot lifecycle callback failed"));
++              });
+         }
+         catch (const framework_exception_t &error) {
+             completion (detail::result_access_t::failure<void> (error));

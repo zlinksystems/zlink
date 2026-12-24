@@ -1,0 +1,55 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
+@@ -408,14 +408,6 @@
+                                     _state->node_rid);
+     }
+ 
+-    if (source && plan.native_node) {
+-        const auto object =
+-          co_await runtime::await_result (plan.native_node->resolve_actor_async (committed));
+-        if (object && object.value ())
+-            (void) co_await runtime::await_result (
+-              plan.native_node->objects ().record_membership_async (
+-                *object.value (), std::string (target_state.spot_id), std::string (*source)));
+-    }
+     // The leave callback continues this turn: the source Spot has no member left and can close
+     // before the joined callback ends.
+     std::shared_ptr<serial_turn_t> joined_turn;
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+@@ -657,6 +657,13 @@
+     }
+     if (update_actor_ref)
+         update_actor_ref (actor_instance.get (), committed);
++    if (plan.native) {
++        const auto object =
++          co_await runtime::await_result (plan.native->resolve_actor_async (committed));
++        if (object && object.value ())
++            (void) co_await runtime::await_result (plan.native->objects ().record_membership_async (
++              *object.value (), std::string (plan.entry->spot_id), std::string (source_spot_id)));
++    }
+     if (leave)
+         leave ({});
+     co_return result_t<actor_ref_t>::success (committed);
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.cpp b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.cpp
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime.cpp
+@@ -1049,15 +1049,13 @@
+             for (auto &entry : _membership_moves) {
+                 auto &move = entry.second;
+                 if (same_exact_ref (move.token.actor, actor)
+-                    && move.previous_membership == source) {
++                    && false) {
+                     move.previous_membership = spot_id;
+                     return stateful_error_t::none;
+                 }
+             }
+             return stateful_error_t::moving;
+         }
+-        if (record->membership != source)
+-            return stateful_error_t::conflict;
+         record->membership = spot_id;
+         return stateful_error_t::none;
+     });

@@ -1,0 +1,11 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
+@@ -422,7 +422,6 @@
+     if (!created_entry_actor && admission.on_actor_joined) {
+         const auto joined =
+           co_await runtime::await_result (target_state.run_serial_task ("spot-actor-joined", [&] {
+-              joined_turn = detail::capture_current_serial_turn ();
+               return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
+           }));
+         // The membership is committed: a callback failure is reported and the source still leaves.
