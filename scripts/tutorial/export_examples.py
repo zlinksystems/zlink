@@ -351,24 +351,32 @@ def export_root_files(lang: str, ref: str, root: pathlib.Path) -> None:
     write(root / "README.md", README_EN.format(title=title).encode(), 0o644)
 
 
-def export_cpp_recipes(ref: str, root: pathlib.Path, archive: str | None) -> None:
-    if archive:
-        data = pathlib.Path(archive).read_bytes()
-    else:
-        declared = run(["git", "show", "%s:framework/languages/cpp/VERSION" % ref]).decode()
-        version = re.search(r"(?m)^ZLINK_FRAMEWORK_VERSION=(\S+)", declared).group(1)
-        url = ("https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v%s/"
-               "zlink-framework-cpp-%s-recipes.tar.gz" % (version, version))
+def published_cpp_recipes(ref: str) -> bytes | None:
+    declared = run(["git", "show", "%s:framework/languages/cpp/VERSION" % ref]).decode()
+    version = re.search(r"(?m)^ZLINK_FRAMEWORK_VERSION=(\S+)", declared).group(1)
+    #  C++는 두 태그 가운데 하나의 Release로 나온다. 태그를 내보낼 때는 그 태그의 것만 쓴다.
+    tags = ["framework-cpp/v" + version, "framework/v" + version]
+    if ref in tags:
+        tags = [ref]
+    for tag in tags:
+        url = ("https://github.com/zlinksystems/zlink/releases/download/%s/"
+               "zlink-framework-cpp-%s-recipes.tar.gz" % (tag, version))
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
-                data = response.read()
+                return response.read()
         except urllib.error.HTTPError as error:
-            #  다른 언어의 릴리스도 모든 tree를 내보내므로, 아직 게시되지 않은 C++ 버전이 그것을 막지
-            #  않는다. C++ 미러는 examples-mirror.yml이 packages/ 없이는 push하지 않는다.
             if error.code != 404:
                 raise
-            print("::warning::%s has no C++ recipes yet; the tree has no packages/" % url)
-            return
+    #  다른 언어의 릴리스도 모든 tree를 내보내므로, 아직 게시되지 않은 C++ 버전이 그것을 막지
+    #  않는다. C++ 미러는 examples-mirror.yml이 packages/ 없이는 push하지 않는다.
+    print("::warning::%s has no C++ recipes yet; the tree has no packages/" % " or ".join(tags))
+    return None
+
+
+def export_cpp_recipes(ref: str, root: pathlib.Path, archive: str | None) -> None:
+    data = pathlib.Path(archive).read_bytes() if archive else published_cpp_recipes(ref)
+    if data is None:
+        return
     with tarfile.open(fileobj=io.BytesIO(data)) as recipes:
         for member in recipes:
             if not member.isfile():

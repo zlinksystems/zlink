@@ -110,9 +110,10 @@ class WriteRecipesTests(unittest.TestCase):
             paths[platform] = self.pack(platform, files, **options)
         return paths
 
-    def run_script(self):
+    def run_script(self, *arguments):
         errors = io.StringIO()
-        with mock.patch.object(sys, "argv", ["write-recipes.py", str(self.archives), str(self.output)]), \
+        command = ["write-recipes.py", str(self.archives), str(self.output), *arguments]
+        with mock.patch.object(sys, "argv", command), \
                 contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
             try:
                 module.main()
@@ -129,8 +130,7 @@ class WriteRecipesTests(unittest.TestCase):
     def run_port(self, package, platform, archive):
         """Runs the vcpkg port for the platform and returns the address it downloads."""
         system, architecture, _, _ = PLATFORMS[platform]
-        work = self.root / f"vcpkg-{package}-{platform}"
-        work.mkdir()
+        work = pathlib.Path(tempfile.mkdtemp(dir=self.root))
         script = work / "run.cmake"
         script.write_text(VCPKG_STUBS + f"""
 set(VCPKG_TARGET_IS_{system} ON)
@@ -160,8 +160,7 @@ include("{self.output.as_posix()}/vcpkg/{package}/portfile.cmake")
         stubs["conan.tools.files"].copy = None
         stubs["conan.tools.files"].download = download
         _, _, system, architecture = PLATFORMS[platform]
-        build = self.root / f"conan-{package}-{platform}"
-        build.mkdir()
+        build = pathlib.Path(tempfile.mkdtemp(dir=self.root))
         previous = os.getcwd()
         os.chdir(build)
         try:
@@ -256,14 +255,22 @@ include("{self.output.as_posix()}/vcpkg/{package}/portfile.cmake")
 
     def test_both_recipes_download_the_files_of_the_release(self):
         paths = self.pack_all()
-        self.assertIsNone(self.run_script())
-        for platform, archive in paths.items():
-            address = ("https://github.com/zlinksystems/zlink/releases/download/"
-                       f"framework-cpp/v{VERSION}/zlink-framework-cpp-{VERSION}-{platform}.tar.gz")
-            for package in PACKAGES:
-                with self.subTest(package=package, platform=platform):
-                    self.assertEqual(self.run_port(package, platform, archive), address)
-                    self.assertEqual(self.run_recipe(package, platform, archive)[0], address)
+        own, shared = f"framework-cpp/v{VERSION}", f"framework/v{VERSION}"
+        for arguments, tag in (([], own), ([own], own), ([shared], shared)):
+            self.assertIsNone(self.run_script(*arguments))
+            for platform, archive in paths.items():
+                address = ("https://github.com/zlinksystems/zlink/releases/download/"
+                           f"{tag}/zlink-framework-cpp-{VERSION}-{platform}.tar.gz")
+                for package in PACKAGES:
+                    with self.subTest(arguments=arguments, package=package, platform=platform):
+                        self.assertEqual(self.run_port(package, platform, archive), address)
+                        self.assertEqual(self.run_recipe(package, platform, archive)[0], address)
+
+    def test_refuses_a_tag_that_does_not_release_this_version(self):
+        self.pack_all()
+        for tag in (f"framework/v{VERSION}1", f"framework-cpp/v{VERSION}1", f"framework-java/v{VERSION}", ""):
+            with self.subTest(tag=tag):
+                self.assertIn(f"'{tag}' is no release tag", self.run_script(tag) or "accepted")
 
     def test_conan_recipe_extracts_only_its_files(self):
         links = [] if os.name == "nt" else [("lib/libzlink_stream_connector.so", "libzlink_stream_connector.so.1")]

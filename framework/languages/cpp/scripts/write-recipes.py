@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Write the vcpkg ports and Conan recipes that install the prebuilt Framework archives.
 
-Usage: write-recipes.py <archive-dir> <output-dir>
+Usage: write-recipes.py <archive-dir> <output-dir> [<release-tag>]
 
 <archive-dir> holds zlink-framework-cpp-<version>-<platform>.tar.gz for every platform of
 packaging/prebuilt-platforms.json, as package-prebuilt.sh makes them. <version> is the one in
-VERSION; archives of another version are refused. <output-dir> receives
+VERSION; archives of another version are refused. <release-tag> is the tag of the GitHub Release
+that gets the archives, framework-cpp/v<version> if it is left out. <output-dir> receives
 
   vcpkg/<package>/   an overlay port each
   conan/<package>/   a recipe each
@@ -26,6 +27,8 @@ from pathlib import Path
 
 CPP_DIR = Path(__file__).resolve().parents[1]
 TEMPLATES = CPP_DIR / "packaging" / "recipes"
+# The tags whose Release framework-release.yml puts the archives on, without their version.
+RELEASE_TAGS = ("framework-cpp/v", "framework/v")
 
 # Paths inside the archive, as regular expressions both CMake and Python read.
 CONNECTOR_FILES = (
@@ -142,15 +145,20 @@ def write(path, text):
 
 
 def main():
-    if len(sys.argv) != 3:
-        fail("usage: write-recipes.py <archive-dir> <output-dir>")
+    if len(sys.argv) not in (3, 4):
+        fail("usage: write-recipes.py <archive-dir> <output-dir> [<release-tag>]")
     archives, output = Path(sys.argv[1]), Path(sys.argv[2])
     manifest = json.loads((CPP_DIR / "packaging" / "prebuilt-platforms.json").read_text(encoding="utf-8"))
     platforms = [entry["platform"] for entry in manifest["include"]]
     version = re.search(r"^ZLINK_FRAMEWORK_VERSION=(\S+)$",
                         (CPP_DIR / "VERSION").read_text(encoding="utf-8"), re.MULTILINE).group(1)
 
-    values, needs, conan_versions = {"VERSION": version}, {}, {}
+    tags = [prefix + version for prefix in RELEASE_TAGS]
+    tag = sys.argv[3] if len(sys.argv) == 4 else tags[0]
+    if tag not in tags:
+        fail(f"'{tag}' is no release tag of version {version}, expected {' or '.join(tags)}")
+
+    values, needs, conan_versions = {"VERSION": version, "RELEASE_TAG": tag}, {}, {}
     for platform in platforms:
         root = f"zlink-framework-cpp-{version}-{platform}"
         archive = archives / f"{root}.tar.gz"

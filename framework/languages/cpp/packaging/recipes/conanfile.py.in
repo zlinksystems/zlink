@@ -56,7 +56,7 @@ class ZlinkPackage(ConanFile):
         platform, sha256 = ARCHIVES[str(self.settings.os), str(self.settings.arch)]
         root = f"zlink-framework-cpp-{self.version}-{platform}"
         download(self, "https://github.com/zlinksystems/zlink/releases/download/"
-                       f"framework-cpp/v{self.version}/{root}.tar.gz",
+                       f"@RELEASE_TAG@/{root}.tar.gz",
                  "archive.tar.gz", sha256=sha256)
         # Most of the archive is third-party packages for users without a package manager.
         options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}

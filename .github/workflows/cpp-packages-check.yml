@@ -19,6 +19,10 @@ on:
         description: 'Commit, branch or tag the archives were built from'
         required: true
         type: string
+      release_tag:
+        description: 'Tag of the GitHub Release that gets the archives; empty in a run that does not publish'
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -72,10 +76,13 @@ jobs:
           merge-multiple: true
 
       - name: Write the recipes and the examples repository with them
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           python3 framework/languages/cpp/scripts/test_write_recipes.py
-          python3 framework/languages/cpp/scripts/write-recipes.py archives recipes
+          python3 scripts/tutorial/test_export_examples.py
+          python3 framework/languages/cpp/scripts/write-recipes.py archives recipes ${RELEASE_TAG:+"${RELEASE_TAG}"}
           version="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/cpp/VERSION)"
           mkdir cpp-recipes
           recipes="cpp-recipes/zlink-framework-cpp-${version}-recipes.tar.gz"

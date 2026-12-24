@@ -1258,6 +1258,7 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.cpp_commit }}
       archives: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-*
+      release_tag: ${{ needs.resolve.outputs.cpp_release_ref }}
 
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
   # including the mirror check, the tests, the examples and the packages, and a skipped one also

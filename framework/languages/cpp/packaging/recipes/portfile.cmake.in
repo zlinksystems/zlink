@@ -27,7 +27,7 @@ endif()
 
 set(ROOT "zlink-framework-cpp-@VERSION@-${PLATFORM}")
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v@VERSION@/${ROOT}.tar.gz"
+    URLS "https://github.com/zlinksystems/zlink/releases/download/@RELEASE_TAG@/${ROOT}.tar.gz"
     FILENAME "${ROOT}.tar.gz"
     SHA512 ${ARCHIVE_SHA512}
 )
