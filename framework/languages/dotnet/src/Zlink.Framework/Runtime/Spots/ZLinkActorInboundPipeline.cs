@@ -799,6 +799,7 @@ internal sealed class ZLinkActorInboundPipeline(
     )
     {
         Exception? failure = null;
+        await Zlink.Framework.Runtime.Diagnostics.DrepHook.At("hold:inbound").ConfigureAwait(false);
         if (
             ZLinkActorBoundSessionRelay.TryValidateDisconnectedBinding(
                 state,

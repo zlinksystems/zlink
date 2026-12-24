@@ -1714,6 +1714,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
+                await Zlink
+                    .Framework.Runtime.Diagnostics.DrepHook.At("step:5-spots-canceled")
+                    .ConfigureAwait(false);
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
@@ -1900,6 +1903,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var generationCleanupReporter = (
             state?.ErrorSink ?? Volatile.Read(ref _generationErrorSink)
         )?.CaptureGenerationReporter();
+        await Zlink
+            .Framework.Runtime.Diagnostics.DrepHook.At("step:6-reset-actors")
+            .ConfigureAwait(false);
         if (!forceStopToken.CanBeCanceled)
             await CaptureAsync(() =>
                     ResetActorRuntimeGenerationAsync(

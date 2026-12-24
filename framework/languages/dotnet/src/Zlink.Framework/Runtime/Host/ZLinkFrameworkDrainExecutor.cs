@@ -288,6 +288,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
             {
                 ShutdownStep("wait_accepted_operations");
+                await Zlink
+                    .Framework.Runtime.Diagnostics.DrepHook.At("step:1-wait-operations")
+                    .ConfigureAwait(false);
                 await _operations
                     .WaitForAcceptedOperations()
                     .WaitAsync(deadlineToken)
@@ -379,6 +382,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             // Spots and Actors are still live, before step 4 delivers HostShutdown
             // closing callbacks.
             ShutdownStep("drain_stream_sessions");
+            await Zlink
+                .Framework.Runtime.Diagnostics.DrepHook.At("step:2-drain-streams")
+                .ConfigureAwait(false);
             var streamSessionsDrained = await _operations
                 .DrainStreamSessions(deadlineToken)
                 .ConfigureAwait(false);
@@ -400,6 +406,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 try
                 {
                     ShutdownStep("drain_spots");
+                    await Zlink
+                        .Framework.Runtime.Diagnostics.DrepHook.At("step:3-drain-spots")
+                        .ConfigureAwait(false);
                     var spotDrain = await _operations
                         .DrainSpots(false, true, absoluteDeadline, deadlineToken)
                         .ConfigureAwait(false);
@@ -430,6 +439,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             }
 
             ShutdownStep("freeze_owner_writes");
+            await Zlink
+                .Framework.Runtime.Diagnostics.DrepHook.At("step:4-freeze")
+                .ConfigureAwait(false);
             if (_operations.HasAutoConnect)
                 await _operations.FreezeOwnerWrites(deadlineToken).ConfigureAwait(false);
             if (_operations.HasAutoConnect)
