@@ -1193,20 +1193,23 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const publish = async (
       channelName: string,
       topic: string,
-      parts: MessageLike | readonly MessageLike[]
+      parts: MessageLike | readonly MessageLike[],
+      options?: Parameters<MeshPublisher['publish']>[3]
     ): Promise<void> => {
       if (publisherClosed) throw new Error('Mesh publisher is closed.');
       await this.requireStateful().publishLogicalMulticast(
         channelName,
         topic,
-        encodeMultipart(parts)
+        encodeMultipart(parts),
+        undefined,
+        options?.applicationMetadata
       );
     };
     return {
       publish,
       publishAsync: async (channelName, topic, parts, _options, signal) => {
         signal?.throwIfAborted();
-        await publish(channelName, topic, parts);
+        await publish(channelName, topic, parts, _options);
       },
       close: () => {
         publisherClosed = true;
@@ -1894,13 +1897,15 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     state: ServiceSpotState,
     channelName: string,
     topic: string,
-    parts: MessageLike | readonly MessageLike[]
+    parts: MessageLike | readonly MessageLike[],
+    applicationMetadata?: ReturnType<typeof createServiceMetadata>
   ): Promise<void> {
     await this.requireStateful().publishLogicalMulticast(
       channelName,
       topic,
       encodeMultipart(parts),
-      state.ref.spotId
+      state.ref.spotId,
+      applicationMetadata
     );
   }
 
@@ -2388,11 +2393,10 @@ class RawServiceSpot implements ServiceSpot {
     channelName: string,
     topic: string,
     parts: MessageLike | readonly MessageLike[],
-    options?: { readonly flags?: number }
+    options?: Parameters<MeshPublisher['publish']>[3]
   ): Promise<void> {
     this.requireOpen();
-    void options;
-    await this.backend.publishFromSpot(this.state, channelName, topic, parts);
+    await this.backend.publishFromSpot(this.state, channelName, topic, parts, options?.applicationMetadata);
   }
 
   setSubscription(channelName: string, topicFilter: string, kind = 0): void {

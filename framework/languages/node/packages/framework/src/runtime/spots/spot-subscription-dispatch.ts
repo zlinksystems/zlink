@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 import type {
   RoutingId,
   Type,
@@ -97,12 +98,14 @@ export class ZLinkSpotSubscriptionDispatch {
   async dispatchRecord(
     topic: string,
     parts: readonly Message[],
-    sourceRid: RoutingId | null
+    sourceRid: RoutingId | null,
+    applicationMetadata?: ServiceMetadataWire | null
   ): Promise<void> {
     await this.dispatch({
       topic,
       parts,
-      routingId: sourceRid
+      routingId: sourceRid,
+      applicationMetadata
     });
   }
 
@@ -130,10 +133,23 @@ export class ZLinkSpotSubscriptionDispatch {
   private async dispatch(message: {
     readonly topic: string;
     readonly parts: readonly Message[];
+    readonly applicationMetadata?: ServiceMetadataWire | null | undefined;
     readonly routingId: RoutingId | unknown | null;
   }): Promise<void> {
     const receivedAt = new Date();
-    if (message.parts.length === 0) {
+    let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
+    if (message.parts.length === 2) {
+      try {
+        envelope = decodeChannelEnvelope(
+          message.parts,
+          undefined,
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
+        );
+      } catch {
+        // Report malformed headers through the same path as invalid part counts.
+      }
+    }
+    if (envelope === undefined) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
         messageKind: ZLinkDispatchMessageKind.Send,
@@ -144,11 +160,6 @@ export class ZLinkSpotSubscriptionDispatch {
       });
       return;
     }
-    const envelope = decodeChannelEnvelope(
-      message.parts,
-      undefined,
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
     if (envelope.header.kind !== ZLinkChannelMessageKind.Publish) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
@@ -211,7 +222,7 @@ export class ZLinkSpotSubscriptionDispatch {
                 packetName: envelope.packetName!,
                 topic: message.topic,
                 source: subSource,
-                metadata: zlinkMessageMetadata(envelope.header.metadata),
+                metadata: zlinkMessageMetadata(Object.fromEntries((message.applicationMetadata?.items ?? []).map(item => [item.key, item.value]))),
                 correlationId: envelope.header.correlationId ?? undefined,
                 receivedAt
               });
