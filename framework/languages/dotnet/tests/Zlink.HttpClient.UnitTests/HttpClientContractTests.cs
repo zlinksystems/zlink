@@ -136,6 +136,8 @@ public sealed class HttpClientContractTests
 
     private sealed record DerivedEnvelope(ListValue Message, int Id) : Envelope(Message);
 
+    private sealed record NestedEnvelope(Dictionary<string, List<Envelope>> Groups);
+
     private sealed record OptionalEnvelope(ListValue? Message);
 
     private sealed record ObjectEnvelope(object Message);
@@ -151,6 +153,7 @@ public sealed class HttpClientContractTests
         Root,
         Derived,
         Nullable,
+        TwoLevelsDeep,
         ObjectField,
         InterfaceField,
         InterfaceList,
@@ -170,6 +173,9 @@ public sealed class HttpClientContractTests
             MessageShape.Root => message,
             MessageShape.Derived => new DerivedEnvelope(message, 7),
             MessageShape.Nullable => new OptionalEnvelope(message),
+            MessageShape.TwoLevelsDeep => new NestedEnvelope(
+                new() { ["key"] = [new Envelope(message)] }
+            ),
             MessageShape.ObjectField => new ObjectEnvelope(message),
             MessageShape.InterfaceField => new InterfaceEnvelope(message),
             MessageShape.InterfaceList => new List<IDeepCloneable<ListValue>> { message },
@@ -184,6 +190,7 @@ public sealed class HttpClientContractTests
     [InlineData(MessageShape.Root)]
     [InlineData(MessageShape.Derived)]
     [InlineData(MessageShape.Nullable)]
+    [InlineData(MessageShape.TwoLevelsDeep)]
     [InlineData(MessageShape.ObjectField)]
     [InlineData(MessageShape.InterfaceField)]
     [InlineData(MessageShape.InterfaceList)]
@@ -237,6 +244,7 @@ public sealed class HttpClientContractTests
     [InlineData(MessageShape.Root, "{}")]
     [InlineData(MessageShape.Derived, """{"message":{},"id":7}""")]
     [InlineData(MessageShape.Nullable, """{"message":{}}""")]
+    [InlineData(MessageShape.TwoLevelsDeep, """{"groups":{"key":[{"message":{}}]}}""")]
     public void Json_rejects_declared_protobuf_on_read(MessageShape shape, string json)
     {
         var codecs = new HttpClientCodecRegistry();
