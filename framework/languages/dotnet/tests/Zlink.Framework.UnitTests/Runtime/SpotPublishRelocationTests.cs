@@ -143,6 +143,14 @@ public sealed class SpotPublishRelocationTests
         );
         await move.AssertTargetStaysClosedAsync();
         Assert.Empty(move.Steps.Values);
+
+        if (kind != SpotKind.Instance)
+            await move.SendThroughTargetAsync("held");
+        move.SourceClock.Advance(Move.Deadline);
+        await move.AssertSourceKeepsTheSpotAsync();
+        string[] held = kind == SpotKind.Instance ? [] : ["source:held"];
+        await move.Steps.WaitForAsync(held.Length);
+        Assert.Equal(held, move.Steps.Values);
     }
 
     [Theory]
@@ -344,6 +352,9 @@ public sealed class SpotPublishRelocationTests
         private ZLinkAuthoritySnapshot? _initial;
         private Task<ZLinkFrameworkRelocationResult>? _relocation;
 
+        internal static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
+
+        internal SpotRelocationSettlementTests.AdvancingClock SourceClock { get; } = new();
         internal bool HoldPrepare { get; init; }
         internal StepLog Steps { get; } = new();
         internal ConcurrentQueue<Exception> TargetErrors { get; } = new();
@@ -388,7 +399,7 @@ public sealed class SpotPublishRelocationTests
                     new ZLinkFrameworkRelocationOptions
                     {
                         Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                        Deadline = TimeSpan.FromSeconds(60),
+                        Deadline = Deadline,
                     }
                 )
                 .AsTask();
@@ -514,7 +525,6 @@ public sealed class SpotPublishRelocationTests
         {
             Transport?.ReleasePrepareCall.TrySetResult();
             Transport?.ReleaseCutoverSend.TrySetResult();
-            // A refused relay leaves the relocation undecided until the source stops.
             if (_relocation is { IsCompleted: false })
                 await _source!
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
@@ -557,6 +567,8 @@ public sealed class SpotPublishRelocationTests
                 _store,
                 _roots,
                 registerTargetSpot: false,
+                timeProvider: node == "source" ? SourceClock : null,
+                locationTimeProvider: node == "source" ? TimeProvider.System : null,
                 canonicalTransportProbe: Transport,
                 configureServices: services => services.AddSingleton(Steps),
                 configureObjects: (mesh, objects) =>
