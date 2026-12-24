@@ -106,8 +106,7 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = std::chrono::milliseconds (50);
     locations.owner_lease_ttl = std::chrono::seconds (3);
-    locations.owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
+    locations.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
     locations.polling_interval = std::chrono::milliseconds (5);
     auto degraded_mesh = options.add_route_mesh ("degraded-relocation-host");
     degraded_mesh.channel_name ("degraded-relocation-channel").server ();
