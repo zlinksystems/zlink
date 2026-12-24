@@ -117,7 +117,9 @@ inline void wait_poll_interval (std::chrono::microseconds interval) noexcept
             timespec timeout{};
             timeout.tv_sec = static_cast<decltype (timeout.tv_sec)> (total_us / 1'000'000);
             timeout.tv_nsec = static_cast<long> ((total_us % 1'000'000) * 1'000);
-            const int rc = ::kevent (queue.fd, nullptr, 0, nullptr, 0, &timeout);
+            // Without room for an event, kevent returns at once and ignores the timeout.
+            struct kevent event;
+            const int rc = ::kevent (queue.fd, nullptr, 0, &event, 1, &timeout);
             if (rc == 0)
                 return;
             if (rc < 0 && errno == EINTR) {
