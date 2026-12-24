@@ -144,7 +144,7 @@ import { ZLinkSpotActivationRegistry } from './spot-activation-registry';
 import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
-import { ZLinkSpotActorMembership } from './spot-actor-membership';
+import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
 
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
@@ -424,6 +424,7 @@ export class DefaultZLinkSpotManager {
           : this.activations.resolve(meshName, spotId),
       providerResolver: options.providerResolver,
       messageSerializers: options.messageSerializers,
+      closeErrorSink: options.closeErrorSink,
       dispatchErrors: options.dispatchErrors,
       entrySpotCallbacks: options.entrySpotCallbacks,
       nodeRid: options.nodeRid,
@@ -547,6 +548,8 @@ export class DefaultZLinkSpotManager {
       releaseExecution: (activation) =>
         this.options.locationLifecycle?.forgetExecution(activation.spot),
       releaseLocation: (activation, meshName, spotId, reason) => {
+        // The relocation target owns the authority of a relocated Spot.
+        if (activation.isRelocated) return Promise.resolve();
         if (activation.domain.kind === 'user') {
           return this.locationClaim.release(
             meshName,
@@ -667,9 +670,35 @@ export class DefaultZLinkSpotManager {
     await activation.nativeSpot?.dispose();
   }
 
-  async completeRelocationSource(activation: ZLinkSpotActivation): Promise<void> {
+  /**
+   * Host relocation §10.2: a source Spot ends once its authority moved, its last member left and
+   * the messages held for them were forwarded. The Spot's own relocation and each member departure
+   * call this; the call that finds the condition met closes the Spot.
+   */
+  completeRelocationSource(meshName: string, spotId: RoutingId): void {
+    const activation = this.activations.resolve(meshName, spotId);
+    if (activation === undefined || !activation.isRelocated || activation.hasMembers) return;
+    this.options.detachedTaskRunner.runDetached('Close relocated Spot source', async () => {
+      await this.options.actorHandoffRuntime?.whenMessageFollowSettled?.(activation.departedActors);
+      if (this.activations.resolve(meshName, spotId) === activation)
+        await this.closeRelocationSource(activation);
+    });
+  }
+
+  private closeRelocationSource(
+    activation: ZLinkSpotActivation,
+    deadline?: SpotClosingDeadline
+  ): Promise<void> {
     this.activations.detachRelocated(activation.meshName, activation.spotId);
-    await activation.nativeSpot?.dispose();
+    const disposal = activation.serial.executeControlLifecycleOperation(async () => {
+      await this.activationLifecycle.cleanupClosedActivation(
+        activation,
+        ZLinkSpotCloseReason.RelocationOut,
+        deadline
+      );
+    });
+    this.trackDiscardDisposal(activation.meshName, disposal);
+    return disposal;
   }
 
   async materializeInstance(
@@ -1265,13 +1294,15 @@ export class DefaultZLinkSpotManager {
           .activeActivations()
           .filter((activation) => activation.meshName === meshName)
           .map((activation) =>
-            this.closeWithReason(
-              meshName,
-              activation.spotId,
-              undefined,
-              ZLinkSpotCloseReason.HostShutdown,
-              deadline
-            )
+            activation.isRelocated
+              ? this.closeRelocationSource(activation, deadline)
+              : this.closeWithReason(
+                  meshName,
+                  activation.spotId,
+                  undefined,
+                  ZLinkSpotCloseReason.HostShutdown,
+                  deadline
+                )
           ),
         // A confirmed discard already left the active list; its disposal still uses the backend.
         // The detached task reports its failure, so the drain only waits for it.
@@ -1774,7 +1805,11 @@ export class DefaultZLinkSpotManager {
     actor: ZLinkActor,
     signal?: AbortSignal
   ): Promise<void> {
-    await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    try {
+      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    } finally {
+      this.completeRelocationSource(actor.context.meshName, spotId);
+    }
   }
 
   async prepareActorLeaveForTransfer(
@@ -1783,6 +1818,7 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     await this.actorMembership.prepareActorLeaveForTransfer(spotId, actor, signal);
+    this.completeRelocationSource(actor.context.meshName, spotId);
   }
 
   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
@@ -2019,7 +2055,8 @@ export class DefaultZLinkSpotManager {
         activation.actorDispatch!.dispatchSubscriptionRecord(
           record.topic!,
           record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null
+          record.sourceNodeRid as unknown as RoutingId | null,
+          record.applicationMetadata
         );
       await (admit === undefined ? dispatch() : admit(dispatch));
       return;
@@ -2963,6 +3000,22 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
     if (activation?.domain.kind === 'user') {
+      const control = record.kindData;
+      if (
+        control?.kind === 'actorControl' &&
+        control.lifecycleKind === ActorLifecycleKind.Disconnected
+      ) {
+        const actorId = control.currentActor?.actorId;
+        if (actorId === undefined) return;
+        await activation.serial.executeDeparture(() => {
+          const actor =
+            activation.resolveJoinedActor(actorId) ??
+            this.options.actorLifecycleResolver?.(actorId) ??
+            this.options.actorResolver?.(actorId);
+          if (actor !== undefined) return activation.spot.onDisconnectActor?.(actor);
+        });
+        return;
+      }
       await activation.serial.executeLifecycleOperation(() =>
         this.dispatchMeshSpotControlCore(meshName, owner, record)
       );
@@ -3305,20 +3358,16 @@ export class DefaultZLinkSpotManager {
       );
     }
     if (!recovery.completionRequested) return;
+    // Command 28 carries a present reply, also an empty one, in one outer framework-multipart
+    // part. The accepted target admission still owns the inner typed content
+    // type, which the process-local completion keeps for application decode.
     const outerReplyContentType =
-      admittedReply.byteLength === 0
-        ? recovery.replyContentType
-        : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
+      outcome.replyContentType === undefined ? undefined : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
     if (recovery.replyContentType !== outerReplyContentType) {
       throw new Error(
         `Actor Join recovery '${recovery.request.handoffId}' changed its reply content type.`
       );
     }
-    // Command 28 carries a present reply in one outer framework-multipart
-    // part. The accepted target admission still owns the inner typed content
-    // type, which the process-local completion keeps for application decode.
-    const admittedContentType =
-      admittedReply.byteLength === 0 ? recovery.replyContentType : outcome.replyContentType;
     const transfer = this.options.actorTransferRuntime;
     if (transfer === undefined) {
       throw new Error('Canonical Actor Join recovery requires the Actor transfer runtime.');
@@ -3328,7 +3377,7 @@ export class DefaultZLinkSpotManager {
       recovery.operationId,
       admitted.actorRef,
       recovery.reply,
-      admittedContentType
+      outcome.replyContentType
     );
     this.formalRemoteActorAdmissions.attachDeferredJoinCompletion(
       recovery.request.handoffId,
@@ -3534,29 +3583,6 @@ function requireUserActorSerialExecutor(
     );
   }
   return activation.serialExecutor;
-}
-
-function reportActorJoinCallbackFailure(
-  options: ZLinkSpotManagerOptions,
-  meshName: string,
-  actorId: string,
-  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
-  error: unknown
-): void {
-  options.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
-  const reporter = options.dispatchErrors;
-  if (reporter?.captureEnabled() === true) {
-    reporter.report({
-      surface: ZLinkDispatchErrorSurface.ActorRelocation,
-      messageKind: ZLinkDispatchMessageKind.Control,
-      reason: dispatchReasonFromError(error),
-      action: ZLinkDispatchErrorAction.Drop,
-      packetName,
-      meshName,
-      actorId,
-      error
-    });
-  }
 }
 
 interface ZLinkFormalRemoteTransferRequest {

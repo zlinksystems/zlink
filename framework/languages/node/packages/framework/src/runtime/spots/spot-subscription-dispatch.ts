@@ -1,3 +1,7 @@
+import {
+  projectServiceMetadata,
+  type ServiceMetadataWire
+} from '../foundation/service-metadata-codec';
 import type {
   RoutingId,
   Type,
@@ -6,7 +10,7 @@ import type {
   ZLinkSpotSubscriptionHandler
 } from '../../contracts';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
-import { ZLinkFrameworkException, zlinkMessageMetadata } from '../../contracts';
+import { ZLinkFrameworkException } from '../../contracts';
 import {
   ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
@@ -97,12 +101,14 @@ export class ZLinkSpotSubscriptionDispatch {
   async dispatchRecord(
     topic: string,
     parts: readonly Message[],
-    sourceRid: RoutingId | null
+    sourceRid: RoutingId | null,
+    applicationMetadata?: ServiceMetadataWire | null
   ): Promise<void> {
     await this.dispatch({
       topic,
       parts,
-      routingId: sourceRid
+      routingId: sourceRid,
+      applicationMetadata
     });
   }
 
@@ -130,25 +136,35 @@ export class ZLinkSpotSubscriptionDispatch {
   private async dispatch(message: {
     readonly topic: string;
     readonly parts: readonly Message[];
+    readonly applicationMetadata?: ServiceMetadataWire | null;
     readonly routingId: RoutingId | unknown | null;
   }): Promise<void> {
     const receivedAt = new Date();
-    if (message.parts.length === 0) {
+    let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
+    let decodeError: unknown;
+    if (message.parts.length === 2) {
+      try {
+        envelope = decodeChannelEnvelope(
+          message.parts,
+          undefined,
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
+        );
+      } catch (error) {
+        decodeError = error;
+      }
+    }
+    if (envelope === undefined) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
         messageKind: ZLinkDispatchMessageKind.Send,
         reason: ZLinkDispatchErrorReason.InvalidFrame,
         action: ZLinkDispatchErrorAction.Drop,
         topic: message.topic,
-        sourceRid: message.routingId === null ? undefined : String(message.routingId)
+        sourceRid: message.routingId === null ? undefined : String(message.routingId),
+        error: decodeError
       });
       return;
     }
-    const envelope = decodeChannelEnvelope(
-      message.parts,
-      undefined,
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
     if (envelope.header.kind !== ZLinkChannelMessageKind.Publish) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
@@ -180,6 +196,7 @@ export class ZLinkSpotSubscriptionDispatch {
       });
       return;
     }
+    const metadata = projectServiceMetadata(message.applicationMetadata);
     const spot = this.options.getTarget();
     const subSource = message.routingId === null ? undefined : String(message.routingId);
     const inboundFlow = createInboundFlow(
@@ -211,7 +228,7 @@ export class ZLinkSpotSubscriptionDispatch {
                 packetName: envelope.packetName!,
                 topic: message.topic,
                 source: subSource,
-                metadata: zlinkMessageMetadata(envelope.header.metadata),
+                metadata,
                 correlationId: envelope.header.correlationId ?? undefined,
                 receivedAt
               });

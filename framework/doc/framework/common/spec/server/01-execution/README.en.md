@@ -63,7 +63,7 @@ flowchart LR
     end
     subgraph App["Application Job Queue"]
         direction TB
-        A1["count of jobs<br/>waiting before handler start"]
+        A1["number and memory of jobs<br/>waiting before handler start"]
         A2["reserved just before receive/claim,<br/>returned just before the callback's first instruction"]
     end
     Wire["socket receive"] --> Core --> App --> Handler["handler execution"]
@@ -71,8 +71,8 @@ flowchart LR
 
 - **Core byte HWM** is the byte-level last-resort safeguard for the transport path. Even
   when Framework pressure eases, data that has already entered may still be present.
-- **Application Job Queue** is a Framework-owned limit that counts jobs waiting before
-  handler start. Even when the Core queue is empty, a handler job can still wait a long
+- **Application Job Queue** is a Framework-owned safeguard. By the number of jobs waiting before
+  handler start it tells peers to stop sending, and by their memory it stops receiving. Even when the Core queue is empty, a handler job can still wait a long
   time.
 - The two counters do not copy values from one another. They share no configuration,
   profile, unit, accounting boundary, or observed value.
@@ -90,7 +90,7 @@ owned by
 | Why can't another handler on the same Spot interject while a handler is executing | [Handler Turn And Execution Gate "1. Separating Queue From Gate"](02-handler-turn-and-execution-gate.en.md#1-separating-queue-from-gate) |
 | What do `Yield` and `Defer()` each return and each hold on to | [Handler Turn And Execution Gate "3. Gate And Claim On `Yield`"](02-handler-turn-and-execution-gate.en.md#3-gate-and-claim-on-yield) · ["5. Actor Join And The Defer Completion Boundary"](02-handler-turn-and-execution-gate.en.md#5-actor-join-and-the-defer-completion-boundary) |
 | While a handler waits for a remote response, why do timeout, shutdown, and new connections keep progressing | [Handler Turn And Execution Gate "13. Separating Application Progress From Infrastructure Progress"](02-handler-turn-and-execution-gate.en.md#13-separating-application-progress-from-infrastructure-progress) |
-| Why are Core byte HWM and the Framework job-count limit different values, and where do they meet | [§3](#3-two-capacity-authorities) · [Application Job Queue And Backpressure "1. Two Independent Capacity Authorities"](04-application-job-queue-and-backpressure.en.md#1-two-independent-capacity-authorities) |
+| Why are Core byte HWM and the Framework measures of job number and memory different values, and where do they meet | [§3](#3-two-capacity-authorities) · [Application Job Queue And Backpressure "1. Two Independent Capacity Authorities"](04-application-job-queue-and-backpressure.en.md#1-two-independent-capacity-authorities) |
 | What does cancellation do, and not do, to work already started | [Cancellation And Shutdown](03-cancellation-and-shutdown.en.md) |
 | How many times is a byte copied on its way from the socket to the handler | [Payload Ownership And Codec](05-payload-ownership-and-codec.en.md) |
 | When reply, timeout, cancellation, and shutdown arrive at the same time, which one wins | [Submit And Completion "9. Request Completion — The Completion Race And Timeout Budget"](01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget) |

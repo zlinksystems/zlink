@@ -148,7 +148,23 @@ public static class ZlinkStreamTypedConnectorExtensions
         TPayload payload
     )
     {
-        return codec is null ? payload.ToJson() : codec.Encode(payload);
+        if (codec is not null)
+            return codec.Encode(payload);
+
+        try
+        {
+            return payload.ToJson();
+        }
+        catch (Exception failure) when (failure is JsonException or NotSupportedException)
+        {
+            throw new ZlinkStreamException(
+                new ZlinkStreamError(
+                    ZlinkStreamErrorCode.ValidationFailed,
+                    failure.Message,
+                    failure
+                )
+            );
+        }
     }
 
     internal static TPayload DecodePayload<TPayload>(
