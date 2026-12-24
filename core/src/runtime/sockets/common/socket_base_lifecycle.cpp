@@ -906,7 +906,13 @@ int zlink::socket_base_t::wait_submit_progress (
                     rc = -1;
                     break;
                 }
+#ifdef ZLINK_BUILD_TESTS
+                ++progress.test_sleepers;
+#endif
                 rc = progress.cv.wait (&progress.sync, wait_timeout);
+#ifdef ZLINK_BUILD_TESTS
+                --progress.test_sleepers;
+#endif
                 if (rc != 0)
                     break;
             }

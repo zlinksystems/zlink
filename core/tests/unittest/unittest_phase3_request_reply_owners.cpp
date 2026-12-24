@@ -21,6 +21,7 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int kWaitMilliseconds = 3000;
+const int kBlockedSubmitMilliseconds = 5000;
 
 zlink::socket_base_t *as_socket (void *socket_)
 {
@@ -1967,118 +1968,176 @@ void test_blocked_request_sees_room_before_its_sleep ()
     exercise_blocked_submit_wake (blocked_submit_t::request, submit_wake_t::room);
 }
 
+enum class blocked_submitter_t
+{
+    dealer_request,
+    router_request,
+    router_send
+};
+
+const char kBlockedSubmitEndpoint[] = "inproc://submit-wait";
+
 struct blocked_submit_pair_t
 {
-    blocked_submit_pair_t (int io_threads_, bool from_router_, int timeout_ms_) :
+    blocked_submit_pair_t (int io_threads_, blocked_submitter_t kind_, int timeout_ms_) :
+        kind (kind_),
+        rid (make_rid ("submit-wait-receiver")),
         completion_owner (0),
-        has_completion_owner (false)
+        has_completion_owner (io_threads_ == 0)
     {
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                                zlink_ctx_set (get_test_context (), ZLINK_IO_THREADS, io_threads_));
-        router = test_context_socket (ZLINK_SOCKET_ROUTER);
-        dealer = test_context_socket (ZLINK_SOCKET_DEALER);
-        set_routing_id_text (dealer, "submit-wait-dealer");
-        if (io_threads_ == 0) {
-            TEST_ASSERT_TRUE (as_socket (dealer)->acquire_completion_poller (&completion_owner));
-            has_completion_owner = true;
-        }
-        const char *const endpoint = "inproc://submit-wait";
-        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+        const bool from_dealer = kind == blocked_submitter_t::dealer_request;
+        sender = test_context_socket (from_dealer ? ZLINK_SOCKET_DEALER : ZLINK_SOCKET_ROUTER);
+        receiver = test_context_socket (ZLINK_SOCKET_ROUTER);
+        set_routing_id_text (sender, "submit-wait-sender");
+        set_routing_id_text (receiver, "submit-wait-receiver");
+        if (has_completion_owner)
+            TEST_ASSERT_TRUE (as_socket (sender)->acquire_completion_poller (&completion_owner));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, kBlockedSubmitEndpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, kBlockedSubmitEndpoint));
         pump ();
-        (void) send_public_request (dealer, "establish route");
-        rid = receive_router_part_now (router).source_rid;
-        sender = from_router_ ? router : dealer;
-        receiver = from_router_ ? dealer : router;
+        if (from_dealer)
+            (void) send_public_request (sender, "establish route");
+        else
+            (void) send_router_request_to (sender, rid, "establish route", NULL);
+        (void) receive_router_part_now (receiver);
         TEST_ASSERT_EQUAL_INT (
           ZLINK_CONFIG_OK,
           zlink_socket_set_receive_flow_state (receiver, ZLINK_RECEIVE_FLOW_PAUSED));
         pump ();
-        zlink_msg_t part;
-        init_part (&part, "probe");
-        const zlink_submit_result_t result =
-          from_router_ ? zlink_send_rid (router, &rid, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL)
-                       : zlink_send (dealer, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
-        assert_part_consumed (&part);
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
+        // A DONTWAIT refusal would leave a wait token, whose end wakes the
+        // submitter as well.
+        set_send_timeout (0);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, submit ());
+        set_send_timeout (timeout_ms_);
+    }
+
+    ~blocked_submit_pair_t ()
+    {
+        close_sender ();
+        test_context_socket_close_zero_linger (receiver);
+    }
+
+    void close_sender ()
+    {
+        if (!sender)
+            return;
+        if (has_completion_owner)
+            as_socket (sender)->release_completion_poller (&completion_owner);
+        test_context_socket_close_zero_linger (sender);
+        sender = NULL;
+    }
+
+    void set_send_timeout (int timeout_ms_)
+    {
         TEST_ASSERT_EQUAL_INT (
           ZLINK_CONFIG_OK,
           zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &timeout_ms_, sizeof (timeout_ms_)));
     }
 
-    ~blocked_submit_pair_t ()
-    {
-        if (has_completion_owner)
-            as_socket (dealer)->release_completion_poller (&completion_owner);
-        test_context_socket_close_zero_linger (router);
-        test_context_socket_close_zero_linger (dealer);
-    }
-
     void pump ()
     {
         for (int i = 0; i != 4; ++i) {
-            contract_socket_pair_t::pump_owner (as_socket (router));
-            contract_socket_pair_t::pump_owner (as_socket (dealer));
+            contract_socket_pair_t::pump_owner (as_socket (receiver));
+            contract_socket_pair_t::pump_owner (as_socket (sender));
         }
     }
 
-    zlink_submit_result_t request ()
+    zlink_submit_result_t submit ()
     {
         zlink_msg_t part;
-        init_part (&part, "blocked request");
+        init_part (&part, "blocked submit");
+        if (kind == blocked_submitter_t::router_send)
+            return zlink_send_rid (sender, &rid, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
         zlink_completion_id_t id = 0;
-        return zlink_request (dealer, NULL, &part, 1, ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id);
+        return zlink_request (sender, kind == blocked_submitter_t::router_request ? &rid : NULL,
+                              &part, 1, ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id);
     }
 
-    zlink_submit_result_t send_rid ()
+    // A submitter sleeps on the submit progress condition when an I/O thread
+    // takes the socket's commands, and on the mailbox when it takes them itself.
+    bool wait_until_submitter_sleeps ()
     {
-        zlink_msg_t part;
-        init_part (&part, "blocked send");
-        return zlink_send_rid (router, &rid, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+        zlink::socket_base_t *const core = as_socket (sender);
+        return zlink_test_wait_until_step (kBlockedSubmitMilliseconds, 1, [&] {
+            return (has_completion_owner ? core->test_command_waiter_count ()
+                                         : core->test_submit_progress_sleeper_count ())
+                   != 0;
+        });
     }
 
-    void *router;
-    void *dealer;
+    blocked_submitter_t kind;
+    zlink_routing_id_t rid;
     void *sender;
     void *receiver;
-    zlink_routing_id_t rid;
     int completion_owner;
     bool has_completion_owner;
 };
 
+// Runs the pair's submit on another thread. Nothing but the tested event ends
+// it, so the limit below only turns a lost wake into a failure.
+struct blocked_submit_call_t
+{
+    explicit blocked_submit_call_t (blocked_submit_pair_t &pair_) :
+        pair (pair_),
+        result (ZLINK_SUBMIT_INTERNAL_ERROR),
+        error (0),
+        done (false),
+        thread ([this] {
+            result = pair.submit ();
+            error = zlink_errno ();
+            done.store (true, std::memory_order_release);
+        })
+    {
+    }
+
+    bool finish ()
+    {
+        const bool ended = zlink_test_wait_until_step (
+          kBlockedSubmitMilliseconds, 1, [this] { return done.load (std::memory_order_acquire); });
+        if (!ended)
+            pair.close_sender ();
+        thread.join ();
+        return ended;
+    }
+
+    blocked_submit_pair_t &pair;
+    zlink_submit_result_t result;
+    int error;
+    std::atomic<bool> done;
+    std::thread thread;
+};
+
 void test_blocked_request_waits_with_async_command_owner ()
 {
-    blocked_submit_pair_t pair (1, false, 1000);
-    zlink::socket_base_t *const core = as_socket (pair.sender);
-    TEST_ASSERT_EQUAL_INT (0, core->acquire_transport_pair_owner_progress ());
-
-    zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
-    std::thread requester ([&] { result = pair.request (); });
-    const bool waiting = zlink_test_wait_until_step (500, 1, [&] {
-        return core->test_submit_progress_waiter_count () != 0;
-    });
+    blocked_submit_pair_t pair (1, blocked_submitter_t::dealer_request, -1);
+    blocked_submit_call_t call (pair);
+    const bool sleeping = pair.wait_until_submitter_sleeps ();
     const int resumed =
       zlink_socket_set_receive_flow_state (pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING);
-    requester.join ();
-    core->release_transport_pair_owner_progress ();
+    const bool ended = call.finish ();
 
-    TEST_ASSERT_TRUE_MESSAGE (waiting, "request did not register to wait for submit progress");
+    TEST_ASSERT_TRUE_MESSAGE (sleeping, "request did not sleep");
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, resumed);
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    TEST_ASSERT_TRUE_MESSAGE (ended, "room did not wake the request");
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, call.result);
 }
 
 void test_expired_request_finds_room_on_its_final_attempt ()
 {
-    const int timeout_ms = 100;
-    blocked_submit_pair_t pair (0, false, timeout_ms);
+    // The request must reach its wait within this time. It then stays there
+    // until the time is over and room has come.
+    const int timeout_ms = 1000;
+    blocked_submit_pair_t pair (0, blocked_submitter_t::dealer_request, timeout_ms);
     blocking_receive_barrier_t gate (blocking_receive_schedule_t::after_drain);
     zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
     std::thread requester ([&] {
         zlink::test_set_blocking_receive_hook (&blocking_receive_barrier_hook, &gate);
-        result = pair.request ();
+        result = pair.submit ();
     });
-    const bool reached = gate.barrier.wait_until_entered (kWaitMilliseconds);
-    std::this_thread::sleep_for (std::chrono::milliseconds (timeout_ms));
+    const bool reached = gate.barrier.wait_until_entered (kBlockedSubmitMilliseconds);
+    std::this_thread::sleep_for (std::chrono::milliseconds (timeout_ms + 10));
     const int resumed =
       zlink_socket_set_receive_flow_state (pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING);
     pair.pump ();
@@ -2091,29 +2150,62 @@ void test_expired_request_finds_room_on_its_final_attempt ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
 }
 
+// The submit has no time limit and the peer does not act, so only the removal
+// of the target can end it.
+void exercise_target_removal (int io_threads_, blocked_submitter_t kind_, bool by_endpoint_)
+{
+    blocked_submit_pair_t pair (io_threads_, kind_, -1);
+    blocked_submit_call_t call (pair);
+    const bool sleeping = pair.wait_until_submitter_sleeps ();
+    const int removed = by_endpoint_ ? zlink_disconnect (pair.sender, kBlockedSubmitEndpoint)
+                                     : zlink_disconnect_rid (pair.sender, &pair.rid);
+    const bool ended = call.finish ();
+
+    TEST_ASSERT_TRUE_MESSAGE (sleeping, "submit did not sleep");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, removed);
+    TEST_ASSERT_TRUE_MESSAGE (ended, "the removal did not end the submit");
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_FOUND, call.result);
+    TEST_ASSERT_EQUAL_INT (ENOENT, call.error);
+}
+
 void test_disconnect_rid_wakes_blocked_send_without_io_threads ()
 {
-    blocked_submit_pair_t pair (0, true, 2000);
-    zlink::socket_base_t *const core = as_socket (pair.sender);
-    std::atomic<bool> done (false);
-    zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
-    std::thread sender ([&] {
-        result = pair.send_rid ();
-        done.store (true, std::memory_order_release);
-    });
-    const bool sleeping = zlink_test_wait_until_step (500, 1, [&] {
-        return core->test_command_waiter_count () != 0;
-    });
-    const int disconnected = zlink_disconnect_rid (pair.sender, &pair.rid);
-    const bool woken = zlink_test_wait_until_step (500, 1, [&] {
-        return done.load (std::memory_order_acquire);
-    });
-    sender.join ();
+    exercise_target_removal (0, blocked_submitter_t::router_send, false);
+}
 
-    TEST_ASSERT_TRUE_MESSAGE (sleeping, "send did not reach the mailbox wait");
-    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, disconnected);
-    TEST_ASSERT_TRUE_MESSAGE (woken, "disconnect did not wake the mailbox waiter");
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_FOUND, result);
+void test_disconnect_rid_ends_blocked_request ()
+{
+    exercise_target_removal (1, blocked_submitter_t::router_request, false);
+}
+
+void test_disconnect_rid_ends_blocked_request_without_io_threads ()
+{
+    exercise_target_removal (0, blocked_submitter_t::router_request, false);
+}
+
+void test_context_shutdown_ends_blocked_request ()
+{
+    blocked_submit_pair_t pair (1, blocked_submitter_t::router_request, -1);
+    blocked_submit_call_t call (pair);
+    const bool sleeping = pair.wait_until_submitter_sleeps ();
+    const int shutdown = zlink_ctx_shutdown (get_test_context ());
+    const bool ended = call.finish ();
+
+    TEST_ASSERT_TRUE_MESSAGE (sleeping, "request did not sleep");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, shutdown);
+    TEST_ASSERT_TRUE_MESSAGE (ended, "context shutdown did not end the request");
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_TERMINATED, call.result);
+    TEST_ASSERT_EQUAL_INT (ETERM, call.error);
+}
+
+void test_disconnect_ends_blocked_request ()
+{
+    exercise_target_removal (1, blocked_submitter_t::dealer_request, true);
+}
+
+void test_disconnect_ends_blocked_request_without_io_threads ()
+{
+    exercise_target_removal (0, blocked_submitter_t::dealer_request, true);
 }
 
 enum class simple_receive_kind_t
@@ -3602,6 +3694,17 @@ int main ()
         RUN_TEST (test_expired_request_finds_room_on_its_final_attempt);
     if (should_run_phase3_request_test ("test_disconnect_rid_wakes_blocked_send_without_io_threads"))
         RUN_TEST (test_disconnect_rid_wakes_blocked_send_without_io_threads);
+    if (should_run_phase3_request_test ("test_disconnect_rid_ends_blocked_request"))
+        RUN_TEST (test_disconnect_rid_ends_blocked_request);
+    if (should_run_phase3_request_test (
+          "test_disconnect_rid_ends_blocked_request_without_io_threads"))
+        RUN_TEST (test_disconnect_rid_ends_blocked_request_without_io_threads);
+    if (should_run_phase3_request_test ("test_context_shutdown_ends_blocked_request"))
+        RUN_TEST (test_context_shutdown_ends_blocked_request);
+    if (should_run_phase3_request_test ("test_disconnect_ends_blocked_request"))
+        RUN_TEST (test_disconnect_ends_blocked_request);
+    if (should_run_phase3_request_test ("test_disconnect_ends_blocked_request_without_io_threads"))
+        RUN_TEST (test_disconnect_ends_blocked_request_without_io_threads);
     if (should_run_phase3_request_test ("test_blocking_pair_recv_observes_progress_after_drain"))
         RUN_TEST (test_blocking_pair_recv_observes_progress_after_drain);
     if (should_run_phase3_request_test ("test_blocking_dealer_recv_common_observes_progress_after_drain"))

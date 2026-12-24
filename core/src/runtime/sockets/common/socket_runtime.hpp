@@ -740,6 +740,10 @@ struct socket_submit_progress_runtime_t
     // on the epoch/CV channel until that owner publishes progress or retires.
     bool public_command_wait_owner_active;
     uint64_t public_command_wait_owner_retirement_epoch;
+#ifdef ZLINK_BUILD_TESTS
+    // Protected by sync, which a sleeper gives up only inside cv.wait().
+    uint32_t test_sleepers = 0;
+#endif
 };
 
 class socket_lifecycle_coordinator_t
