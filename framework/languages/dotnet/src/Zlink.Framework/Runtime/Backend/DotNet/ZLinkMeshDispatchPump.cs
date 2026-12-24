@@ -123,7 +123,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                         (Pump: this, Worker: worker)
                     )
                     : RunTurn(worker, _stop.Token),
-            error => ObserveDispatchResult(Task.FromException(error)),
+            ReportWorkerFailure,
             maximumConcurrentTurns: ApplicationWorkerCount
         );
         if (_applicationTaskRunner is { } taskRunner)
@@ -907,7 +907,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         return batch.RetainMessage(index);
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => StopAsync(CancellationToken.None);
+
+    internal async ValueTask StopAsync(CancellationToken deadline)
     {
         var stopped = await _lane.RunAsync(StopOnLane).ConfigureAwait(false);
         if (stopped is null)
@@ -916,26 +918,38 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         var (stop, applicationSource) = stopped.Value;
         stop?.Cancel();
 
-        Exception? loopFailure = null;
-        if (applicationSource is not null)
-            try
-            {
-                await applicationSource.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception exception)
-            {
-                loopFailure = exception;
-            }
+        if (applicationSource is null)
+            await CompleteAsync(Task.CompletedTask).ConfigureAwait(false);
+        else
+            await ZLinkApplicationSourceStop
+                .StopAsync(
+                    applicationSource,
+                    deadline,
+                    FailCompletionsAsync,
+                    CompleteAsync,
+                    ReportWorkerFailure
+                )
+                .ConfigureAwait(false);
+        return;
 
-        var failures = new ZLinkFailureCollector(loopFailure);
-        failures.Capture(() => _completions.FailAll(RequestResult.Terminated));
-        await failures
-            .CaptureAsync(() => new ValueTask(_completions.CompletionDrained))
-            .ConfigureAwait(false);
-        failures.Capture(() => stop?.Dispose());
-        failures.ThrowIfAny();
+        async Task CompleteAsync(Task disposal)
+        {
+            var failures = new ZLinkFailureCollector();
+            await failures.CaptureAsync(() => new ValueTask(disposal)).ConfigureAwait(false);
+            await failures.CaptureAsync(FailCompletionsAsync).ConfigureAwait(false);
+            failures.Capture(() => stop?.Dispose());
+            failures.ThrowIfAny();
+        }
     }
+
+    private async ValueTask FailCompletionsAsync()
+    {
+        _completions.FailAll(RequestResult.Terminated);
+        await _completions.CompletionDrained.ConfigureAwait(false);
+    }
+
+    private void ReportWorkerFailure(Exception error) =>
+        ObserveDispatchResult(Task.FromException(error));
 
     private (
         CancellationTokenSource? Stop,
