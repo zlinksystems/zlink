@@ -22,7 +22,7 @@ import java.util.Set;
 
 final class LibraryLoader {
     private static final String NATIVE_CACHE_ENV = "ZLINK_JAVA_NATIVE_CACHE";
-    private static final String WINDOWS_DEPENDENCY_INDEX = "dependencies.list";
+    private static final String DEPENDENCY_INDEX = "dependencies.list";
     private static final Object LOCK = new Object();
     private static final List<Path> LOADED_LIBRARY_PATHS = new ArrayList<>();
     private static volatile SymbolLookup LOOKUP;
@@ -64,28 +64,15 @@ final class LibraryLoader {
     private static void loadFromResources() {
         String os = normalizeOs(System.getProperty("os.name"));
         String arch = normalizeArch(System.getProperty("os.arch"));
-        String libFile = libraryFileName(os);
-        String resourcePath = resourcePath(os, arch, libFile);
         try {
-            List<String> dependencies = "windows".equals(os)
-                    ? windowsDependencyNames(arch) : List.of();
-            Path extracted = extractNativeBundle(os, arch, resourcePath, libFile,
-                    dependencies);
+            List<String> dependencies = dependencyNames(os, arch);
+            Path extracted = extractNativeBundle(os, arch, dependencies);
             if ("windows".equals(os))
                 preloadWindowsDeps(extracted.getParent(), dependencies);
             System.load(extracted.toAbsolutePath().toString());
             rememberLoaded(extracted);
         } catch (IOException e) {
             throw new UnsatisfiedLinkError("failed to load zlink native resource: " + e.getMessage());
-        }
-    }
-
-    static Path extractResource(String resourcePath, String fileName) throws IOException {
-        try {
-            return extractCachedResource(resourcePath, fileName, nativeCacheRoot());
-        } catch (IOException | SecurityException | InvalidPathException
-                 | ReadOnlyFileSystemException ignored) {
-            return extractTemporaryResource(resourcePath, fileName);
         }
     }
 
@@ -99,25 +86,28 @@ final class LibraryLoader {
     }
 
     private static Path extractNativeBundle(String os, String arch,
-            String resourcePath, String libFile, List<String> dependencies)
-            throws IOException {
+            List<String> dependencies) throws IOException {
         try {
-            ResourceDigest digest = digestResource(resourcePath);
-            Path cacheDir = nativeCacheRoot().resolve(digest.sha256());
-            Path extracted = placeCachedResource(resourcePath, libFile, cacheDir,
-                    digest.size());
-            if ("windows".equals(os))
-                extractWindowsDeps(arch, cacheDir, dependencies);
-            return extracted;
+            return extractCachedBundle(os, arch, dependencies, nativeCacheRoot());
         } catch (IOException | SecurityException | InvalidPathException
                  | ReadOnlyFileSystemException ignored) {
             Path tempDir = Files.createTempDirectory("zlink-native-");
             tempDir.toFile().deleteOnExit();
-            Path extracted = copyTemporaryResource(resourcePath, libFile, tempDir);
-            if ("windows".equals(os))
-                extractWindowsDeps(arch, tempDir, dependencies);
+            String libFile = libraryFileName(os);
+            Path extracted = copyTemporaryResource(
+                    resourcePath(os, arch, libFile), libFile, tempDir);
+            extractDependencies(os, arch, tempDir, dependencies);
             return extracted;
         }
+    }
+
+    static Path extractCachedBundle(String os, String arch, List<String> dependencies,
+            Path cacheRoot) throws IOException {
+        String libFile = libraryFileName(os);
+        Path extracted = extractCachedResource(
+                resourcePath(os, arch, libFile), libFile, cacheRoot);
+        extractDependencies(os, arch, extracted.getParent(), dependencies);
+        return extracted;
     }
 
     private static Path extractCachedResource(String resourcePath, String fileName,
@@ -214,31 +204,30 @@ final class LibraryLoader {
         return Files.isRegularFile(path) && Files.size(path) == expectedSize;
     }
 
-    private static List<String> windowsDependencyNames(String arch) throws IOException {
-        String resourcePath = resourcePath("windows", arch, WINDOWS_DEPENDENCY_INDEX);
+    /** The files that the library needs in its own folder; none when the platform has no list. */
+    static List<String> dependencyNames(String os, String arch) throws IOException {
+        String resourcePath = resourcePath(os, arch, DEPENDENCY_INDEX);
         Set<String> names = new LinkedHashSet<>();
-        try (InputStream in = openRequiredResource(resourcePath)) {
+        try (InputStream in = LibraryLoader.class.getResourceAsStream(resourcePath)) {
+            if (in == null)
+                return List.of();
             for (String line : new String(in.readAllBytes(),
                     java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {
                 String name = line.trim();
                 if (name.isEmpty())
                     continue;
-                if (!name.toLowerCase().endsWith(".dll")
-                        || !Path.of(name).getFileName().toString().equals(name)) {
-                    throw new IOException(
-                            "invalid Windows native dependency name: " + name);
-                }
+                if (!Path.of(name).getFileName().toString().equals(name))
+                    throw new IOException("invalid native dependency name: " + name);
                 names.add(name);
             }
         }
         return List.copyOf(names);
     }
 
-    private static void extractWindowsDeps(String arch, Path directory,
-            List<String> dependencies)
-            throws IOException {
+    private static void extractDependencies(String os, String arch, Path directory,
+            List<String> dependencies) throws IOException {
         for (String dep : dependencies) {
-            String resourcePath = resourcePath("windows", arch, dep);
+            String resourcePath = resourcePath(os, arch, dep);
             try (InputStream in = LibraryLoader.class.getResourceAsStream(resourcePath)) {
                 if (in == null)
                     continue;
