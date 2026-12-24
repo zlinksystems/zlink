@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><ZlinkVersion Condition="'$(ZlinkVersion)'==''">1.34.1</ZlinkVersion></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><ZlinkVersion Condition="'$(ZlinkVersion)'==''">1.34.1</ZlinkVersion><FrameworkVersion Condition="'$(FrameworkVersion)'==''">0.36.1</FrameworkVersion></PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Zlink.Framework" Version="0.36.1" />
-    <PackageReference Include="Zlink.Framework.AspNetCore" Version="0.36.1" />
+    <PackageReference Include="Zlink.Framework" Version="$(FrameworkVersion)" />
+    <PackageReference Include="Zlink.Framework.AspNetCore" Version="$(FrameworkVersion)" />
     <PackageReference Include="Zlink" Version="$(ZlinkVersion)" />
   </ItemGroup>
 </Project>

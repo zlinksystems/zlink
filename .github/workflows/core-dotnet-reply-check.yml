@@ -4,6 +4,7 @@ on:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
+      packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
       queues: { description: Run the application with queue sizes, default: false, type: boolean }
       probe: { description: Run the one-thread check, default: false, type: boolean }
       app: { description: Run the application, default: false, type: boolean }
@@ -11,7 +12,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,3 +129,28 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/app"; cp tools-tmp/app/* "$RUNNER_TEMP/app/"; cd "$RUNNER_TEMP/app"; dotnet build -c Release -nologo -v q -o out | tail -3
           for n in 16 16 4; do PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} $n || echo "exit $?"; done
+  packages:
+    if: ${{ inputs.packages }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+        version: ['0.36.2.100', '0.36.2.101']
+        runs: ['4:50 16:50 16:1 16:20', '16:0 16:0 16:0 16:0 16:0', '4:50 16:50 4:50 16:50']
+        include:
+          - { os: windows-2022, version: '0.36.2.101', runs: '4:50 16:50 16:1 16:0' }
+          - { os: ubuntu-24.04, version: '0.36.2.101', runs: '4:50 16:50 16:1 16:0' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 8.0.x }
+      - shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/app"; cp -r tools-tmp/app/* tools-tmp/feed "$RUNNER_TEMP/app/"; cd "$RUNNER_TEMP/app"
+          dotnet nuget add source "$PWD/feed" -n local > /dev/null || dotnet nuget add source "$(cygpath -w "$PWD/feed")" -n local
+          dotnet build -c Release -nologo -v q -p:FrameworkVersion=${{ matrix.version }} -o out | tail -3
+          grep -oE '"Zlink(\.Framework)?/[0-9.]+"' out/app.deps.json | sort -u
+          for r in ${{ matrix.runs }}; do PROBE=${r#*:} timeout 100 dotnet out/app.dll ${{ inputs.seconds }} ${r%:*} || echo "exit $?"; done
