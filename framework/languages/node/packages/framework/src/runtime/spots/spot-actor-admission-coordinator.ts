@@ -232,7 +232,7 @@ export class ZLinkSpotActorAdmissionCoordinator {
       membershipSpotId: activation.spotId,
       membership: this.options.actorIngressMembership,
       onDisconnectActor: (actor) =>
-        activation.serial.execute(() => activation.spot.onDisconnectActor?.(actor)),
+        activation.serial.executeForMember(() => activation.spot.onDisconnectActor?.(actor)),
       actorResponseSender: this.options.boundSessionRuntime?.sendActorResponse.bind(
         this.options.boundSessionRuntime
       ),

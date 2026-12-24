@@ -90,7 +90,7 @@ export class ZLinkSpotSerialExecutor {
     }
     this.executionBarrier = barrier;
     this.spotSerial.setExecutionBarrier(barrier);
-    for (const serial of this.actorSerials.values()) serial.setExecutionBarrier(barrier);
+    for (const serial of this.actorSerials.values()) serial.setExecutionBarrier(barrier, true);
     for (const serial of this.timerSerials.values()) serial.setExecutionBarrier(barrier);
   }
 
@@ -98,11 +98,11 @@ export class ZLinkSpotSerialExecutor {
     return this.preparation !== undefined;
   }
 
-  beginPreparation(kind: 'activation' | 'relocation' = 'activation'): void {
+  beginPreparation(): void {
     if (this.preparation !== undefined || this.executionBarrier === undefined)
       throw new Error('Activation preparation requires one unowned execution barrier.');
     const barrier = this.executionBarrier;
-    const seal = barrier.seal(kind);
+    const seal = barrier.seal('activation');
     let complete!: (terminal?: () => Promise<void>) => void;
     const terminal = new Promise<(() => Promise<void>) | undefined>((resolve) => {
       complete = resolve;
@@ -364,7 +364,8 @@ export class ZLinkSpotSerialExecutor {
     let serial = this.actorSerials.get(actorId);
     if (serial === undefined) {
       serial = new ZLinkSpotSerialTurnExecutor(false);
-      if (this.executionBarrier !== undefined) serial.setExecutionBarrier(this.executionBarrier);
+      if (this.executionBarrier !== undefined)
+        serial.setExecutionBarrier(this.executionBarrier, true);
       this.actorSerials.set(actorId, serial);
     }
     return serial;
