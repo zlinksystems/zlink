@@ -90,17 +90,23 @@ final class ZLinkRelocatedWorkOwnershipTest {
         AUTHORITY_UNDECIDED
     }
 
+    private static final List<String> ORDER = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final Map<String, List<String>> RUNS = new ConcurrentHashMap<>();
     private static final Map<String, CompletableFuture<Void>> SIGNALS = new ConcurrentHashMap<>();
     private static volatile CompletableFuture<Void> captured;
     private static volatile CompletableFuture<Void> releaseCapture;
+    private static volatile Supplier<CompletionStage<Void>> restoreState;
+    private static volatile boolean rejectRoomConfiguration;
 
     @BeforeEach
     void reset() {
         RUNS.clear();
+        ORDER.clear();
+        rejectRoomConfiguration = false;
         SIGNALS.clear();
         captured = new CompletableFuture<>();
         releaseCapture = new CompletableFuture<>();
+        restoreState = () -> CompletableFuture.completedFuture(null);
     }
 
     static Stream<Arguments> units() {
@@ -134,7 +140,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                 .spotTimerExecutor(sourceTimers.executor()))) {
             serve(source);
             create(source, moved);
+            var ready = observeSourceReady(sourceStore, moved);
             assertEquals(SOURCE, await(request(source, moved, "start")));
+            await(ready);
             awaitRun(SOURCE, "tick");
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
@@ -247,21 +255,67 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @EnumSource(Moved.class)
     @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void unavailableTargetReturnsTheSealedWork(Moved moved) throws Exception {
+        assertPreparationEnd(moved, PreparationEnd.TARGET_UNAVAILABLE, false);
+    }
+
+    static Stream<Arguments> preparationClosings() {
+        return Arrays.stream(Moved.values())
+                .flatMap(
+                        moved ->
+                                Stream.of(false, true)
+                                        .map(bounded -> Arguments.of(moved, bounded)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("preparationClosings")
+    @Timeout(value = 45, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void closingFollowsFailedPreparation(Moved moved, boolean bounded) throws Exception {
+        assertPreparationEnd(moved, PreparationEnd.CAPTURE_FAILED, bounded);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Moved.class)
+    @Timeout(value = 45, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void failureBeforePrepareSubmissionReturnsTheSealedWork(Moved moved) throws Exception {
+        assertPreparationEnd(moved, PreparationEnd.PREPARE_FAILED, false);
+    }
+
+    private enum PreparationEnd {
+        TARGET_UNAVAILABLE,
+        CAPTURE_FAILED,
+        PREPARE_FAILED
+    }
+
+    private void assertPreparationEnd(Moved moved, PreparationEnd end, boolean bounded)
+            throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
+        var sourceStore = new SourceStore(locations, OBJECT);
         var relocations = new InMemoryRelocationStore();
-        try (var source =
+        var source =
                 start(
                         options(
                                 SOURCE,
-                                locations,
+                                sourceStore,
                                 relocations,
                                 null,
                                 ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                         new ZLinkFrameworkRuntimeTestAccess.Construction(),
-                        ZLinkRelocatedWorkFixture::withoutAdmittedTargets)) {
+                        end == PreparationEnd.TARGET_UNAVAILABLE
+                                ? ZLinkRelocatedWorkFixture::withoutAdmittedTargets
+                                : node -> node);
+        var targetRestored = new CompletableFuture<Void>();
+        restoreState =
+                () -> {
+                    targetRestored.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                };
+        boolean closing = false;
+        try {
             serve(source);
             create(source, moved);
+            var ready = observeSourceReady(sourceStore, moved);
             await(request(source, moved, "before the seal"));
+            await(ready);
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                     start(
@@ -287,14 +341,151 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 await(captured);
                 var held = request(source, moved, "held");
                 await(held.admitted());
-                releaseCapture.complete(null);
-                await(relocation.handle((result, failure) -> null));
+                try {
+                    sourceStore.failReads();
+                    if (end == PreparationEnd.CAPTURE_FAILED) {
+                        releaseCapture.completeExceptionally(
+                                new IllegalStateException("source capture rejected"));
+                    } else {
+                        releaseCapture.complete(null);
+                    }
+                    await(relocation.handle((result, failure) -> null));
 
-                assertTrue(lane.steady(), "the owner keeps an open queue");
-                assertEquals(SOURCE, await(held));
-                assertEquals(List.of(SOURCE), nodesThatRan("held"));
+                    assertTrue(lane.steady(), "the owner keeps an open queue");
+                    assertEquals(SOURCE, await(held));
+                    assertEquals(List.of(SOURCE), nodesThatRan("held"));
+                    assertFalse(targetRestored.isDone(), "PREPARE stays on the source");
+
+                    if (end == PreparationEnd.CAPTURE_FAILED) {
+                        closing = true;
+                        if (bounded) {
+                            var termination = await(source.shutdown(WAIT));
+                            assertNotEquals(
+                                    systems.zlink.framework.runtime.host
+                                            .ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
+                                    termination.reason());
+                        } else {
+                            await(
+                                    CompletableFuture.runAsync(source::close)
+                                            .handle((ignored, failure) -> null));
+                        }
+                        if (moved != Moved.ACTOR) {
+                            assertEquals(List.of(SOURCE), nodesThatRan("closing"));
+                        }
+                    }
+                } finally {
+                    sourceStore.releaseReads();
+                    if (!closing && !lane.steady()) {
+                        closing = true;
+                        await(source.shutdown(Duration.ofSeconds(2)));
+                    }
+                }
+            }
+        } finally {
+            if (!closing) {
+                source.close();
             }
         }
+    }
+
+    static Stream<Arguments> rejectedUnits() {
+        return Stream.of(
+                Arguments.of(Moved.ACTOR, false),
+                Arguments.of(Moved.USER_SPOT, false),
+                Arguments.of(Moved.USER_SPOT, true),
+                Arguments.of(Moved.INSTANCE_SPOT, false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("rejectedUnits")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void explicitFailureReturnsWorkInQueueOrder(Moved moved, boolean perActor) throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        var sourceStore = new SourceStore(locations, OBJECT);
+        var sourceTimers = new HeldTimers();
+        rejectRoomConfiguration = perActor;
+        var restoring = new CompletableFuture<Void>();
+        var reject = new CompletableFuture<Void>();
+        restoreState =
+                () -> {
+                    restoring.complete(null);
+                    return reject;
+                };
+        Consumer<ZLinkUserSpotFactoryBuilder<Room>> configure =
+                room -> {
+                    if (perActor) {
+                        room.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                        room.recreateOnRelocation();
+                    } else {
+                        movesWithItsState(room);
+                    }
+                };
+        try (var source =
+                start(
+                        options(SOURCE, sourceStore, relocations, null, configure),
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .spotTimerExecutor(sourceTimers.executor()))) {
+            serve(source);
+            create(source, moved);
+            var ready = observeSourceReady(sourceStore, moved);
+            await(request(source, moved, "start"));
+            await(ready);
+            awaitRun(SOURCE, "tick");
+            sourceTimers.hold();
+            await(request(source, moved, "before the seal"));
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                    start(
+                            options(TARGET, locations, relocations, endpoint, configure),
+                            new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+                var queue = lane(source, moved);
+                try {
+                    serve(target);
+                    ZLinkStatusAwait.matching(
+                                    source.routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0)
+                            .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    var relocation =
+                            source.relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(1)));
+                    releaseCapture.complete(null);
+                    await(restoring);
+                    var first = request(source, moved, "first");
+                    await(first.admitted());
+                    var second = request(source, moved, "second");
+                    await(second.admitted());
+                    var resumed = nextTick(SOURCE);
+                    sourceStore.holdReads();
+                    sourceTimers.release();
+                    reject.completeExceptionally(new IllegalStateException("restore rejected"));
+                    assertEquals(SOURCE, await(first));
+                    assertEquals(SOURCE, await(second));
+                    assertEquals(List.of(SOURCE), nodesThatRan("first"));
+                    assertEquals(List.of(SOURCE), nodesThatRan("second"));
+                    assertEquals(List.of("first", "second"), ORDER);
+                    await(resumed);
+                    assertTrue(queue.steady(), "the owner keeps an open queue");
+                    sourceStore.failHeldReads();
+                    await(relocation.handle((result, failure) -> null));
+                } finally {
+                    sourceStore.releaseReads();
+                    sourceTimers.release();
+                    reject.completeExceptionally(new IllegalStateException("restore rejected"));
+                    releaseCapture.complete(null);
+                    if (!queue.steady()) await(source.shutdown(Duration.ofSeconds(2)));
+                }
+            }
+        }
+    }
+
+    private static CompletionStage<Void> observeSourceReady(SourceStore store, Moved moved) {
+        return moved == Moved.INSTANCE_SPOT
+                ? store.observeReadySpot()
+                : CompletableFuture.completedFuture(null);
     }
 
     /**
@@ -468,6 +659,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
 
     private static void ran(RoutingId rid, String item) {
         String node = name(rid);
+        if (item.equals("first") || item.equals("second")) ORDER.add(item);
         RUNS.compute(
                 item,
                 (ignored, nodes) ->
@@ -599,7 +791,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<Void> restore(
                 Player actor, byte[] state, ZLinkRelocationCancellation cancellation) {
-            return CompletableFuture.completedFuture(null);
+            return restoreState.get();
         }
     }
 
@@ -613,7 +805,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<Void> restore(
                 Room spot, byte[] state, ZLinkRelocationCancellation cancellation) {
-            return CompletableFuture.completedFuture(null);
+            return restoreState.get();
         }
     }
 
@@ -627,7 +819,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<Void> restore(
                 Instance spot, byte[] state, ZLinkRelocationCancellation cancellation) {
-            return CompletableFuture.completedFuture(null);
+            return restoreState.get();
         }
     }
 
@@ -651,6 +843,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
     public record Room(ZLinkSpotContext context) implements ZLinkSpot<Player> {
         @Override
         public void configure() {
+            if (rejectRoomConfiguration && name(context.nodeRid()).equals(TARGET)) {
+                restoreState.get().toCompletableFuture().join();
+            }
             context.handlers().addHandler(RoomWork.class);
         }
 

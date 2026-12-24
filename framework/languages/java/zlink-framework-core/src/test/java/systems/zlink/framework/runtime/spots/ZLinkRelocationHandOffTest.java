@@ -197,6 +197,46 @@ final class ZLinkRelocationHandOffTest {
         assertEquals(List.of("abort target", "abort source"), steps);
     }
 
+    @Test
+    void explicitFailureBeforeRelayReadinessResumesTheSource() {
+        var failure =
+                new ZLinkRelocationHandOff.ExplicitFailure(
+                        new IllegalStateException("target rejected relocation"));
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
+                        client(
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        steps);
+
+        assertSame(failure, failureOf(result));
+        assertEquals(List.of("resume source"), steps);
+    }
+
+    @Test
+    void unansweredPrepareRequiresTheAbortedRecord() {
+        var failure = new java.util.concurrent.TimeoutException("prepare reply deadline elapsed");
+        var storeFailure = new IllegalStateException("store is unreachable");
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
+                        client(
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        steps,
+                        () -> {
+                            steps.add("abort record");
+                            return CompletableFuture.failedFuture(storeFailure);
+                        });
+
+        assertSame(failure, failureOf(result));
+        assertArrayEquals(new Throwable[] {storeFailure}, failure.getSuppressed());
+        assertEquals(List.of("abort target", "abort record"), steps);
+    }
+
     /** Relocation §4.4: after relay readiness only a decided authority reopens the source. */
     @Test
     void failedSettlementReleasesTheSourceWithoutAnAbort() {
@@ -238,6 +278,13 @@ final class ZLinkRelocationHandOffTest {
 
     private static CompletionStage<Void> relocate(
             ZLinkRelocationTransitionClient client, List<String> steps) {
+        return relocate(client, steps, () -> step(steps, "abort source"));
+    }
+
+    private static CompletionStage<Void> relocate(
+            ZLinkRelocationTransitionClient client,
+            List<String> steps,
+            Supplier<CompletionStage<Void>> abortSource) {
         return ZLinkRelocationHandOff.relocate(
                 client,
                 request(),
@@ -245,7 +292,8 @@ final class ZLinkRelocationHandOffTest {
                 Duration.ofSeconds(1),
                 Instant.now(),
                 new ZLinkRelocationMetricOperation(request(), 0L),
-                () -> step(steps, "abort source"),
+                abortSource,
+                () -> step(steps, "resume source"),
                 () -> step(steps, "release source"),
                 settlement -> step(steps, settlement.outcome().name()));
     }

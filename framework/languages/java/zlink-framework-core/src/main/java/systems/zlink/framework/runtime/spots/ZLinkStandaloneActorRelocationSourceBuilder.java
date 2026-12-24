@@ -600,14 +600,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             Optional<SealedSessionRoute> sessionRoute,
             Throwable failure) {
         var source = owned.snapshot();
-        return coordinator
-                .abortSourceProgress(
-                        primary,
-                        relocationId,
-                        source.ownerId(),
-                        source.ownerLeaseGeneration(),
-                        () -> false)
-                .thenCompose(ignored -> actors.abortActorRelocationAsync(owned.actorId(), seal))
+        return actors.abortActorRelocationAsync(owned.actorId(), seal)
                 .thenCompose(
                         restored -> {
                             if (!restored) {
@@ -622,12 +615,29 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         })
                 .thenCompose(
                         ignored ->
-                                coordinator.clearStandaloneSourceProgress(
-                                        primary,
-                                        relocationId,
-                                        source.ownerId(),
-                                        source.ownerLeaseGeneration(),
-                                        () -> false))
+                                ZLinkRelocationHandOff.removeRecordAfterResume(
+                                        relocationReplies.telemetryHost(),
+                                        owned.actorId(),
+                                        () ->
+                                                coordinator
+                                                        .abortSourceProgress(
+                                                                primary,
+                                                                relocationId,
+                                                                source.ownerId(),
+                                                                source.ownerLeaseGeneration(),
+                                                                () -> false)
+                                                        .thenCompose(
+                                                                aborted ->
+                                                                        coordinator
+                                                                                .clearStandaloneSourceProgress(
+                                                                                        primary,
+                                                                                        relocationId,
+                                                                                        source
+                                                                                                .ownerId(),
+                                                                                        source
+                                                                                                .ownerLeaseGeneration(),
+                                                                                        () ->
+                                                                                                false))))
                 .thenCompose(ignored -> failed(unwrap(failure)));
     }
 
@@ -1657,14 +1667,21 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
          * decided the owner, so removing the record follows and cannot stop the source.
          */
         CompletionStage<Void> resumePreserved() {
+            return resumeSource(this::clearRecord);
+        }
+
+        CompletionStage<Void> resumeRejected() {
+            return resumeSource(() -> abortRecord().thenCompose(ignored -> clearRecord()));
+        }
+
+        private CompletionStage<Void> resumeSource(
+                java.util.function.Supplier<CompletionStage<Void>> cleanup) {
             return checkUnsettled()
                     .thenCompose(ignored -> restoreSource())
                     .thenCompose(
                             ignored ->
-                                    ZLinkRelocationHandOff.removePreservedRecord(
-                                            metrics.telemetryHost(),
-                                            owned.actorId(),
-                                            this::clearRecord));
+                                    ZLinkRelocationHandOff.removeRecordAfterResume(
+                                            metrics.telemetryHost(), owned.actorId(), cleanup));
         }
 
         private CompletionStage<Void> checkUnsettled() {

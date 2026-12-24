@@ -463,6 +463,9 @@ final class ZLinkCanonicalRelocationStateMachine
             return failed(new IllegalArgumentException("canonical relocation target RID differs"));
         }
         return sourcePrepare(request, deadline)
+                .exceptionallyCompose(
+                        failure ->
+                                failed(new ZLinkRelocationHandOff.ExplicitFailure(unwrap(failure))))
                 .thenCompose(
                         created -> {
                             var prepare = created.prepare();
@@ -1602,13 +1605,14 @@ final class ZLinkCanonicalRelocationStateMachine
         //  sees the same public classification in every language.
         attempt.ready()
                 .completeExceptionally(
-                        ZLinkRequestFailureMapping.receivedFailure(
-                                wireFailureKind(failure.failureCode()),
-                                "target rejected canonical relocation: "
-                                        + ZLinkRequestFailureMapping.failureName(
-                                                failure.failureCode()),
-                                failure.failureCode(),
-                                java.util.Map.of()));
+                        new ZLinkRelocationHandOff.ExplicitFailure(
+                                ZLinkRequestFailureMapping.receivedFailure(
+                                        wireFailureKind(failure.failureCode()),
+                                        "target rejected canonical relocation: "
+                                                + ZLinkRequestFailureMapping.failureName(
+                                                        failure.failureCode()),
+                                        failure.failureCode(),
+                                        java.util.Map.of())));
         return CompletableFuture.completedFuture(null);
     }
 

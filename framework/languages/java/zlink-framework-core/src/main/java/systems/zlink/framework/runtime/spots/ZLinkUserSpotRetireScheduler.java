@@ -25,6 +25,7 @@ final class ZLinkUserSpotRetireScheduler {
                 request.restoreDeadline(),
                 request.source().metrics,
                 request.source()::abortPrecommit,
+                request.source()::resumePreserved,
                 request.source()::releaseUnsettled,
                 settlement -> settle(request, stage, settlement));
     }

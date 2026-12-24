@@ -893,7 +893,7 @@ public final class ZLinkUserSpotRetireRuntime {
                             var blocked = targetUnavailable(lane.node(), source.stageRequest());
                             if (blocked.isPresent()) {
                                 return ZLinkRelocationHandOff.failAfter(
-                                        source.abortPrecommit(), blocked.get());
+                                        source.resumePreserved(), blocked.get());
                             }
                             return lane.scheduler()
                                     .executeRemote(
@@ -934,7 +934,7 @@ public final class ZLinkUserSpotRetireRuntime {
                             var blocked = targetUnavailable(lane.node(), source.stageRequest());
                             if (blocked.isPresent()) {
                                 return ZLinkRelocationHandOff.failAfter(
-                                        source.abort(), blocked.get());
+                                        source.resumeRejected(), blocked.get());
                             }
                             return lane.scheduler()
                                     .executeRemote(

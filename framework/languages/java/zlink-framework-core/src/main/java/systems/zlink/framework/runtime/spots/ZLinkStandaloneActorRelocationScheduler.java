@@ -41,6 +41,7 @@ final class ZLinkStandaloneActorRelocationScheduler {
                 restoreDeadline,
                 source.metrics,
                 source::abort,
+                source::resumeRejected,
                 source::releaseUnsettled,
                 settlement -> settle(source, request, settlement.outcome()));
     }

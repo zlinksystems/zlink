@@ -207,7 +207,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                         ? attempt
                                         : current);
         if (claimed != attempt) {
-            return prepared.abort()
+            return prepared.resumeRejected()
                     .whenComplete((ignored, failure) -> prepared.metrics.complete(null, false))
                     .thenCompose(
                             ignored ->
@@ -227,7 +227,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 receipt,
                 failure ->
                         this.<Submission>restoreSource(
-                                        attempt, attempt.prepared()::abort, failure, null)
+                                        attempt,
+                                        ZLinkRelocationHandOff.restoreBeforeReady(
+                                                failure, prepared::resumeRejected, prepared::abort),
+                                        failure,
+                                        null)
                                 .exceptionallyCompose(
                                         cause -> releaseFailedSettlement(attempt, unwrap(cause))),
                 prepared::releaseUnsettled,

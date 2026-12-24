@@ -15,7 +15,10 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
 
 import java.lang.reflect.InvocationTargetException;
@@ -155,6 +158,30 @@ final class ZLinkRelocatedWorkFixture {
             this.object = object;
         }
 
+        CompletionStage<Void> observeReadySpot() {
+            var ready = new CompletableFuture<Void>();
+            var repository = new ZLinkProviderLocationRepository(delegate);
+            String key = ZLinkAuthorityKeyCodec.spot(object);
+            afterWrite =
+                    () ->
+                            repository
+                                    .read(key, () -> false)
+                                    .whenComplete(
+                                            (value, failure) -> {
+                                                if (failure != null) {
+                                                    ready.completeExceptionally(failure);
+                                                } else if (value
+                                                                instanceof
+                                                                ZLinkAuthoritySnapshot snapshot
+                                                        && snapshot.steadyReady()
+                                                        && !ready.isDone()) {
+                                                    afterWrite = () -> {};
+                                                    ready.complete(null);
+                                                }
+                                            });
+            return ready;
+        }
+
         void holdReads() {
             reads = read -> released.thenCompose(ignored -> read.get());
         }
@@ -177,6 +204,11 @@ final class ZLinkRelocatedWorkFixture {
                     read ->
                             CompletableFuture.failedFuture(
                                     new IllegalStateException("store is unreachable"));
+        }
+
+        void failHeldReads() {
+            failReads();
+            released.completeExceptionally(new IllegalStateException("store is unreachable"));
         }
 
         void releaseReads() {

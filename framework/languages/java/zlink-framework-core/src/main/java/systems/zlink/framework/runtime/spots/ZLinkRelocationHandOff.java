@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
@@ -9,6 +11,7 @@ import systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.Aut
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -23,14 +26,34 @@ import java.util.logging.Logger;
 /**
  * The one source-side hand-off order every relocation unit uses (spec 28 §4.4): Restore until relay
  * readiness, ordered relay, one cutover submit, and authority settlement. A failure before relay
- * readiness completes the returned stage exceptionally so the caller restores the source. After
- * relay readiness the outcome is only the settlement. Relay admission cannot delay the Store's
- * Restore deadline decision; a relay or cutover submit terminal never reopens the source.
+ * readiness applies the source recovery order for that failure. After relay readiness the outcome
+ * is only the settlement. Relay admission cannot delay the Store's Restore deadline decision; a
+ * relay or cutover submit terminal never reopens the source.
  */
 final class ZLinkRelocationHandOff {
     private static final Logger LOGGER = Logger.getLogger(ZLinkRelocationHandOff.class.getName());
 
     private ZLinkRelocationHandOff() {}
+
+    /** A failure before relay readiness after which no target can own the unit (spec 28 §9). */
+    static final class ExplicitFailure extends ZLinkFrameworkException {
+        ExplicitFailure(Throwable cause) {
+            super(
+                    cause instanceof ZLinkFrameworkException error
+                            ? error.kind()
+                            : ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                    cause.getMessage(),
+                    cause,
+                    cause instanceof ZLinkFrameworkException error ? error.metadata() : Map.of());
+        }
+    }
+
+    static Supplier<CompletionStage<Void>> restoreBeforeReady(
+            Throwable failure,
+            Supplier<CompletionStage<Void>> explicit,
+            Supplier<CompletionStage<Void>> unknown) {
+        return failure instanceof ExplicitFailure ? explicit : unknown;
+    }
 
     /** Reports source cleanup failures without changing the confirmed target owner. */
     static CompletionStage<Void> completeSourceCleanup(
@@ -49,11 +72,8 @@ final class ZLinkRelocationHandOff {
                         });
     }
 
-    /**
-     * Removes the Store record of a unit whose source already resumed. A failure leaves the {@code
-     * aborted} record and does not change the owner.
-     */
-    static CompletionStage<Void> removePreservedRecord(
+    /** Cleans up the Store record of a unit whose source already resumed. */
+    static CompletionStage<Void> removeRecordAfterResume(
             ZLinkTelemetryOwner.Host telemetryHost,
             String objectId,
             Supplier<CompletionStage<Void>> removal) {
@@ -64,18 +84,13 @@ final class ZLinkRelocationHandOff {
                                     telemetryHost,
                                     LOGGER,
                                     Level.WARNING,
-                                    () ->
-                                            "Aborted relocation record remains in the Store: "
-                                                    + objectId,
+                                    () -> "Relocation record cleanup failed: " + objectId,
                                     unwrap(failure));
                             return null;
                         });
     }
 
-    /**
-     * Runs one host relocation unit. A failure before relay readiness aborts the target's attempt
-     * and then restores the source.
-     */
+    /** Runs one host relocation unit through source recovery or authority settlement. */
     static CompletionStage<Void> relocate(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
@@ -85,6 +100,7 @@ final class ZLinkRelocationHandOff {
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics,
             Supplier<CompletionStage<Void>> abortSource,
+            Supplier<CompletionStage<Void>> resumeSource,
             Supplier<CompletionStage<Void>> releaseSource,
             Function<AuthoritySettlement, CompletionStage<Void>> settle) {
         return run(
@@ -98,8 +114,18 @@ final class ZLinkRelocationHandOff {
                 null,
                 failure ->
                         failAfter(
-                                client.abort(request.targetNodeRid(), request.fence(), timeout)
-                                        .thenCompose(ignored -> abortSource.get()),
+                                restoreBeforeReady(
+                                                failure,
+                                                resumeSource,
+                                                () ->
+                                                        client.abort(
+                                                                        request.targetNodeRid(),
+                                                                        request.fence(),
+                                                                        timeout)
+                                                                .thenCompose(
+                                                                        ignored ->
+                                                                                abortSource.get()))
+                                        .get(),
                                 failure),
                 releaseSource,
                 settle,
