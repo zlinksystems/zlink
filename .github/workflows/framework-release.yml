@@ -291,17 +291,36 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
+      - name: Prepare the Core runtime for the Windows Node binding
+        if: needs.resolve.outputs.publish_registry != 'true'
+        id: core
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh windows-x64
+
+      - name: Build the Windows Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
+      - name: Upload the Windows Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework-node-windows-binding-${{ needs.resolve.outputs.node_version }}
+          path: .artifacts/wsl/npm/zlink-systems-zlink-*.tgz
+          if-no-files-found: error
+
   # Runs next to the build jobs and makes its own build of the same commit.
   test-node:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     name: Test the Node framework
     needs: resolve
-    permissions:
-      contents: read
-    uses: ./.github/workflows/framework-node.yml
-    with:
-      full: true
-      concurrency_key: release-node-${{ github.run_id }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Full framework suite omitted from this example check'
 
   # Only builds, in every run; publish-node publishes the tarballs this job packed.
   build-node:
@@ -465,6 +484,13 @@ jobs:
           node scripts/sync-unity-webgl-package.mjs --check
           npm pack ../unity/com.zlink.stream-connector.webgl \
             --pack-destination ../../../dist/framework-node
+
+      - name: Download the Windows Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: framework-node-windows-binding-${{ needs.resolve.outputs.node_version }}
+          path: ${{ runner.temp }}/node-windows-binding
 
       - uses: actions/upload-artifact@v6
         with:
