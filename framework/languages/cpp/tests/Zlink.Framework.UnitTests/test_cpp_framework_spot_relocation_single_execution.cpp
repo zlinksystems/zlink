@@ -74,6 +74,11 @@ struct actor_sent_t
     static constexpr const char *packet_name = "single-execution-actor-sent";
     int item = 0;
 };
+struct changed_t
+{
+    static constexpr const char *packet_name = "single-execution-changed";
+    int value = 0;
+};
 }
 
 template <> struct zlink::json::dto_traits<enter_t>
@@ -100,6 +105,10 @@ template <> struct zlink::json::dto_traits<actor_sent_t>
 {
     static constexpr auto fields = std::tuple{zlink::json::field ("item", &actor_sent_t::item)};
 };
+template <> struct zlink::json::dto_traits<changed_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("value", &changed_t::value)};
+};
 
 namespace
 {
@@ -120,7 +129,7 @@ constexpr auto actor_type = "member";
 constexpr const char *member_ids[] = {"single-execution-member", "single-execution-member-b"};
 constexpr auto source_rid = "single-execution-source";
 constexpr auto target_rid = "single-execution-target";
-// How long the source is observed between the commit and the close of its Spot.
+// How long a source that must not go on is observed.
 constexpr auto observation_budget = 1s;
 constexpr auto relocation_budget = 30s;
 constexpr auto stop_budget = 15s;
@@ -256,12 +265,34 @@ class source_store_view_t final : public fw::location_store_t
     std::shared_ptr<fw::location_store_t> _inner;
 };
 
+// What the handler of an Actor's item found.
+struct arrival_t
+{
+    bool in_room = false;
+    int value = 0;
+    bool change_ended = false;
+};
+
 // Everything the two hosts' application objects share with the test.
 struct scenario_t
 {
     using signal_t = fw::task_completion_source_t<void>;
 
     void record (int item, node_t node) { executions.add (item, node, committed ()); }
+    void record_member (int item, node_t node, bool in_room, int value)
+    {
+        {
+            std::lock_guard lock (_arrivals_mutex);
+            _arrivals[item] = {in_room, value, change_ended.load ()};
+        }
+        record (item, node);
+    }
+    arrival_t arrival (int item) const
+    {
+        std::lock_guard lock (_arrivals_mutex);
+        const auto found = _arrivals.find (item);
+        return found == _arrivals.end () ? arrival_t{} : found->second;
+    }
     bool committed () const
     {
         const auto applied = locations->commit_applied.task ();
@@ -285,14 +316,28 @@ struct scenario_t
     bool timer = false;
     // The source's capture fails, so the relocation ends before the target owns anything.
     bool capture_fails = false;
+    bool room_keeps_state = true;
+    bool members_keep_state = false;
     std::atomic_int accepted_joins{0};
     std::atomic_bool source_closed_after_commit{false};
     std::atomic_bool sealed_work_reported{false};
     signal_t ready_entered, ready_release;
     signal_t capturing, capture_release;
+    // A member's handler changes the member's value after this release.
+    signal_t change_entered, change_release;
+    std::atomic_bool change_ended{false};
+    std::atomic_int captured_members{0}, captured_before_change_ended{0};
+    // The source's timer callback ends after this release.
+    std::atomic_bool pulse_waits{false}, pulse_ended{false};
+    std::atomic_int overlapping_pulses{0};
+    signal_t pulse_entered, pulse_release;
     std::atomic<std::size_t> lifecycle_turns{0};
     // Runs in the source turn that declares readiness, just before it does.
     std::function<void ()> before_defer;
+
+  private:
+    mutable std::mutex _arrivals_mutex;
+    std::map<int, arrival_t> _arrivals;
 };
 
 class member_t final : public fw::actor_t
@@ -310,10 +355,40 @@ class member_t final : public fw::actor_t
             ++_scenario.accepted_joins;
         co_return;
     }
+    fw::task_t<void> change (int to)
+    {
+        scenario_t::raise (_scenario.change_entered);
+        co_await _scenario.change_release.task ();
+        value = to;
+        _scenario.change_ended = true;
+    }
+    scenario_t &scenario () noexcept { return _scenario; }
+
+    int value = 0;
 
   private:
     fw::actor_context_t _context;
     scenario_t &_scenario;
+};
+
+class member_adapter_t final : public fw::actor_relocation_adapter_t<member_t>
+{
+  public:
+    fw::task_t<std::vector<std::byte>> capture (member_t &member, std::stop_token) override
+    {
+        auto &scenario = member.scenario ();
+        if (!scenario.change_ended)
+            ++scenario.captured_before_change_ended;
+        std::vector<std::byte> state{static_cast<std::byte> (member.value)};
+        ++scenario.captured_members;
+        co_return state;
+    }
+    fw::task_t<void>
+    restore (member_t &member, std::vector<std::byte> state, std::stop_token) override
+    {
+        member.value = std::to_integer<int> (state.at (0));
+        co_return;
+    }
 };
 
 class member_factory_t final : public fw::actor_factory_t<member_t>
@@ -343,10 +418,15 @@ class entry_t final : public fw::entry_spot_t<member_t>
     {
         _context.handlers ().add_actor_send<&entry_t::enter> ();
         _context.handlers ().add_actor_send<&entry_t::actor_sent> ();
+        _context.handlers ().add_actor_send<&entry_t::changed> ();
     }
-    void actor_sent (member_t &, fw::message_context_t &, const actor_sent_t &message)
+    void actor_sent (member_t &member, fw::message_context_t &, const actor_sent_t &message)
     {
-        _scenario.record (message.item, _node);
+        _scenario.record_member (message.item, _node, false, member.value);
+    }
+    fw::task_t<void> changed (member_t &member, fw::message_context_t &, const changed_t &message)
+    {
+        return member.change (message.value);
     }
     void enter (member_t &actor, fw::message_context_t &, const enter_t &request)
     {
@@ -371,9 +451,18 @@ class room_t final : public fw::spot_t<member_t>
   public:
     struct pulse_t
     {
-        void handle (room_t &room, const fw::timer_tick_t &)
+        fw::task_t<void> handle (room_t &room, const fw::timer_tick_t &)
         {
-            room.scenario.record (tick, room.node);
+            auto &scenario = room.scenario;
+            const bool waits = scenario.pulse_waits;
+            scenario.record (tick, room.node);
+            if (waits && room.node == node_t::target && !scenario.pulse_ended)
+                ++scenario.overlapping_pulses;
+            if (!waits || room.node == node_t::target)
+                co_return;
+            scenario_t::raise (scenario.pulse_entered);
+            co_await scenario.pulse_release.task ();
+            scenario.pulse_ended = true;
         }
     };
 
@@ -389,6 +478,7 @@ class room_t final : public fw::spot_t<member_t>
         _context.handlers ().add_handler<&room_t::sent> ();
         _context.handlers ().add_handler<&room_t::asked> ();
         _context.handlers ().add_actor_send<&room_t::actor_sent> ();
+        _context.handlers ().add_actor_send<&room_t::changed> ();
         _context.handlers ().add_subscribe<&room_t::published> (channel_name, topic);
     }
 
@@ -406,9 +496,13 @@ class room_t final : public fw::spot_t<member_t>
         scenario.record (request.item, node);
         return request;
     }
-    void actor_sent (member_t &, fw::message_context_t &, const actor_sent_t &message)
+    void actor_sent (member_t &member, fw::message_context_t &, const actor_sent_t &message)
     {
-        scenario.record (message.item, node);
+        scenario.record_member (message.item, node, true, member.value);
+    }
+    fw::task_t<void> changed (member_t &member, fw::message_context_t &, const changed_t &message)
+    {
+        return member.change (message.value);
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
@@ -572,6 +666,37 @@ class two_hosts_t
                                     .result ());
     }
 
+    bool change_member (std::size_t member, int value)
+    {
+        return static_cast<bool> (target_services->get_required<fw::actor_client_t> ()
+                                    .send (fw::actor_id_t (member_ids[member]), changed_t{value})
+                                    .async ()
+                                    .result ());
+    }
+
+    // The Spot that the Location Store names for the member.
+    std::optional<std::string> stored_spot_of (std::size_t member)
+    {
+        const auto found = target_services->get_required<fw::actor_manager_t> ()
+                             .find_spot (fw::actor_id_t (member_ids[member]))
+                             .result ();
+        if (!found || !found.value ())
+            return std::nullopt;
+        return std::string (found.value ()->spot_id ());
+    }
+
+    // Whether a relocation has stopped new application work of the Spot or of the member.
+    bool sealed_spot () const
+    {
+        const auto queue = gate.lock ();
+        return queue && queue->relocation_sealed ();
+    }
+    bool sealed_member (std::size_t member) const
+    {
+        const auto queue = member_queues[member].lock ();
+        return queue && queue->relocation_sealed ();
+    }
+
     // Application work the source holds unstarted for the Spot and for its members.
     std::size_t waiting_in_spot () const { return waiting_in (gate); }
     std::size_t waiting_in_member (std::size_t member) const
@@ -652,16 +777,22 @@ class two_hosts_t
             })
           .add_actor_factory<member_t, member_factory_t> (
             actor_type, std::make_shared<member_factory_t> (_scenario),
-            [] (auto &factory) { factory.recreate_on_relocation (); })
+            [keeps_state = _scenario.members_keep_state] (auto &factory) {
+                if (keeps_state)
+                    factory.template preserve_state_with<member_adapter_t> ();
+                else
+                    factory.recreate_on_relocation ();
+            })
           .add_spot_factory<room_t> (
             room_type,
             [&scenario = _scenario, node] (fw::spot_context_t context) {
                 return std::make_shared<room_t> (std::move (context), scenario, node);
             },
-            [coordination = _coordination, execution = _scenario.execution] (auto &factory) {
+            [coordination = _coordination, execution = _scenario.execution,
+             keeps_state = _scenario.room_keeps_state] (auto &factory) {
                 factory.set_execution_mode (execution);
                 factory.set_relocation_coordination_mode (coordination);
-                if (execution == execution_t::per_actor)
+                if (execution == execution_t::per_actor || !keeps_state)
                     factory.recreate_on_relocation ();
                 else
                     factory.template preserve_state_with<room_adapter_t> ();
@@ -682,6 +813,8 @@ void release_steps_of (scenario_t &scenario)
     scenario.source_view->unreadable = false;
     scenario_t::raise (scenario.ready_release);
     scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.change_release);
+    scenario_t::raise (scenario.pulse_release);
     scenario_t::raise (scenario.locations->release);
 }
 
@@ -1080,6 +1213,236 @@ INSTANTIATE_TEST_SUITE_P (Owners,
                           testing::Bool (),
                           [] (const auto &info) {
                               return std::string (info.param ? "PerActorSpot" : "EntrySpot");
+                          });
+
+// A source stops after the handler that runs in it (§4.2). The member's handler waits, so the
+// relocation reaches a member whose turn has not ended.
+struct running_member_t
+{
+    const char *name;
+    bool in_room;
+    execution_t execution = execution_t::spot_wide;
+    coordination_t coordination = coordination_t::framework_managed;
+    bool room_keeps_state = true;
+    bool member_keeps_state = true;
+    bool handler_waits = true;
+};
+
+class SpotRelocationRunningMember : public testing::TestWithParam<running_member_t>
+{
+};
+
+TEST_P (SpotRelocationRunningMember, HandlerEndsBeforeItsActorMoves)
+{
+    const auto &param = GetParam ();
+    const bool signaled = param.coordination == coordination_t::application_signaled;
+    // The declaring turn of an application-signaled Spot waits for the member's turn itself.
+    const bool item_waits = param.handler_waits && !signaled;
+    constexpr int value = 7, item = 1;
+    scenario_t scenario;
+    scenario.members_join = param.in_room;
+    scenario.execution = param.execution;
+    scenario.room_keeps_state = param.room_keeps_state;
+    scenario.members_keep_state = param.member_keeps_state;
+    scenario.before_defer = [] {};
+    scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.locations->release);
+    two_hosts_t hosts (scenario, param.coordination);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+
+    if (!param.handler_waits)
+        scenario_t::raise (scenario.change_release);
+    ASSERT_TRUE (hosts.change_member (0, value));
+    ASSERT_TRUE (observe ([&] { return scenario.change_entered.task ().await_ready (); }));
+    if (!param.handler_waits)
+        ASSERT_TRUE (observe ([&] { return scenario.change_ended.load (); }));
+    if (item_waits)
+        ASSERT_TRUE (hosts.send_to_member (0, item));
+    if (signaled)
+        ASSERT_TRUE (
+          hosts.route->send_to_spot (fw::spot_id_t (room_id), ready_t{}).async ().result ());
+
+    auto moving = hosts.relocate ();
+    if (signaled) {
+        ASSERT_TRUE (observe ([&] {
+            return hosts.source.app.runtime_state () == fw::framework_runtime_state_t::relocating;
+        }));
+        scenario_t::raise (scenario.ready_release);
+    } else if (item_waits) {
+        ASSERT_TRUE (observe ([&] { return hosts.sealed_member (0); }));
+        // Nothing may follow the seal while the handler waits.
+        (void) fw::test::host_lifecycle::wait_until (
+          [&] {
+              return scenario.captured_members.load () != 0
+                     || scenario.executions.total (item) != 0;
+          },
+          observation_budget);
+    }
+    if (param.handler_waits) {
+        EXPECT_EQ (scenario.captured_members.load (), 0)
+          << "a member must not be captured while its handler runs";
+        EXPECT_EQ (scenario.executions.total (item), 0)
+          << "a member's next item must wait for its running handler\n"
+          << scenario.executions.describe ();
+    }
+    scenario_t::raise (scenario.change_release);
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget))
+      << "the relocation must end after the handler\n"
+      << scenario.executions.describe ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+
+    if (!item_waits)
+        ASSERT_TRUE (hosts.send_to_member (0, item));
+    ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (item) != 0; }))
+      << scenario.executions.describe ();
+    EXPECT_EQ (scenario.executions.total (item), 1) << scenario.executions.describe ();
+    EXPECT_TRUE (scenario.arrival (item).change_ended) << "a member must run one handler at a time";
+    EXPECT_EQ (scenario.captured_members.load (), param.member_keeps_state ? 1 : 0);
+    EXPECT_EQ (scenario.captured_before_change_ended.load (), 0)
+      << "a member must be captured after its running handler";
+    if (param.member_keeps_state)
+        EXPECT_EQ (scenario.arrival (item).value, value)
+          << "the target must hold what the source's last handler stored";
+}
+
+INSTANTIATE_TEST_SUITE_P (
+  Places,
+  SpotRelocationRunningMember,
+  testing::Values (
+    running_member_t{.name = "EntrySpot", .in_room = false},
+    running_member_t{.name = "EntrySpotHandlerEnded", .in_room = false, .handler_waits = false},
+    running_member_t{
+      .name = "EntrySpotRecreatedMember", .in_room = false, .member_keeps_state = false},
+    running_member_t{.name = "PerActorSpot", .in_room = true, .execution = execution_t::per_actor},
+    running_member_t{.name = "SpotWideSpot", .in_room = true},
+    running_member_t{.name = "SpotWideRecreatedSpot", .in_room = true, .room_keeps_state = false},
+    running_member_t{.name = "ApplicationSignaledSpot",
+                     .in_room = true,
+                     .coordination = coordination_t::application_signaled}),
+  [] (const auto &info) { return std::string (info.param.name); });
+
+// A timer callback ends on the source before its Spot moves (§4.2). A PerActor Spot runs each
+// timer beside its own queue.
+class SpotRelocationRunningTimer : public testing::TestWithParam<execution_t>
+{
+};
+
+TEST_P (SpotRelocationRunningTimer, CallbackEndsBeforeItsSpotMoves)
+{
+    scenario_t scenario;
+    scenario.execution = GetParam ();
+    scenario.timer = true;
+    scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.locations->release);
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    scenario.pulse_waits = true;
+    ASSERT_TRUE (observe ([&] { return scenario.pulse_entered.task ().await_ready (); }));
+
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return hosts.sealed_spot (); }));
+    // Nothing may follow the seal while the callback waits.
+    (void) fw::test::host_lifecycle::wait_until (
+      [&] { return scenario.executions.on_target (tick) != 0; }, observation_budget);
+    EXPECT_EQ (scenario.executions.on_target (tick), 0)
+      << "a timer must not run on the target while its callback runs on the source";
+    scenario_t::raise (scenario.pulse_release);
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget))
+      << "the relocation must end after the callback";
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_TRUE (observe ([&] { return scenario.executions.on_target (tick) != 0; }))
+      << "the timer must continue on the target\n"
+      << scenario.executions.describe ();
+    EXPECT_EQ (scenario.overlapping_pulses.load (), 0) << "a timer must run one callback at a time";
+}
+
+INSTANTIATE_TEST_SUITE_P (Modes,
+                          SpotRelocationRunningTimer,
+                          testing::Values (execution_t::per_actor, execution_t::spot_wide),
+                          [] (const auto &info) {
+                              return std::string (info.param == execution_t::per_actor
+                                                    ? "PerActorSpot"
+                                                    : "SpotWideSpot");
+                          });
+
+// An Actor stays a member of its User Spot when both move (Host relocation §10.2, §10.3). A
+// member of the Entry Spot joins the Entry Spot of the target (§10.1).
+enum class membership_t
+{
+    entry_spot,
+    per_actor_spot,
+    spot_wide_spot
+};
+
+class SpotRelocationMembership : public testing::TestWithParam<membership_t>
+{
+};
+
+TEST_P (SpotRelocationMembership, EachActorKeepsItsSpot)
+{
+    const bool in_room = GetParam () != membership_t::entry_spot;
+    scenario_t scenario;
+    scenario.members = member_items.size ();
+    scenario.members_join = in_room;
+    if (GetParam () == membership_t::per_actor_spot)
+        scenario.execution = execution_t::per_actor;
+    scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.locations->release);
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    for (std::size_t member = 0; member != scenario.members; ++member)
+        ASSERT_EQ (hosts.stored_spot_of (member) == room_id, in_room) << member_ids[member];
+
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget));
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 0));
+    EXPECT_TRUE (observe ([&] { return scenario.executions.on_target (spot_items.front ()) == 1; }))
+      << "the target's Spot must receive its messages";
+    for (std::size_t member = 0; member != scenario.members; ++member) {
+        const int item = member_items[member].front ();
+        ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (item) == 1; }))
+          << scenario.executions.describe ();
+        EXPECT_EQ (scenario.arrival (item).in_room, in_room)
+          << member_ids[member] << " must be handled by the Spot it is a member of";
+        const auto stored = hosts.stored_spot_of (member);
+        ASSERT_TRUE (stored) << member_ids[member];
+        EXPECT_EQ (*stored == room_id, in_room)
+          << member_ids[member] << " must keep its membership, found " << *stored;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P (Owners,
+                          SpotRelocationMembership,
+                          testing::Values (membership_t::entry_spot,
+                                           membership_t::per_actor_spot,
+                                           membership_t::spot_wide_spot),
+                          [] (const auto &info) {
+                              switch (info.param) {
+                                  case membership_t::entry_spot:
+                                      return std::string ("EntrySpot");
+                                  case membership_t::per_actor_spot:
+                                      return std::string ("PerActorSpot");
+                                  case membership_t::spot_wide_spot:
+                                      return std::string ("SpotWideSpot");
+                              }
+                              return std::string ("Unknown");
                           });
 
 // Publishes and messages of one Spot (§4.4, §13). Every publish matches the Spot on one node.

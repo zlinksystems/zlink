@@ -222,7 +222,7 @@ TEST (RelocationPublishRecord, OnlyAUserSpotParticipantTakesIt)
     EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, instance));
 }
 
-struct room_t
+struct published_room_t
 {
     void sent (const sent_t &message)
     {
@@ -283,8 +283,8 @@ class RelocationPublishReceive : public testing::Test
         state->spot_id = fw::spot_id_t (room_id);
         state->serial_executor = std::make_shared<rt::offload_executor_t> (2, "publish-receive");
         state->spot_instance = room;
-        context.handlers ().add_handler<&room_t::sent> ();
-        context.handlers ().add_subscribe<&room_t::published> (channel, topic);
+        context.handlers ().add_handler<&published_room_t::sent> ();
+        context.handlers ().add_subscribe<&published_room_t::published> (channel, topic);
         ASSERT_TRUE (state->ensure_spot_serial_executor ());
         node->lane
           .run ([this] {
@@ -507,7 +507,7 @@ class RelocationPublishReceive : public testing::Test
 
     std::shared_ptr<m6c_test::memory_authority_store_t> authority =
       std::make_shared<m6c_test::memory_authority_store_t> ();
-    std::shared_ptr<room_t> room = std::make_shared<room_t> ();
+    std::shared_ptr<published_room_t> room = std::make_shared<published_room_t> ();
     std::shared_ptr<detail::spot_node_builder_state_t> node;
     std::shared_ptr<detail::spot_context_state_t> state;
     fw::spot_context_t context;
