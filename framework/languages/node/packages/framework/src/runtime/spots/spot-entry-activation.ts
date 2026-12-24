@@ -42,6 +42,7 @@ import { ZLinkExecutionBarrier } from '../execution';
 import { ZLinkWorkerRuntime } from '../workers';
 import { disposeLifecycleHandlers } from '../handlers/handler-instance-scope';
 import {
+  sessionDisconnectReply,
   ZLinkSpotActorPacketDispatch,
   type ZLinkActorPacketDelivery
 } from './spot-actor-packet-dispatch';
@@ -501,6 +502,15 @@ export class ZLinkEntrySpotActivation {
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
     workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
   ): Promise<unknown> {
+    const closing = this.spotSerialExecutor.actorCloseAcceptance(delivery.actorId);
+    if (closing !== undefined) {
+      // Actor model §6.8: hold a disconnect notification until the `Closing` write ends.
+      const notification = sessionDisconnectReply(delivery.parts);
+      if (notification !== undefined) {
+        if (await closing) return notification.response;
+        return this.dispatchActorPacket(delivery, preparation, workOptions);
+      }
+    }
     return dispatchActorPacketInMailbox(
       (operation) =>
         this.spotSerialExecutor.executeActor(

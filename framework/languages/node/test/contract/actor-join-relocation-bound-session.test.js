@@ -194,7 +194,10 @@ test('cross-node Actor Join publishes the carried Session binding and committed 
         async function start(role, sourceEndpoint, targetEndpoint) {
           const builder = n.zlinkFramework();
           builder.configureDispatch().messageFlow('normal');
-          builder.configureLocations().ownerLeaseFencingMarginMs(1).ownerLeaseRenewIntervalMs(100);
+          builder
+            .configureLocations()
+            .ownerLeaseFencingMarginMs(1_100)
+            .ownerLeaseRenewIntervalMs(100);
           builder.addLocationStore(
             new locations.ZLinkRedisLocationStore({
               url: testRedisUrl,

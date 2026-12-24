@@ -185,7 +185,7 @@ for (const { remote, failureTarget } of [
             .addLocationStore(locations)
             .addRelocationStore(relocations);
           builder.configureDispatch().messageFlow('normal');
-          builder.configureLocations().ownerLeaseFencingMarginMs(1);
+          builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
           const mesh = builder.addRouteMesh(meshName).routingId(rid).listen('tcp://127.0.0.1:0');
           mesh.channel(meshName).server();
           mesh
