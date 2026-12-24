@@ -2,101 +2,66 @@ import type { ZLinkLocationOwnerToken } from './internal-location-contracts';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 
 export class ZLinkOwnerLeaseReleaseDelayPendingError extends ZLinkFrameworkException {
-  constructor(previousOwnerObserved = true) {
+  constructor() {
     super(
       ZLinkFrameworkErrorKind.Unavailable,
-      previousOwnerObserved
-        ? 'Fixed RID claim is waiting for the previous owner lease release delay.'
-        : 'MeshNode fixed RID claim is within its release wait'
+      'Fixed RID claim is waiting for the previous owner lease release delay.'
     );
   }
 }
 
-interface ReleaseDelayObservation {
-  readonly owner: ZLinkLocationOwnerToken | undefined;
-  readonly t0: number;
+/** The Store time of a response and the time this process received it. */
+export interface ZLinkStoreTimeObservation {
+  readonly storeMs: number;
+  readonly monotonicMs: number;
 }
 
-/** One local monotonic observation window for an invalid owner or missing descriptor. */
+/**
+ * The release wait of Location runtime §6.1. An owner that is still running learns that its lease
+ * ended from Store time or, alone, from its own clock. So the wait ends only after both the Store
+ * time and the monotonic clock of this process advanced by it.
+ */
 export class ZLinkOwnerLeaseReleaseDelay {
-  private readonly authorityObservations = new Map<string, number>();
-  private readonly observations = new Map<string, ReleaseDelayObservation>();
+  private readonly invalidSince = new Map<string, ZLinkStoreTimeObservation>();
 
   constructor(
-    private readonly delayMs: number,
+    private delayMs: number,
     private readonly monotonicNowMs: () => number = () => performance.now()
   ) {}
 
-  nowMs(): number {
-    return this.monotonicNowMs();
+  /** The configured wait reaches the repository with the first claim of its host. */
+  configure(delayMs: number): void {
+    this.delayMs = delayMs;
   }
 
-  get observationCountForTesting(): number {
-    return this.observations.size + this.authorityObservations.size;
-  }
-
-  allowsAuthority(owner: ZLinkLocationOwnerToken, observedAtMs = this.monotonicNowMs()): boolean {
+  /**
+   * The caller read at `storeNow` that this owner token is invalid. An invalid token never becomes
+   * valid again, so every record that names it shares its first observation.
+   */
+  allows(owner: ZLinkLocationOwnerToken, storeNow: Date): boolean {
     const key = JSON.stringify([owner.ownerId, owner.leaseGeneration.toString()]);
-    const firstObserved = this.authorityObservations.get(key);
-    if (firstObserved !== undefined) return this.delayElapsed(firstObserved, observedAtMs);
-    this.authorityObservations.set(key, observedAtMs);
-    return this.delayElapsed(observedAtMs, observedAtMs);
+    const now = this.observe(storeNow);
+    const first = this.invalidSince.get(key);
+    if (first === undefined) this.invalidSince.set(key, now);
+    return this.passed(first ?? now, 0, now);
   }
 
-  allows(
-    scope: string,
-    owner: ZLinkLocationOwnerToken | undefined,
-    ownerLeaseLive = false,
-    observedAtMs = this.monotonicNowMs()
+  /** Observations of one Store say nothing about the leases of another. */
+  storeChanged(): void {
+    this.invalidSince.clear();
+  }
+
+  observe(storeNow: Date): ZLinkStoreTimeObservation {
+    return { storeMs: storeNow.getTime(), monotonicMs: this.monotonicNowMs() };
+  }
+
+  /** Whether both clocks advanced by `beforeMs` and then the release wait. */
+  passed(
+    since: ZLinkStoreTimeObservation,
+    beforeMs: number,
+    now: ZLinkStoreTimeObservation
   ): boolean {
-    if (owner !== undefined && ownerLeaseLive) {
-      this.observations.delete(scope);
-      return true;
-    }
-
-    let observation = this.observations.get(scope);
-    if (owner === undefined) {
-      if (observation?.owner !== undefined) {
-        observation = { owner: undefined, t0: observedAtMs };
-        this.observations.set(scope, observation);
-      }
-    } else if (
-      observation === undefined ||
-      observation.owner?.ownerId !== owner.ownerId ||
-      observation.owner.leaseGeneration !== owner.leaseGeneration
-    ) {
-      observation = {
-        owner: { ownerId: owner.ownerId, leaseGeneration: owner.leaseGeneration },
-        t0: observedAtMs
-      };
-      this.observations.set(scope, observation);
-    }
-    if (observation === undefined) {
-      observation = { owner: undefined, t0: observedAtMs };
-      this.observations.set(scope, observation);
-    }
-    return this.delayElapsed(observation.t0, observedAtMs);
-  }
-
-  clear(scope: string): void {
-    this.observations.delete(scope);
-  }
-
-  observation(scope: string): ReleaseDelayObservation | undefined {
-    return this.observations.get(scope);
-  }
-
-  clearIfUnchanged(scope: string, observation: ReleaseDelayObservation | undefined): void {
-    if (this.observations.get(scope) === observation) this.observations.delete(scope);
-  }
-
-  private delayElapsed(firstObserved: number, observedAtMs: number): boolean {
-    return observedAtMs >= firstObserved + this.delayMs;
+    const waitMs = beforeMs + this.delayMs;
+    return now.storeMs - since.storeMs >= waitMs && now.monotonicMs - since.monotonicMs >= waitMs;
   }
 }
-
-export const ownerLeaseReleaseDelayScope = {
-  meshNode(meshName: string, rid: string): string {
-    return `mesh-node\0${meshName}\0${rid}`;
-  }
-};

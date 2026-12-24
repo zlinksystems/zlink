@@ -65,6 +65,7 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { encodeAuthorityKey } from './authority-key-codec';
+import { defaultOwnerLeaseReleaseWaitMs } from './location-time-rules';
 import { ZLinkOwnerLeaseReleaseDelay } from './owner-lease-release-delay';
 import { creationTerminalPreimage } from './opaque-record-key';
 import {
@@ -140,7 +141,7 @@ export class ZLinkInMemoryAuthorityStore {
     private readonly validation: ZLinkInMemoryAuthorityValidation,
     private readonly now: () => Date = () => new Date(),
     private readonly ownerLeaseReleaseDelay = new ZLinkOwnerLeaseReleaseDelay(
-      3 * zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs
+      defaultOwnerLeaseReleaseWaitMs(zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs)
     )
   ) {}
 
@@ -524,7 +525,8 @@ export class ZLinkInMemoryAuthorityStore {
           ZLinkFrameworkErrorKind.Unavailable,
           'Object owner lease is unavailable.'
         );
-      const releaseAllowed = actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner);
+      const releaseAllowed =
+        actorClosing || this.ownerLeaseReleaseDelay.allows(owner, this.now());
       if (discarded === undefined && spot?.kind === 'user_spot') {
         members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId);
       }
@@ -609,7 +611,7 @@ export class ZLinkInMemoryAuthorityStore {
       };
       if (
         this.validation.isOwnerLive(memberOwner) ||
-        !this.ownerLeaseReleaseDelay.allowsAuthority(memberOwner)
+        !this.ownerLeaseReleaseDelay.allows(memberOwner, this.now())
       ) {
         memberReleasePending = true;
         continue;
