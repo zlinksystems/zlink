@@ -131,10 +131,11 @@ Target runtime이 같은 route를 application message admission에 사용하는 
 
 따라서 순서는 다음과 같다.
 
-1. 대상 node가 `Ready` authority를 Location Store에 commit한다.
+1. 초기화가 끝나면 최초 message를 아직 열지 않은 대기열의 선두에 두고, 대상 node가 `Ready` authority를 Location
+   Store에 commit한다.
 2. commit이 성공한 같은 동기 continuation에서 대상 runtime이 `instance intent`를
    등록한다.
-3. 그 뒤에 activation continuation이 첫 application message를 대기열에 넣는다.
+3. 그 뒤에 대기열을 연다.
 
 2번이 늦어지면 Store에는 `Ready`가 있지만 target runtime에는 route가 없다. 이 사이에 첫
 application message가 도착하면 `NotFound` 또는 stale route 오류로 끝날 수 있다. 다음

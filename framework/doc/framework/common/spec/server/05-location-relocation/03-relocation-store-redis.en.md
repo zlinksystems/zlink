@@ -11,7 +11,6 @@ title: "Relocation Store Provider SPI and the Official Redis Implementation"
 > implementation must follow for cross-language interoperability.
 
 > **The framework doesn't use this SPI.** It doesn't require its registration and stores no payload in it ([Location runtime §2](01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
-> This document, the registration API, and the providers are removed in 0.37.0.
 
 ## 1. The Contract This Document Fixes
 

@@ -159,7 +159,7 @@ Instance Spot은 별도 create API를 호출하지 않고 `Missing` 상태에서
 | 현재 상태 | Instance intent가 있는 새 message의 처리 |
 |---|---|
 | Authority record가 없는 `Missing` | Eligible node 하나를 선택해 새 `ObjectGeneration`의 cold activation을 시작한다. |
-| `Creating` | 그 target에서 진행 중인 activation에 합류하며 최초 message 뒤에 처리한다. 다른 target의 `Creating`이면 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)를 따른다. Target lifecycle이 끝난 `Creating`은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas) 해제 뒤 `Missing`이 된다. 해제 전에는 새 incarnation을 만들지 않는다. |
+| `Creating` | Source가 `Creating`을 읽은 operation은 [Object lifecycle §3](../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)을, target에 도착한 operation은 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)를 따른다. Target lifecycle이 끝난 `Creating`은 [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas) 해제 뒤 `Missing`이 된다. 해제 전에는 새 incarnation을 만들지 않는다. |
 | Owner lease가 유효한 `Ready` | 현재 owner로 message를 보낸다. Cold activation을 시작하지 않는다. |
 | Owner lease가 무효인 `Ready` | [Location runtime §6.1](01-location-runtime.ko.md#61-read와-cas)의 해제가 commit되면 `Missing`에서 새 `ObjectGeneration`의 cold activation을 시작한다. 이전 incarnation의 state와 수락된 operation은 이어받지 않는다. 최초 message가 끝나지 않은 `Ready`도 같으며 그 message는 다시 실행하지 않는다. 해제 조건을 만족하지 않으면 operation은 `Unavailable`로 끝난다. |
 | Application의 explicit `Close`가 authority release까지 완료됨 | 이후 조회 결과는 `Missing`이다. 다음 Instance intent message는 새 `ObjectGeneration`의 cold activation을 시작할 수 있다. |

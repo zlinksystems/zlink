@@ -530,13 +530,13 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`. For Actor and User Spot creation it also includes `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). The only value of `requestContentReference` is `record-v1`, which means the creation request bytes are in the creation request record (§7). Other values aren't recognized. Instance Spot cold activation doesn't write these three fields, because the first message isn't stored (§7.1). An Instance Spot's `pendingCreation` that has any of the three is an unreadable authority record, handled as below. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`. For Actor and User Spot creation it also includes `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). The only value of `requestContentReference` is `record-v1`, which means the creation request bytes are in the creation request record (§7). Other values aren't recognized. Instance Spot cold activation writes only `reservationId`, because the first message isn't stored (§7.1). An Instance Spot's `pendingCreation` that has any other field is an unreadable authority record, handled as below. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
-The node that runs the creation reads the creation request record (§7) and verifies that its
+The node that creates an Actor or a User Spot reads the creation request record (§7) and verifies that its
 bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
 absent, either value differs, or the request content (application envelope) cannot be interpreted, it doesn't run the
 factory and records the creation as failed.
@@ -556,7 +556,7 @@ separate lock record; whether one is in progress and the pre-commit values are d
 
 The `aggregate` field holds the aggregate marker fields and an optional `relocation` field. In a relocation whose aggregate marker has not been materialized yet, `aggregate` may hold only `relocation`; that shape does not mean an aggregate transaction marker is prepared. When `aggregate` is present, the marker fields are either all present or all absent, and an empty object is invalid. An authority change that materializes or updates the aggregate marker preserves the existing `aggregate.relocation`, and meanwhile `visibleStoreVersion` keeps the public StoreVersion from before aggregate preparation. Relocation progress is removed by the existing terminal cleanup's conditional authority change; if no marker remains after removal, the `aggregate` field is omitted.
 
-`aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays the §3.4 authority record `payload` (the `ZLAU` envelope). The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Earlier language-specific relocation encodings are read only as compatibility input, and new writers write this one representation. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
+`aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays the §3.4 authority record `payload` (the `ZLAU` envelope). The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Only this one representation is read and written. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
 
 **An unreadable authority record ends with `DataLost`.** When the authority record's canonical JSON or its `payload` (the `ZLAU` envelope) cannot be decoded, or a required field from the table above is missing or malformed, lookup, creation, deletion, and relocation of that ID fail with `DataLost`. The record is not treated as absent, is never overwritten, and is deleted only through the §3.5 procedure below, because losing the owner and relocation facts left in a broken record could create the same object on two nodes. On each such failure the Framework logs the object kind, the ID, and the Location Store key. When this failure goes in a remote reply it uses `relocationDataLost`, the code in the `DataLost` row of [error model §2.1](../00-foundation/07-framework-error-model.en.md#21-wire-failure-codes-and-errorkind), with no new code. The Framework does not delete that record at once: it isolates it as [§3.5](#35-isolating-and-automatically-removing-an-unreadable-authority-record) describes and deletes it only after confirming that every host that could own the ID has let go of it (user decision 2026-12-15, #129, replacing the 2026-12-11 rule that an operator deletes it).
 
@@ -1211,7 +1211,7 @@ steady `Ready` record whose owner lease is missing, has a different `LeaseGenera
 expired, the Location repository releases that record. **The type's relocation policy isn't considered.**
 The policy configures planned moves, and no policy has state to bring back after the owner has ended. A User Spot's `Closing`
 isn't eligible merely because its allocation is `Active`; it follows its own lifecycle procedure.
-A `Ready` Instance Spot whose first message hasn't finished is also subject to this release. An Actor's `Closing` is a state in which the destroy
+Whether an Instance Spot's first message has finished doesn't affect the steady `Ready` decision, and the same holds for "steady `Ready`" in other documents that refer to this release. An Actor's `Closing` is a state in which the destroy
 has already closed admission, so if its owner lease is missing, has a different `LeaseGeneration`, or
 has expired, it's released by the same conditional batch. Both a creating
 operation and a call that destroys the same generation start this release. For an Instance Spot, the target
@@ -1455,19 +1455,26 @@ when no record exists does it keep the first message in memory and secure
 a `Creating` record together with capacity. If multiple targets try at the same time, only
 the one that succeeds runs the factory.
 
-**The first message isn't stored.** The target puts that message at the head of the new Spot's queue and runs the
-factory and initialization. It opens the queue after recording `Ready`, and puts messages that arrived meanwhile
+**The first message isn't stored.** When the factory and initialization finish, the target records `Ready` with that
+message at the head of a queue that isn't open yet, and opens the queue afterward. Messages that arrived meanwhile go
 behind the first message in arrival order. Even if the first message's call ends early through cancellation or its
 deadline, no other message runs before `Ready`. The source doesn't resend the first message.
 
-**The same operation arriving again during activation runs only once.** Until activation ends, the target keeps in
-memory the source node RID, the source's execution generation, and the operation ID of each operation it received. When
-all three match, the arrival isn't queued. Its content isn't compared.
+**The same operation arriving again during activation runs only once.** Until the queue opens or the
+activation ends in failure, the target keeps in memory the source node RID, the source's execution generation, and the
+operation ID of each operation it received. A message arriving meanwhile is compared with these values before it joins
+or is queued, and is dropped when all three match. Its content isn't compared. A message that arrives after the queue
+opened is handled as a message to an existing Spot.
 
 **When the `Reserve` response isn't received, the authority is read again to decide (§10).** The target creates
-`reservationId` before the request and uses the same value when it resubmits. If the re-read record's
-`pendingCreation.reservationId` is that value, the reservation is its own and it continues. If the record is `Missing`,
-it resubmits. Otherwise it follows the losing-`Reserve` result below.
+`reservationId` before the request and uses the same value when it resubmits. This decision and the resubmission run
+within that operation's deadline.
+
+- If the re-read record's `pendingCreation.reservationId` is that value, the reservation is its own and it continues.
+- If the record is `Missing`, it resubmits. If the resubmission is a `Conflict` or its response isn't received either, it
+  reads the authority again and decides the same way, because the earlier submission may have taken effect late.
+- If the record is another reservation or another owner's, it follows the losing-`Reserve` result below.
+- A read failure and the deadline follow the existing error and completion rules.
 
 | When the target process ended | What follows |
 |---|---|

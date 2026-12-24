@@ -32,7 +32,7 @@ title: "Service wire protobuf schema"
 | [7. Closed enum과 값의 검증](#7-closed-enum과-값의-검증) | enum, 범위·길이·UTF-8, 상한 |
 | [8. 생성된 validator](#8-생성된-validator) | 소유 범위, `semanticConstraints` |
 | [9. 잘못된 입력과 decode 결과](#9-잘못된-입력과-decode-결과) | protobuf 관례, parse 실패, decode 결과의 소유 |
-| [10. Durable envelope](#10-durable-envelope) | envelope 유지, body protobuf, format version 2, 형식을 유지하는 값 |
+| [10. Durable envelope](#10-durable-envelope) | 저장소에 남는 값의 형식, envelope를 쓰는 값과 쓰지 않는 값 |
 | [11. Relocation logical stream](#11-relocation-logical-stream) | record 배치, chunk 경계, CRC-32C, record별 buffer, 한도 |
 | [12. 검증 요구](#12-검증-요구) | golden byte 일치와 변경 요구 |
 

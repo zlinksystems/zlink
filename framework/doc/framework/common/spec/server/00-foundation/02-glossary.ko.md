@@ -245,7 +245,6 @@ RouteMesh에 참여하여 message를 보내거나 받는 runtime node다. Object
 
 Payload를 opaque bytes로 보관하는 provider의 옛 등록 표면이다. Framework는 여기에 아무것도 저장하지 않고 등록을
 요구하지 않는다([Location runtime §2](../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-등록 API와 provider는 0.37.0에서 없앤다.
 
 <a id="object-role"></a>
 ### Object Client와 Object Server role
@@ -571,7 +570,7 @@ Location Store의 authority가 `Missing`이고 caller가 Instance intent를 지�
 |---|---|
 | 형태 | Framework lifecycle process |
 | .NET 표기 | 독립 public type 없음. `InstanceSpot(...)` call과 `IZLinkInstanceSpot` lifecycle callback으로 관찰한다. |
-| 공개 구성 | Target 선택, durable envelope 저장, reservation, factory·initialize, inbox first record, Ready commit과 first handler dispatch 단계로 구성된다. |
+| 공개 구성 | Target 선택, reservation, factory·initialize, Ready commit과 최초 message 실행 단계로 구성된다. |
 | 수명 | Missing authority에서 시작하여 Ready 또는 fenced terminal failure로 끝난다. |
 
 각 단계의 순서, 경쟁하는 target 사이의 조정과 sequence diagram은
@@ -582,8 +581,8 @@ Location Store의 authority가 `Missing`이고 caller가 Instance intent를 지�
 ### Activation envelope
 
 최초 application message와 Spot 생성 및 reply에 필요한 정보를 함께 담아 target에
-보내는 전달 단위다. Target은 이 message를 보관했다가 Spot이 Ready가 된 뒤 같은
-Spot queue에 한 번 넣는다.
+보내는 전달 단위다. Target은 이 message를 memory에 두었다가 Spot이 Ready가 된 뒤 가장
+먼저 한 번 실행한다.
 
 | 항목 | 내용 |
 |---|---|

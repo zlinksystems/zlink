@@ -617,9 +617,10 @@ joined call's result; a joined call ends only with the shared result or its own 
 **A context Close requested before Ready starts after Ready.** Handlers and timer callbacks don't run
 before Ready ([Spot timer §1](10-spot-timer.en.md#1-timer-generation-and-cancel)), so such a request only comes from
 `Configure`, `OnCreateAsync` or `OnInitializeAsync`. The request enters the lifecycle lane as the single Close work
-item of step 1 and starts after the Spot becomes Ready. For an Instance Spot cold activation, Ready isn't enough: it
-starts only after the first message's handler completes. Starting earlier would pass the first message to the next
-generation, and if that initialization requests a Close again, the message would never run. Once started, the Close follows this section's
+item of step 1 and starts after the Spot becomes Ready. For an Instance Spot created by a message (a cold activation or
+the `Reincarnate` of step 3), Ready isn't enough: it starts only after the handler of the first message that incarnation
+runs completes, or when that message ends without running. Starting earlier would pass that message to the next
+generation, and if that initialization requests a Close again, it would never run. Once started, the Close follows this section's
 membership check, owner and generation fences and completion rules; deferral doesn't guarantee `true`. For example, a
 Close requested during relocation target initialization ends `false` if the Spot has member Actors. The requesting
 callback doesn't wait for the Close to complete — the Close starts only after that callback returns and the Spot

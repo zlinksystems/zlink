@@ -37,7 +37,7 @@ title: "Service Wire Protobuf Schema"
 | [7. Closed Enums and Value Validation](#7-closed-enums-and-value-validation) | enums, range, length and UTF-8 checks, bounds |
 | [8. The Generated Validator](#8-the-generated-validator) | what it owns, `semanticConstraints` |
 | [9. Invalid Input and Decode Results](#9-invalid-input-and-decode-results) | protobuf conventions, parse failure, ownership of decode results |
-| [10. Durable Envelope](#10-durable-envelope) | the envelope is kept, protobuf body, format version 2, the formats that stay unchanged |
+| [10. Durable Envelope](#10-durable-envelope) | the format of values that remain in storage, and which of them use an envelope |
 | [11. Relocation Logical Stream](#11-relocation-logical-stream) | record layout, chunk boundaries, CRC-32C, per-record buffer, limits |
 | [12. Verification Requirements](#12-verification-requirements) | golden byte equality and change requirements |
 

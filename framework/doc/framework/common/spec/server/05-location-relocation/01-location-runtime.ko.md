@@ -486,13 +486,13 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
 | `allocation` | 배치 정보(§3.3)다. dotnet `ZLinkPlacementAllocation`(내부 구현)에서 파생한다. `state`(`reserved \| active`), `objectKind`(`actor \| userSpot \| instanceSpot` — Entry Spot은 없다. Entry Spot의 Actor는 `actor`로 집계한다, §4), `stableType`, `descriptor`(`{meshName, routingIdHex}` — MeshNode descriptor key와 같은 모양), `descriptorLifecycleGeneration`(target MeshNode의 `lifecycleGeneration`과 CAS로 맞춰야 하는 값)과 `capacity`를 포함한다. `capacity`는 `{actors, spots, spotType}`이며 `actors`·`spots`는 이번 allocation이 확보한 정수 slot 수, `spotType`은 Spot이 아니면 `null`이고 Spot이면 `{objectKind, stableType, count}`다(§3.3의 "Spot slot 1과 해당 Spot 종류·stable type slot 1" — flat counter 하나로는 어떤 `(spotKind, stableType)` 조합을 확보했는지 표현할 수 없다). |
-| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`를 포함한다. Actor와 User Spot 생성에서는 `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)도 포함한다. `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. 그 밖의 값은 인식하지 않는다. Instance Spot cold activation에서는 이 세 field를 쓰지 않는다 — 최초 message를 저장하지 않기 때문이다(§7.1). Instance Spot의 `pendingCreation`에 세 field 가운데 하나라도 있으면 아래의 읽을 수 없는 authority record다. |
+| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`를 포함한다. Actor와 User Spot 생성에서는 `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)도 포함한다. `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. 그 밖의 값은 인식하지 않는다. Instance Spot cold activation에서는 `reservationId`만 쓴다 — 최초 message를 저장하지 않기 때문이다(§7.1). Instance Spot의 `pendingCreation`에 다른 field가 있으면 아래의 읽을 수 없는 authority record다. |
 | `aggregate` | 이 record가 참여 중인 aggregate 변경의 진행 정보다(§8.1). 없으면 field를 쓰지 않는다. 있으면 `aggregateId`(lowercase canonical UUID), `aggregateGeneration`(문자열 정수), `index`(JSON number, 참여 목록 안의 위치), `expectedStoreVersion`, `ownerTransition`(`preserve \| newOwner`), `targetAuthorityOwnerGeneration`(문자열 정수), `authorityPayloadSha256`·`membershipMutationSha256`(hex 64자)를 포함한다. |
 | `visibleStoreVersion` | Aggregate 준비 전의 공개 `StoreVersion`이다. Aggregate marker를 materialize하는 변경이 쓰고, 준비가 이 record를 다시 써도 바꾸지 않는다. Framework가 공개 `StoreVersion`으로 내놓는 값은 marker가 가리키는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))의 `state`로 정한다. `preparing`·`prepared`이면 이 값을 내놓고, `committed`·`aborted`이면 이 record의 물리 `StoreVersion`을 내놓는다. `aborted`이면 marker를 무시하고 marker가 없는 authority로 읽는다. 이때 이 record의 relocation 단계를 어느 단계로 읽는지는 [§8.2](#82-단계마다-어느-node가-owner인지)가 정한다. `aggregate`가 없으면 field를 쓰지 않는다. |
 | `aggregate.relocation` | 이 authority record의 relocation 진행 정보다(§9.1). `relocationId`(lowercase canonical UUID), `phase`(`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256`(hex 64자), `applicationVersion`(문자열 정수)을 포함한다. `source`·`target`은 `nodeRid`, `nodeGeneration`, `ownerId`, `ownerLeaseGeneration`을 담고 `target`은 `attemptGeneration`도 담는다. `target`은 `preparing`·`captured`에서 `null`이고 `prepared`부터 전체 값을 갖는다. `aborted`는 abort 직전 phase의 `target`을 그대로 둔다. 그래서 `preparing`·`captured`에서 abort하면 `null`이고 `prepared` 이후에서 abort하면 전체 값이다. 64-bit 정수는 문자열로 쓴다. 이 목록이 field 전체이며, 목록에 없는 field(이전 형식의 `completion` 포함)가 있으면 읽지 않고 `DataLost`로 처리한다. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | 이동을 시작한 coordinator가 읽은 원래 authority StoreVersion이다. Opaque 문자열이며 같은 값인지만 비교한다. Phase CAS의 현재 expected StoreVersion과 구분한다. |
 
-생성을 실행하는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
+Actor와 User Spot을 만드는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
 `requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. Record가 없거나 어느 하나라도
 다르거나 요청 내용(application envelope)을 해석할 수 없으면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
 판정하므로 reference 문자열에는 별도의 checksum 구간을 두지 않는다.
@@ -507,7 +507,7 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 
 `aggregate` field는 aggregate marker field와 선택적인 `relocation` field를 담는다. Aggregate marker가 아직 materialize되지 않은 relocation에서는 `aggregate`에 `relocation`만 기록할 수 있으며, 이 형태는 aggregate transaction marker가 준비되었음을 뜻하지 않는다. `aggregate`가 있으면 marker field는 전부 있거나 전부 없어야 하고, 빈 object는 유효하지 않다. Aggregate marker를 materialize하거나 갱신하는 authority 변경은 기존 `aggregate.relocation`을 보존하며, 그동안 `visibleStoreVersion`은 aggregate 준비 전 공개 StoreVersion을 유지한다. Relocation 진행 정보는 기존 terminal cleanup의 조건부 authority 변경에서 제거하고, 제거 뒤 marker도 없으면 `aggregate` field를 쓰지 않는다.
 
-`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이전 언어별 relocation 표현은 호환 reader의 입력으로만 읽고 새 writer는 이 표현 하나만 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
+`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이 표현 하나만 읽고 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
 
 **읽을 수 없는 authority record는 `DataLost`로 끝낸다.** Authority record의 canonical JSON이나 `payload`(`ZLAU` envelope)를 decode할 수 없거나, 위 표의 필수 field가 없거나 형식이 다르면 그 ID의 조회·생성·삭제·이동은 `DataLost`로 실패한다. 그 record를 '없음'으로 보지 않고 덮어쓰지 않으며, 아래 §3.5 절차 밖에서 지우지 않는다 — 깨진 record에 남은 owner·relocation 정보를 잃으면 같은 object가 두 node에 만들어질 수 있기 때문이다. Framework는 실패할 때마다 object 종류·ID와 Location Store key를 log에 남긴다. 이 실패를 remote reply로 보낼 때는 [오류 모델 §2.1](../00-foundation/07-framework-error-model.ko.md#21-wire-failure-code와-errorkind)에 따라 `DataLost` 행의 code `relocationDataLost`를 쓰며 새 code를 두지 않는다. Framework는 그 record를 바로 지우지 않고 [§3.5](#35-읽을-수-없는-authority-record의-격리와-자동-제거)에 따라 격리한 뒤, 그 ID를 가질 수 있는 모든 host가 손을 뗀 것을 확인했을 때만 지운다(2026-12-15 사용자 결정, #129 — 2026-12-11 '운영자가 지운다' 규칙을 대체한다).
 
@@ -1059,8 +1059,8 @@ Target owner lease가 유효하고 descriptor가 같은 lifecycle이면 해제�
 message다. 이 operation이 steady `Ready` record를 읽었고, 그 record의 owner lease가 없거나 다른
 `LeaseGeneration`이거나 만료됐으면 Location repository가 그 record를 해제한다. **그 type의 relocation 정책은
 보지 않는다.** 정책은 계획된 이동의 설정이고, owner가 끝난 뒤 되살릴 상태는 어느 정책에도 없기 때문이다. User Spot의 `Closing`은
-allocation이 `Active`라는 이유로 이 대상이 되지 않으며 자기 lifecycle 절차를 따른다. 최초 message의 처리가
-끝나지 않은 `Ready` Instance Spot은 이 해제의 대상이다.
+allocation이 `Active`라는 이유로 이 대상이 되지 않으며 자기 lifecycle 절차를 따른다. Instance Spot의 최초 message가
+끝났는지는 steady `Ready`의 판정에 영향을 주지 않는다. 이 해제를 가리키는 다른 문서의 steady `Ready`도 같다.
 Actor의 `Closing`은 destroy가 admission을 이미 닫은 상태이므로, owner lease가 없거나 다른
 `LeaseGeneration`이거나 만료됐으면 같은 조건부 batch로 해제한다. 이
 해제는 생성 operation과 같은 generation을 destroy하려는 호출이 시작한다. Instance Spot의 해제는 activation
@@ -1277,18 +1277,23 @@ generation의 `Ready` owner이면 기존 queue를 사용한다. Record가 없을
 `Creating` record와 수용 공간을 함께 확보한다. 동시에 여러 target이 시도해도 성공한 하나만 factory를
 실행한다.
 
-**최초 message는 저장하지 않는다.** Target은 그 message를 새 Spot의 queue 선두에 두고 factory와 초기화를
-실행한다. `Ready`를 기록한 뒤에 queue를 열며, 그동안 도착한 message는 최초 message 뒤에 도착한 순서로
-넣는다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
+**최초 message는 저장하지 않는다.** Target은 factory와 초기화가 끝나면 그 message를 아직 열지 않은 queue의 선두에
+둔 채 `Ready`를 기록하고, 그 뒤에 queue를 연다. 그동안 도착한 message는 최초 message 뒤에 도착한 순서로 넣는다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
 Source는 최초 message를 다시 보내지 않는다.
 
-**같은 operation이 activation 중에 다시 도착하면 한 번만 실행한다.** Target은 activation이 끝날 때까지 받은
-operation의 source node RID·실행 세대와 operation ID를 memory에 둔다. 셋이 모두 같은 것이 다시 오면 queue에
-넣지 않는다. 내용은 대조하지 않는다.
+**같은 operation이 activation 중에 다시 도착하면 한 번만 실행한다.** Target은 queue를 열거나 activation이 실패로 끝날
+때까지 받은 operation의 source node RID·실행 세대와 operation ID를 memory에 둔다. 그동안 도착한 message는 합류하거나
+queue에 넣기 전에 먼저 이 값과 견주며, 셋이 모두 같으면 버린다. 내용은 대조하지 않는다. Queue를 연 뒤에 도착한
+message는 이미 있는 Spot에 온 message로 다룬다.
 
 **`Reserve`의 응답을 받지 못하면 authority를 다시 읽어 판정한다(§10).** Target은 `reservationId`를 요청하기 전에
-만들고, 다시 제출할 때 같은 값을 쓴다. 다시 읽은 record의 `pendingCreation.reservationId`가 그 값이면 자기 예약이므로
-이어 간다. `Missing`이면 다시 제출한다. 그 밖이면 아래의 `Reserve` 패배 결과를 따른다.
+만들고, 다시 제출할 때 같은 값을 쓴다. 이 판정과 재제출은 그 operation의 deadline 안에서 한다.
+
+- 다시 읽은 record의 `pendingCreation.reservationId`가 그 값이면 자기 예약이므로 이어 간다.
+- `Missing`이면 다시 제출한다. 재제출이 `Conflict`이거나 다시 응답을 받지 못하면 authority를 또 읽어 같은 판정을 한다.
+  앞의 제출이 늦게 반영됐을 수 있기 때문이다.
+- 다른 예약이나 다른 owner의 record이면 아래의 `Reserve` 패배 결과를 따른다.
+- 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다.
 
 | Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|

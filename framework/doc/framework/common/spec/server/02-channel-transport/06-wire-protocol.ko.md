@@ -36,7 +36,7 @@ title: "Service wire protocol"
 | [11. Request terminal identity](#11-request-terminal-identity) | OperationId·ReplyRouteId, terminal completion 추적, root replacement |
 | [12. 검증 요구](#12-검증-요구) | 생성 결과 대조·validator·golden fixture(byte 일치)로 확인하는 관찰 결과 |
 
-> §7~§11은 durable authority, cold activation recovery, relocation manifest·CAS, membership과
+> §7~§11은 durable authority, Instance Spot cold activation의 command 39, relocation manifest·CAS, membership과
 > Ready, terminal identity를 다룬다. 내용이 05-location-relocation·03-spot-actor 주제와
 > 직접 겹치므로, 재배치 여부는 그 주제를 재작성할 때 다시 판단한다. 이 장에서는 문장 정리만
 > 하고 절을 옮기지 않는다.
@@ -104,7 +104,7 @@ canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 �
 | Location Store record | canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.ko.md)가 JSON record의 byte 배치를 정확히 정의하며 provider는 opaque bytes로 취급한다. |
 | ClientServer application record | protobuf `ChannelHeader` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope의 값 검증과 의미를 소유한다. |
 | Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.proto` protobuf message | 표준 생성기가 만든 message가 command record를 소유하며 `relocation-envelope-v2`은 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)의 record 연속이다. |
-| Durable envelope body | protobuf body를 가진 envelope(magic·format version 2·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
+| Durable envelope | `authority-payload-v1`(`ZLAU`)의 envelope(magic·format version·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
 | Application payload bytes | opaque, application 소유 bytes | Framework는 payload의 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
 
 ### `.proto` 작성 규칙

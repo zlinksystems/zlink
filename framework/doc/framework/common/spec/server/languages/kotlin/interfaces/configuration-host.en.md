@@ -283,7 +283,8 @@ the caller. If `stableTypeLimit(...)` is omitted, it shares the node
 limit, and an explicit value must be 1..`Int.MAX_VALUE`. 0 and a
 negative value are a configuration error during callback execution.
 
-An Object Server registers only a Location Store, also with a relocation policy or an Instance Spot factory
+An Object Server needs a Location Store registration. It needs no Relocation Store registration, also with a relocation
+policy or an Instance Spot factory
 ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 
 ## Generated JVM Signature

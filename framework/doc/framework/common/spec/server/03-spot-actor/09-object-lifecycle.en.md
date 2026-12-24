@@ -145,10 +145,11 @@ already-validated `Ready` route.
 
 So the order is as follows.
 
-1. The target node commits `Ready` authority to the Location Store.
+1. When initialization finishes, the first message is at the head of a queue that isn't open yet, and the target node
+   commits `Ready` authority to the Location Store.
 2. In the same synchronous continuation in which the commit succeeds, the target runtime
    registers the `instance intent`.
-3. After that, the activation continuation enqueues the first application message.
+3. After that, the queue opens.
 
 If step 2 is delayed, `Ready` exists in the Store while the target runtime has no route.
 The first application message arriving during this gap can end in `NotFound` or a

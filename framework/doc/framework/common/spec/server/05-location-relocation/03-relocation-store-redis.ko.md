@@ -11,7 +11,6 @@ title: "Relocation Store provider SPI와 공식 Redis 구현"
 > 구현이 언어 간 상호 운용을 위해 반드시 따라야 하는 key·data type을 정의한다.
 
 > **Framework는 이 SPI를 쓰지 않는다.** 등록을 요구하지 않고 payload를 저장하지 않는다([Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-> 이 문서와 등록 API, provider는 0.37.0에서 없앤다.
 
 ## 1. 이 문서가 정하는 계약
 

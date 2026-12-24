@@ -39,7 +39,7 @@ title: "Service Wire Protocol"
 | [11. Request Terminal Identity](#11-request-terminal-identity) | OperationId/ReplyRouteId, terminal completion tracking, root replacement |
 | [12. Verification Requirements](#12-verification-requirements) | The observable results confirmed by the generated-output comparison, the validator, and golden fixtures (byte equality) |
 
-> §7-§11 cover durable authority, cold activation recovery, the relocation manifest/CAS,
+> §7-§11 cover durable authority, command 39 of Instance Spot cold activation, the relocation manifest/CAS,
 > membership and Ready, and terminal identity. Because this content directly overlaps the
 > 05-location-relocation and 03-spot-actor topics, whether to relocate it is decided again
 > when those topics are rewritten. This chapter performs only sentence-level cleanup and
@@ -102,7 +102,7 @@ The `zlink-wire` repository owns the canonical wire and its generated output, an
 | Location Store records | Canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.en.md) defines the JSON record's byte layout precisely; the provider treats it as opaque bytes. |
 | ClientServer application records | protobuf `ChannelHeader` channel envelope | The one-directional service boundary where a Client starts a send/request and a Server runs the handler and reply, the [ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) ([details](03-client-server-channel.en.md)), owns this envelope's application-record contract, its value validation, and its semantics. |
 | Internal mesh commands and relocation direct-transfer stream | `service-wire-v1.proto` protobuf messages | The standard-generated messages own command records; `relocation-envelope-v2` is the record sequence of [07 §11](07-service-wire-schema.en.md#11-relocation-logical-stream). |
-| Durable envelope body | An envelope (magic, format version 2, CRC-32C) with a protobuf body | Bytes that remain in storage. [07 §10](07-service-wire-schema.en.md#10-durable-envelope) owns it. |
+| Durable envelope | The `authority-payload-v1` (`ZLAU`) envelope (magic, format version, CRC-32C) | Bytes that remain in storage. [07 §10](07-service-wire-schema.en.md#10-durable-envelope) owns it. |
 | Application payload bytes | Opaque, application-owned bytes | The Framework validates only the payload boundary and does not assign business meaning to the bytes. |
 
 ### `.proto` Writing Rules

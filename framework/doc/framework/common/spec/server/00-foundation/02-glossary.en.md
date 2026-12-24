@@ -267,7 +267,6 @@ so exactly one target is decided when a Spot is newly created.
 
 The old registration surface of a provider that keeps payloads as opaque bytes. The framework stores nothing in it and
 doesn't require its registration ([Location runtime §2](../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
-The registration API and the providers are removed in 0.37.0.
 
 <a id="object-role"></a>
 ### Object Client and Object Server Role
@@ -612,7 +611,7 @@ specified Instance intent.
 |---|---|
 | Shape | Framework lifecycle process |
 | .NET notation | No independent public type. Observed through the `InstanceSpot(...)` call and `IZLinkInstanceSpot` lifecycle callbacks. |
-| Public composition | Made up of the stages: target selection, durable envelope storage, reservation, factory/initialize, inbox first record, Ready commit, and first handler dispatch. |
+| Public composition | Made up of the stages: target selection, reservation, factory/initialize, Ready commit, and running the first message. |
 | Lifetime | Starts from Missing authority and ends in Ready or a fenced terminal failure. |
 
 The order of each stage, the coordination among competing targets, and the sequence
@@ -623,8 +622,8 @@ diagram are owned by
 ### Activation Envelope
 
 A delivery unit sent to the target, bundling the first application message together
-with the information needed for Spot creation and reply. The target holds this
-message and places it on the same Spot queue once, after the Spot becomes Ready.
+with the information needed for Spot creation and reply. The target keeps this
+message in memory and runs it once, before any other message, after the Spot becomes Ready.
 
 | Item | Content |
 |---|---|

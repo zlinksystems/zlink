@@ -247,7 +247,7 @@ builder를 다시 호출하면 configuration error다. Callback이 예외를 던
 예외를 호출자에게 전달한다. `stableTypeLimit(...)`을 생략하면 node limit을 공유하며 명시한 값은
 1..`Int.MAX_VALUE`여야 한다. 0과 음수는 callback 실행 중 configuration error다.
 
-Object Server는 Location Store만 등록하며, relocation policy와 Instance Spot factory가 있어도 같다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
+Object Server에는 Location Store 등록이 필요하다. Relocation policy나 Instance Spot factory가 있어도 Relocation Store 등록은 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
 
 ## generated JVM signature
 
