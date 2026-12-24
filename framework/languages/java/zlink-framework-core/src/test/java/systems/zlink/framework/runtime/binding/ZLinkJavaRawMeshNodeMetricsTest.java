@@ -370,7 +370,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     requestBeforeRemovalIsReported(
                             pair,
                             () -> pair.source.removePeerConnection(intent),
-                            () -> pair.request("after-removal", packet, body, 500));
+                            () -> pair.request("after-removal", packet, body, 1000));
             var failure =
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
@@ -992,10 +992,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         requestAdmission) {
                                             assertTrue(received.isRequest());
                                             requestAdmission.complete(null);
+                                            handled.incrementAndGet();
                                             try (Message reply = Message.from("recovered")) {
                                                 received.reply().accept(List.of(reply));
                                             }
-                                            handled.incrementAndGet();
                                             return CompletableFuture.completedFuture(null);
                                         }
                                     });

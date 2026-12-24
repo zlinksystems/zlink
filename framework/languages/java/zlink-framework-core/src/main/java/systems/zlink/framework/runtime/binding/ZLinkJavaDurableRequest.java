@@ -269,14 +269,14 @@ public final class ZLinkJavaDurableRequest<P, T> {
         request.post(
                 () -> {
                     if (!operations.isPending(caller.id())) return;
-                    request.attempt();
-                    if (!operations.isPending(caller.id()) || request.pending != null) return;
+                    // Observe before looking at the route: a removal in between would be missed.
                     request.observation =
                             observe.apply(
                                     () -> request.post(request::attempt),
                                     () -> request.post(request::endTarget));
-                    if (!operations.isPending(caller.id())) request.release();
-                    else request.attempt();
+                    request.attempt();
+                    if (!operations.isPending(caller.id()) || request.pending != null)
+                        request.release();
                 });
         return caller;
     }
