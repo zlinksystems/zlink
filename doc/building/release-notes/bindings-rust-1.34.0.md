@@ -19,4 +19,9 @@ No public declarations were removed and no signatures changed.
 - When the handshake with a peer fails, the socket keeps retrying at the reconnect interval until you disconnect it. Before, it stopped after the first protocol error (#772).
 - A DEALER or ROUTER announces its initial weight when it connects. It still connects to peers up to 1.33 (#521).
 
+## Known issues
+
+- This package does not contain Core. Download [Core 1.34.0](https://github.com/zlinksystems/zlink/releases/tag/core%2Fv1.34.0) and point to its `lib` folder, which has `libzlink.so`: with `ZLINK_RUST_NATIVE_DIR` when you build, and with `LD_LIBRARY_PATH` when you run.
+- It does not compile on Windows. Neither do 1.32.0 and 1.33.0 (#963).
+
 See the [Core 1.34.0 release notes](./core-1.34.0.md) for the full list.

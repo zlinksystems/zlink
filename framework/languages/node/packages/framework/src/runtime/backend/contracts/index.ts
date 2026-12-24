@@ -236,6 +236,8 @@ export interface ZLinkBackendMeshNode {
     readonly endpoint: string;
     readonly securityIdentity?: string;
     readonly lifecycleGeneration: bigint;
+    /** Location reports this lifecycle's host as relocating, relocated or draining. */
+    readonly hostDraining?: boolean;
   }): void;
   /**
    * Installs the source request owner check the first accepting owner runs on Actor and Spot

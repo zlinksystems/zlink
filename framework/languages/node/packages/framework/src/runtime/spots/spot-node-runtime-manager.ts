@@ -1,3 +1,4 @@
+import { createServiceMetadata } from '../foundation/service-metadata-codec';
 import type { SpotClosingDeadline } from './spot-closing';
 import { creationPreparationError } from '../creation-preparation-error';
 import { resolveSpotNodeObjectRole } from '../../contracts/Configuration/RegistrationNormalizers';
@@ -1101,7 +1102,8 @@ export class ZLinkSpotNodeRuntimeManager {
         activation.dispatchSubscriptionRecord(
           record.topic!,
           record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null
+          record.sourceNodeRid as unknown as RoutingId | null,
+          record.applicationMetadata
         );
       await (admit === undefined ? dispatch() : admit(dispatch));
       return true;
@@ -1373,6 +1375,7 @@ export class ZLinkSpotNodeRuntimeManager {
     event: Message,
     metadata: ReadonlyMap<string, string>
   ): Promise<ZLinkSubmitResult> {
+    const applicationMetadata = createServiceMetadata(metadata);
     const parts = runWithOutboundFlow(
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       () =>
@@ -1382,11 +1385,16 @@ export class ZLinkSpotNodeRuntimeManager {
           packetName,
           event,
           { serializers: this.options.registration.messageSerializers },
-          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-          metadata
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
         )
     );
-    const processing = publisher.publishAsync(channelName, topic, parts, undefined, undefined);
+    const processing = publisher.publishAsync(
+      channelName,
+      topic,
+      parts,
+      { applicationMetadata },
+      undefined
+    );
     void Promise.resolve(processing).catch(() => undefined);
     return Promise.resolve({ status: ZLinkSubmitStatus.Submitted });
   }
@@ -1426,6 +1434,7 @@ export class ZLinkSpotNodeRuntimeManager {
     if (publisher === undefined) {
       throw new ZLinkConfigurationException(`RouteMesh '${meshName}' publisher is not started.`);
     }
+    const applicationMetadata = createServiceMetadata(metadata);
     const parts = runWithOutboundFlow(
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       () =>
@@ -1435,12 +1444,14 @@ export class ZLinkSpotNodeRuntimeManager {
           packetName,
           event,
           { serializers: this.options.registration.messageSerializers },
-          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-          metadata
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
         )
     );
     try {
-      const processing = publisher.publish(channelName, topic, parts, { flags });
+      const processing = publisher.publish(channelName, topic, parts, {
+        flags,
+        applicationMetadata
+      });
       void Promise.resolve(processing).catch(() => undefined);
       return { status: ZLinkSubmitStatus.Submitted };
     } catch (error) {

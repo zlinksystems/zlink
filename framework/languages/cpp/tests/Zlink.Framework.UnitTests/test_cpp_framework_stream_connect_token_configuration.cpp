@@ -4,8 +4,10 @@
 #include "loopback_tcp_endpoint.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime_failure_fixture.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "../support/cpp_source_root.hpp"
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>

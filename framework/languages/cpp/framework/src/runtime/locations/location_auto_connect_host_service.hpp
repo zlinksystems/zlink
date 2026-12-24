@@ -17,6 +17,7 @@
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/transport/listener_identity.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/task_result.hpp"
 
 #include <zlink/framework/contracts/configuration/module.hpp>
 

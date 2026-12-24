@@ -291,7 +291,7 @@ void test_conflate_decoder_replacement_releases_record_charge ()
             zlink::decoder_frame_reservation_t storage;
             zlink::decoder_frame_reservation_t *reservation = NULL;
             TEST_ASSERT_SUCCESS_ERRNO (pipes[0]->reserve_inbound_decoder_frame (
-              1, msg.flags (), true, &storage, &reservation));
+              1, msg.flags (), &storage, &reservation));
             TEST_ASSERT_SUCCESS_ERRNO (
               pipes[0]->write_reserved_decoder_frame (&msg, &reservation));
             TEST_ASSERT_SUCCESS_ERRNO (msg.init ());
@@ -345,7 +345,7 @@ void write_conflate_decoder_frame (zlink::pipe_t *pipe_, char value_,
     zlink::decoder_frame_reservation_t storage;
     zlink::decoder_frame_reservation_t *reservation = NULL;
     TEST_ASSERT_SUCCESS_ERRNO (pipe_->reserve_inbound_decoder_frame (
-      1, msg.flags (), true, &storage, &reservation));
+      1, msg.flags (), &storage, &reservation));
     TEST_ASSERT_SUCCESS_ERRNO (
       pipe_->write_reserved_decoder_frame (&msg, &reservation));
     TEST_ASSERT_SUCCESS_ERRNO (msg.init ());
@@ -425,6 +425,224 @@ void test_conflate_superseded_record_leaves_ledger_on_control_write ()
     teardown_test_context ();
 }
 
+//  One decoder step: admits one frame and, when admitted, queues it.
+bool decode_frame (zlink::pipe_t *pipe_, size_t payload_bytes_, bool more_)
+{
+    const unsigned char flags = more_ ? zlink::msg_t::more : 0;
+    zlink::decoder_frame_reservation_t storage;
+    zlink::decoder_frame_reservation_t *reservation = NULL;
+    if (pipe_->reserve_inbound_decoder_frame (payload_bytes_, flags, &storage,
+                                              &reservation)
+        != 0) {
+        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+        TEST_ASSERT_NULL (reservation);
+        return false;
+    }
+    zlink::msg_t msg;
+    TEST_ASSERT_SUCCESS_ERRNO (msg.init_size (payload_bytes_));
+    msg.set_flags (flags);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      pipe_->write_reserved_decoder_frame (&msg, &reservation));
+    TEST_ASSERT_SUCCESS_ERRNO (msg.init ());
+    pipe_->flush ();
+    return true;
+}
+
+void read_frame_of_size (zlink::pipe_t *pipe_, size_t payload_bytes_, bool more_)
+{
+    zlink::msg_t msg;
+    TEST_ASSERT_SUCCESS_ERRNO (msg.init ());
+    TEST_ASSERT_TRUE (pipe_->read (&msg));
+    TEST_ASSERT_EQUAL_UINT64 (payload_bytes_, msg.size ());
+    TEST_ASSERT_EQUAL_INT (more_, (msg.flags () & zlink::msg_t::more) != 0);
+    TEST_ASSERT_SUCCESS_ERRNO (msg.close ());
+}
+
+//  The writer and reader ends of one session pipe, driven without a transport.
+//  Distinct socket mailboxes keep every wake command observable.
+class decoder_pipe_t
+{
+  public:
+    explicit decoder_pipe_t (uint64_t hwm_)
+    {
+        setup_test_context ();
+        writer_socket = test_context_socket (ZLINK_SOCKET_PAIR);
+        reader_socket = test_context_socket (ZLINK_SOCKET_PAIR);
+        writer_core = as_socket_handle (writer_socket).socket;
+        reader_core = as_socket_handle (reader_socket).socket;
+        zlink::object_t *parents[] = {writer_core, reader_core};
+        const uint64_t hwms[] = {hwm_, hwm_};
+        const bool conflates[] = {false, false};
+        zlink::pipepair_options_t options;
+        options.session_pipe = true;
+        options.session_owner_index = 0;
+        zlink::pipe_t *pipes[2];
+        TEST_ASSERT_SUCCESS_ERRNO (
+          zlink::pipepair (parents, pipes, hwms, conflates, options));
+        writer = pipes[0];
+        reader = pipes[1];
+        writer->set_event_sink (&sink);
+        reader->set_event_sink (&sink);
+    }
+
+    void close ()
+    {
+        writer->terminate (false);
+        reader->terminate (false);
+        drain_credit_commands (reader_core);
+        drain_credit_commands (writer_core);
+        drain_credit_commands (reader_core);
+        TEST_ASSERT_EQUAL_INT (2, sink.terminated);
+        test_context_socket_close_zero_linger (reader_socket);
+        test_context_socket_close_zero_linger (writer_socket);
+        teardown_test_context ();
+    }
+
+    //  Processes the writer's mailbox and expects one wake of the decoder.
+    void expect_one_wake ()
+    {
+        const int writes_before = sink.writes;
+        TEST_ASSERT_EQUAL_INT (1, drain_credit_commands (writer_core));
+        TEST_ASSERT_EQUAL_INT (writes_before + 1, sink.writes);
+    }
+
+    void change_hwm (uint64_t hwm_)
+    {
+        writer->set_hwms (0, hwm_);
+        drain_credit_commands (writer_core);
+    }
+
+    zlink::pipe_t *writer;
+    zlink::pipe_t *reader;
+    zlink::socket_base_t *writer_core;
+    zlink::socket_base_t *reader_core;
+    void *writer_socket;
+    void *reader_socket;
+    credit_pipe_sink_t sink;
+};
+
+const uint64_t k_small_charge = k_metadata_bytes + 1;
+
+//  Reading each earlier message wakes the decoder. The last frame still waits
+//  after the first one and enters after the second.
+void test_decoder_last_frame_waits_until_every_earlier_message_is_read ()
+{
+    const uint64_t hwm = 8 * k_small_charge;
+    const size_t half_hwm_payload = static_cast<size_t> (hwm / 2 - k_metadata_bytes);
+    const size_t large = static_cast<size_t> (2 * hwm);
+    decoder_pipe_t pipe (hwm);
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, half_hwm_payload, false));
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, false));
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, true));
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+
+    read_frame_of_size (pipe.reader, half_hwm_payload, false);
+    pipe.expect_one_wake ();
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+    TEST_ASSERT_EQUAL_UINT64 (2 * k_small_charge,
+                              pipe.writer->get_snd_queue_accounted_bytes ());
+
+    read_frame_of_size (pipe.reader, 1, false);
+    pipe.expect_one_wake ();
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, large, false));
+    TEST_ASSERT_EQUAL_UINT64 (1, pipe.writer->get_oversize_message_admission_count ());
+    read_frame_of_size (pipe.reader, 1, true);
+    read_frame_of_size (pipe.reader, large, false);
+    pipe.close ();
+}
+
+//  The first frame nearly fills the HWM and a small last frame crosses it.
+void test_decoder_small_last_frame_crosses_hwm_behind_large_first_frame ()
+{
+    const uint64_t hwm = 8 * k_small_charge;
+    const size_t head = static_cast<size_t> (hwm - k_small_charge - k_metadata_bytes);
+    decoder_pipe_t pipe (hwm);
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, false));
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, head, true));
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, 2, false));
+    TEST_ASSERT_EQUAL_UINT64 (hwm, pipe.writer->get_snd_queue_accounted_bytes ());
+
+    read_frame_of_size (pipe.reader, 1, false);
+    pipe.expect_one_wake ();
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 2, false));
+    TEST_ASSERT_EQUAL_UINT64 (1, pipe.writer->get_oversize_message_admission_count ());
+    read_frame_of_size (pipe.reader, head, true);
+    read_frame_of_size (pipe.reader, 2, false);
+    pipe.close ();
+}
+
+//  A waiting last frame is judged by the HWM and the queue of that moment.
+void test_decoder_last_frame_follows_hwm_changes_while_waiting ()
+{
+    const uint64_t hwm = 4 * k_small_charge;
+    const size_t large = static_cast<size_t> (2 * hwm);
+    const uint64_t record_charge = k_small_charge + large + k_metadata_bytes;
+    decoder_pipe_t pipe (hwm);
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, false));
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, true));
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+    //  Below the bytes already held, then higher but still too small.
+    pipe.change_hwm (1);
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+    pipe.change_hwm (k_small_charge + record_charge - 1);
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+    pipe.change_hwm (1);
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+
+    read_frame_of_size (pipe.reader, 1, false);
+    pipe.expect_one_wake ();
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, large, false));
+    read_frame_of_size (pipe.reader, 1, true);
+    read_frame_of_size (pipe.reader, large, false);
+    drain_credit_commands (pipe.writer_core);
+
+    //  An HWM that fits both messages lets the frame in without a read.
+    pipe.change_hwm (hwm);
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, false));
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, true));
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+    pipe.writer->set_hwms (0, k_small_charge + record_charge);
+    pipe.expect_one_wake ();
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, large, false));
+    TEST_ASSERT_EQUAL_UINT64 (1, pipe.writer->get_oversize_message_admission_count ());
+    read_frame_of_size (pipe.reader, 1, false);
+    read_frame_of_size (pipe.reader, 1, true);
+    read_frame_of_size (pipe.reader, large, false);
+    pipe.close ();
+}
+
+//  Only one record at a time crosses the HWM: the messages behind it wait
+//  until it is read.
+void test_decoder_admits_one_record_over_hwm_at_a_time ()
+{
+    const uint64_t hwm = 4 * k_small_charge;
+    const size_t large = static_cast<size_t> (2 * hwm);
+    const uint64_t record_charge = k_small_charge + large + k_metadata_bytes;
+    decoder_pipe_t pipe (hwm);
+    for (uint64_t admitted = 1; admitted != 4; ++admitted) {
+        TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, true));
+        TEST_ASSERT_TRUE (decode_frame (pipe.writer, large, false));
+        TEST_ASSERT_EQUAL_UINT64 (admitted,
+                                  pipe.writer->get_oversize_message_admission_count ());
+        //  Neither a one-part message nor the first part of another record.
+        TEST_ASSERT_FALSE (decode_frame (pipe.writer, 1, false));
+        TEST_ASSERT_FALSE (decode_frame (pipe.writer, large, false));
+        TEST_ASSERT_FALSE (decode_frame (pipe.writer, 1, true));
+        TEST_ASSERT_EQUAL_UINT64 (record_charge,
+                                  pipe.writer->get_snd_queue_accounted_bytes ());
+        read_frame_of_size (pipe.reader, 1, true);
+        read_frame_of_size (pipe.reader, large, false);
+        pipe.expect_one_wake ();
+    }
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, large, false));
+    TEST_ASSERT_FALSE (decode_frame (pipe.writer, 1, false));
+    read_frame_of_size (pipe.reader, large, false);
+    TEST_ASSERT_TRUE (decode_frame (pipe.writer, 1, false));
+    read_frame_of_size (pipe.reader, 1, false);
+    TEST_ASSERT_EQUAL_UINT64 (0, pipe.writer->get_snd_queue_accounted_bytes ());
+    pipe.close ();
+}
+
 int main ()
 {
     UNITY_BEGIN ();
@@ -438,5 +656,9 @@ int main ()
     RUN_TEST (test_dequeue_notifies_only_a_writer_waiting_for_credit);
     RUN_TEST (test_conflate_decoder_replacement_releases_record_charge);
     RUN_TEST (test_conflate_superseded_record_leaves_ledger_on_control_write);
+    RUN_TEST (test_decoder_last_frame_waits_until_every_earlier_message_is_read);
+    RUN_TEST (test_decoder_small_last_frame_crosses_hwm_behind_large_first_frame);
+    RUN_TEST (test_decoder_last_frame_follows_hwm_changes_while_waiting);
+    RUN_TEST (test_decoder_admits_one_record_over_hwm_at_a_time);
     return UNITY_END ();
 }

@@ -1,4 +1,5 @@
 import type { Message } from '../../contracts/Common/Message';
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 
 export const RequestResult = Object.freeze({
   Ok: 0,
@@ -125,6 +126,8 @@ export interface ZLinkBackendReceived {
 
 export interface ZLinkBackendTopicMessage {
   readonly parts: readonly Message[];
+  /** Metadata of the command message. Classic fanout has none. */
+  readonly applicationMetadata?: ServiceMetadataWire | null;
   readonly routingId: unknown | null;
   readonly topic: string;
   close(): void;

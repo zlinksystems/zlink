@@ -68,12 +68,8 @@ int zlink::session_base_t::reserve_decoder_frame (
         return -1;
     }
     decoder_frame_reservation_t *reservation = NULL;
-    const bool track_multipart =
-      (msg_flags_ & msg_t::routing_id) == 0
-      || self->options.recv_routing_id;
     const int rc = self->_pipe->reserve_inbound_decoder_frame (
-      payload_bytes_, msg_flags_, track_multipart,
-      &self->_decoder_frame_reservation, &reservation);
+      payload_bytes_, msg_flags_, &self->_decoder_frame_reservation, &reservation);
     *reservation_out_ = reservation;
     return rc;
 }

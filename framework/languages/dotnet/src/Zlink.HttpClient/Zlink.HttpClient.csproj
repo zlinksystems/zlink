@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
+        <DefineConstants>$(DefineConstants);ZLINK_HTTP_CLIENT</DefineConstants>
         <AssemblyName>Zlink.HttpClient</AssemblyName>
         <PackageId>Zlink.HttpClient</PackageId>
         <RootNamespace>Zlink.HttpClient</RootNamespace>
@@ -27,6 +28,7 @@
         <None Include="../../README.md" Pack="true" PackagePath="/" />
     </ItemGroup>
     <ItemGroup>
+        <Compile Include="../Shared/ZLinkJsonSerializerOptions.cs" Link="Internal/ZLinkJsonSerializerOptions.cs"/>
         <InternalsVisibleTo Include="Zlink.HttpClient.UnitTests"/>
     </ItemGroup>
 </Project>
