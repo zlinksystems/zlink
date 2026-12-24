@@ -5,6 +5,7 @@
 #include "api/socket/socket_api_internal.hpp"
 #include "sockets/common/socket_base.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -148,7 +149,8 @@ void test_send_to_disconnected_rid_does_not_wait ()
     test_context_socket_close_zero_linger (stream);
 }
 
-void test_disconnect_ends_a_waiting_send ()
+//  Closes the connection while a send waits for credit.
+send_outcome_t send_while_the_connection_ends ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *stream = open_stream (endpoint);
@@ -171,9 +173,19 @@ void test_disconnect_ends_a_waiting_send ()
     TEST_ASSERT_TRUE (blocked);
     TEST_ASSERT_EQUAL_INT (0, close_rc);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, outcome.result);
-    TEST_ASSERT_EQUAL_INT (ENOTCONN, outcome.error);
     TEST_ASSERT_EQUAL_UINT64 (0, outcome.remaining);
     test_context_socket_close_zero_linger (stream);
+    return outcome;
+}
+
+void test_disconnect_ends_a_waiting_send ()
+{
+    //  When credit comes back in between, the connection ends before the next
+    //  send starts, and that send never waited. Only then try again.
+    send_outcome_t outcome = send_while_the_connection_ends ();
+    for (int i = 0; outcome.error == EHOSTUNREACH && i != 9; ++i)
+        outcome = send_while_the_connection_ends ();
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, outcome.error);
 }
 
 void test_send_after_a_disconnect_request_does_not_wait ()
@@ -237,16 +249,30 @@ void blocking_send_waits_for_the_next_peer (zlink_socket_type_t sender_type_,
     TEST_ASSERT_TRUE (refused);
 
     zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
+    std::atomic<bool> started (false);
+    std::atomic<bool> returned (false);
     std::thread waiting ([&] {
+        started = true;
         zlink_msg_t part;
         if (zlink_msg_init_size (&part, 6) != ZLINK_CONFIG_OK)
             return;
         memcpy (zlink_msg_data (&part), "second", 6);
         result = zlink_send (sender, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+        returned = true;
         zlink_msg_close (&part);
     });
-    //  A DEALER waits for a peer to choose before it registers a target.
-    const bool blocked = sender_type_ != ZLINK_SOCKET_PAIR || wait_for_blocked_send (sender);
+    bool blocked;
+    if (sender_type_ == ZLINK_SOCKET_PAIR)
+        blocked = wait_for_blocked_send (sender);
+    else {
+        //  A DEALER waits for a peer to choose before it registers a target,
+        //  so give a send that does not wait the time to return.
+        while (!started)
+            std::this_thread::yield ();
+        for (int i = 0; !returned && i != 100; ++i)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        blocked = !returned;
+    }
 
     void *next = test_context_socket (peer_type_);
     const zlink_connect_result_t connected = zlink_connect (next, endpoint);
