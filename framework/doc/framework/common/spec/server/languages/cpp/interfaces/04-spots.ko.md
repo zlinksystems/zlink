@@ -106,7 +106,6 @@ class spot_context_t;
 class entry_spot_context_t;
 class instance_spot_context_t;
 class spot_handler_registry_t;
-class instance_spot_handler_registry_t;
 struct spot_actor_join_result_t;
 struct actor_create_response_t;
 struct spot_create_response_t;
@@ -260,7 +259,7 @@ public:
     instance_spot_context_t(const instance_spot_context_t &) = delete;
     instance_spot_context_t &operator=(const instance_spot_context_t &) = delete;
 
-    instance_spot_handler_registry_t handlers();
+    spot_handler_registry_t handlers();
     task_t<bool> close();
 };
 
@@ -327,6 +326,7 @@ struct spot_create_result_t {
     std::optional<zlink::framework::message_t> reply;
 };
 
+// Instance Spot도 이 registry를 쓴다. Instance Spot에는 member Actor가 없으므로 add_actor_*를 쓰지 않는다.
 class spot_handler_registry_t {
 public:
     template <auto Method>
@@ -342,13 +342,6 @@ public:
 
     template <auto Method>
     spot_handler_registry_t &add_actor_request(std::string packet_name = {});
-};
-
-class instance_spot_handler_registry_t {
-public:
-    template <auto Method>
-    instance_spot_handler_registry_t &add_handler(
-      std::string packet_name = {});
 };
 
 class bound_session_t {

@@ -276,7 +276,7 @@ void room_spot_t::configure() {
 | A Logical Multicast subscription event | `spot_handler_registry_t::add_subscribe<Method>(channel_name, topic)` |
 | A one-way packet in front of a User Spot's member Actor | `spot_handler_registry_t::add_actor_send<Method>(packet_name = {})` |
 | A request in front of a User Spot's member Actor | `spot_handler_registry_t::add_actor_request<Method>(packet_name = {})` |
-| A packet in front of an Instance Spot | `instance_spot_handler_registry_t::add_handler<Method>(packet_name = {})` |
+| A packet in front of an Instance Spot | `spot_handler_registry_t::add_handler<Method>(packet_name = {})` |
 
 `Method` is a member-function pointer passed as a non-type template parameter (in the form
 `&room_spot_t::start_game`). Since C++ has no assembly reflection, the Spot's own member

@@ -79,8 +79,9 @@ startup.**
 
 ## 3. Core HWM and Application Job Queue Limits
 
-Core HWM limits the bytes held by the ordinary queues, and the Application job queue limits the
-number of jobs waiting for a handler to start across the whole host. How both behave is covered
+Core HWM limits the bytes held by the ordinary queues. The Application job queue counts the received
+jobs that wait for a handler to start across the whole host: by their number it tells peers to stop
+sending, and by their memory it stops receiving. The memory limit is not a setting. How both behave is covered
 by [Backpressure](33-backpressure.en.md#2-core-hwm-and-the-application-job-queue).
 
 | Option | What it sets | Default |
@@ -88,12 +89,12 @@ by [Backpressure](33-backpressure.en.md#2-core-hwm-and-the-application-job-queue
 | `coreHwmMemoryLimitBytes` | Positive memory limit used for Core budget calculation and connection admission | Not set |
 | `coreHwmBudgetBytes` | Manual Core budget that takes precedence over the profile | Not set |
 | `CoreHwmProfile` | Core auto-budget profile | `Balanced` |
-| `ApplicationJobQueueProfile` | Profile used to compute the job limit | `Balanced` |
-| `maxQueuedApplicationJobs` | Exact job limit that replaces the profile calculation | Not set |
-| `applicationJobQueuePauseThresholdPercent` | Usage at which intake pauses | 80 |
-| `applicationJobQueueResumeThresholdPercent` | Usage at which intake resumes | 60 |
+| `ApplicationJobQueueProfile` | Profile used to compute the number of jobs | `Balanced` |
+| `maxQueuedApplicationJobs` | Exact number of jobs that replaces the profile calculation. The two thresholds below are calculated from it. STREAM, PUB/SUB, and Classic fanout stop receiving when their waiting jobs and the room they reserved in advance together reach it. Jobs created from what was already received can go above it | Not set |
+| `applicationJobQueuePauseThresholdPercent` | Percentage at which peers are told to stop sending | 80 |
+| `applicationJobQueueResumeThresholdPercent` | Percentage at which peers are told they can send again | 60 |
 
-The memory limit and the Core budget accept positive values only. The manual job limit ranges
+The memory limit and the Core budget accept positive values only. The manual number of jobs ranges
 over `1..2,147,483,647`, and `0` is not unlimited but a startup configuration error. The two
 percentages range over `1..100` and `0..99`, and the resume value must be smaller than the pause
 value. Both profiles use the same labels but are independent values, and `Balanced` means 128

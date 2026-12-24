@@ -112,9 +112,9 @@ location/fanout instruments. For detailed labels, units, and kinds, see
 | `zlink.host.core_hwm.accounted` | Current or epoch-peak Core-accounted bytes (`state=current|peak`) |
 | `zlink.host.core_hwm.completion_accounted` | Current or epoch-peak completion-accounted bytes (`state=current|peak`) |
 | `zlink.host.core_hwm.blocked_ratio` | Core blocked ratio in parts per million |
-| `zlink.host.application_job_queue.limit` | Effective Application Job Queue permit limit fixed at startup |
+| `zlink.host.application_job_queue.limit` | Effective number of jobs fixed at startup. The pressure thresholds are calculated from it, and `queued` can exceed it |
 | `zlink.host.application_job_queue.jobs` | Reserved, queued, in-use, or peak permits (`state=reserved|queued|in_use|peak`) |
-| `zlink.host.application_job_queue.capacity_waiters` | Current number of permit-capacity waiters |
+| `zlink.host.application_job_queue.capacity_waiters` | Sources that currently wait to receive because of the limit on job memory or on the combined number |
 | `zlink.host.application_job_queue.capacity_waits` | Permit-capacity waits in the current measurement epoch |
 | `zlink.host.application_job_queue.capacity_wait_duration` | Cumulative permit-capacity wait duration in the current epoch |
 | `zlink.host.application_job_queue.pressure_state` | Current running · paused state (state) |

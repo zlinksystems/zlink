@@ -3661,6 +3661,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     LastReplyDeadline = replyDeadline;
                     Events.Add("seal-admission");
                 },
+                SealRelocatedAdmissions: cancellationToken =>
+                {
+                    LastSealCancellationToken = cancellationToken;
+                    LastReplyDeadline = null;
+                    Events.Add("seal-admission");
+                },
                 PublishDrainingToPeers: () => Events.Add("publish-draining"),
                 WaitForAcceptedOperations: () =>
                 {

@@ -4753,7 +4753,9 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
         bool registerCaptureInstanceSpot = false,
-        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null
+        SealStageHandler? streamHandler = null,
+        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null,
+        Action<IServiceProvider>? beforeStart = null
     )
     {
         var services = new ServiceCollection();
@@ -4770,6 +4772,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             );
         if (registerCaptureInstanceSpot)
             services.AddTransient<CaptureInstanceSpotHandler>();
+        if (streamHandler is not null)
+            services.AddSingleton(streamHandler);
         services.AddSingleton(trace);
         services.AddSingleton(new BehaviorNode(node));
         services.AddTransient<BeginBehaviorJoinHandler>();
@@ -4788,6 +4792,13 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                 options.UseTestTimeProvider(fixedRidTime);
             options.AddLocationStore(locationStore);
             options.AddRelocationStore(relocationStore);
+            if (streamHandler is not null)
+                options
+                    .AddStreamNode("bound-member-stream")
+                    .Bind("tcp://127.0.0.1:0")
+                    .SetHeartbeat(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60))
+                    .EnableActorDispatch()
+                    .AddSession<SealStageSession>();
             if (manualPeer is not null)
                 options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(1);
             options.ConfigureLocations().PollingInterval =
@@ -4909,6 +4920,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             .Single(static service => service is ZLinkFrameworkHostedService);
         try
         {
+            beforeStart?.Invoke(provider);
             await hosted.StartAsync(CancellationToken.None);
             if (fixedRidTime is not null)
             {

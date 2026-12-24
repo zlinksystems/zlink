@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 
@@ -55,7 +56,7 @@ final class ZLinkJavaRawMeshNodeDescriptorPortLaneTest {
                                                             null,
                                                             "inproc://peer",
                                                             1,
-                                                            false,
+                                                            ZLinkFrameworkRuntimeState.SERVING,
                                                             2,
                                                             Map.of(),
                                                             List.of(),
@@ -69,7 +70,7 @@ final class ZLinkJavaRawMeshNodeDescriptorPortLaneTest {
                                                             null,
                                                             "inproc://local",
                                                             1,
-                                                            false,
+                                                            ZLinkFrameworkRuntimeState.SERVING,
                                                             1,
                                                             Map.of(),
                                                             List.of(),
