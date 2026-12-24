@@ -87,25 +87,13 @@ cmake --build build --config Release --parallel
 **Linux · WSL — bash**
 
 ```bash title="linux"
-./Bingo/run_sample.sh
-./DeliveryDispatch/run_sample.sh
-./GameQuest/run_sample.sh
 ./ShoppingMall/run_sample.sh
-./SupportChat/run_sample.sh
-./TicTacToe/run_sample.sh
-./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-.\Bingo\run_sample.ps1
-.\DeliveryDispatch\run_sample.ps1
-.\GameQuest\run_sample.ps1
 .\ShoppingMall\run_sample.ps1
-.\SupportChat\run_sample.ps1
-.\TicTacToe\run_sample.ps1
-.\ZoneWorld\run_sample.ps1
 ```
 
 각 호출은 sample 하나를 실행한다. Runner는 빌드, 역할별 설정 파일 생성, server 시작, readiness 확인,

@@ -297,7 +297,7 @@ class commerce_api_handlers_t
     task_t<TReply> request_workflow (const TRequest &request)
     {
         try {
-            co_return co_await submit_workflow<TReply> (request);
+            throw framework_exception_t (framework_error_kind_t::unavailable, "refused");
         }
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::unavailable
