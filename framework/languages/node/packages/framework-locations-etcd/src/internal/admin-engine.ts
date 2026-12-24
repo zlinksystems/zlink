@@ -28,18 +28,17 @@ export interface ClockSample {
 export interface ClockStore {
   operation?(signal?: AbortSignal): Operation;
   readClock(operation?: Operation): Promise<ClockSample>;
-  compareClock(revision: string, value: bigint, operation?: Operation): Promise<boolean>;
+  /** Returns the revision of the write, or undefined when the clock has another revision. */
+  compareClock(revision: string, value: bigint, operation?: Operation): Promise<string | undefined>;
 }
 
 export interface EngineTime {
   monotonicMs(): bigint;
-  wallMs(): bigint;
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
 export const systemTime: EngineTime = {
   monotonicMs: () => process.hrtime.bigint() / 1_000_000n,
-  wallMs: () => BigInt(Date.now()),
   sleep: (ms, signal) =>
     new Promise((resolve) => {
       if (stopped(signal)) {
@@ -56,6 +55,7 @@ export const systemTime: EngineTime = {
     })
 };
 
+/** Advances Store time by measured time only and never catches up with a wall clock (etcd spec §4.2). */
 export class ClockEngine {
   private sample: { clock: ClockSample; at: bigint } | undefined;
   constructor(
@@ -84,18 +84,12 @@ export class ClockEngine {
       }
       if (stopped(signal)) return;
       const elapsed = this.time.monotonicMs() - previous.at;
-      let increment = elapsed < 1000n ? elapsed : 1000n;
-      const wall = this.time.wallMs();
-      if (wall > previous.clock.value + increment) {
-        const correction = wall - previous.clock.value;
-        increment = increment + 10n < correction ? increment + 10n : correction;
-      }
-      await this.store.compareClock(
-        previous.clock.revision,
-        previous.clock.value + increment,
-        operation
-      );
-      this.sample = undefined;
+      const value = previous.clock.value + (elapsed < 1000n ? elapsed : 1000n);
+      const revision = await this.store.compareClock(previous.clock.revision, value, operation);
+      this.sample =
+        revision === undefined
+          ? undefined
+          : { clock: { value, revision }, at: this.time.monotonicMs() };
     } catch (error) {
       this.sample = undefined;
       throw error;
@@ -128,7 +122,7 @@ export class EtcdAdminStore implements ClockStore {
     revision: string,
     value: bigint,
     operation = this.operation()
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     const response = await this.client.rpc<TxnResponse>(
       'KV',
       'txn',
@@ -138,10 +132,10 @@ export class EtcdAdminStore implements ClockStore {
       },
       operation
     );
-    return response.succeeded;
+    return response.succeeded ? response.header.revision : undefined;
   }
 
-  async init(wallMs = systemTime.wallMs()): Promise<boolean> {
+  async init(wallMs = BigInt(Date.now())): Promise<boolean> {
     const response = await this.client.rpc<TxnResponse>(
       'KV',
       'txn',

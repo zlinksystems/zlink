@@ -16,7 +16,6 @@ const {
 const { MemoryRelocationStore } = require('./instance-relocation-memory-store');
 const telemetry = require('../helpers/telemetry-log-capture');
 const deferred = require('../helpers/deferred.cjs');
-const { fixedRidHostClock } = require('../../helpers/fixed-rid-host-clock');
 
 const timeout = 10_000;
 const mesh = 'reply-mesh';
@@ -136,7 +135,6 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
     packetName: 'Join'
   })(RelocatedJoinHandler);
 
-  const hostClock = fixedRidHostClock(t);
   async function start(rid, peer) {
     class Factory {
       create(context) {
@@ -154,7 +152,7 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(100)
       .ownerLeaseTtlMs(5000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
     if (peer !== undefined) route.peerConnections().connect(peer.rid, peer.endpoint);
@@ -179,7 +177,6 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
       abortOnError: false
     });
     apps.push(app);
-    hostClock.passRidRelease(500);
     const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {

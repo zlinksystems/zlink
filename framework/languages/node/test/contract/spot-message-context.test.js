@@ -48,7 +48,7 @@ test(
 
     async function start(role) {
       const builder = nest.zlinkFramework().addLocationStore(store);
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       const objects = builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')

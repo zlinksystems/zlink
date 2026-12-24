@@ -91,7 +91,7 @@ test(
         .addLocationStore(store)
         .addRelocationStore(relocationStore);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       const objects = builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')

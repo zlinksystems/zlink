@@ -121,8 +121,7 @@ test(
           }, 'clock after wall jump');
           assert.ok(after.value >= before.value);
           assert.ok(
-            Number(after.value - before.value) <=
-              1.01 * 1.0005 * (performance.now() - started) + 1010
+            Number(after.value - before.value) <= 1.0005 * (performance.now() - started) + 1000
           );
           before = after;
         }

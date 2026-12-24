@@ -81,13 +81,11 @@ test('in-memory location store issues generations and fences owner writes', asyn
   assert.equal((await store.readOwnerLease('owner-b')).kind, 'missing');
 });
 
-test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor observation', async () => {
+test('in-memory MeshNode NEW_CLAIM does not wait for a descriptor that never existed', async () => {
   const storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
-  let monotonicMs = 0;
   const store = new internal.ZLinkInMemoryLocationStore(
     () => new Date(storeNow),
-    () => monotonicMs,
-    5
+    () => 0
   );
   const lease = await store.claimOwnerLease('fixed-mesh-owner', 30_000);
   assert.equal(lease.kind, 'claimed');
@@ -121,16 +119,6 @@ test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor obser
     locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
   );
 
-  const unavailable = {
-    name: 'ZLinkFrameworkException',
-    kind: framework.ZLinkFrameworkErrorKind.Unavailable,
-    message: 'MeshNode fixed RID claim is within its release wait'
-  };
-  await assert.rejects(claim(), unavailable);
-  assert.equal(store.ownerLeaseReleaseDelayForTesting.observationCountForTesting, 1);
-  assert.equal((await store.listMeshNodes('play')).items.length, 0);
-
-  monotonicMs = 7;
   assert.equal(
     (
       await store.updateMeshNode(
@@ -140,12 +128,8 @@ test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor obser
     ).status,
     locationWrites.ZLinkLocationWriteStatus.IgnoredStale
   );
-  monotonicMs = 14;
-  await assert.rejects(claim(), unavailable);
-  assert.equal(store.ownerLeaseReleaseDelayForTesting.observationCountForTesting, 1);
   assert.equal((await store.listMeshNodes('play')).items.length, 0);
 
-  monotonicMs = 15;
   assert.equal((await claim()).status, locationWrites.ZLinkLocationWriteStatus.Stored);
   assert.equal((await store.listMeshNodes('play')).items.length, 1);
 });
@@ -361,12 +345,7 @@ test('in-memory location store matches the formal operation trace for core write
 
 test('in-memory exact MeshNode descriptor store enforces its fences', async () => {
   const nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  let monotonicMs = 0;
-  const store = new internal.ZLinkInMemoryLocationStore(
-    () => new Date(nowMs),
-    () => monotonicMs,
-    5
-  );
+  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(nowMs));
   const meshLease = await store.claimOwnerLease('mesh-owner-a', 30_000);
   const descriptor = {
     meshName: 'game',
@@ -418,14 +397,6 @@ test('in-memory exact MeshNode descriptor store enforces its fences', async () =
       { name: 'RangeError', message: 'MeshNode object capacity is invalid.' }
     );
   }
-  await assert.rejects(
-    store.updateMeshNode(
-      descriptor,
-      locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 15;
   const descriptorClaim = await store.updateMeshNode(
     descriptor,
     locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
@@ -470,14 +441,6 @@ test('in-memory exact MeshNode descriptor store enforces its fences', async () =
     ownerId: 'mesh-owner-b',
     leaseGeneration: otherLease.token.leaseGeneration
   };
-  await assert.rejects(
-    store.updateMeshNode(
-      descriptorWithSameEntryId,
-      locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 30;
   const secondEntryDescriptorWrite = await store.updateMeshNode(
     descriptorWithSameEntryId,
     locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
@@ -497,14 +460,6 @@ test('in-memory exact MeshNode descriptor store enforces its fences', async () =
     ownerId: 'mesh-owner-b',
     leaseGeneration: otherLease.token.leaseGeneration
   };
-  await assert.rejects(
-    store.updateMeshNode(
-      replacement,
-      locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 45;
   assert.equal(
     (
       await store.updateMeshNode(
@@ -549,13 +504,9 @@ test('Framework-issued Entry Spot IDs are lowercase UUID v4 identities', () => {
 
 test('provider repository confirms a repeated MeshNode NewClaim whose first response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  let monotonicMs = 0;
   const store = new internal.ZLinkLocationStoreRepository(
     new internal.ZLinkInMemoryProviderLocationStore(now),
-    now,
-    undefined,
-    () => monotonicMs,
-    5
+    now
   );
   const lease = await store.claimOwnerLease('mesh-owner', 30_000);
   const other = await store.claimOwnerLease('other-owner', 30_000);
@@ -584,14 +535,6 @@ test('provider repository confirms a repeated MeshNode NewClaim whose first resp
     leaseGeneration: lease.token.leaseGeneration,
     updatedAt: new Date(1_000)
   };
-  await assert.rejects(
-    store.updateMeshNode(
-      descriptor,
-      locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 15;
   const first = await store.updateMeshNode(
     descriptor,
     locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
@@ -620,7 +563,6 @@ test('provider repository confirms a repeated MeshNode NewClaim whose first resp
 
 test('provider repository confirms a MeshNode descriptor write whose response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  let monotonicMs = 0;
   const inner = new internal.ZLinkInMemoryProviderLocationStore(now);
   let loseNextMeshWrite = false;
   const provider = {
@@ -638,13 +580,7 @@ test('provider repository confirms a MeshNode descriptor write whose response wa
       return result;
     }
   };
-  const store = new internal.ZLinkLocationStoreRepository(
-    provider,
-    now,
-    undefined,
-    () => monotonicMs,
-    5
-  );
+  const store = new internal.ZLinkLocationStoreRepository(provider, now);
   const lease = await store.claimOwnerLease('mesh-owner', 30_000);
   const descriptor = {
     meshName: 'game',
@@ -671,14 +607,6 @@ test('provider repository confirms a MeshNode descriptor write whose response wa
     leaseGeneration: lease.token.leaseGeneration,
     updatedAt: new Date(1_000)
   };
-  await assert.rejects(
-    store.updateMeshNode(
-      descriptor,
-      locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 15;
   loseNextMeshWrite = true;
 
   const claim = await store.updateMeshNode(

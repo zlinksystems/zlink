@@ -54,7 +54,7 @@ for (const kind of ['Actor', 'User Spot']) {
     async function start(role, ownerEndpoint) {
       const builder = nest.zlinkFramework().addLocationStore(store);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1_100);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);
       if (role === 'owner') {
         route.objects().server()
