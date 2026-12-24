@@ -17231,6 +17231,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             return spot;
         }
 
+        public Action<ZLinkBackendActorRef, ulong>? OnSetLocalActorAuthority { get; set; }
+
         public void SetLocalActorAuthority(
             ZLinkBackendActorRef actor,
             ulong authorityOwnerGeneration
@@ -17242,6 +17244,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 authorityOwnerGeneration,
                 current.Lease == 0 ? LocalOwnerLeaseGeneration : current.Lease
             );
+            OnSetLocalActorAuthority?.Invoke(actor, authorityOwnerGeneration);
         }
 
         public void SetLocalActorAuthorityFence(
