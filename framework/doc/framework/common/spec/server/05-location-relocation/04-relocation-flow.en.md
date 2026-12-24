@@ -47,7 +47,6 @@ process terminates. The full scope of failure and automatic reselection is defin
 | Target runtime | Prepares the temporary queue first, then creates and restores the object. Only after verifying the pre-boundary relay batch and cutover (§4.4), runs the Location Store CAS and opens the target queue only on success. For a bound Actor, then tells the Session owner to apply the target route and release the seal. |
 | Session owner | Keeps the bound Actor's physical Session. The role this handoff asks of it is defined in §7; the actual handling is owned by [Session and Actor Binding "8. The Session's Responsibility During Actor Relocation"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |
 | Location Store | Stores current owner, object generation, and membership. Applies the target's requested values in one step only when the expected source values still match. |
-| [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) | Doesn't hold the Actor/Spot relocation handoff payload of state, existing work, and timers. Holds only the first message and creation information of Instance Spot cold activation and the reply payload and terminal result of a pending request completed after relocation. Doesn't decide owner. |
 | Transport | Validates authenticated peer, node run generation, and frame shape. Preserves the order of relay and the cutover boundary sent on the same TCP connection. |
 
 One participant doesn't repeat another participant's decision. Transport peer

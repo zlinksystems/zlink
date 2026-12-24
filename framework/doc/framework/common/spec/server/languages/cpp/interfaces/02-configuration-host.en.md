@@ -773,22 +773,9 @@ application configures HTTP only through the builder methods above.
 An application using location runtime configures connection details and the key prefix through the
 store options builder returned by `add_location_store<TStore>()`. The overload taking a prebuilt
 store instance remains for compatibility. The application registers exactly one Location Store.
-If there's even one
-`RecreateOnRelocation` or `PreserveStateWith` factory, or even one
-Instance Spot factory, it also registers exactly one Relocation Store
-with `add_relocation_store(...)`. A same-node configuration with no
-[Instance Spot](../../../00-foundation/02-glossary.en.md#entry-spot-user-spot-and-instance-spot)
-factory and only `DisableRelocation` factories doesn't need a
-Relocation Store. If a needed Store is missing, or the same capability
-is duplicate-registered, the Framework terminates with a configuration
+No factory needs a Relocation Store registration ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+If the Location Store is missing or registered twice, the Framework terminates with a configuration
 error before socket bind.
-The Relocation Store doesn't hold the state/queue/timer handoff
-payload of Actor and Spot relocation — the handoff payload is sent
-directly from source memory to the target. The Store owns recording
-the first message and creation information of Instance Spot cold
-activation, and recording the terminal result of pending requests that
-complete after relocation, so this registration requirement remains as
-is.
 
 `configure_network()` returns the process-wide BindHost and
 AdvertiseHost default, and a per-listener setting overrides this value.

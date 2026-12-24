@@ -410,8 +410,7 @@ Instance Spot은 Actor membership을 지원하지 않으므로 Actor
 create·join·joined·leave·disconnect callback을 제공하지 않는다. Missing Instance
 Spot의 cold activation에서는 factory가 instance를 만든 뒤 `Configure`와
 `OnInitializeAsync`를 실행한다. User Spot 생성에 사용하는 `OnCreateAsync`나 빈
-creation request를 사용하지 않으며, activation을 시작한 첫 업무 message를 Ready
-전에 durable inbox의 첫 record로 보존한다.
+creation request를 사용하지 않는다. Activation을 시작한 최초 message를 Ready 뒤 가장 먼저 처리한다.
 
 Application이 자신의 context에서 정상적으로 닫으면 `ExplicitClose`, Host가
 relocation 없이 종료하면 `HostShutdown`, relocation commit 뒤 source instance를

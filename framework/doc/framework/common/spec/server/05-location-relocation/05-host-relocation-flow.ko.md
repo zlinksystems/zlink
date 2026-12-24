@@ -69,11 +69,7 @@ Actor·Spot의 owner와 위치를 여러 node가 함께 판단하는 record를
 [Location Store (Redis)](02-location-store-redis.ko.md)가 정의한다. 이전할 application
 state와 실행하지 않은 queue·timer payload는 저장소를 거치지 않고 source memory에서
 target으로 직접 전송하며, 그 전달 계약은
-[Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)이 소유한다. Instance Spot을
-최초 message로 새로 만들 때의 기록과 relocation 뒤 완료되는 pending request의 terminal
-결과 기록을 보관하는 저장소인
-[Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)에 남는 저장 책임의
-provider 계약은 [Relocation Store (Redis)](03-relocation-store-redis.ko.md)가 정의한다. 이 문서는 전달
+[Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)이 소유한다. 이 문서는 전달
 형식을 반복하지 않고 host operation의 공개 순서만 정의한다.
 
 ## 2. Application이 선택하는 operation
@@ -255,7 +251,7 @@ Host가 현재 owner 자격을 유지하는 기간을 [owner lease](../00-founda
 |---|---|
 | 동시에 진행 중인 작업 | 새 object 생성, join, Instance placement, session binding과 inbound relocation이 있으면 먼저 끝낼 작업을 확정한다. |
 | Local workload | 모든 MeshNode의 Actor, Spot, timer, session과 진행 중인 infrastructure operation을 확인한다. |
-| Store | Location Store의 현재 위치 record와 target descriptor의 owner lease를 사용할 수 있다. 이전할 payload는 source memory에서 직접 전송하므로 Relocation Store 준비는 handoff 조건이 아니며, 잔존 책임 — Instance Spot을 최초 message로 새로 만들 때의 기록과 relocation 뒤 완료되는 pending request의 terminal 기록 — 이 필요한 배치에서만 확인한다. |
+| Store | Location Store의 현재 위치 record와 target descriptor의 owner lease를 사용할 수 있다. 이전할 payload는 source memory에서 직접 전송한다. |
 | Unit 호환성 | Application이 명시적으로 만드는 User Spot, 최초 message로 필요할 때 만드는 Instance Spot, 그 안의 Actor가 사용하는 relocation policy와 state adapter, target [factory](../00-foundation/02-glossary.ko.md#factory), 수용 공간이 모두 호환된다. |
 | Topology | Host가 사용하는 모든 service topology가 Store의 descriptor로 remote endpoint를 찾는다. 이 방식을 [automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery)라고 한다. |
 
@@ -516,7 +512,6 @@ ID는 유지되며, 이동이 끝난 대상은 target에서 기존 queue 순서�
 | Source runtime | 현재 실행 중인 작업을 끝내고 application dispatch를 중단한다. Application state와 아직 실행하지 않은 queue·timer를 source memory에 payload로 확정해 target에 직접 전송하고, capture 뒤 이전 주소로 도착하는 message만 target에 relay한다. Location Store는 변경하지 않는다. |
 | Target runtime | 전송받은 chunk를 조립해 checksum을 검증한 뒤 같은 ID를 사용하는 Actor나 Spot을 만들고 state와 기존 작업을 복원한다. [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 완전한 relay와 cutover를 확인한 뒤 Location Store를 source에서 target으로 CAS하고, 성공한 경우에만 queue를 연다. |
 | Location Store | 현재 어느 node가 Actor나 Spot을 처리하는지 기록한다. 여러 값을 함께 바꿔야 할 때는 모두 바꾸거나 하나도 바꾸지 않는다. |
-| Relocation Store | Handoff payload는 보관하지 않는다. Instance Spot을 최초 message로 새로 만들 때의 기록과 relocation 뒤 완료되는 pending request의 terminal 결과만 남는 책임으로 기록한다. |
 
 `RelocationCutoverWaitTimeout`(relay 준비 reply부터 cutover 도착까지 대기하는 시간, **기본
 1,000ms**)은 [Framework API](../00-foundation/06-framework-api.ko.md)가 소유한다.
@@ -730,7 +725,7 @@ queue를 복원한다 — 위 표의 `Blocked/RelocationFailed` 경로와 같다
 
 ## 14. Shutdown과 Relocate의 경쟁
 
-`Shutdown`은 target, policy, capacity 또는 Relocation Store 부재로 차단되지 않는다. 새
+`Shutdown`은 target, policy 또는 capacity 부재로 차단되지 않는다. 새
 application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal)이라고
 한다. Shutdown은 먼저 host 전체에 admission seal을 적용한다. Stateful workload의 연속성을
 보장하지 않으며 다음 순서로 정해진 시간 안에 완료한다.

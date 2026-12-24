@@ -101,6 +101,7 @@ endif()
 set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
   ${INTEGRATION_TEST_ROOT}/test_tcp_keepalive
+  ${INTEGRATION_TEST_ROOT}/test_socket_inheritance
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
   ${INTEGRATION_TEST_ROOT}/test_dealer_request_backpressure_bypass
   ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
@@ -534,6 +535,10 @@ if(TARGET test_socket_disconnect_progress_without_app_poll)
   set_tests_properties(
     test_socket_disconnect_progress_without_app_poll
     PROPERTIES TIMEOUT 60)
+endif()
+if(TARGET test_socket_inheritance)
+  # When everything fails: five searches of 15 s and four blocked terminations of 20 s.
+  set_tests_properties(test_socket_inheritance PROPERTIES TIMEOUT 180)
 endif()
 if(TARGET test_issue_566)
   set_tests_properties(test_issue_566 PROPERTIES TIMEOUT 30)
