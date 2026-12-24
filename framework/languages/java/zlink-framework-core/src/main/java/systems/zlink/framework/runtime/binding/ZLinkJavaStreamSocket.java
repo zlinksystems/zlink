@@ -693,7 +693,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             throw new IllegalArgumentException(
                     "bound Session push requires one encoded STREAM frame");
         }
-        return ZLinkJavaSocketSupport.submitSync(socket.send(routingId), parts);
+        return ZLinkJavaSocketSupport.submit(socket.send(routingId), parts, flags);
     }
 
     @Override
