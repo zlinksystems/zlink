@@ -6,13 +6,15 @@ const SIGNED_64_MIN = -(1n << 63n);
 const UNSIGNED_64_MAX = (1n << 64n) - 1n;
 
 type JsonReplacer = (this: unknown, key: string, value: unknown) => unknown;
+type JsonReviver = (this: unknown, key: string, value: unknown) => unknown;
 
 export interface FrameworkJsonParseOptions {
   readonly rejectPropertyName?: (name: string) => boolean;
-  readonly onDuplicateProperty?: (name: string, path: readonly string[]) => void;
 }
 
 interface JsonPrimitiveBrands {
+  /** False only when none of the checks below can be true; they may be costly for other objects. */
+  isBoxedPrimitive(value: object): boolean;
   isNumberObject(value: object): boolean;
   isStringObject(value: object): boolean;
   isBooleanObject(value: object): boolean;
@@ -20,6 +22,42 @@ interface JsonPrimitiveBrands {
 
 const booleanValueOf = Boolean.prototype.valueOf;
 const apply = Reflect.apply;
+const numberValueOf = Number.prototype.valueOf;
+const stringValueOf = String.prototype.valueOf;
+const objectToString = Object.prototype.toString;
+const browserPrimitiveBrands: JsonPrimitiveBrands = {
+  // Without a toStringTag the tag comes from the internal slot, in every realm. An object that has
+  // one could hide its slot, so it goes on to the valueOf checks, which throw for other objects.
+  isBoxedPrimitive: (value) => {
+    if (Symbol.toStringTag in value) return true;
+    const tag = apply(objectToString, value, []) as string;
+    return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]';
+  },
+  isNumberObject: (value) => {
+    try {
+      apply(numberValueOf, value, []);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  isStringObject: (value) => {
+    try {
+      apply(stringValueOf, value, []);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  isBooleanObject: (value) => {
+    try {
+      apply(booleanValueOf, value, []);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+};
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
@@ -49,9 +87,13 @@ export function createFrameworkJsonV1Stringifier(
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
     if (schema !== undefined) {
-      return primitiveBrands === undefined
-        ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer)
-        : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
+      return stringifyWithSchema(
+        value,
+        schema,
+        encodeBytes,
+        replacer,
+        primitiveBrands ?? browserPrimitiveBrands
+      );
     }
     return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
   };
@@ -68,18 +110,6 @@ function stringifyProjectedJson(
     : stringifyWithReplacer(value, replacer, encodeBytes);
 }
 
-function stringifyAndValidate(
-  value: unknown,
-  schema: ZLinkJsonSchema,
-  encodeBytes: (bytes: Uint8Array) => string,
-  replacer: JsonReplacer | undefined,
-  defaultReplacer: (key: string, value: unknown) => unknown
-): string {
-  const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
-  visitJsonWireValue(JSON.parse(encoded), schema, '$');
-  return encoded;
-}
-
 // Keep custom callback captures off the default encoding path.
 function stringifyWithReplacer(
   value: unknown,
@@ -94,17 +124,6 @@ function stringifyWithReplacer(
 
 type JsonWireSchema = Exclude<ZLinkJsonSchema, { type: 'nullable' }>;
 
-type JsonContainerSchema = Extract<ZLinkJsonSchema, { type: 'object' | 'record' | 'array' }>;
-
-interface JsonEncodeFrame {
-  readonly holder: object;
-  readonly parent: JsonEncodeFrame | undefined;
-  readonly schema: JsonContainerSchema | undefined;
-  readonly path: string;
-  readonly seen: Set<string> | undefined;
-  error: unknown;
-}
-
 function stringifyWithSchema(
   value: unknown,
   schema: ZLinkJsonSchema,
@@ -112,115 +131,148 @@ function stringifyWithSchema(
   replacer: JsonReplacer | undefined,
   primitiveBrands: JsonPrimitiveBrands
 ): string {
-  let frame: JsonEncodeFrame | undefined;
-  let error: unknown;
+  const root: Record<string, unknown> = { '': value };
+  // Containers being visited; keys[i] is the key read from ancestors[i].
+  const ancestors: object[] = [];
+  const keys: string[] = [];
+  let error: TypeError | undefined;
 
-  function finishFrame(current: JsonEncodeFrame): JsonEncodeFrame | undefined {
-    // The old object validator reported missing required keys before checking
-    // emitted values. Stringify can only tell us which keys survived on exit.
-    if (current.schema?.type === 'object') {
-      for (const name of current.schema.required) {
-        if (!current.seen!.has(name)) {
-          current.error = requiredPropertyError(current.path, name);
-          break;
-        }
-      }
+  // Path of the value read from the innermost container, or of that container without a key.
+  function path(key?: string): string {
+    let result = '$';
+    for (let index = 0; index < ancestors.length; index++) {
+      const name = index < keys.length ? keys[index]! : key;
+      if (name !== undefined) result += Array.isArray(ancestors[index]) ? `[${name}]` : `.${name}`;
     }
-    const parent = current.parent;
-    if (parent === undefined) error = current.error;
-    else parent.error ??= current.error;
-    return parent;
+    return result;
   }
 
-  const encoded = JSON.stringify(value, function (key, item: unknown) {
-    const transformed = replacer === undefined ? item : replacer.call(this, key, item);
-    const source = replacer === undefined ? this[key] : transformed;
+  function visit(
+    holder: Record<string, unknown>,
+    key: string,
+    expected?: ZLinkJsonSchema
+  ): unknown {
+    // Serialization failures take precedence over schema failures. Within an
+    // object, a missing required property takes precedence over its other
+    // schema failures. Defer only schema failures until traversal finishes.
+    const isRoot = holder === root;
+    const source = holder[key];
+    let item = source;
+    if (
+      source !== null &&
+      (typeof source === 'object' || typeof source === 'function' || typeof source === 'bigint') &&
+      // Bytes are encoded from the source, so an array from their toJSON matters only to a replacer.
+      (replacer !== undefined || !(source instanceof Uint8Array))
+    ) {
+      const toJSON = (source as { toJSON?: unknown }).toJSON;
+      if (typeof toJSON === 'function') item = toJSON.call(source, key);
+    }
+    const transformed = replacer === undefined ? item : replacer.call(holder, key, item);
     const projected = unboxJsonPrimitive(
-      frameworkJsonV1Value(source, transformed, encodeBytes),
+      frameworkJsonV1Value(replacer === undefined ? source : transformed, transformed, encodeBytes),
       primitiveBrands
     );
-    while (frame !== undefined && frame.holder !== this) frame = finishFrame(frame);
-
     const raw = isRawJson?.(projected) === true;
     const omitted =
       projected === undefined || typeof projected === 'function' || typeof projected === 'symbol';
-    const holderSchema = frame?.schema;
-    let expected: ZLinkJsonSchema | undefined;
-    let path = '$';
-    let failure: unknown;
-    let container: JsonContainerSchema | undefined;
+    const wireValue = raw
+      ? readRawJsonScalar(projected.rawJSON)
+      : jsonWireValue(projected, omitted);
 
-    if (frame === undefined) {
-      expected = schema;
-    } else if (frame.error === undefined || holderSchema?.type === 'object') {
-      switch (holderSchema?.type) {
-        case 'array':
-          path = `${frame.path}[${key}]`;
-          expected = holderSchema.items;
-          break;
-        case 'record':
-          if (!omitted) {
-            path = `${frame.path}.${key}`;
-            expected = holderSchema.values;
-          }
-          break;
-        case 'object':
-          if (!omitted) {
-            frame.seen!.add(key);
-            if (frame.error === undefined) {
-              path = `${frame.path}.${key}`;
-              const property: unknown = Object.prototype.hasOwnProperty.call(
-                holderSchema.properties,
-                key
-              )
-                ? holderSchema.properties[key]
-                : undefined;
-              expected = property as ZLinkJsonSchema | undefined;
-              if (property === undefined && holderSchema.additionalProperties === false) {
-                failure = additionalPropertyError(path);
-              }
-            }
-          }
-          break;
-      }
-    }
-
-    if (expected !== undefined) {
-      const wireValue = raw
-        ? readRawJsonScalar(projected.rawJSON)
-        : jsonWireValue(projected, omitted);
-      try {
-        while (expected.type === 'nullable' && wireValue !== null) expected = expected.value;
-        if (expected.type !== 'nullable') validateJsonWireValue(wireValue, expected, path);
-        if (expected.type === 'array' || expected.type === 'record' || expected.type === 'object') {
-          container = expected;
+    let current = omitted && !isRoot && !Array.isArray(holder) ? undefined : expected;
+    if (current !== undefined) {
+      while (current.type === 'nullable' && wireValue !== null) current = current.value;
+      if (current.type !== 'nullable') {
+        const failure = checkJsonWireValue(wireValue, current);
+        if (failure !== undefined && error === undefined) {
+          const description =
+            failure === ENUM_WIRE_FAILURE
+              ? `one of ${(current as Extract<JsonWireSchema, { type: 'enum' }>).names.join(', ')}`
+              : failure;
+          error = new TypeError(
+            `framework-json-v1 value '${isRoot ? '$' : path(key)}' must be ${description}.`
+          );
         }
-      } catch (cause) {
-        failure = cause;
       }
     }
-
-    // Keep stringify failures ahead of schema failures, including inside
-    // unknown properties. Only schema diagnostics are deferred.
-    if (typeof projected === 'object' && projected !== null && !raw) {
-      frame = {
-        holder: projected,
-        parent: frame,
-        schema: container,
-        path,
-        seen: container?.type === 'object' ? new Set<string>() : undefined,
-        error: failure
-      };
-    } else if (frame === undefined) {
-      error = failure;
-    } else {
-      frame.error ??= failure;
+    if (raw || projected === null || typeof projected !== 'object') return projected;
+    if (ancestors.includes(projected)) {
+      // This is already a serialization failure; native stringify supplies its
+      // exact circular-structure diagnostic on the original input.
+      JSON.stringify(value, (_key, item: unknown) =>
+        typeof item === 'bigint' ? item.toString(10) : item
+      );
+      throw new TypeError('Converting circular structure to JSON');
     }
-    return projected;
-  }) as string | undefined;
 
+    ancestors.push(projected);
+    if (!isRoot) keys.push(key);
+    const priorError = error;
+    error = undefined;
+    let copy: unknown;
+    if (Array.isArray(projected)) {
+      const array: unknown[] = new Array(projected.length);
+      const itemSchema = current?.type === 'array' ? current.items : undefined;
+      for (let index = 0; index < projected.length; index++) {
+        const name = String(index);
+        array[index] = visit(projected as unknown as Record<string, unknown>, name, itemSchema);
+      }
+      copy = array;
+    } else {
+      const object: Record<string, unknown> = {};
+      const objectSchema = current?.type === 'object' ? current : undefined;
+      const recordSchema = current?.type === 'record' ? current.values : undefined;
+      for (const name in projected) {
+        if (!Object.prototype.hasOwnProperty.call(projected, name)) continue;
+        const propertySchema =
+          objectSchema === undefined ||
+          !Object.prototype.hasOwnProperty.call(objectSchema.properties, name)
+            ? undefined
+            : objectSchema.properties[name];
+        const next = visit(
+          projected as Record<string, unknown>,
+          name,
+          propertySchema ?? recordSchema
+        );
+        if (next !== undefined && typeof next !== 'function' && typeof next !== 'symbol') {
+          if (name === '__proto__') {
+            Object.defineProperty(object, name, {
+              value: next,
+              enumerable: true,
+              configurable: true,
+              writable: true
+            });
+          } else {
+            object[name] = next;
+          }
+          if (
+            objectSchema?.additionalProperties === false &&
+            propertySchema === undefined &&
+            error === undefined
+          ) {
+            error = additionalPropertyError(path(name));
+          }
+        }
+      }
+      if (objectSchema !== undefined) {
+        for (const name of objectSchema.required) {
+          if (!Object.prototype.hasOwnProperty.call(object, name)) {
+            error = requiredPropertyError(path(), name);
+            break;
+          }
+        }
+      }
+      copy = object;
+    }
+    ancestors.pop();
+    if (!isRoot) keys.pop();
+    error = priorError ?? error;
+    return copy;
+  }
+
+  const prepared = visit(root, '', schema);
+  const encoded = JSON.stringify(prepared) as string | undefined;
   if (encoded === undefined) throw new SyntaxError('"undefined" is not valid JSON');
-  while (frame !== undefined) frame = finishFrame(frame);
   if (error !== undefined) throw error;
   return encoded;
 }
@@ -233,6 +285,7 @@ const isRawJson = (
 
 function unboxJsonPrimitive(value: unknown, primitiveBrands: JsonPrimitiveBrands): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  if (!primitiveBrands.isBoxedPrimitive(value)) return value;
   if (primitiveBrands.isNumberObject(value)) return +(value as unknown as number);
   if (primitiveBrands.isStringObject(value)) return String(value);
   if (primitiveBrands.isBooleanObject(value)) return apply(booleanValueOf, value, []);
@@ -293,142 +346,82 @@ export function parseFrameworkJsonV1(
   text: string,
   options: FrameworkJsonParseOptions = {},
   schema?: ZLinkJsonSchema,
-  reviver?: (this: unknown, key: string, value: unknown) => unknown,
+  reviver?: JsonReviver,
   decodeBytes: (value: string) => Uint8Array = decodeBase64
 ): unknown {
-  if (text.charCodeAt(0) === 0xfeff) {
+  if (charCodeAt(text, 0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
-  new JsonPropertyScanner(text, options).scan(schema);
-  const parsed = JSON.parse(text, reviver);
-  return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+  const decoder = new JsonDecoder(text, options, decodeBytes);
+  const value =
+    typeof reviver === 'function' ? decoder.decodeRevived(reviver, schema) : decoder.decode(schema);
+  // Thrown outside the decoder: the stack trace of an error keeps the receiver of every frame, and
+  // the decoder holds the text.
+  if (decoder.failure !== undefined) throw decoder.failure.errorAt(`$${decoder.failure.path}`);
+  return value;
 }
-
-//  Sticky pattern shared across scans; matching happens synchronously so the
-//  mutable lastIndex never crosses calls.
-const NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 const UINT32_MAX = 4_294_967_295;
+const DECIMAL_INTEGER_PATTERN = /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u;
+const ENUM_WIRE_FAILURE = Symbol('enum-wire-failure');
 
-function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: string): unknown {
+type JsonWireFailure = string | typeof ENUM_WIRE_FAILURE;
+
+function checkJsonWireValue(value: unknown, schema: JsonWireSchema): JsonWireFailure | undefined {
   switch (schema.type) {
     case 'boolean':
-      if (typeof value !== 'boolean') schemaFailure(path, 'a boolean');
-      return value;
+      return typeof value === 'boolean' ? undefined : 'a boolean';
     case 'string':
-      if (typeof value !== 'string') schemaFailure(path, 'a string');
-      return value;
+      return typeof value === 'string' ? undefined : 'a string';
     case 'number':
-      if (typeof value !== 'number' || !Number.isFinite(value))
-        schemaFailure(path, 'a finite number');
-      return value;
+      return typeof value === 'number' && Number.isFinite(value) ? undefined : 'a finite number';
     case 'int32':
-      if (
-        !Number.isInteger(value) ||
-        (value as number) < INT32_MIN ||
-        (value as number) > INT32_MAX
-      ) {
-        schemaFailure(path, 'an int32 JSON number');
-      }
-      return value;
+      return Number.isInteger(value) &&
+        (value as number) >= INT32_MIN &&
+        (value as number) <= INT32_MAX
+        ? undefined
+        : 'an int32 JSON number';
     case 'uint32':
-      if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > UINT32_MAX) {
-        schemaFailure(path, 'a uint32 JSON number');
-      }
-      return value;
+      return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= UINT32_MAX
+        ? undefined
+        : 'a uint32 JSON number';
     case 'int64':
-      return validateDecimalInteger(value, path, true);
+      return checkDecimalInteger(value, true);
     case 'uint64':
-      return validateDecimalInteger(value, path, false);
-    case 'bytes': {
+      return checkDecimalInteger(value, false);
+    case 'bytes':
       if (typeof value !== 'string' || !BASE64_PATTERN.test(value)) {
-        schemaFailure(path, 'padded RFC 4648 base64');
+        return 'padded RFC 4648 base64';
       }
-      if (!hasCanonicalBase64Padding(value as string))
-        schemaFailure(path, 'canonical padded RFC 4648 base64');
-      return value;
-    }
+      return hasCanonicalBase64Padding(value) ? undefined : 'canonical padded RFC 4648 base64';
     case 'enum':
-      if (typeof value !== 'string' || !schema.names.includes(value)) {
-        schemaFailure(path, `one of ${schema.names.join(', ')}`);
-      }
-      return value;
+      return typeof value === 'string' && schema.names.includes(value)
+        ? undefined
+        : ENUM_WIRE_FAILURE;
     case 'array':
-      if (!Array.isArray(value)) schemaFailure(path, 'an array');
-      return value;
+      return Array.isArray(value) ? undefined : 'an array';
     case 'record':
     case 'object':
-      if (!isJsonObject(value)) schemaFailure(path, 'an object');
-      return value;
+      return isJsonObject(value) ? undefined : 'an object';
   }
 }
 
-function visitJsonWireValue(
-  value: unknown,
-  schema: ZLinkJsonSchema,
-  path: string,
-  decodeBytes?: (value: string) => Uint8Array
-): unknown {
-  if (schema.type === 'nullable') {
-    return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+function checkDecimalInteger(value: unknown, signed: boolean): string | undefined {
+  if (typeof value !== 'string' || !DECIMAL_INTEGER_PATTERN.test(value)) {
+    return signed ? 'a canonical int64 decimal string' : 'a canonical uint64 decimal string';
   }
-  const validated = validateJsonWireValue(value, schema, path);
-  switch (schema.type) {
-    case 'bytes':
-      // The selected decoder returns fresh storage owned by this value.
-      return decodeBytes === undefined ? value : decodeBytes(validated as string);
-    case 'int64':
-    case 'uint64':
-      return decodeBytes === undefined ? value : validated;
-    case 'array':
-      return (value as unknown[]).map((item, index) =>
-        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
-      );
-    case 'record': {
-      const result: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
-      }
-      return result;
-    }
-    case 'object': {
-      const input = value as Record<string, unknown>;
-      const properties = schema.properties;
-      const required = schema.required;
-      for (let index = 0; index < required.length; index++) {
-        const name = required[index]!;
-        if (!Object.prototype.hasOwnProperty.call(input, name)) {
-          throw requiredPropertyError(path, name);
-        }
-      }
-      const result: Record<string, unknown> = {};
-      const entries = Object.entries(input);
-      for (let index = 0; index < entries.length; index++) {
-        const entry = entries[index]!;
-        const name = entry[0];
-        const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
-        const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
-        if (!hasPropertySchema || propertySchema === undefined) {
-          if (schema.additionalProperties === false) {
-            throw additionalPropertyError(`${path}.${name}`);
-          }
-          continue;
-        }
-        result[name] = visitJsonWireValue(
-          entry[1],
-          propertySchema as ZLinkJsonSchema,
-          `${path}.${name}`,
-          decodeBytes
-        );
-      }
-      return result;
-    }
-    default:
-      return validated;
+  // Up to 18 characters every value is in range, so only its sign matters.
+  if (value.length <= 18 && (signed || !value.startsWith('-'))) return undefined;
+  const parsed = BigInt(value);
+  const minimum = signed ? SIGNED_64_MIN : 0n;
+  const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
+  if (parsed < minimum || parsed > maximum) {
+    return signed ? 'an int64 value' : 'a uint64 value';
   }
+  return undefined;
 }
 
 function requiredPropertyError(path: string, name: string): TypeError {
@@ -439,217 +432,464 @@ function additionalPropertyError(path: string): TypeError {
   return new TypeError(`framework-json-v1 property '${path}' is not allowed.`);
 }
 
-function validateDecimalInteger(value: unknown, path: string, signed: boolean): bigint {
-  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u.test(value)) {
-    schemaFailure(
-      path,
-      signed ? 'a canonical int64 decimal string' : 'a canonical uint64 decimal string'
-    );
-  }
-  const parsed = BigInt(value as string);
-  const minimum = signed ? SIGNED_64_MIN : 0n;
-  const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
-  if (parsed < minimum || parsed > maximum)
-    schemaFailure(path, signed ? 'an int64 value' : 'a uint64 value');
-  return parsed;
-}
-
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function schemaFailure(path: string, expected: string): never {
-  throw new TypeError(`framework-json-v1 value '${path}' must be ${expected}.`);
+const hasOwn = Object.prototype.hasOwnProperty;
+
+// Bound once: a class that extends String, such as one in @redis/client, turns String.prototype into
+// a slow dictionary in V8, and then every text.method() is a full property lookup. The decoder calls
+// these for each character or token, so it never goes through the prototype.
+const charCodeAt = bindStringMethod(String.prototype.charCodeAt);
+const indexOf = bindStringMethod(String.prototype.indexOf);
+const slice = bindStringMethod(String.prototype.slice);
+const startsWith = bindStringMethod(String.prototype.startsWith);
+
+function bindStringMethod<TArgs extends unknown[], TResult>(
+  method: (this: string, ...args: TArgs) => TResult
+): (text: string, ...args: TArgs) => TResult {
+  return Function.prototype.call.bind(method) as (text: string, ...args: TArgs) => TResult;
 }
 
-interface KnownProperty {
-  readonly schema: ZLinkJsonSchema;
-  readonly mask: number;
+type JsonObjectSchema = Extract<JsonWireSchema, { type: 'object' }>;
+
+function withoutNullable(schema: ZLinkJsonSchema): JsonWireSchema;
+function withoutNullable(schema: ZLinkJsonSchema | undefined): JsonWireSchema | undefined;
+function withoutNullable(schema: ZLinkJsonSchema | undefined): JsonWireSchema | undefined {
+  while (schema?.type === 'nullable') schema = schema.value;
+  return schema;
 }
 
-const propertyPlans = new WeakMap<object, ReadonlyMap<string, KnownProperty>>();
+function itemSchema(schema: ZLinkJsonSchema | undefined): ZLinkJsonSchema | undefined {
+  const expected = withoutNullable(schema);
+  return expected?.type === 'array' ? expected.items : undefined;
+}
 
-function knownProperties(
-  properties: Readonly<Record<string, ZLinkJsonSchema>>
-): ReadonlyMap<string, KnownProperty> {
-  const cached = propertyPlans.get(properties);
-  if (cached !== undefined) return cached;
-  const plan = new Map<string, KnownProperty>();
-  let index = 0;
-  for (const [name, schema] of Object.entries(properties)) {
-    plan.set(name, { schema, mask: index >= 32 ? 0 : 1 << index });
-    index++;
+/** Schema of a property, or undefined if the schema does not describe that name. */
+function propertySchema(
+  schema: JsonWireSchema | undefined,
+  name: string
+): ZLinkJsonSchema | undefined {
+  if (schema?.type === 'record') return schema.values;
+  return schema?.type === 'object' && hasOwn.call(schema.properties, name)
+    ? schema.properties[name]
+    : undefined;
+}
+
+/** Defines an own property for every name; assigning '__proto__' would change the prototype. */
+function setJsonProperty(object: Record<string, unknown>, name: string, value: unknown): void {
+  if (name === '__proto__') {
+    Object.defineProperty(object, name, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
+  } else {
+    object[name] = value;
   }
-  if (Object.isFrozen(properties)) propertyPlans.set(properties, plan);
-  return plan;
 }
 
-class JsonPropertyScanner {
+/** Set of names without a prototype, so that every name is only a key. */
+type NameRecord = Record<string, true>;
+
+class SchemaFailure {
+  constructor(
+    readonly errorAt: (path: string) => TypeError,
+    /** Path from the value being read to the failing value; it grows while the decoder returns. */
+    public path = ''
+  ) {}
+}
+
+function pathSegment(key: string | number): string {
+  return typeof key === 'number' ? `[${key}]` : `.${key}`;
+}
+
+function undeclaredFailure(schema: JsonObjectSchema, name: string): SchemaFailure | undefined {
+  return schema.additionalProperties === false
+    ? new SchemaFailure(additionalPropertyError, pathSegment(name))
+    : undefined;
+}
+
+const END_OF_TEXT = -1;
+const QUOTE = 0x22;
+const COMMA = 0x2c;
+const MINUS = 0x2d;
+const COLON = 0x3a;
+const OPEN_BRACKET = 0x5b;
+const BACKSLASH = 0x5c;
+const CLOSE_BRACKET = 0x5d;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+
+// A value up to this length may be a slice, which engines copy. They may represent a longer slice as
+// a view that keeps the whole text alive, so JSON.parse makes the copy of a longer value.
+const COPIED_SLICE_LENGTH = 12;
+// Up to this many digits the digits and the power of ten are both exact, so one division rounds the
+// decimal correctly.
+const EXACT_DECIMAL_DIGITS = 15;
+
+/**
+ * Reads a text once. The place that reads a token also decides its grammar, duplicate names, value
+ * and schema. The object being built is the record of the names already seen.
+ *
+ * A text that is not valid JSON fails with that error even if an earlier value does not match the
+ * schema, so a schema failure waits in `failure` until the whole text has been read.
+ */
+class JsonDecoder {
   private index = 0;
-  private readonly firstEscape: number;
+  /** Failure of the value just read, or of the first failing value inside it. */
+  failure: SchemaFailure | undefined;
+  /** Offset of the first string with an unescaped control character. */
+  private controlCharacterOffset: number | undefined;
 
   constructor(
     private readonly text: string,
-    private readonly options: FrameworkJsonParseOptions
-  ) {
-    const escape = text.indexOf('\\');
-    this.firstEscape = escape === -1 ? text.length : escape;
-  }
+    private readonly options: FrameworkJsonParseOptions,
+    private readonly decodeBytes: (value: string) => Uint8Array
+  ) {}
 
-  scan(schema?: ZLinkJsonSchema): void {
-    this.scanValue(this.options.onDuplicateProperty === undefined ? undefined : [], schema);
-    this.skipWhitespace();
+  decode(schema?: ZLinkJsonSchema): unknown {
+    const value = this.readValue(schema);
+    this.nextToken();
     if (this.index !== this.text.length) this.fail('trailing data');
+    if (this.controlCharacterOffset !== undefined) {
+      this.fail('escaped control characters in the string', this.controlCharacterOffset);
+    }
+    return value;
   }
 
-  private scanValue(path: readonly string[] | undefined, schema?: ZLinkJsonSchema): void {
-    this.skipWhitespace();
-    const token = this.text[this.index];
-    if (token === '{' || token === '[') {
-      while (schema?.type === 'nullable') schema = schema.value;
-      return token === '{'
-        ? this.scanObject(path, schema)
-        : this.scanArray(path, schema?.type === 'array' ? schema.items : undefined);
-    }
-    if (token === '"') {
-      this.scanString(false);
-      return;
-    }
-    if (token === 't') return this.scanLiteral('true');
-    if (token === 'f') return this.scanLiteral('false');
-    if (token === 'n') return this.scanLiteral('null');
-    this.scanNumber();
+  /** A reviver receives wire values and may replace them, so the schema applies to its result. */
+  decodeRevived(reviver: JsonReviver, schema?: ZLinkJsonSchema): unknown {
+    const value = revive({ '': this.decode() }, '', reviver);
+    return schema === undefined ? value : this.applySchema(value, schema);
   }
 
-  private scanObject(path: readonly string[] | undefined, schema?: ZLinkJsonSchema): void {
+  private readValue(schema: ZLinkJsonSchema | undefined): unknown {
+    let value: unknown;
+    switch (this.nextToken()) {
+      case QUOTE:
+        value = this.readString();
+        break;
+      case OPEN_BRACE:
+        value = this.readObject(withoutNullable(schema));
+        break;
+      case OPEN_BRACKET:
+        value = this.readArray(itemSchema(schema));
+        break;
+      case 0x74 /* t */:
+        this.readLiteral('true');
+        value = true;
+        break;
+      case 0x66 /* f */:
+        this.readLiteral('false');
+        value = false;
+        break;
+      case 0x6e /* n */:
+        this.readLiteral('null');
+        value = null;
+        break;
+      default:
+        value = this.readNumber();
+    }
+    return schema === undefined ? value : this.convert(value, schema);
+  }
+
+  /** Checks and converts one value whose items or properties have already been converted. */
+  private convert(value: unknown, schema: ZLinkJsonSchema): unknown {
+    if (value === null && schema.type === 'nullable') return null;
+    const expected = withoutNullable(schema);
+    const failure = checkJsonWireValue(value, expected);
+    if (failure !== undefined) {
+      // Only the first failure of a text is thrown, so the names are joined only for that one.
+      this.failure = new SchemaFailure((path) => {
+        const description =
+          failure === ENUM_WIRE_FAILURE
+            ? `one of ${(expected as Extract<JsonWireSchema, { type: 'enum' }>).names.join(', ')}`
+            : failure;
+        return new TypeError(`framework-json-v1 value '${path}' must be ${description}.`);
+      });
+      return value;
+    }
+    switch (expected.type) {
+      case 'bytes':
+        // The selected decoder returns fresh storage owned by this value.
+        return this.decodeBytes(value as string);
+      case 'int64':
+      case 'uint64':
+        return BigInt(value as string);
+      default:
+        return value;
+    }
+  }
+
+  private readObject(schema: JsonWireSchema | undefined): Record<string, unknown> {
+    const object: Record<string, unknown> = {};
+    // Names the schema does not declare. Their values are dropped, so `object` does not record them.
+    let undeclared: NameRecord | undefined;
+    let failure: SchemaFailure | undefined;
     this.index++;
-    this.skipWhitespace();
-    if (this.text[this.index] === '}') {
+    if (this.nextToken() === CLOSE_BRACE) {
       this.index++;
+    } else {
+      do {
+        if (this.nextToken() !== QUOTE) this.fail('object property name');
+        const name = this.readPlainString();
+        if (hasOwn.call(object, name) || undeclared?.[name] === true) {
+          throw new SyntaxError(`framework-json-v1 duplicate property '${name}'.`);
+        }
+        if (this.options.rejectPropertyName?.(name) === true) {
+          throw new SyntaxError(`framework-json-v1 property '${name}' is not allowed.`);
+        }
+        if (this.nextToken() !== COLON) this.fail("':' after object property");
+        this.index++;
+        const expected = propertySchema(schema, name);
+        const value = this.readValue(expected);
+        if (expected === undefined && schema?.type === 'object') {
+          undeclared ??= Object.create(null) as NameRecord;
+          undeclared[name] = true;
+          failure ??= undeclaredFailure(schema, name);
+        } else {
+          setJsonProperty(object, name, value);
+          if (this.failure !== undefined) failure = this.firstFailure(failure, name);
+        }
+      } while (this.hasNext(CLOSE_BRACE, "',' or '}' after object property"));
+      this.failure = failure;
+    }
+    if (schema?.type === 'object') this.checkRequired(schema, object, undeclared);
+    return object;
+  }
+
+  private readArray(items: ZLinkJsonSchema | undefined): unknown[] {
+    const array: unknown[] = [];
+    let failure: SchemaFailure | undefined;
+    this.index++;
+    if (this.nextToken() === CLOSE_BRACKET) {
+      this.index++;
+    } else {
+      do {
+        array.push(this.readValue(items));
+        if (this.failure !== undefined) failure = this.firstFailure(failure, array.length - 1);
+      } while (this.hasNext(CLOSE_BRACKET, "',' or ']' after array item"));
+      this.failure = failure;
+    }
+    return array;
+  }
+
+  private firstFailure(first: SchemaFailure | undefined, key: string | number): SchemaFailure {
+    const failure = this.takeFailure(key);
+    return first ?? failure;
+  }
+
+  /** Moves the failure of the value under an array index or a property name to its container. */
+  private takeFailure(key: string | number): SchemaFailure {
+    const failure = this.failure!;
+    this.failure = undefined;
+    failure.path = pathSegment(key) + failure.path;
+    return failure;
+  }
+
+  /** A missing required property is reported before the other failures of the same object. */
+  private checkRequired(schema: JsonObjectSchema, object: object, undeclared?: NameRecord): void {
+    const required = schema.required;
+    for (let index = 0; index < required.length; index++) {
+      const name = required[index]!;
+      if (hasOwn.call(object, name) || undeclared?.[name] === true) continue;
+      this.failure = new SchemaFailure((path) => requiredPropertyError(path, name));
       return;
     }
-    const plan = schema?.type === 'object' ? knownProperties(schema.properties) : undefined;
-    const recordValue = schema?.type === 'record' ? schema.values : undefined;
-    let seen = 0;
-    let other: Set<string> | undefined;
-    for (;;) {
-      if (this.text[this.index] !== '"') this.fail('object property name');
-      const property = this.scanString(true)!;
-      const known = plan?.get(property);
-      const mask = known?.mask ?? 0;
-      let duplicate: boolean;
-      if (mask === 0) {
-        other ??= new Set();
-        duplicate = other.has(property);
-        other.add(property);
-      } else {
-        duplicate = (seen & mask) !== 0;
-        seen |= mask;
-      }
-      if (duplicate) {
-        if (this.options.onDuplicateProperty !== undefined) {
-          this.options.onDuplicateProperty(property, path ?? []);
-        } else {
-          throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+  }
+
+  /** Applies the schema to a value a reviver returned; `convert` decides each value as usual. */
+  private applySchema(value: unknown, schema: ZLinkJsonSchema): unknown {
+    const expected = withoutNullable(schema);
+    let failure: SchemaFailure | undefined;
+    let converted = value;
+    if (expected.type === 'array' && Array.isArray(value)) {
+      converted = value.map((item: unknown, index) => {
+        const result = this.applySchema(item, expected.items);
+        if (this.failure !== undefined) failure = this.firstFailure(failure, index);
+        return result;
+      });
+      this.failure = failure;
+    } else if ((expected.type === 'object' || expected.type === 'record') && isJsonObject(value)) {
+      const object: Record<string, unknown> = {};
+      for (const name in value) {
+        if (!hasOwn.call(value, name)) continue;
+        const property = propertySchema(expected, name);
+        if (property !== undefined) {
+          setJsonProperty(object, name, this.applySchema(value[name], property));
+          if (this.failure !== undefined) failure = this.firstFailure(failure, name);
+        } else if (expected.type === 'object') {
+          failure ??= undeclaredFailure(expected, name);
         }
       }
-      if (this.options.rejectPropertyName?.(property) === true) {
-        throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+      this.failure = failure;
+      if (expected.type === 'object') this.checkRequired(expected, value);
+      converted = object;
+    }
+    return this.convert(converted, schema);
+  }
+
+  /** Looks for the closing quote first, because walking into a long string is wasted work. */
+  private readString(): string {
+    const end = indexOf(this.text, '"', this.index + 1);
+    return end - this.index > COPIED_SLICE_LENGTH + 1 ? this.parseString() : this.readPlainString();
+  }
+
+  /**
+   * A string without a backslash or a control character is its own value. A property name is read
+   * here whatever its length: the object keeps its own copy of the name, not this slice.
+   */
+  private readPlainString(): string {
+    const text = this.text;
+    const start = this.index + 1;
+    for (let index = start; index < text.length; index++) {
+      const code = charCodeAt(text, index);
+      if (code === QUOTE) {
+        this.index = index + 1;
+        return slice(text, start, index);
       }
-      this.skipWhitespace();
-      if (this.text[this.index] !== ':') this.fail("':' after object property");
-      this.index++;
-      this.scanValue(
-        path === undefined ? undefined : [...path, property],
-        known?.schema ?? recordValue
-      );
-      this.skipWhitespace();
-      const delimiter = this.text[this.index++];
-      if (delimiter === '}') return;
-      if (delimiter !== ',') this.fail("',' or '}' after object property");
-      this.skipWhitespace();
+      if (code < 0x20 || code === BACKSLASH) break;
     }
+    return this.parseString();
   }
 
-  private scanArray(path: readonly string[] | undefined, itemSchema?: ZLinkJsonSchema): void {
-    this.index++;
-    this.skipWhitespace();
-    if (this.text[this.index] === ']') {
-      this.index++;
-      return;
-    }
-    for (;;) {
-      this.scanValue(path === undefined ? undefined : [...path, '[]'], itemSchema);
-      this.skipWhitespace();
-      const delimiter = this.text[this.index++];
-      if (delimiter === ']') return;
-      if (delimiter !== ',') this.fail("',' or ']' after array item");
-    }
-  }
-
-  private scanString(readProperty: boolean): string | undefined {
+  /** JSON.parse decides every other string, and only that token. */
+  private parseString(): string {
     const text = this.text;
     const start = this.index;
-    let index = start + 1;
-    //  Before the first backslash of the document every token ends at the
-    //  next quote, so native search finds it; later tokens walk the escapes.
-    const end = text.indexOf('"', index);
-    if (end !== -1 && end < this.firstEscape) {
-      this.index = end + 1;
-      return readProperty ? text.slice(index, end) : undefined;
+    let end = indexOf(text, '"', start + 1);
+    while (end !== -1 && isEscaped(text, end)) end = indexOf(text, '"', end + 1);
+    if (end === -1) this.fail('unterminated string', text.length);
+    this.index = end + 1;
+    const token = slice(text, start, end + 1);
+    // The text is rejected anyway, so one text costs at most one JSON.parse error of this kind.
+    if (this.controlCharacterOffset !== undefined && !token.includes('\\')) {
+      return slice(token, 1, -1);
     }
-    let sawEscape = false;
-    for (;;) {
-      if (index >= text.length) {
-        this.index = index;
-        this.fail('unterminated string');
-      }
-      const character = text[index++];
-      if (character === '"') {
-        this.index = index;
-        if (sawEscape) return JSON.parse(text.slice(start, index)) as string;
-        return readProperty ? text.slice(start + 1, index - 1) : undefined;
-      }
-      if (character === '\\') {
-        sawEscape = true;
-        if (index >= text.length) {
-          this.index = index;
-          this.fail('unterminated escape');
-        }
-        if (text[index++] === 'u') index += 4;
-      }
+    try {
+      return JSON.parse(token) as string;
+    } catch {
+      if (token.includes('\\')) this.fail('valid escapes in the string', start);
+      // Only a control character is left. It is reported after the text, so that the property
+      // callback still receives the name.
+      this.controlCharacterOffset = start;
+      return slice(token, 1, -1);
     }
   }
 
-  private scanLiteral(value: 'true' | 'false' | 'null'): void {
-    if (!this.text.startsWith(value, this.index)) this.fail(value);
-    this.index += value.length;
+  private readLiteral(literal: string): void {
+    if (!startsWith(this.text, literal, this.index)) this.fail(literal);
+    this.index += literal.length;
   }
 
-  private scanNumber(): void {
-    NUMBER_TOKEN_PATTERN.lastIndex = this.index;
-    const match = NUMBER_TOKEN_PATTERN.exec(this.text);
-    if (match === null) this.fail('JSON value');
-    if (!Number.isFinite(Number(match[0]))) {
+  private readNumber(): number {
+    const text = this.text;
+    const start = this.index;
+    const negative = charCodeAt(text, start) === MINUS;
+    let index = negative ? start + 1 : start;
+    let code = charCodeAt(text, index);
+    if (!isDigit(code)) this.fail('JSON value');
+    const digitsStart = index;
+    let digits = code - 0x30;
+    let scale = 1;
+    code = charCodeAt(text, ++index);
+    if (digits !== 0) {
+      while (isDigit(code)) {
+        digits = digits * 10 + (code - 0x30);
+        code = charCodeAt(text, ++index);
+      }
+    }
+    // A dot or an exponent without a digit is not part of the number; the caller rejects it.
+    if (code === 0x2e /* . */ && isDigit(charCodeAt(text, index + 1))) {
+      code = charCodeAt(text, ++index);
+      do {
+        digits = digits * 10 + (code - 0x30);
+        scale *= 10;
+        code = charCodeAt(text, ++index);
+      } while (isDigit(code));
+    }
+    const digitsEnd = index;
+    if (code === 0x65 /* e */ || code === 0x45 /* E */) {
+      const sign = charCodeAt(text, index + 1);
+      const exponent = sign === 0x2b /* + */ || sign === MINUS ? index + 2 : index + 1;
+      if (isDigit(charCodeAt(text, exponent))) {
+        index = exponent + 1;
+        while (isDigit(charCodeAt(text, index))) index++;
+      }
+    }
+    this.index = index;
+    if (index === digitsEnd && index - digitsStart <= EXACT_DECIMAL_DIGITS) {
+      return (negative ? -digits : digits) / scale;
+    }
+    const value = Number(slice(text, start, index));
+    if (!Number.isFinite(value)) {
       throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
     }
-    this.index += match[0].length;
+    return value;
   }
 
-  private skipWhitespace(): void {
-    for (;;) {
-      const code = this.text.charCodeAt(this.index);
-      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
-        this.index += 1;
-        continue;
+  /** Consumes the delimiter after an item. */
+  private hasNext(close: number, expected: string): boolean {
+    const code = this.nextToken();
+    if (code !== COMMA && code !== close) this.fail(expected);
+    this.index++;
+    return code === COMMA;
+  }
+
+  /**
+   * Skips whitespace and returns the code of the next token's first character. It never reads past
+   * the end: after one such read V8 stops inlining charCodeAt here.
+   */
+  private nextToken(): number {
+    while (this.index < this.text.length) {
+      const code = charCodeAt(this.text, this.index);
+      if (code !== 0x20 && code !== 0x0a && code !== 0x0d && code !== 0x09) return code;
+      this.index++;
+    }
+    return END_OF_TEXT;
+  }
+
+  private fail(expected: string, offset = this.index): never {
+    throw new SyntaxError(`framework-json-v1 expected ${expected} at offset ${offset}.`);
+  }
+}
+
+function isDigit(code: number): boolean {
+  return code >= 0x30 && code <= 0x39;
+}
+
+/** An odd number of backslashes before the quote escapes it. */
+function isEscaped(text: string, quote: number): boolean {
+  let index = quote;
+  while (charCodeAt(text, index - 1) === BACKSLASH) index--;
+  return (quote - index) % 2 === 1;
+}
+
+/** Calls the reviver in the order and with the holders of ECMAScript InternalizeJSONProperty. */
+function revive(holder: object, key: string, reviver: JsonReviver): unknown {
+  const value: unknown = Reflect.get(holder, key);
+  if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+    const names = Array.isArray(value)
+      ? Array.from({ length: value.length }, (_, index) => String(index))
+      : Object.keys(value);
+    for (const name of names) {
+      const item = revive(value, name, reviver);
+      if (item === undefined) {
+        Reflect.deleteProperty(value, name);
+      } else {
+        Reflect.defineProperty(value, name, {
+          value: item,
+          enumerable: true,
+          configurable: true,
+          writable: true
+        });
       }
-      return;
     }
   }
-
-  private fail(expected: string): never {
-    throw new SyntaxError(`framework-json-v1 expected ${expected} at offset ${this.index}.`);
-  }
+  return reviver.call(holder, key, value);
 }
 
 const BASE64_STRING_CHUNK_BYTES = 8192;
