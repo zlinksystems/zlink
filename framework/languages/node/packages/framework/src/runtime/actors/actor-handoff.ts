@@ -123,7 +123,8 @@ export interface ZLinkActorHandoffPreparedReplayAdmission {
 
 export type ZLinkActorHandoffReplayPreparation = (
   signal: AbortSignal,
-  origin: ApplicationJobOrigin
+  origin: ApplicationJobOrigin,
+  payloadBytes: number
 ) => Promise<ZLinkActorHandoffPreparedReplayAdmission>;
 
 export interface ZLinkActorHandoffPrefixAdmission {
@@ -683,7 +684,11 @@ export class ZLinkActorHandoffCoordinator {
             if (pending.confirmation !== undefined)
               await waitForHandoffReplayStart(pending.confirmation, signal);
             if (release.preparation !== undefined) {
-              const next = await release.preparation(signal, pending.origin);
+              const next = await release.preparation(
+                signal,
+                pending.origin,
+                packetBytes(pending.packet)
+              );
               if (signal.aborted) {
                 next.cancel();
                 throw signal.reason;

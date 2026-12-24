@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { setImmediate } = require('node:timers/promises');
 const { runWithApplicationJobPermit, releaseApplicationJobPermitBeforeHandler } =
   require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
@@ -80,7 +81,7 @@ for (const kind of ['spot', 'actor']) {
     ['cancel', 'default'], ['cancel', 'yield'],
     ['deadline', 'default'], ['deadline', 'yield']
   ]) {
-    test(`accepted local ${kind} reacquires admission after ${terminal} before running (${scheduling})`, async t => {
+    test(`accepted local ${kind} is counted again after ${terminal} without waiting (${scheduling})`, async t => {
       let now = performance.now();
       if (scheduling === 'yield') t.mock.method(performance, 'now', () => now);
       const f = fixture();
@@ -131,29 +132,19 @@ for (const kind of ['spot', 'actor']) {
         await rejected;
         assert.equal(atPublication.permitsInUse, 0n);
         assert.equal(atPublication.capacityWaiters, 0n);
-        occupied = await f.queue.acquire(undefined, 'remote');
-        const acquire = f.queue.acquire.bind(f.queue);
-        let registered;
-        const reacquiring = new Promise(resolve => { registered = resolve; });
-        // acquire registers its waiter synchronously, before returning its Promise.
-        t.mock.method(f.queue, 'acquire', (signal, origin) => {
-          const pending = acquire(signal, origin);
-          registered();
-          return pending;
-        });
+        occupied = holdJobMemory(f.queue);
+        const reacquired = t.mock.method(f.queue, 'takeResident');
         const following = serial.execute(() => calls.push('following'));
         // Cross the default scheduler budget without a wall-clock wait.
         now += 10;
         finish();
         await running;
-        await reacquiring;
-        assert.equal(f.queue.acquire.mock.callCount(), 1);
-        assert.equal(f.queue.acquire.mock.calls[0].arguments[1], 'local');
-        assert.deepEqual(calls, []);
-        assert.equal(f.queue.snapshot().capacityWaiters, 1n);
-        occupied.releaseAfterInternalProcessing();
+        // Its payload is already in memory, so a full job memory does not hold it back.
         await Promise.all([accepted, following]);
+        assert.deepEqual(reacquired.mock.calls.map(call => call.arguments), [['local']]);
         assert.deepEqual(calls, ['accepted', 'following']);
+        assert.equal(f.queue.snapshot().capacityWaitCount, 0n);
+        occupied.releaseAfterInternalProcessing();
         assert.equal(f.queue.snapshot().permitsInUse, 0n);
         assert.equal(f.queue.snapshot().capacityWaiters, 0n);
       } finally {
@@ -184,7 +175,7 @@ for (const kind of ['spot', 'actor']) {
         }
       }
     });
-    const occupied = await f.queue.acquire(undefined, 'remote');
+    const occupied = holdJobMemory(f.queue);
     try {
       class Query {}
       const actorClient = new framework.DefaultZLinkActorClient({
@@ -263,7 +254,7 @@ for (const kind of ['spot', 'actor']) {
   for (const terminal of ['deadline', 'cancel', 'shutdown']) {
     test(`local ${kind} request removes capacity waiter on ${terminal}`, async () => {
       const f = fixture();
-      const occupied = await f.queue.acquire(undefined, 'remote');
+      const occupied = holdJobMemory(f.queue);
       try {
         const pending = f.request(kind);
         let atPublication;
@@ -327,12 +318,12 @@ for (const kind of ['spot', 'actor']) {
 
   test(`local ${kind} request returns raced permit once without publishing after terminal`, async () => {
     const f = fixture();
-    const occupied = await f.queue.acquire(undefined, 'remote');
+    const occupied = holdJobMemory(f.queue);
     let published = 0;
     let returned = 0;
     const reserve = f.raw.reserveLocalIngress.bind(f.raw);
-    f.raw.reserveLocalIngress = async (signal) => {
-      const owner = await reserve(signal);
+    f.raw.reserveLocalIngress = async (...args) => {
+      const owner = await reserve(...args);
       const close = owner.close.bind(owner);
       owner.close = () => {
         returned++;
@@ -365,7 +356,7 @@ for (const waiting of [false, true]) {
   for (const terminal of ['cancel', 'deadline']) {
     test(`raw local request cleans admission before ${terminal} (waiting=${waiting})`, async () => {
       const f = fixture();
-      const occupied = waiting ? await f.queue.acquire(undefined, 'remote') : undefined;
+      const occupied = waiting ? holdJobMemory(f.queue) : undefined;
       const stop = new AbortController();
       try {
         const pending = f.raw.requestToNode('local', {

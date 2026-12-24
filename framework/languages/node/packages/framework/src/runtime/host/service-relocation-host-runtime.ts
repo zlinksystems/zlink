@@ -322,7 +322,9 @@ interface ZLinkHostRelocationOptions {
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly completions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
-  readonly acquireSpotReplayPermit?: ServiceSpotTargetAdmission['preparePermit'];
+  readonly acquireSpotReplayPermit?: (
+    payloadBytes: number
+  ) => ReturnType<NonNullable<ServiceSpotTargetAdmission['preparePermit']>>;
   readonly ensureEntryActivation?: (meshName: string) => Promise<void>;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly actorTransfer: ZLinkActorTransferRuntime;
@@ -6761,9 +6763,9 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     const manager = this.requireSpotManager();
     const admission = {
       activation: hidden.activation,
-      confirmed: Promise.resolve(true),
-      preparePermit: this.options.acquireSpotReplayPermit
+      confirmed: Promise.resolve(true)
     };
+    const acquirePermit = this.options.acquireSpotReplayPermit;
     const owner = {
       ownerKind: ReadyOwnerKind.Spot,
       domain: ReadyDomain.Application,
@@ -6781,7 +6783,16 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
             void terminal.catch(() => undefined);
             return true;
           },
-          admission
+          {
+            ...admission,
+            preparePermit:
+              acquirePermit === undefined
+                ? undefined
+                : () =>
+                    acquirePermit(
+                      (record.recordBytes?.byteLength ?? 0) + (record.rawPayload?.byteLength ?? 0)
+                    )
+          }
         );
         await manager.dispatchMeshInstance(this.meshName, owner, replay);
         await terminal;
