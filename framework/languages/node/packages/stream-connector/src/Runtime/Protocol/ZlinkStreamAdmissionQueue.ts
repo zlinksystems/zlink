@@ -1,5 +1,6 @@
 import { ZlinkStreamCodec, ZlinkStreamErrorCode } from '../../Contracts';
-import { connectorError, utf8Decode } from '../ZlinkStreamSupport';
+import { utf8Decode } from '@zlink-systems/stream-wire';
+import { connectorError } from '../ZlinkStreamSupport';
 
 export const ADMISSION_ENQUEUE = '$zlink.admission.enqueue';
 export const ADMISSION_POSITION = '$zlink.admission.position';
