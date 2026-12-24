@@ -432,8 +432,12 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Disconnect_cleanup_settles_when_runtime_stops_before_remote_reply()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_cleanup_settles_when_runtime_stops_before_remote_reply(
+        bool throughSession
+    )
     {
         using var flow = new CapturingMessageFlowObserver();
         var node = new CapturingSpotNode();
@@ -490,20 +494,38 @@ public sealed partial class EntrySpotActorDispatchTests
                 submitted++;
                 return ValueTask.CompletedTask;
             };
-            var cleanup = coordinator
-                .NotifyDisconnectedAsync(
-                    coordinator.GetSessionBinding(actor.ActorId, bound.BindingToken)!,
-                    node,
-                    runtime.GetSpotNodeRuntime("entry").LocalRequestSource,
-                    CancellationToken.None
-                )
-                .AsTask();
-            Assert.False(cleanup.IsCompleted);
-            await runtime.ForceStopAsync(CancellationToken.None);
-            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                cleanup.WaitAsync(TimeSpan.FromSeconds(5))
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            if (throughSession)
+            {
+                var cleanup = context
+                    .ActorCoordinator.CleanupAsync(context, CancellationToken.None)
+                    .AsTask();
+                Assert.Equal(1, submitted);
+                Assert.False(cleanup.IsCompleted);
+                await runtime.ForceStopAsync(CancellationToken.None, deferTelemetryRetirement: true);
+                await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Empty(context.Actors.Bound);
+                Assert.DoesNotContain(
+                    flow.Events,
+                    item => item.ActorId == actor.ActorId && item.Action == "drop"
+                );
+            }
+            else
+            {
+                var notification = coordinator
+                    .NotifyDisconnectedAsync(
+                        coordinator.GetSessionBinding(actor.ActorId, bound.BindingToken)!,
+                        node,
+                        runtime.GetSpotNodeRuntime("entry").LocalRequestSource,
+                        CancellationToken.None
+                    )
+                    .AsTask();
+                Assert.False(notification.IsCompleted);
+                await runtime.ForceStopAsync(CancellationToken.None);
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    notification.WaitAsync(TimeSpan.FromSeconds(5))
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            }
             Assert.Equal(1, submitted);
         }
         finally
