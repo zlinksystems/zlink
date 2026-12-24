@@ -265,6 +265,40 @@ bool verify_remote_actor_create_target_owns_completion ()
                                  return before.key.value == after.key.value
                                         && before.value.version.value == after.value.version.value;
                              });
+    const actor_id_t failed_read_actor ("actor-closed-target-read");
+    const auto target_terminal_reads_before =
+      target_location_store->terminal_reads.load (std::memory_order_acquire);
+    target_location_store->fail_terminal_reads.store (true, std::memory_order_release);
+    const auto failed_read_reply = actors.get_or_create (failed_read_actor, "remote-create-actor")
+                                     .timeout (std::chrono::seconds (5))
+                                     .async ()
+                                     .result ();
+    target_location_store->fail_terminal_reads.store (false, std::memory_order_release);
+    const bool closed_target_read_reported =
+      target_location_store->terminal_reads.load (std::memory_order_acquire)
+        > target_terminal_reads_before
+      && !failed_read_reply
+      && failed_read_reply.error_kind () == framework_error_kind_t::shutting_down
+      && configuration_actor_factory_t::create_count.load (std::memory_order_acquire)
+           == factories_before;
+    // A failed terminal read ends the target operation before it reaches reservation cleanup.
+    const auto failed_read_authority =
+      location_repository.read_authority (runtime::actor_authority_key (failed_read_actor.value ()))
+        .result ()
+        .value ();
+    bool failed_read_released = std::holds_alternative<authority_missing_t> (failed_read_authority);
+    if (const auto *snapshot = std::get_if<authority_snapshot_t> (&failed_read_authority);
+        snapshot && snapshot->pending_creation) {
+        const auto aborted =
+          location_repository
+            .abort ({{placement_object_kind_t::actor, std::string (failed_read_actor.value ())},
+                     {snapshot->pending_creation->reservation_id, snapshot->store_version,
+                      snapshot->object_generation, snapshot->authority_owner_generation,
+                      snapshot->allocation.target, snapshot->allocation.capacity_bundle}})
+            .result ();
+        failed_read_released =
+          aborted && std::holds_alternative<object_aborted_t> (aborted.value ());
+    }
     target_repository.configure_access ({});
     const auto created_callbacks = remote_create_entry_spot_t::created_count.load ();
     const auto joined_callbacks = remote_create_entry_spot_t::joined_count.load ();
@@ -369,8 +403,9 @@ bool verify_remote_actor_create_target_owns_completion ()
     const bool passed =
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
       && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
-      && closed_authority_missing && closed_capacity_returned && closed_terminal_absent
-      && closed_source_actor_ended && closed_source_spot_ended && source_terminal_reads == 1
+      && closed_target_read_reported && failed_read_released && closed_authority_missing
+      && closed_capacity_returned && closed_terminal_absent && closed_source_actor_ended
+      && closed_source_spot_ended && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && created_callbacks == 2 && joined_callbacks == 0 && late_accept_cleaned
       && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
@@ -395,6 +430,9 @@ bool verify_remote_actor_create_target_owns_completion ()
           << " exceptional-error="
           << (exceptional_reply_replay.error () ? exceptional_reply_replay.error ()->what () : "-")
           << " source-terminal-reads=" << source_terminal_reads
+          << " closed-target-read=" << closed_target_read_reported
+          << " closed-target-read-released=" << failed_read_released << " closed-target-read-error="
+          << (failed_read_reply.error () ? failed_read_reply.error ()->what () : "-")
           << " closed-admission=" << closed_admission_reported
           << " closed-authority-missing=" << closed_authority_missing
           << " closed-capacity-returned=" << closed_capacity_returned

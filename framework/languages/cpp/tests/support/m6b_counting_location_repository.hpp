@@ -38,17 +38,17 @@ class counting_location_repository_t final
         return in_memory_location_repository_t::read_authority_core (std::move (key), cancellation);
     }
 
-    zlink::framework::task_t<std::optional<zlink::framework::runtime::creation_terminal_record_t>>
-    read_creation_terminal (zlink::framework::runtime::creation_operation_identity_t operation,
+    zlink::framework::task_t<std::optional<zlink::framework::creation_terminal_record_t>>
+    read_creation_terminal (zlink::framework::creation_operation_identity_t operation,
                             std::stop_token cancellation = {}) override
     {
         if (fail_next_creation_terminal_read.exchange (false, std::memory_order_acq_rel))
             return zlink::framework::task_t<
-              std::optional<zlink::framework::runtime::creation_terminal_record_t>> (
-              zlink::framework::result_t<
-                std::optional<zlink::framework::runtime::creation_terminal_record_t>>::
-                failure (zlink::framework::framework_error_kind_t::unavailable,
-                         "injected creation terminal read failure"));
+              std::optional<zlink::framework::creation_terminal_record_t>> (
+              zlink::framework::
+                result_t<std::optional<zlink::framework::creation_terminal_record_t>>::failure (
+                  zlink::framework::framework_error_kind_t::unavailable,
+                  "injected creation terminal read failure"));
         return in_memory_location_repository_t::read_creation_terminal (std::move (operation),
                                                                         cancellation);
     }
