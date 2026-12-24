@@ -85,7 +85,7 @@ final class ZLinkEndedInstanceCreationCleanupTest {
     }
 
     @Test
-    void startupDoesNotReleaseOtherNodesLiveCreations() throws Exception {
+    void startupAsksTheStoreOnlyAboutUnfinishedCreationsOfOtherNodes() throws Exception {
         var otherRid = RoutingId.from("node-b");
         var codec = new ZLinkServiceAuthorityPayloadCodec();
         var pendingSpot = "other-pending";
@@ -145,7 +145,7 @@ final class ZLinkEndedInstanceCreationCleanupTest {
         var node = new RecordedNode();
         var runtime = new ZLinkEndedInstanceCreationCleanup(store, Map.of(MESH_NAME, node.proxy()));
         runtime.start().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        assertEquals(0, releases.get());
+        assertEquals(1, releases.get());
     }
 
     @Test

@@ -576,30 +576,6 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
-    void successfulActivationPreparationDoesNotRunFailureCleanup() throws Exception {
-        var executor = new CountingExecutor();
-        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
-        var prepared = queue.prepareActivation(() -> CompletableFuture.completedFuture(null));
-        executor.runUntil(prepared.toCompletableFuture());
-        var discarded = new AtomicBoolean();
-        try {
-            var completed =
-                    queue.completeActivationPreparation(
-                            null,
-                            null,
-                            () -> {
-                                discarded.set(true);
-                                return CompletableFuture.completedFuture(null);
-                            });
-            executor.runUntil(completed.toCompletableFuture());
-            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
-            assertFalse(discarded.get());
-        } finally {
-            queue.close();
-        }
-    }
-
-    @Test
     void failedActivationPreparationRejectsPendingApplicationAndCloseWithOriginalFailure()
             throws Exception {
         var executor = new CountingExecutor();
@@ -626,9 +602,7 @@ final class ZLinkSerialExecutionQueueTest {
                         ignored -> false);
         var original = new IllegalStateException("Ready publication failed");
         try {
-            var failed =
-                    queue.completeActivationPreparation(
-                            null, original, () -> CompletableFuture.completedFuture(null));
+            var failed = queue.discardActivationPreparation(original);
             executor.runUntil(
                     CompletableFuture.allOf(
                             failed.toCompletableFuture(),
@@ -734,11 +708,7 @@ final class ZLinkSerialExecutionQueueTest {
                     events,
                     "the gate opens after the first terminal is acknowledged");
             assertFalse(close.toCompletableFuture().isDone());
-            var completed =
-                    queue.completeActivationPreparation(
-                            message -> message == firstRecord,
-                            null,
-                            () -> CompletableFuture.completedFuture(null));
+            var completed = queue.finishActivationPreparation();
             executor.runUntil(
                     CompletableFuture.allOf(
                             completed.toCompletableFuture(),
@@ -1770,6 +1740,89 @@ final class ZLinkSerialExecutionQueueTest {
         actorAGate.complete(null);
         actorASecond.get(3, TimeUnit.SECONDS);
         timerAGate.complete(null);
+    }
+
+    @Test
+    void discardedActivationFailsItsFirstMessageWhileExecutionIsPaused() throws Exception {
+        class PausedExecution
+                implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+            private volatile boolean paused = true;
+            private Runnable resume;
+
+            @Override
+            public void check(boolean application) {
+                if (application && paused) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Execution is paused");
+                }
+            }
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {
+                resume = action;
+            }
+
+            void reopen() {
+                paused = false;
+                if (resume != null) resume.run();
+            }
+        }
+
+        var executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        var execution = new PausedExecution();
+        queue.executionPolicy(execution);
+        var prepared = new CompletableFuture<Void>();
+        var releases = new AtomicInteger();
+        var invoked = new AtomicBoolean();
+        try (var jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var permit =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            queue.prepareActivation(() -> prepared);
+            CompletableFuture<Void> first;
+            try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+                first =
+                        queue.enqueueMessage(
+                                        new Object(),
+                                        message -> true,
+                                        null,
+                                        () -> {
+                                            invoked.set(true);
+                                            return CompletableFuture.completedFuture(null);
+                                        },
+                                        releases::incrementAndGet,
+                                        null)
+                                .toCompletableFuture();
+            } finally {
+                permit.abandonReservation();
+            }
+            assertEquals(1, jobs.snapshot().permitsInUse());
+            prepared.complete(null);
+
+            executor.runUntil(queue.discardActivationPreparation().toCompletableFuture());
+            assertTrue(first.isCompletedExceptionally(), "no execution has to reopen to end it");
+            assertEquals(1, releases.get());
+            assertEquals(0, jobs.snapshot().permitsInUse());
+
+            execution.reopen();
+            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
+            assertFalse(invoked.get());
+            assertEquals(1, releases.get());
+        } finally {
+            prepared.complete(null);
+            queue.close();
+        }
     }
 
     @Test

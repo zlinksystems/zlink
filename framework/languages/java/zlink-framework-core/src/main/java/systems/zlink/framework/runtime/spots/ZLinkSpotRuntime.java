@@ -868,11 +868,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             route,
                                                             backendSpot,
                                                             deadlineUnixMs,
-                                                            enqueueFirst,
-                                                            true,
-                                                            () ->
-                                                                    CompletableFuture
-                                                                            .completedFuture(null));
+                                                            enqueueFirst);
                                                 }
 
                                                 @Override
@@ -891,7 +887,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         CompletionStage<Void>>
                                                                 enqueueFirst,
                                                         boolean request,
-                                                        Supplier<CompletionStage<Void>>
+                                                        ZLinkInternalMeshNode
+                                                                        .InstanceSpotActivationHandler
+                                                                        .JoinAdmission
                                                                 admitJoined) {
                                                     return activateInstanceSpotTarget(
                                                             nodeRegistration.meshName(),
@@ -3476,18 +3474,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .ownerQueue()
                 .underSharedSpotGateAsync(
                         () -> {
-                            registerInstanceActivation(activation);
+                            recordInstanceActivation(activation);
                             return null;
                         })
-                .thenCompose(ignored -> activation.context.confirmReady(committed))
+                .thenCompose(
+                        ignored -> {
+                            startInstanceIdleEviction(activation);
+                            return activation.context.confirmReady(committed);
+                        })
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 
-    private void registerInstanceActivation(ZLinkInstanceSpotActivation activation) {
+    private void recordInstanceActivation(ZLinkInstanceSpotActivation activation) {
         if (instanceSpotActivations.put(activation.context.spotId(), activation) == null) {
             recordInstanceCount(activation, 1);
             signalCountChanged();
         }
+    }
+
+    private void startInstanceIdleEviction(ZLinkInstanceSpotActivation activation) {
         activation.startIdleEviction(
                 instanceSpotIdleTimeouts.getOrDefault(
                         activation.context.meshName(), Duration.ZERO));
@@ -3499,32 +3504,32 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     enqueueFirst,
             Supplier<CompletionStage<ZLinkAuthoritySnapshot>> commitReady,
-            Supplier<CompletionStage<Void>> admitJoined) {
+            ZLinkInternalMeshNode.InstanceSpotActivationHandler.JoinAdmission admitJoined) {
         CompletableFuture<Void> admission = new CompletableFuture<>();
         return activation
                 .context
                 .ownerQueue()
                 .underSharedSpotGateAsync(
-                        () -> {
-                            CompletionStage<Void> first =
-                                    Objects.requireNonNull(
-                                            enqueueFirst.apply(activation.backendSpot, admission),
-                                            "first message terminal");
-                            registerInstanceActivation(activation);
-                            return first;
-                        })
+                        () ->
+                                Objects.requireNonNull(
+                                        enqueueFirst.apply(activation.backendSpot, admission),
+                                        "first message terminal"))
                 .thenCompose(
                         first ->
                                 commitReady
                                         .get()
                                         .thenCompose(activation.context::confirmReady)
-                                        .thenCompose(confirmed -> admitJoined.get())
                                         .thenCompose(
-                                                ignored ->
-                                                        activation.context
-                                                                .openActivationPreparationAdmission())
+                                                confirmed ->
+                                                        admitJoined.admit(
+                                                                () ->
+                                                                        recordInstanceActivation(
+                                                                                activation),
+                                                                activation.context
+                                                                        ::openActivationPreparationAdmission))
                                         .thenCompose(
                                                 ignored -> {
+                                                    startInstanceIdleEviction(activation);
                                                     first.whenComplete(
                                                             (done, failure) ->
                                                                     activation.context
@@ -3583,7 +3588,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 deadlineUnixMs,
                 enqueueFirst,
                 true,
-                () -> CompletableFuture.completedFuture(null));
+                (register, openQueue) -> {
+                    register.run();
+                    return openQueue.get();
+                });
     }
 
     private CompletionStage<Void> activateInstanceSpotTarget(
@@ -3601,24 +3609,38 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     enqueueFirst,
             boolean request,
-            Supplier<CompletionStage<Void>> admitJoined) {
+            ZLinkInternalMeshNode.InstanceSpotActivationHandler.JoinAdmission admitJoined) {
         if (request && instanceSpotActivationExpired(deadlineUnixMs)) {
             return CompletableFuture.failedFuture(instanceSpotActivationDeadlineFailure(null));
         }
-        var activation =
-                activateInstanceSpotTargetCore(
-                                meshName,
-                                factory,
-                                route,
-                                backendSpot,
-                                deadlineUnixMs,
-                                enqueueFirst,
-                                request,
-                                admitJoined)
-                        .toCompletableFuture();
-        if (request) {
-            scheduleInstanceSpotActivationTimeout(activation, deadlineUnixMs);
-        }
+        // Settled once, either by submitting the Ready record or by the deadline. A deadline that
+        // comes first ends the activation without waiting for application initialization.
+        var readySubmission = new CompletableFuture<Void>();
+        var activation = new CompletableFuture<Void>();
+        readySubmission.whenComplete(
+                (submitted, failure) -> {
+                    if (failure != null) activation.completeExceptionally(failure);
+                });
+        if (request) scheduleInstanceSpotActivationTimeout(readySubmission, deadlineUnixMs);
+        activateInstanceSpotTargetCore(
+                        meshName,
+                        factory,
+                        route,
+                        backendSpot,
+                        deadlineUnixMs,
+                        enqueueFirst,
+                        request,
+                        admitJoined,
+                        readySubmission)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                activation.complete(null);
+                            } else {
+                                readySubmission.completeExceptionally(failure);
+                                activation.completeExceptionally(failure);
+                            }
+                        });
         return activation.exceptionallyCompose(
                 failure ->
                         CompletableFuture.failedFuture(
@@ -3629,7 +3651,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private void scheduleInstanceSpotActivationTimeout(
-            CompletableFuture<Void> activation, long deadlineUnixMs) {
+            CompletableFuture<Void> readySubmission, long deadlineUnixMs) {
         // Keep activation continuations off the shared Spot timer thread.
         ZLinkExecutionSubmission.scheduleAt(
                 Instant.ofEpochMilli(deadlineUnixMs),
@@ -3639,8 +3661,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 () -> infrastructureExecutor.execute(wake),
                                 remaining.toMillis(),
                                 TimeUnit.MILLISECONDS),
-                activation,
-                () -> activation.completeExceptionally(new TimeoutException()));
+                readySubmission,
+                () -> readySubmission.completeExceptionally(new TimeoutException()));
     }
 
     private Throwable instanceSpotActivationFailure(Throwable failure, long deadlineUnixMs) {
@@ -3679,9 +3701,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     enqueueFirst,
             boolean request,
-            Supplier<CompletionStage<Void>> admitJoined) {
+            ZLinkInternalMeshNode.InstanceSpotActivationHandler.JoinAdmission admitJoined,
+            CompletableFuture<Void> readySubmission) {
         var store = requireUserSpotLocationStore();
-        ZLinkStoreCancellation commitCancellation =
+        ZLinkStoreCancellation readCancellation =
                 () -> {
                     if (instanceSpotActivationExpired(deadlineUnixMs)) {
                         throw instanceSpotActivationDeadlineFailure(null);
@@ -3691,7 +3714,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         String key =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                         route.targetSpotId());
-        return store.read(key, request ? commitCancellation : () -> false)
+        return store.read(key, request ? readCancellation : () -> false)
                 .thenCompose(
                         read -> {
                             if (!(read
@@ -3751,10 +3774,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     return publishInstanceActivation(
                                                                     activation,
                                                                     enqueueFirst,
-                                                                    () ->
-                                                                            CompletableFuture
-                                                                                    .completedFuture(
-                                                                                            snapshot),
+                                                                    () -> {
+                                                                        if (request)
+                                                                            claimReadySubmission(
+                                                                                    readySubmission,
+                                                                                    deadlineUnixMs);
+                                                                        return CompletableFuture
+                                                                                .completedFuture(
+                                                                                        snapshot);
+                                                                    },
                                                                     admitJoined)
                                                             .exceptionallyCompose(
                                                                     failure ->
@@ -3843,37 +3871,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                 .targetSpotId(),
                                                                                         snapshot,
                                                                                         ready,
-                                                                                        commitCancellation),
+                                                                                        deadlineUnixMs,
+                                                                                        readySubmission),
                                                                         admitJoined)
                                                                 .exceptionallyCompose(
                                                                         failure ->
                                                                                 SpotActivationBase
                                                                                         .finishCleanup(
                                                                                                 failure,
-                                                                                                instanceSpotActivations
-                                                                                                                        .get(
-                                                                                                                                activated
-                                                                                                                                        .context
-                                                                                                                                        .spotId())
-                                                                                                                == activated
-                                                                                                        ? discardInstanceSpotActivation(
-                                                                                                                activated,
-                                                                                                                failure)
-                                                                                                        : activated
-                                                                                                                .context
-                                                                                                                .closeResourcesAsync()
-                                                                                                                .handle(
-                                                                                                                        (closed,
-                                                                                                                                cleanupFailure) ->
-                                                                                                                                SpotActivationBase
-                                                                                                                                        .finishCleanup(
-                                                                                                                                                cleanupFailure,
-                                                                                                                                                activated
-                                                                                                                                                        .context
-                                                                                                                                                        .finishActivationPreparation()))
-                                                                                                                .thenCompose(
-                                                                                                                        stage ->
-                                                                                                                                stage)));
+                                                                                                discardInstanceSpotActivation(
+                                                                                                        activated,
+                                                                                                        failure)));
                                                     })
                                             .exceptionallyCompose(
                                                     failure ->
@@ -3887,10 +3895,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                                     failure))))
                                             .toCompletableFuture();
                             if (!request) {
-                                scheduleInstanceSpotActivationTimeout(activation, deadlineUnixMs);
+                                scheduleInstanceSpotActivationTimeout(
+                                        readySubmission, deadlineUnixMs);
                             }
                             return activation;
                         });
+    }
+
+    /** Refuses the Ready submission when the deadline has already ended the activation. */
+    private void claimReadySubmission(
+            CompletableFuture<Void> readySubmission, long deadlineUnixMs) {
+        if (instanceSpotActivationExpired(deadlineUnixMs) || !readySubmission.complete(null)) {
+            throw instanceSpotActivationDeadlineFailure(null);
+        }
     }
 
     private CompletionStage<ZLinkAuthoritySnapshot> commitInstanceReady(
@@ -3899,11 +3916,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String spotId,
             ZLinkAuthoritySnapshot creating,
             byte[] ready,
-            ZLinkStoreCancellation cancellation) {
+            long deadlineUnixMs,
+            CompletableFuture<Void> readySubmission) {
         var rejection = spotHostAdmissionFailure(spotId);
         if (rejection != null) return CompletableFuture.failedFuture(rejection);
         ensureOwnerAdmissionOpen();
-        return store.commit(reservation, ready, cancellation)
+        claimReadySubmission(readySubmission, deadlineUnixMs);
+        // The submitted record decides the activation, so the deadline no longer cancels it.
+        return store.commit(reservation, ready, () -> false)
                 .thenApply(
                         result -> {
                             if (result != ZLinkObjectCommitResult.COMMITTED

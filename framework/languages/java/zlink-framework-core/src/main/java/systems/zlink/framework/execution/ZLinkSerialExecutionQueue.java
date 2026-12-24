@@ -899,14 +899,14 @@ public final class ZLinkSerialExecutionQueue {
 
         private void rewritePending(Throwable failure) {
             if (!committed.getAsBoolean()) return;
+            if (failure != null) {
+                failPendingApplications(failure);
+                return;
+            }
             synchronized (ZLinkSerialExecutionQueue.this) {
                 materializePublished();
-                if (failure != null) {
-                    failPendingApplications(failure);
-                } else {
-                    for (Entry entry : applicationPending) {
-                        entry.operation = () -> dispatchPending(entry);
-                    }
+                for (Entry entry : applicationPending) {
+                    entry.operation = () -> dispatchPending(entry);
                 }
             }
         }
@@ -953,16 +953,32 @@ public final class ZLinkSerialExecutionQueue {
         }
     }
 
+    /**
+     * Reports a failure to accepted work that will never run. It starts no handler, so it needs
+     * neither an application turn nor an execution that is open.
+     */
     private void failPendingApplications(Throwable failure) {
-        closingAdmissionSeal = CLOSING_SEAL;
-        materializePublished();
-        for (Entry entry : applicationPending) {
-            entry.operation =
-                    () -> {
-                        entry.relocationRelease.run();
-                        return CompletableFuture.failedFuture(failure);
-                    };
+        List<Entry> pending;
+        List<CompletableFuture<Void>> quiescent;
+        synchronized (this) {
+            closingAdmissionSeal = CLOSING_SEAL;
+            materializePublished();
+            pending = new ArrayList<>(applicationPending);
+            applicationPending.clear();
+            updatePendingApplicationTailDurable();
+            pending.forEach(entry -> decrementOutstanding());
+            quiescent = takeQuiescenceWaitersIfReady();
         }
+        rejectDiscarded(pending, failure, quiescent);
+    }
+
+    private void rejectDiscarded(
+            List<Entry> discarded, Throwable failure, List<CompletableFuture<Void>> quiescent) {
+        for (Entry entry : discarded) {
+            release(entry);
+            rejectUnstarted(entry, failure);
+        }
+        quiescent.forEach(waiter -> waiter.complete(null));
     }
 
     public CompletionStage<Void> commitLifecycleTransition() {
@@ -1215,11 +1231,7 @@ public final class ZLinkSerialExecutionQueue {
             discarded.forEach(entry -> decrementOutstanding());
             quiescent = takeQuiescenceWaitersIfReady();
         }
-        for (Entry entry : discarded) {
-            release(entry);
-            rejectUnstarted(entry, sessionShutdownFailure());
-        }
-        quiescent.forEach(waiter -> waiter.complete(null));
+        rejectDiscarded(discarded, sessionShutdownFailure(), quiescent);
     }
 
     private static RuntimeException sessionShutdownFailure() {
@@ -1434,7 +1446,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> finishActivationPreparation() {
-        return completePreparation(null, null, () -> CompletableFuture.completedFuture(null));
+        return completePreparation(() -> CompletableFuture.completedFuture(null));
     }
 
     /** Resumes initialization within the preparation's existing lifecycle item. */
@@ -1457,86 +1469,54 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> discardActivationPreparation() {
+        return discardActivationPreparation(
+                new IllegalStateException("Spot activation was discarded"));
+    }
+
+    public CompletionStage<Void> discardActivationPreparation(Throwable failure) {
         return completePreparation(
-                null,
-                null,
                 () ->
                         underSharedSpotGateAsync(
                                 () -> {
-                                    synchronized (this) {
-                                        failPendingApplications(
-                                                new IllegalStateException(
-                                                        "Spot activation was discarded"));
-                                    }
+                                    failPendingApplications(failure);
                                     return null;
                                 }));
     }
 
-    public CompletionStage<Void> completeActivationPreparation(
-            Predicate<Object> firstRecord,
-            Throwable failure,
-            Supplier<CompletionStage<Void>> discard) {
-        return completePreparation(
-                firstRecord,
-                failure,
-                failure == null ? () -> CompletableFuture.completedFuture(null) : discard);
-    }
-
     private CompletionStage<Void> completePreparation(
-            Predicate<Object> firstRecord,
-            Throwable failure,
             Supplier<CompletionStage<Void>> cleanupAction) {
-        return underSharedSpotGateAsync(
-                        () -> {
-                            ActivationPreparation<?> preparation = activationPreparation;
-                            Entry first =
-                                    preparation == null ? null : preparation.admission.getNow(null);
-                            return firstRecord == null
-                                            || first != null && firstRecord.test(first.message)
-                                    ? preparation
-                                    : null;
-                        })
+        return underSharedSpotGateAsync(() -> activationPreparation)
                 .thenCompose(
                         preparation -> {
                             if (preparation == null) return CompletableFuture.completedFuture(null);
-                            CompletionStage<Void> cleanup = cleanupAction.get();
-                            return cleanup.handle(
-                                            (ignored, cleanupFailure) -> {
-                                                if (failure == null) return cleanupFailure;
-                                                if (cleanupFailure != null
-                                                        && failure != cleanupFailure)
-                                                    failure.addSuppressed(cleanupFailure);
-                                                return failure;
-                                            })
+                            return cleanupAction
+                                    .get()
+                                    .handle((ignored, cleanupFailure) -> cleanupFailure)
                                     .thenCompose(
                                             terminalFailure ->
                                                     underSharedSpotGateAsync(
                                                             () -> {
                                                                 synchronized (this) {
                                                                     if (activationPreparation
-                                                                            == preparation) {
-                                                                        if (terminalFailure
-                                                                                != null) {
-                                                                            failPendingApplications(
-                                                                                    terminalFailure);
-                                                                        }
-                                                                        activationPreparation =
-                                                                                null;
-                                                                        preparation.continuation
-                                                                                .complete(
-                                                                                        () ->
-                                                                                                CompletableFuture
-                                                                                                        .completedFuture(
-                                                                                                                null));
-                                                                        if (terminalFailure == null)
-                                                                            preparation.terminal
-                                                                                    .complete(null);
-                                                                        else
-                                                                            preparation.terminal
-                                                                                    .completeExceptionally(
-                                                                                            terminalFailure);
-                                                                    }
+                                                                            != preparation)
+                                                                        return null;
+                                                                    activationPreparation = null;
                                                                 }
+                                                                if (terminalFailure != null)
+                                                                    failPendingApplications(
+                                                                            terminalFailure);
+                                                                preparation.continuation.complete(
+                                                                        () ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null));
+                                                                if (terminalFailure == null)
+                                                                    preparation.terminal.complete(
+                                                                            null);
+                                                                else
+                                                                    preparation.terminal
+                                                                            .completeExceptionally(
+                                                                                    terminalFailure);
                                                                 return null;
                                                             }));
                         });

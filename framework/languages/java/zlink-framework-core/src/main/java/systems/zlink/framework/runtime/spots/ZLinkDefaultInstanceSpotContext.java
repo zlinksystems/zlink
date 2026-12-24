@@ -140,8 +140,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     }
 
     CompletionStage<Void> failActivationPreparation(Throwable failure) {
-        return dispatchQueue.completeActivationPreparation(
-                null, failure, () -> CompletableFuture.completedFuture(null));
+        return dispatchQueue.discardActivationPreparation(failure);
     }
 
     // Only the registry's initializing operation has submitted a cold message.

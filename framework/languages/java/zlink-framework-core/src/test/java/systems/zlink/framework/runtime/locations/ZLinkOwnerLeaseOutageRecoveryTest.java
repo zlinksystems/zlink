@@ -162,24 +162,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     @Test
     void remoteInstanceRequestReportsOwnerLeaseAdmissionClosed() throws Exception {
         try (var f = new OutageHost(false)) {
-            String endpoint =
-                    f.host.listenerStatus(ZLinkListenerKind.ROUTE_MESH, OUTAGE_MESH).endpoint();
-            var options = outageOptions(f.backing);
-            var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
-            mesh.peerConnections().connect(endpoint);
-            mesh.objects().client();
-            try (var client = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-                get(ZLinkFrameworkRuntimeTestAccess.startupCompletion(client));
-                assertTrue(client.isReady());
-                var spots = ZLinkFrameworkRuntimeTestAccess.spots(client);
-                var node = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(OUTAGE_MESH);
-                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (node.peers().stream()
-                        .noneMatch(peer -> peer.state() == MeshPeerState.ADMITTED)) {
-                    assertTrue(
-                            System.nanoTime() < until, "the target peer did not become admitted");
-                    Thread.sleep(10);
-                }
+            try (var client = startClient(f)) {
+                awaitTargetPeer(client);
                 assertEquals("reply", get(requestInstance(client, "healthy")));
                 f.closeLeaseAdmission();
                 var rejection =
@@ -199,6 +183,31 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         ZLinkRequestFailureMapping.causeCode(failure),
                                         failure::getMessage),
                         () -> assertEquals(1, f.observers.instanceCalls.get()));
+            }
+        }
+    }
+
+    /** Ready is not recorded without the lease, so the first message ends without a handler. */
+    @Test
+    void leaseLostBeforeReadyFailsTheFirstMessageWithoutRunningIt() throws Exception {
+        try (var f = new OutageHost(false)) {
+            var initialized = new CompletableFuture<Void>();
+            f.observers.instanceInitialization = initialized;
+            try (var client = startClient(f)) {
+                awaitTargetPeer(client);
+                var first = requestInstance(client, "lease-lost");
+                get(f.observers.instanceInitializing);
+                f.closeLeaseAdmission();
+                initialized.complete(null);
+
+                var rejection = assertThrows(ExecutionException.class, () -> get(first));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertInstanceOf(ZLinkFrameworkException.class, rejection.getCause())
+                                .kind());
+                assertEquals(0, f.observers.instanceCalls.get());
+            } finally {
+                initialized.complete(null);
             }
         }
     }
@@ -1424,6 +1433,30 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    private static ZLinkFrameworkRuntime startClient(OutageHost target) throws Exception {
+        var options = outageOptions(target.backing);
+        var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
+        mesh.peerConnections()
+                .connect(
+                        target.host
+                                .listenerStatus(ZLinkListenerKind.ROUTE_MESH, OUTAGE_MESH)
+                                .endpoint());
+        mesh.objects().client();
+        return ZLinkFrameworkRuntimeTestAccess.start(options);
+    }
+
+    private static void awaitTargetPeer(ZLinkFrameworkRuntime client) throws Exception {
+        get(ZLinkFrameworkRuntimeTestAccess.startupCompletion(client));
+        assertTrue(client.isReady());
+        var spots = ZLinkFrameworkRuntimeTestAccess.spots(client);
+        var node = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(OUTAGE_MESH);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (node.peers().stream().noneMatch(peer -> peer.state() == MeshPeerState.ADMITTED)) {
+            assertTrue(System.nanoTime() < until, "the target peer did not become admitted");
+            Thread.sleep(10);
+        }
+    }
+
     private static CompletionStage<String> requestInstance(ZLinkFrameworkRuntime host, String id) {
         return host.route()
                 .requestToSpot(id, new InstanceProbe())
@@ -1573,6 +1606,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     public static final class OutageObservers {
         final CompletableFuture<OutageEntry> entryReady = new CompletableFuture<>();
         final AtomicInteger instanceCalls = new AtomicInteger();
+        final CompletableFuture<Void> instanceInitializing = new CompletableFuture<>();
+        volatile CompletableFuture<Void> instanceInitialization =
+                CompletableFuture.completedFuture(null);
     }
 
     public static final class OutageEntry implements ZLinkEntrySpot<OutageActor> {
@@ -1605,9 +1641,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     public record InstanceProbe() {}
 
-    public record OutageInstance(ZLinkInstanceSpotContext context) implements ZLinkInstanceSpot {
+    public record OutageInstance(ZLinkInstanceSpotContext context, OutageObservers observers)
+            implements ZLinkInstanceSpot {
         public void configure() {
             context.handlers().addPacket(InstanceHandler.class);
+        }
+
+        public CompletionStage<Void> onInitialize() {
+            observers.instanceInitializing.complete(null);
+            return observers.instanceInitialization;
         }
     }
 
