@@ -393,6 +393,11 @@ Entry Spot에서 User Spot으로 이동할 때는 target User Spot의 `OnActorJo
 User Spot에서 Entry Spot으로 복귀할 때는 admission 없이 membership을 commit한다. 두 일반 이동은 commit 뒤
 target의 `OnJoinedActor`와 source의 `OnLeaveActor`를 사용한다.
 
+**`LeaveActor`는 이 복귀의 membership을 Location Store에 commit하고 Entry Spot의 `OnJoinedActor`가 끝난 뒤 성공으로 끝난다.**
+Commit하지 못하면 그 오류로 끝나고 membership은 그대로이며 두 callback을 호출하지 않는다. Commit 뒤 callback의 예외는
+이 결과를 바꾸지 않는다. Source의 `OnLeaveActor`는 기다리지 않는다. Handler나 callback 안에서 호출하면 그 turn을 내주고 기다린다.
+그 Actor의 이동이 아직 끝나지 않았으면 §4의 표와 같이 `Unavailable`로 끝난다. 그 Actor의 `OnJoinedActor` 안도 여기에 든다.
+
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"primaryTextColor": "#111827", "secondaryTextColor": "#111827", "tertiaryTextColor": "#111827", "textColor": "#111827", "lineColor": "#374151", "actorBkg": "#ffffff", "actorBorder": "#111827", "actorTextColor": "#111827", "signalColor": "#111827", "signalTextColor": "#111827", "labelBoxBkgColor": "#ffffff", "labelBoxBorderColor": "#111827", "labelTextColor": "#111827", "noteBkgColor": "#ffffff", "noteBorderColor": "#374151", "noteTextColor": "#111827"}}}%%
 sequenceDiagram
@@ -898,6 +903,9 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
   `Unavailable` 또는 `ShuttingDown`으로 끝난다.
 - Same-target User Spot Join과 Entry Spot Actor의 `JoinEntrySpot`을 Store mutation과
   lifecycle callback이 없는 `Accepted`로 완료한다.
+- `LeaveActor`는 Store에 commit한 뒤 성공하고, commit이 실패하면 오류로 끝나며 membership이 그대로이고 callback이 불리지
+  않는다. Entry Spot의 `OnJoinedActor`가 예외로 끝나도 성공이고 source의 `OnLeaveActor`가 불린다. 그 Actor의 `OnJoinedActor`
+  안에서 호출하면 `Unavailable`이다.
 - Reply encoding 실패는 barrier를 폐기하지만 encoding 뒤 caller disconnect나
   transport admission 실패는 Join을 취소하지 않는다.
 - Cross-node join이 shared factory policy를 사용하며 same-node join은 `DisableRelocation`으로 차단하지 않는다.

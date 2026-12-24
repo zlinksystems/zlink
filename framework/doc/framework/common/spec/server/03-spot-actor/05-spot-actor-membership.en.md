@@ -477,6 +477,13 @@ User Spot to Entry Spot, membership is committed with no admission
 decision. Both regular moves use the target's `OnJoinedActor` and the
 source's `OnLeaveActor` after commit.
 
+**`LeaveActor` succeeds after the membership of this return is committed to the Location Store and the Entry Spot's
+`OnJoinedActor` has finished.** If the commit fails, it ends with that error, the membership stays as it was, and neither
+callback is called. A callback exception after the commit doesn't change this result. It doesn't wait for the source's
+`OnLeaveActor`. When called inside a handler or a callback, it yields that turn while it waits.
+If the move of that Actor hasn't ended yet, it ends with `Unavailable` as in the table of §4. This includes a call inside that
+Actor's `OnJoinedActor`.
+
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"primaryTextColor": "#111827", "secondaryTextColor": "#111827", "tertiaryTextColor": "#111827", "textColor": "#111827", "lineColor": "#374151", "actorBkg": "#ffffff", "actorBorder": "#111827", "actorTextColor": "#111827", "signalColor": "#111827", "signalTextColor": "#111827", "labelBoxBkgColor": "#ffffff", "labelBoxBorderColor": "#111827", "labelTextColor": "#111827", "noteBkgColor": "#ffffff", "noteBorderColor": "#374151", "noteTextColor": "#111827"}}}%%
 sequenceDiagram
@@ -1103,6 +1110,9 @@ The Session route contract is defined by
   confirmed first decides wait, `Unavailable`, or `ShuttingDown`.
 - A same-target User Spot Join and an Entry Spot Actor's `JoinEntrySpot`
   complete with `Accepted` and no Store mutation or lifecycle callback.
+- `LeaveActor` succeeds after the commit to the Store. If the commit fails, it ends with an error, the membership stays as it
+  was, and no callback is called. It also succeeds when the Entry Spot's `OnJoinedActor` ends with an exception, and the
+  source's `OnLeaveActor` is called. A call inside that Actor's `OnJoinedActor` ends with `Unavailable`.
 - A reply encoding failure discards the barrier, but a caller disconnect
   or transport admission failure after encoding doesn't cancel the Join.
 - A cross-node join uses the shared factory policy, and a same-node join
