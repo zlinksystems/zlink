@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPage;
@@ -274,7 +275,11 @@ public final class ZLinkInstanceActivationStartupRecovery {
                                             (released, failure) -> {
                                                 Throwable recoveryFailure = unwrap(failure);
                                                 return node.instanceActivationRecoveryCompleted(
-                                                                applied.instance(), recoveryFailure)
+                                                                applied.instance(),
+                                                                recoveryFailure == null
+                                                                        ? released
+                                                                        : null,
+                                                                recoveryFailure)
                                                         .handle(
                                                                 (ignored, notificationFailure) -> {
                                                                     if (recoveryFailure != null) {
@@ -303,7 +308,7 @@ public final class ZLinkInstanceActivationStartupRecovery {
     }
 
     /** Records handler completion before releasing its immutable activation root. */
-    public static CompletionStage<ZLinkAuthorityStored> completeActivationRecovery(
+    public static CompletionStage<ZLinkAuthoritySnapshot> completeActivationRecovery(
             ZLinkLocationRepository store,
             ZLinkRelocationStore relocationStore,
             String key,
@@ -350,21 +355,53 @@ public final class ZLinkInstanceActivationStartupRecovery {
                                                                         + " completion record")
                                                         .storeVersion())
                         : CompletableFuture.completedFuture(snapshot.storeVersion());
+        byte[] ready = encode.apply(Optional.empty());
         return cursor.thenCompose(
                         version ->
                                 store.compareExchange(
                                         key,
                                         new ZLinkAuthorityExpectFound(version),
-                                        new ZLinkAuthorityPut(encode.apply(Optional.empty())),
+                                        new ZLinkAuthorityPut(ready),
                                         OPEN))
-                .thenCompose(
-                        result -> {
-                            var released =
-                                    requireStored(
-                                            result, "Instance activation recovery pointer release");
-                            return relocationStore
-                                    .delete(recovery.reference(), OPEN)
-                                    .thenApply(ignored -> released);
+                .handle(
+                        (result, failure) ->
+                                failure == null
+                                        ? CompletableFuture.completedFuture(
+                                                requireStored(
+                                                                result,
+                                                                "Instance activation recovery"
+                                                                        + " pointer release")
+                                                        .snapshot(key))
+                                        : confirmReleased(store, key, snapshot, ready, failure))
+                .thenCompose(java.util.function.Function.identity())
+                .thenApply(
+                        released -> {
+                            // The authority no longer uses the payload, so this Ready object
+                            // waits for no answer. A payload that stays ends with its retention.
+                            ZLinkHandlerStages.fromStageSupplier(
+                                    () -> relocationStore.delete(recovery.reference(), OPEN));
+                            return released;
+                        });
+    }
+
+    /**
+     * Location runtime §10: the Store may have applied a release whose result was lost. Discarding
+     * the object then would leave its steady Ready to an empty object of the same generation.
+     */
+    private static CompletionStage<ZLinkAuthoritySnapshot> confirmReleased(
+            ZLinkLocationRepository store,
+            String key,
+            ZLinkAuthoritySnapshot snapshot,
+            byte[] ready,
+            Throwable failure) {
+        return store.read(key, OPEN)
+                .thenApply(
+                        read -> {
+                            if (read instanceof ZLinkAuthoritySnapshot current
+                                    && snapshot.sameIncarnation(current)
+                                    && java.util.Arrays.equals(ready, current.payload()))
+                                return current;
+                            throw new CompletionException(unwrap(failure));
                         });
     }
 

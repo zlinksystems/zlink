@@ -18,9 +18,7 @@ It covers two things.
 - **Location** — how the framework finds which node currently handles a given
   Actor, Spot, or server. The [Location Store](../00-foundation/02-glossary.en.md#location-store)
   holds owner, [ObjectGeneration](../00-foundation/02-glossary.en.md#objectgeneration), and
-  membership, and the [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) —
-  which stores only the Instance Spot's initial creation information and the results
-  of requests that complete after relocation — holds those values.
+  membership, and the results of requests that complete after relocation.
 - **Relocation** — how the stateful workload of one Actor/Spot, or of an entire
   host, is moved to another node on purpose. Owner, queue, and the bound Session
   route all change while the object keeps accepting messages.
@@ -36,7 +34,6 @@ What this topic doesn't define is listed in §7.
 | Target runtime | Prepares the temporary queue first, then creates and restores the object. Runs the Location Store CAS only after preparation finishes, and opens the queue only on success. |
 | Session owner | Keeps the bound Actor's physical Session. Seals the binding during relocation, changes the route after cutover, then releases the seal. Detailed responsibility is owned by [Session and Actor Binding "8. The Session's Responsibility During Actor Relocation"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |
 | Location Store | Stores current owner, object generation, and membership. Applies the target's requested values in one step only when the expected source values still match. |
-| Relocation Store | Holds only the Instance Spot cold activation's first message and creation information, and the results of a pending request that completes after relocation. Doesn't decide owner. |
 
 ## 3. One Flow, at a Glance
 
@@ -67,7 +64,7 @@ timeouts are defined by the documents in §4.
 
 | Document | Covers | Layer |
 |---|---|---|
-| [01. Location Runtime](01-location-runtime.en.md) | Location Store/Relocation Store usage order, the generation scheme, Redis record interoperability | Contract |
+| [01. Location Runtime](01-location-runtime.en.md) | Location Store usage order, the generation scheme, Redis record interoperability | Contract |
 | [02. Location Store (Redis)](02-location-store-redis.en.md) | Location Store provider SPI and the official Redis implementation | Contract + Implementation Spec |
 | [03. Relocation Store (Redis)](03-relocation-store-redis.en.md) | Relocation Store provider SPI and the official Redis implementation | Contract + Implementation Spec |
 | [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md) | The single handoff protocol for moving one Actor/Spot — owner switch, message processing order, and failure rules | Contract + Implementation Spec |
@@ -82,7 +79,7 @@ timeouts are defined by the documents in §4.
 | Question | Section with the answer |
 |---|---|
 | How does the framework find an object's current location | [01. Location Runtime](01-location-runtime.en.md)'s overview |
-| What do the Location Store and Relocation Store each own | [01. Location Runtime](01-location-runtime.en.md)'s roles and responsibilities section |
+| What does the Location Store own | [01. Location Runtime](01-location-runtime.en.md)'s roles and responsibilities section |
 | What must a direct implementation of the Location Store/Relocation Store guarantee | [02. Location Store (Redis)](02-location-store-redis.en.md) · [03. Relocation Store (Redis)](03-relocation-store-redis.en.md) |
 | What should be used so that the Location Store doesn't roll back after failover | [07. Location Store (etcd)](07-location-store-etcd.en.md), [08. PostgreSQL](08-location-store-postgresql.en.md) |
 | Which storage formats were not moved to protobuf, and which document owns each | [09. JSON Storage Formats](09-json-storage-formats.en.md) |

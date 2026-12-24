@@ -27,9 +27,12 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
@@ -382,6 +385,13 @@ final class ZLinkRelocatedPublishTest {
                                             record -> owner.replaySpot(staged, record),
                                             record -> owner.replayActor(staged, record),
                                             new NoReplies())));
+            String key = ZLinkAuthorityKeyCodec.spot(spotId);
+            owner.setCommittedAuthorities(
+                    staged,
+                    Map.of(
+                            key,
+                            ZLinkLocationRuntimeTestAccess.committed(
+                                    key, new ZLinkLocationOwnerToken("owner", 1))));
             await(owner.publishHidden(backlog, Map.of()));
             await(owner.drainDurableBacklog(backlog));
         }
