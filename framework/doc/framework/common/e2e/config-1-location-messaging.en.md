@@ -549,21 +549,23 @@ sizes without a separate Framework message-size setting?
 Priority: `P2`
 
 When the jobs that wait for a handler to start reach the threshold, the provider tells its peers to
-stop sending. What was sent before that is still received, and when a handler starts and the provider
-returns to `running`, the waiting request must continue on the same connection.
+stop sending. What was sent before that is still received while job memory is below its limit, and when a
+handler starts and the provider returns to `running`, the waiting request must continue on the same connection.
 
 **Verification question:** While the provider is `paused`, does public status show it, and are both
 what arrived before and the waiting request processed after handler start?
 
 - Start condition: Provider `MaxQueuedApplicationJobs` is 1 and a public handler-start
   gate is closed immediately before the first callback enters. A baseline request succeeded.
-- Procedure: Send the first command and confirm `queued` 1 and pressure state `paused` in public status.
-  Start requests one at a time until one stays pending at the consumer. Open the gate and read the
-  terminal of every request and the queue status.
+- Procedure: Send one small command and confirm `queued` 1 and pressure state `paused` in public status.
+  The gate holds back replies, so a pending request alone doesn't show that it waits to be sent.
+  Therefore send one-way messages one at a time on the same path until one stays pending, and then start
+  one request. Open the gate before the request's deadline, and read the terminal of every send and of
+  the request, and the queue status.
 - Verification: While gated, effective max is 1 and `queued` is at least 1. `queued` above the effective
-  max is not a failure. Work from RouteMesh alone creates no capacity waiter. Opening the gate returns the
-  provider to `running`, and every request runs exactly once. There is no drop or generic capacity error,
-  and RouteMesh status remains ready.
+  max is not a failure. Job memory is below its limit, so work from RouteMesh alone creates no capacity
+  waiter. Opening the gate returns the provider to `running`, and every send and the request run exactly
+  once. There is no drop or generic capacity error, and RouteMesh status remains ready.
 - Detailed behavior: verifies
   [Framework API §2.1](../spec/server/00-foundation/06-framework-api.en.md),
   [Runtime Monitoring §2.1](../spec/server/06-observability/01-runtime-monitoring.en.md),

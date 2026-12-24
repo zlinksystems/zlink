@@ -90,7 +90,7 @@ by [Backpressure](33-backpressure.en.md#2-core-hwm-and-the-application-job-queue
 | `coreHwmBudgetBytes` | Manual Core budget that takes precedence over the profile | Not set |
 | `CoreHwmProfile` | Core auto-budget profile | `Balanced` |
 | `ApplicationJobQueueProfile` | Profile used to compute the number of jobs | `Balanced` |
-| `maxQueuedApplicationJobs` | Exact number of jobs that replaces the profile calculation. The two thresholds below are calculated from it. For STREAM, PUB/SUB, and Classic fanout, the limit on their combined number received and waiting | Not set |
+| `maxQueuedApplicationJobs` | Exact number of jobs that replaces the profile calculation. The two thresholds below are calculated from it. STREAM, PUB/SUB, and Classic fanout stop receiving when their waiting jobs and the room they reserved in advance together reach it. Jobs created from what was already received can go above it | Not set |
 | `setApplicationJobQueuePauseThresholdPercent` | Percentage at which peers are told to stop sending | 80 |
 | `setApplicationJobQueueResumeThresholdPercent` | Percentage at which peers are told they can send again | 60 |
 

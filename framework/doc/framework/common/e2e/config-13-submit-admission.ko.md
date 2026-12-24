@@ -46,9 +46,10 @@ Framework 내부 waiter나 queue length를 노출하지 않는다.
 
 Backpressure scenario는 받는 host를 `paused`로 만들어 보내는 쪽을 기다리게 한다. 받는 host는 public
 `MaxQueuedApplicationJobs = 1`과 handler-start gate를 쓴다. Blocker job 하나를 보내 public status에서 `queued` 1과 pressure state
-`paused`를 확인한다. 상태가 보내는 쪽에 닿는 데 시간이 걸리므로, 시험할 operation을 시작하기 전에 source endpoint가 probe send를
-하나씩 보내 terminal이 아닌 상태로 남는 것을 bounded polling으로 확인한다. 먼저 끝난 probe는 받는 host에 정상으로 쌓인 것이므로
-gate를 연 뒤 한 번씩 처리되어야 한다. Public status의 effective max, `queued`, pressure state와 waiter만 읽는다. 필요한 pending 상태가
+`paused`를 확인한다. 상태가 보내는 쪽에 닿는 데 시간이 걸리므로, 시험할 operation을 시작하기 전에 source endpoint가 그 operation과
+같은 경로로 probe send를 하나씩 보내 terminal이 아닌 상태로 남는 것을 bounded polling으로 확인한다. 먼저 정상 완료한 probe는 source의
+queue가 받은 것이고, 받는 host에 이미 도착했다는 뜻은 아니다. 연결을 유지한 채 gate를 여는 시나리오에서는 그 probe도 한 번씩
+처리되어야 한다. Public status의 effective max, `queued`, pressure state와 waiter만 읽는다. 필요한 pending 상태가
 common setup timeout 안에 만들어지지 않으면 scenario setup 실패로 끝내며 payload 크기, socket buffer와 반복
 횟수나 queue cap을 실행 중에 늘리지 않는다.
 
@@ -100,8 +101,8 @@ Target이 `paused`여서 기다리던 send도 handler가 시작해 `running`으�
 
 우선순위: `P0`
 
-받는 host가 `paused`여서 기다리는 send는 경과 시간과 관계없이 pending으로 남고, capacity 회복 또는 Shutdown으로만
-terminal을 가져야 한다. 이 scenario는 내부 pending waiter의 크기를 검증하지 않는다.
+받는 host가 `paused`여서 기다리는 send는 경과 시간만으로 끝나지 않는다. Capacity 회복, route 제거, Shutdown 가운데 하나로만
+terminal을 갖는다. 이 scenario는 회복과 Shutdown을 보며, 내부 pending waiter의 크기를 검증하지 않는다.
 
 **검증 질문:** Pending send가 오래 기다려도 `DeadlineExceeded`로 끝나지 않고, capacity 회복 뒤 정상 완료하거나
 Shutdown 뒤 `ShuttingDown`으로 한 번 끝나는가.
@@ -279,9 +280,10 @@ Session owner와 Actor owner가 local인지 remote인지에 따라 one-way termi
 
 - 시작 조건: Local binding과 remote binding을 fresh Session으로 각각 구성한다. Pending 변형은 셋이고, 각각 별도 host에
   배치하여 job 수와 memory를 공유하지 않게 한다.
-  - Remote 둘은 받는 host를 §3의 방법으로 `paused`로 만든다.
-  - Local bound Session send는 같은 host에서 만든 job이라 수로 멈추지 않는다. 그 host의 `CoreHwmMemoryLimitBytes`를 작게 정해
-    job memory의 상한을 낮추고, handler-start gate를 닫은 채 blocker job으로 그 상한을 채운다.
+  - Remote 둘은 받는 host를 §3의 방법으로 `paused`로 만든다. Bound Session send에서는 Session owner가, Actor relay에서는 Actor owner가
+    받는 host다.
+  - Local bound Session send는 STREAM connection에 제출하므로 job의 수나 memory로 멈추지 않는다. SA-E2E-16처럼 server send HWM을 작게
+    정하고 server send gate를 닫은 채, 정상 send를 마친 뒤 하나씩 더 보내 pending으로 남는 것을 확인한다.
   - Local Session Actor relay는 이미 받은 packet의 자리를 기다리지 않으므로 pending 변형이 없다.
 - 절차: 네 조합에서 정상 send를 한 번 실행한다. 별도 pending send는 3초 동안 gate를 열지 않은 뒤 source
   host를 Shutdown한다.
@@ -383,8 +385,8 @@ Application이 send terminal을 remote 업무 완료로 해석하면 실제 hand
 - 모든 절차는 public one-way call, public Host·route status와 역할 server의 application evidence만 사용한다.
 - Transport attempt, send-ready signal, private waiter, snapshot pass, socket buffer와 raw frame은 E2E 통과
   조건이 아니다.
-- Pending 상태는 public awaitable의 미완료 상태로 확인하고 §3의 방법으로 만들며 setup
-  timeout 안에 재현되지 않으면 실패한다. Runtime 값을 바꾸어 재시도하지 않는다.
+- Pending 상태는 public awaitable의 미완료 상태로 확인한다. 다른 host가 `paused`여서 기다리는 상태는 §3의 방법으로 만들고, 나머지는
+  각 시나리오의 시작 조건을 따른다. Setup timeout 안에 재현되지 않으면 실패한다. Runtime 값을 바꾸어 재시도하지 않는다.
 - 정상 terminal, route 제거와 Shutdown 결과는 operation마다 하나만 발생한다.
 - Terminal 뒤 capacity·route 복구가 기존 operation을 자동 재제출하지 않는다.
 - Public API 형태와 internal resource cleanup은 언어별 interface·contract test가 별도로 검증한다.

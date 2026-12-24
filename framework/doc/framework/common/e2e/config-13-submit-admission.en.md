@@ -58,8 +58,10 @@ A backpressure scenario makes the receiving host `paused` so that the sending si
 receiving host uses public `MaxQueuedApplicationJobs = 1` and a handler-start gate. One blocker job is
 sent, and public status shows `queued` 1 and pressure state `paused`. The state takes time to reach the
 sending side, so before it starts the operation under test, the source endpoint sends probe sends one at
-a time and confirms by bounded polling that one stays without a terminal. Probes that completed before
-that were received normally, and each must run once after the gate opens. Only the public effective max,
+a time on the same path as that operation, and confirms by bounded polling that one stays without a
+terminal. A probe that completed normally before that was accepted by the source's queue, which doesn't
+mean that it reached the receiving host. In a scenario that keeps the connection and opens the gate, each
+of those probes must also run once. Only the public effective max,
 `queued`, pressure state, and waiter are read. If the needed pending state isn't created within the common setup
 timeout, it ends as a scenario setup failure, without growing the
 payload size, socket buffer, repeat count, or queue cap during the run.
@@ -124,9 +126,9 @@ complete normally, processed at most once by the handler?
 
 Priority: `P0`
 
-A send that waits because the receiving host is `paused` stays pending regardless of elapsed
-time, and gets a terminal only from capacity recovery or Shutdown. This
-scenario doesn't verify the size of an internal pending waiter.
+A send that waits because the receiving host is `paused` doesn't end because of elapsed time alone. It
+gets a terminal only from capacity recovery, route removal, or Shutdown. This scenario covers recovery
+and Shutdown, and doesn't verify the size of an internal pending waiter.
 
 **Verification question:** Does a pending send that waits a long time not
 end with `DeadlineExceeded`, and end exactly once with normal completion
@@ -363,10 +365,12 @@ Actor relay use the same wait, Shutdown, and non-replay rule?
   fresh Sessions each. There are three pending variants, each on separate
   hosts so they don't share the number or memory of jobs.
   - The two remote ones make the receiving host `paused` with the method of §3.
-  - A local bound Session send creates a job on the same host, which isn't
-    stopped by number. That host sets a small `CoreHwmMemoryLimitBytes` to lower
-    the limit on job memory, and blocker jobs fill it while the handler-start
-    gate is closed.
+    The receiving host is the Session owner for a bound Session send, and the
+    Actor owner for an Actor relay.
+  - A local bound Session send is submitted to the STREAM connection, so neither
+    the number nor the memory of jobs stops it. As in SA-E2E-16, the server send
+    HWM is set small and the server send gate is kept closed. After the normal
+    send, more are sent one at a time until one stays pending.
   - A local Session Actor relay doesn't wait for room for a packet already
     received, so it has no pending variant.
 - Procedure: Run a normal send once for each of the four combinations.
@@ -503,9 +507,10 @@ remote handler is still waiting?
 - Transport attempt, send-ready signal, private waiter, snapshot pass,
   socket buffer, and raw frame aren't an E2E pass condition.
 - A pending state is confirmed by the public awaitable's incomplete
-  state and created with the method of §3, and fails
-  if not reproduced within the setup timeout. It isn't retried by
-  changing a runtime value.
+  state. A wait for another host that is `paused` is created with the
+  method of §3, and the others follow the start condition of each
+  scenario. It fails if not reproduced within the setup timeout, and isn't
+  retried by changing a runtime value.
 - Exactly one of normal terminal, route removal, or Shutdown
   result occurs per operation.
 - Capacity/route recovery after terminal doesn't automatically

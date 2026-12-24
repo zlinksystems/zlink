@@ -252,9 +252,9 @@ preserve configuration/current while changing epoch, peak, and counters at one b
 
 - Start condition: A STREAM client sends two packets to a host with `MaxQueuedApplicationJobs = 1` and a
   handler-start gate. The first packet becomes `queued` 1, and because STREAM stops receiving when the
-  combined number reaches its limit, a capacity waiter appears.
-- Procedure: Read Core HWM and job queue snapshot, open the gate, complete work, call the
-  exact language `ResetCapacityMetrics`, and read again.
+  combined number reaches its limit, a capacity waiter appears. There is no other ingress.
+- Procedure: Confirm `queued` 1 and a capacity waiter by bounded polling, then read the Core HWM and job
+  queue snapshot. Open the gate, complete work, call the exact language `ResetCapacityMetrics`, and read again.
 - Verification: Before reset, Core budget/accounted/completion and job-queue effective/
   reserved/queued/in-use/peak/waiter/count/duration belong to one epoch. After reset,
   configuration/current stay, epoch increments by one, peak equals current, and
@@ -276,8 +276,9 @@ state?
 
 - Start condition: Two remote matching targets in different service node processes are
   ready. Only one target uses `MaxQueuedApplicationJobs = 1` and a handler-start gate.
-  A blocker job is sent, public status shows `queued` 1 and pressure state `paused`, and
-  a probe send to that target is confirmed to stay pending.
+  A blocker job is sent, and public status shows `queued` 1 and pressure state `paused`.
+  The source then sends probe sends to that target one at a time until bounded polling
+  confirms that one stays pending.
 - Procedure: The source submits a unique marker via Logical Multicast
   once, and reads the admittable target's evidence and RouteMesh
   status before and after.

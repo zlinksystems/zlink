@@ -540,8 +540,8 @@ relocation, observed serially?
 
 Priority: `P0`
 
-A `SpotWide` relocation does not put its entire durable ordered backlog into the Application Job
-Queue at once. A compatible target can hold a backlog larger than
+A `SpotWide` relocation moves its durable ordered backlog without reserving room for all of it in
+advance. A compatible target can hold a backlog larger than
 `EffectiveMaxQueuedApplicationJobs`, complete the owner transition, and, once target CAS makes
 dispatch runnable, run each record in order as its turn comes, without waiting for room. There
 is no relocation-only duplicate of a Spot, Actor, or stable-type slot, record, or byte capacity
@@ -551,8 +551,8 @@ blocker; ordinary placement eligibility and resource limits still apply.
 move the whole owner to target without a capacity blocker, then keep processing in order there?
 
 - Starting condition: A SpotWide Spot with several Actors and a target with compatible factories and
-  application version are prepared. Source accepts `N` public operation IDs before relocation, and
-  target's `MaxQueuedApplicationJobs` is set low enough that
+  application version are prepared. Source accepts `N` public operation IDs, which stay unexecuted
+  because it is kept from starting them, before relocation, and target's `MaxQueuedApplicationJobs` is set low enough that
   `N > target.EffectiveMaxQueuedApplicationJobs`. A separate no-candidate variant provides no
   compatible target because of its factory/application version. A separate selected-target variant
   satisfies eligibility, then has Restore reject the transferred state schema/type adapter.

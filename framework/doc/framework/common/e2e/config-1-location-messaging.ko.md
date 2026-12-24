@@ -394,7 +394,8 @@ scenario는 SS transport에 listener 상한을 추가하지 않고, 여러 크�
 
 우선순위: `P2`
 
-Handler의 시작을 기다리는 job이 경계에 닿으면 Provider는 상대에게 그만 보내라고 알린다. 알리기 전에 보낸 것은 계속 받고, handler가
+Handler의 시작을 기다리는 job이 경계에 닿으면 Provider는 상대에게 그만 보내라고 알린다. 알리기 전에 보낸 것은 job memory가 상한보다
+작으면 계속 받고, handler가
 시작해 `running`으로 돌아오면 기다리던 request가 같은 connection에서 이어져야 한다.
 
 **검증 질문:** Provider가 `paused`인 동안 public status가 그것을 표시하고, 그 전에 도착한 것과 기다리던 request가 handler 시작 뒤
@@ -402,10 +403,13 @@ Handler의 시작을 기다리는 job이 경계에 닿으면 Provider는 상대�
 
 - 시작 조건: Provider의 `MaxQueuedApplicationJobs`는 1이고 public handler-start gate가 첫 callback
   진입 직전에 닫혀 있다. Baseline request는 성공한 상태다.
-- 절차: 첫 command를 보내 public status에서 `queued` 1과 pressure state `paused`를 확인한다. Request를 하나씩 시작해 consumer에서
-  pending으로 남는 것이 나올 때까지 되풀이한다. Gate를 열어 handler가 시작하도록 하고 모든 request의 terminal과 queue status를 읽는다.
-- 검증: Gate 동안 effective max는 1이고 `queued`는 1 이상이다. `queued`가 effective max보다 커도 실패가 아니다. RouteMesh에서 온
-  것만으로는 capacity waiter가 생기지 않는다. Gate를 열면 `running`으로 돌아오고 모든 request가 각각 정확히 한 번 처리된다.
+- 절차: 작은 command 하나를 보내 public status에서 `queued` 1과 pressure state `paused`를 확인한다. Gate가 reply를 막으므로 request가
+  pending인 것만으로는 전송을 기다리는지 알 수 없다. 그래서 같은 경로로 one-way send를 하나씩 보내 pending으로 남는 것을 확인한 뒤
+  request 하나를 시작한다. Request의 deadline 전에 gate를 열어 handler가 시작하도록 하고, 모든 send와 request의 terminal과 queue status를
+  읽는다.
+- 검증: Gate 동안 effective max는 1이고 `queued`는 1 이상이다. `queued`가 effective max보다 커도 실패가 아니다. Job memory가
+  상한보다 작으므로 RouteMesh에서 온 것만으로는 capacity waiter가 생기지 않는다. Gate를 열면 `running`으로 돌아오고 모든 send와
+  request가 각각 정확히 한 번 처리된다.
   Drop이나 generic capacity error가 없고 public RouteMesh status는 ready를 유지한다.
 - 세부 동작: [Framework API §2.1](../spec/server/00-foundation/06-framework-api.ko.md),
   [runtime monitoring §2.1](../spec/server/06-observability/01-runtime-monitoring.ko.md)과

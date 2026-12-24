@@ -1930,7 +1930,8 @@ RouteMesh의 별도 Completion connection과 ClientServer의 single FIFO·HWM·P
 
 ### 23.4 Application job queue의 manual job 수 선택
 
-이 수는 상대에게 그만 보내라고 알리는 경계를 정하고, STREAM·PUB/SUB·Classic fanout에는 받아 두는 수의 상한이다. RouteMesh와
+이 수는 상대에게 그만 보내라고 알리는 경계를 정한다. STREAM·PUB/SUB·Classic fanout은 셋의 기다리는 job과 미리 확보한 permit을
+합한 수가 여기에 닿으면 새로 받지 않으며, 이미 받은 record에서 생긴 job으로 이 수를 넘을 수 있다. RouteMesh와
 ClientServer가 받기를 멈추는 것은 job memory의 상한이고 설정하지 않는다. Manual 후보는 public status가 제공하는 `queued` sample
 분포와 peak를 근거로 정한다.
 값의 정의는 [Application job queue][queue]를 참조하며 active handler·async wait 수를 더하지 않는다.

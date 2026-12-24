@@ -50,8 +50,11 @@ held by ordinary send/receive queues per origin. The framework's application job
 received jobs that wait to start a handler across the whole host instance. It counts two things, for
 two purposes.
 
-- **By their number** it tells peers to stop sending. What arrives until a peer stops is still received.
-- **By their memory** it stops receiving. At the limit, no new message is received.
+- **By their number** it tells peers to stop sending. What arrives until a peer stops is still received
+  while there is memory to spare.
+- **By their memory** it stops receiving. At the limit, no new ordinary message is received. What was
+  already being received then, and what is identified as a terminal reply or error before it is received,
+  are not limited.
 
 A RouteMesh or ClientServer peer can be told, so these stop by memory only. There is no way to tell a
 STREAM, PUB/SUB, or Classic fanout peer, so these also stop by number. The exact rules are in the
@@ -94,16 +97,17 @@ ceiling gets reached.
 
 ### 3.2 How Receive-Side Delay Propagates to Sends
 
-Two things happen in turn. The receiver first tells its peers to stop sending, and if work still piles
-up, it stops receiving.
+The receiver does two things. When the number of waiting jobs reaches a threshold, it tells its peers to
+stop sending, and when the memory of those jobs reaches its limit, it stops receiving. The two are
+decided separately, so with large messages it can stop receiving before it tells anyone.
 
-**First — it tells the peers.** When handlers fall behind and the number of waiting jobs reaches its
-threshold (80% by default), the receiver tells its RouteMesh and ClientServer peers to stop sending. A
-new `send` on a peer that was told waits. What was already sent keeps arriving, and the receiver takes
-all of it through to a handler. When the number falls to the other threshold (60% by default), it tells
-them that they can send again. Most overloads stop here.
+**When the number reaches its threshold — it tells the peers.** When handlers fall behind and the number
+of waiting jobs reaches its threshold (80% by default), the receiver tells its RouteMesh and ClientServer
+peers to stop sending. A new `send` on a peer that was told waits. What was already sent keeps arriving,
+and the receiver takes it too while there is memory to spare. When the number falls to the other
+threshold (60% by default) or below, it tells them that they can send again.
 
-When a peer can't be told, or work still piles up afterwards, it passes through three stages.
+When a peer can't be told, or the memory reaches its limit, it passes through three stages.
 
 **Stage 1 — the memory of the received jobs reaches its limit.** The framework does not receive the next
 ordinary message. STREAM, PUB/SUB, and Classic fanout also stop when their combined number reaches its
@@ -233,8 +237,10 @@ to a flow that sends another request from inside a handler.**
 
 A timeout isn't a knob to tune backpressure — it's **the boundary where you stop waiting.**
 When the timeout passes, or you cancel, while the request waits for a send slot, the framework withdraws
-it, so it isn't sent even after a slot opens. When the caller ends on a timeout after the request was
-sent, the remote handler's execution isn't cancelled or rolled back.
+it and starts no new transmission after that, even when a slot opens. A transmission that had already
+started at that moment can still go out, so a timeout or a cancellation doesn't prove that the request
+wasn't sent. When the caller ends on a timeout after the request was sent, the remote handler's execution
+isn't cancelled or rolled back.
 
 ## 5. Options That Affect This
 
@@ -245,7 +251,7 @@ sent, the remote handler's execution isn't cancelled or rolled back.
 | `sendHighWaterMark` | Bytes that can be held **to send**, per peer. `0` means unlimited | `configureRouterSocket()` |
 | `receiveHighWaterMark` | Bytes that can be held **after receiving**, per peer. `0` means unlimited | `configureRouterSocket()` |
 | `coreHwmMemoryLimitBytes` · `coreHwmBudgetBytes` · `CoreHwmProfile` | The Core context's ordinary-queue byte budget | root inbound-dispatch configuration |
-| `ApplicationJobQueueProfile` · `maxQueuedApplicationJobs` · pause/resume thresholds | The number of jobs at which peers are told to stop sending. For STREAM, PUB/SUB, and Classic fanout, also the limit on the number received and waiting | root inbound-dispatch configuration |
+| `ApplicationJobQueueProfile` · `maxQueuedApplicationJobs` · pause/resume thresholds | The number of jobs at which peers are told to stop sending. For STREAM, PUB/SUB, and Classic fanout, also the number at which they stop receiving | root inbound-dispatch configuration |
 
 Send, reply, relay, and each target submission of a committed Logical Multicast have no time limit
 or caller cancellation. Route resolution and ClientServer ready waits follow the same contract.
@@ -333,8 +339,9 @@ This participates in backpressure alongside Core HWM, but does not count the byt
 
 Manual `maxQueuedApplicationJobs` is an exact number of jobs in `1..2,147,483,647`, and the two
 thresholds below are calculated from it. It does not limit what RouteMesh and ClientServer receive, so
-more jobs than this can wait. For STREAM, PUB/SUB, and Classic fanout it is the limit on their combined
-number received and waiting. `0` is not unlimited; it is a startup configuration error. Without a manual value, the framework
+more jobs than this can wait. STREAM, PUB/SUB, and Classic fanout stop receiving when their waiting jobs
+and the room they reserved in advance together reach this number. When one received message creates more
+jobs, the total can go above it. `0` is not unlimited; it is a startup configuration error. Without a manual value, the framework
 calculates the value once at startup from the effective processor count and profile.
 
 By default, the framework changes to `paused` when the waiting jobs reach 80% of this number
@@ -364,8 +371,9 @@ memory at the target CPU usage and acceptable latency, then set the manual numbe
 There is no need to lower this number for large payloads. When the memory of the received jobs reaches
 its limit, receiving stops even when they are few.
 
-At a limit, new ordinary ingress waits for room in oldest-waiter order.
-Terminal reply/error completion identifiable before receive does not use this permit, and
+At the memory limit, all new ordinary ingress waits for room. When the combined number reaches its limit,
+only STREAM, PUB/SUB, and Classic fanout wait. When room appears, the source that has waited longest among
+those that can receive at that moment goes first. Terminal reply/error completion identifiable before receive does not use this permit, and
 `maxMessageSize` remains an independent single-message cap.
 
 ## 6. How to Confirm Congestion Is Happening

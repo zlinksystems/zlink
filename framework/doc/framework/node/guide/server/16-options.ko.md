@@ -86,7 +86,7 @@ Core HWM은 ordinary queue가 보유한 byte를 제한한다. Application job qu
 | `coreHwmBudgetBytes` | profile 계산보다 우선하는 manual Core budget | 지정 안 함 |
 | `CoreHwmProfile` | Core Auto-budget profile | `Balanced` |
 | `ApplicationJobQueueProfile` | job 수를 계산할 profile | `Balanced` |
-| `maxQueuedApplicationJobs` | profile 계산을 대체하는 정확한 job 수. 아래 두 경계를 이 수로 계산한다. STREAM·PUB/SUB·Classic fanout에는 셋을 합해 받아 두는 수의 상한 | 지정 안 함 |
+| `maxQueuedApplicationJobs` | profile 계산을 대체하는 정확한 job 수. 아래 두 경계를 이 수로 계산한다. STREAM·PUB/SUB·Classic fanout은 셋의 기다리는 job과 미리 확보한 자리를 합한 수가 여기에 닿으면 새로 받지 않는다. 이미 받은 것에서 생긴 job으로 이 수를 넘을 수 있다 | 지정 안 함 |
 | `applicationJobQueuePauseThresholdPercent` | 상대에게 그만 보내라고 알리는 비율 | 80 |
 | `applicationJobQueueResumeThresholdPercent` | 다시 보내도 된다고 알리는 비율 | 60 |
 

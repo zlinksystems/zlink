@@ -189,8 +189,8 @@ Count가 실제 create 결과와 다르면 scale-out 판단이 잘못된다.
 epoch·peak·counter가 한 경계에서 바뀌는가.
 
 - 시작 조건: `MaxQueuedApplicationJobs = 1`과 handler-start gate를 쓰는 host에 STREAM client가 packet 둘을 보낸다. 첫 packet이
-  `queued` 1이 되고, STREAM은 합한 수가 상한에 닿으면 받기를 멈추므로 capacity waiter가 생긴다.
-- 절차: Core HWM과 job queue snapshot을 읽고 gate를 열어 작업을 완료한 뒤 exact language의
+  `queued` 1이 되고, STREAM은 합한 수가 상한에 닿으면 받기를 멈추므로 capacity waiter가 생긴다. 다른 유입은 없다.
+- 절차: `queued` 1과 capacity waiter를 bounded polling으로 확인한 뒤 Core HWM과 job queue snapshot을 읽는다. Gate를 열어 작업을 완료한 뒤 exact language의
   `ResetCapacityMetrics`를 호출하고 다시 읽는다.
 - 검증: Reset 전 Core budget/accounted/completion과 job queue effective/reserved/queued/in-use/peak/
   waiter/count/duration이 같은 epoch에 속한다. Reset 뒤 configuration/current는 유지되고 epoch은 1 증가하며
@@ -210,7 +210,8 @@ Logical Multicast는 target별 delivery report를 반환하지 않는다. 한 re
 
 - 시작 조건: 서로 다른 service node process에 있는 두 remote matching target이 ready다. 한 target만
   `MaxQueuedApplicationJobs = 1`과 handler-start gate를 사용한다. Blocker job을 보내
-  public status에서 `queued` 1과 pressure state `paused`를 확인하고, 그 target으로 보낸 probe send가 pending으로 남는 것을 확인한다.
+  public status에서 `queued` 1과 pressure state `paused`를 확인한다. 이어서 source가 그 target으로 probe send를 하나씩 보내 pending으로
+  남는 것을 bounded polling으로 확인한다.
 - 절차: Source가 고유 marker를 Logical Multicast로 한 번 제출하고, 수락 가능한 target evidence와 전후
   RouteMesh status를 읽는다.
 - 검증: Public submit은 target별 결과 없이 정식 terminal 의미로 끝나며 수락 가능한 target은 marker를

@@ -27,8 +27,9 @@ Framework host의 backpressure는 서로 다른 두 자원을 제한한다. Core
 queue에 남아 있는 byte를 보낸 곳마다 제한한다. Framework의 Application job queue는 받아 둔 채 handler 실행을
 기다리는 job을 host instance 전체에서 센다. 세는 것은 둘이고 쓰임이 다르다.
 
-- **수**로는 상대에게 그만 보내라고 알린다. 상대가 멈출 때까지 도착하는 것은 계속 받는다.
-- **memory**로는 받기를 멈춘다. 상한에 닿으면 새 message를 받지 않는다.
+- **수**로는 상대에게 그만 보내라고 알린다. 상대가 멈출 때까지 도착하는 것은 memory에 여유가 있는 동안 계속 받는다.
+- **memory**로는 받기를 멈춘다. 상한에 닿으면 새 일반 message를 받지 않는다. 그때 이미 받고 있던 것과, 받기 전에 최종
+  reply·error로 식별되는 것은 이 제한을 받지 않는다.
 
 RouteMesh와 ClientServer의 상대에게는 알릴 수 있으므로 memory로만 멈춘다. STREAM, PUB/SUB, Classic fanout의 상대에게는
 알릴 방법이 없어 수로도 멈춘다. 정확한 규칙은
@@ -68,14 +69,14 @@ receive queue에 쌓이고, 그 queue가 차면 보낸 곳별 byte HWM이 압력
 
 ### 3.2 수신 지연이 송신으로 전파되는 경로
 
-두 가지가 차례로 일어난다. 받는 쪽은 먼저 상대에게 그만 보내라고 알리고, 그래도 쌓이면 받기를 멈춘다.
+받는 쪽은 두 가지를 한다. 기다리는 job의 수가 경계에 닿으면 상대에게 그만 보내라고 알리고, 그 job의 memory가 상한에 닿으면
+받기를 멈춘다. 둘은 따로 정해지므로, 큰 message가 몰리면 알리기 전에 받기를 먼저 멈출 수도 있다.
 
-**먼저 — 상대에게 알린다.** 받는 쪽 handler가 처리 속도를 못 따라가 기다리는 job의 수가 경계(기본 80%)에 닿으면,
+**수가 경계에 닿으면 — 상대에게 알린다.** 받는 쪽 handler가 처리 속도를 못 따라가 기다리는 job의 수가 경계(기본 80%)에 닿으면,
 RouteMesh와 ClientServer의 상대에게 그만 보내라고 알린다. 알림을 받은 쪽의 새 `send`는 기다린다. 이미 보낸 것은 계속 도착하고,
-받는 쪽은 그것을 모두 받아 handler까지 보낸다. 수가 다른 경계(기본 60%) 아래로 내려가면 다시 보내도 된다고 알린다.
-대부분의 과부하는 여기서 멈춘다.
+받는 쪽은 memory에 여유가 있으면 그것도 받는다. 수가 다른 경계(기본 60%) 이하로 내려가면 다시 보내도 된다고 알린다.
 
-알릴 수 없거나 알린 뒤에도 쌓이면 아래 세 단계를 거친다.
+알릴 수 없는 상대이거나 memory가 상한에 닿으면 아래 세 단계를 거친다.
 
 **1단계 — 받아 둔 job의 memory가 상한에 닿는다.** Framework는 다음 일반 message를 받지 않는다. STREAM, PUB/SUB, Classic
 fanout은 셋을 합한 수가 상한에 닿아도 받지 않는다.
@@ -264,7 +265,8 @@ request는 보낼 자리와 상대의 reply를 모두 기다리므로, 정체가
 
 
 timeout은 backpressure를 조절하는 수단이 아니라 **더 기다리지 않는 경계**다. 보낼 자리를 기다리는 동안 timeout이 지나거나
-취소하면 Framework는 그 request를 거두므로, 자리가 나도 전송하지 않는다. 이미 전송된 뒤에 호출자가 timeout으로 끝나면
+취소하면 Framework는 그 request를 거두고, 그 뒤에는 자리가 나도 새로 전송하지 않는다. 다만 거두는 순간 이미 시작한 전송은 나갈
+수 있으므로, timeout이나 취소로 끝났다고 해서 전송되지 않았다고 볼 수는 없다. 이미 전송된 뒤에 호출자가 timeout으로 끝나면
 remote handler의 실행은 취소되거나 되돌려지지 않는다.
 
 ## 5. 영향을 주는 옵션
@@ -276,7 +278,7 @@ remote handler의 실행은 취소되거나 되돌려지지 않는다.
 | `SendHighWaterMark` | 상대별로 **보내려고** 보관할 수 있는 byte. `0`은 무제한 | `ConfigureRouterSocket()` |
 | `ReceiveHighWaterMark` | 상대별로 **받아서** 보관할 수 있는 byte. `0`은 무제한 | `ConfigureRouterSocket()` |
 | `CoreHwmMemoryLimitBytes` · `CoreHwmBudgetBytes` · `CoreHwmProfile` | Core context의 ordinary queue byte budget | root inbound-dispatch 설정 |
-| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume threshold | 상대에게 그만 보내라고 알리는 job 수의 경계. STREAM·PUB/SUB·Classic fanout에는 받아 두는 수의 상한 | root inbound-dispatch 설정 |
+| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume threshold | 상대에게 그만 보내라고 알리는 job 수의 경계. STREAM·PUB/SUB·Classic fanout에는 새로 받기를 멈추는 수 | root inbound-dispatch 설정 |
 
 Send·reply·relay와 commit된 Logical Multicast의 target별 제출에는 시간 상한과 caller cancellation이 없다.
 Route resolve와 ClientServer ready 대기도 같은 계약을 따른다. Request timeout은 outbound admission과
@@ -352,8 +354,9 @@ snapshot의 current·peak byte, blocked ratio, throughput, latency와 process me
 | 설정 | `CoreHwmMemoryLimitBytes` · `CoreHwmBudgetBytes` · `CoreHwmProfile` | `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · `ApplicationJobQueuePauseThresholdPercent` · `ApplicationJobQueueResumeThresholdPercent` |
 
 Manual `MaxQueuedApplicationJobs`는 `1..2,147,483,647` 범위의 정확한 job 수이고, 아래 두 경계를 이 수로 계산한다. RouteMesh와
-ClientServer가 받는 수를 제한하지 않으므로 기다리는 job이 이보다 많을 수 있다. STREAM, PUB/SUB, Classic fanout에는 셋을 합해 받아
-두는 수의 상한이다. `0`은 unlimited가 아니라 startup configuration error다. Manual 값이 없으면 effective processor 수와 profile을 사용해
+ClientServer가 받는 수를 제한하지 않으므로 기다리는 job이 이보다 많을 수 있다. STREAM, PUB/SUB, Classic fanout은 셋의 기다리는
+job과 미리 확보한 자리를 합한 수가 여기에 닿으면 새로 받지 않는다. 이미 받은 message 하나에서 job이 더 생기면 이 수를 넘을 수
+있다. `0`은 unlimited가 아니라 startup configuration error다. Manual 값이 없으면 effective processor 수와 profile을 사용해
 startup에서 한 번 계산한다.
 
 Framework는 기본적으로 기다리는 job이 이 수의 80%에 도달하면 `paused`, 60% 이하로
@@ -382,8 +385,9 @@ Pressure 상태 자체는 readiness나 liveness를 바꾸지 않는다.
 
 큰 payload가 몰려도 이 수를 낮출 필요가 없다. 받아 둔 job의 memory가 상한에 닿으면 수가 적어도 받기를 멈춘다.
 
-상한에 도달하면 새 일반 message는 가장 오래 기다린 source부터 자리가 날 때까지 기다린다. Receive 전에 식별할 수
-있는 최종 reply·error는 이 처리 자리를 사용하지 않는다.
+Memory가 상한에 닿으면 새 일반 message는 모두 자리가 날 때까지 기다린다. 합한 수가 상한에 닿으면 STREAM, PUB/SUB, Classic
+fanout만 기다린다. 자리가 나면 그때 받을 수 있는 source 가운데 가장 오래 기다린 것이 먼저 받는다. Receive 전에 식별할 수 있는
+최종 reply·error는 이 처리 자리를 사용하지 않는다.
 
 ## 6. 정체 발생 확인 방법
 

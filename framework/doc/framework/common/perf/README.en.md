@@ -1913,8 +1913,9 @@ connection and ClientServer's single FIFO/HWM/PAUSED with [Queue §3][queue] and
 
 ### 23.4 Selecting The Manual Number Of Application Jobs
 
-This number sets the threshold at which peers are told to stop sending, and for STREAM, PUB/SUB, and
-Classic fanout it limits the number received and waiting. RouteMesh and ClientServer stop receiving at the
+This number sets the threshold at which peers are told to stop sending. STREAM, PUB/SUB, and Classic fanout
+stop receiving when their waiting jobs and the permits they reserved in advance together reach it, and jobs
+created from records already received can go above it. RouteMesh and ClientServer stop receiving at the
 limit on job memory, which is not a setting. Choose manual candidates from public `queued` samples and
 observed peaks.
 [Application job queue][queue] owns their definitions; do not add active-handler or async-wait counts.
