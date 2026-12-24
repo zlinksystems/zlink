@@ -397,6 +397,9 @@
         ["ownerLeaseEnded", "callerObservedClosingForRelease"],
         ["callerObservedClosingForRelease", "releaseCommitted"]
       ],
+      "requiredCallerOrder": [
+        ["releaseStarted", "retryDestroyReturned"]
+      ],
       "observe": ["exactAuthorityReads", "exactLeaseReadsWithStoreTime", "publicApiResults", "providerReadAndCommitEvents", "transportFrames"]
     }
   ],

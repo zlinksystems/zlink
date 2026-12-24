@@ -200,6 +200,8 @@ internal sealed class ActorDestroyCommands(
                     ?? throw new InvalidOperationException(
                         "The original ActorRef was not captured."
                     );
+                if (label == "retry" && events.Scenario == "f")
+                    store.ExpectRelease();
                 var started = DateTimeOffset.UtcNow;
                 var destroy = actors.DestroyAsync(oldRef, cancellationToken).AsTask();
                 if (label == "admission")

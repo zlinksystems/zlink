@@ -328,6 +328,7 @@ public final class ActorDestroyScenario {
                     case "fail" -> "failedDestroyReturned";
                     default -> "destroyReturned";
                 };
+        if (label.equals("retry") && scenario.equals("f")) store.expectRelease();
         var deadline = Instant.now().plus(REQUEST_TIMEOUT);
         var call = actors.destroy(original).toCompletableFuture();
         if (label.equals("admission")) events.emitAt(deadline, "destroyDeadline");

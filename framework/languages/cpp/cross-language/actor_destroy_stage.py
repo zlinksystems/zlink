@@ -86,18 +86,29 @@ def snapshot(host, label):
             if key not in ("event", "timeUs", "label")}
 
 
-def order(fixture, *hosts):
+def event_name(row):
     # These events identify the request by label in all four hosts.
-    labeled_events = {
+    return {
         ("destroyReturned", "retry"): "retryDestroyReturned",
         ("probeReturned", "pending-cas"): "pendingCasProbeReturned",
         ("probeHandled", "retry"): "retryProbeHandled",
         ("probeReturned", "post-commit"): "postCommitProbeReturned",
-    }
+    }.get((row["event"], row.get("label")), row["event"])
+
+
+def caller_order(fixture, caller):
+    # One host appends its events in the order they happen; no clock is compared.
+    names = [event_name(row) for row in caller.rows(caller.events)]
+    for earlier, later in fixture["requiredCallerOrder"]:
+        if earlier not in names or later not in names or names.index(earlier) >= names.index(later):
+            raise ValueError(f"requiredCallerOrder: {earlier} must precede {later}")
+
+
+def order(fixture, *hosts):
     observed = {}
     for host in hosts:
         for row in host.read():
-            name = labeled_events.get((row["event"], row.get("label")), row["event"])
+            name = event_name(row)
             timestamp = int(row["timeUs"])
             observed[name] = min(observed.get(name, timestamp), timestamp)
     for earlier, later in fixture["requiredOrder"]:
@@ -349,6 +360,7 @@ def run(fixture, root, run_id, scenario, control, caller_language):
             caller.result("destroy", "destroyReturned", "retry",
                           kind=str(steps[2]["value"]).lower())
             # Destroy starts the release; the contract does not order its commit with the return.
+            caller_order(case["f"], caller)
             verify_release(caller, closing, steps[2]["releaseBatch"])
             owner.count("ownerLeaseEnded", 1)
             caller.count("ownerLeaseEnded", 0)
