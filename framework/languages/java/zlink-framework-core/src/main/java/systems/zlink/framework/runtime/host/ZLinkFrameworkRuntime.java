@@ -2439,10 +2439,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         inCapacityStateLane(
                 () -> {
                     if (!coreHwmContextActive.get()) return null;
-                    coreHwmBudgetSnapshot()
-                            .ifPresent(snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
-                    coreHwmContextActive.set(false);
-                    if (interruptSubmissions) backendContext.shutdown();
+                    try {
+                        coreHwmBudgetSnapshot()
+                                .ifPresent(
+                                        snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
+                    } finally {
+                        coreHwmContextActive.set(false);
+                        if (interruptSubmissions) backendContext.shutdown();
+                    }
                     return null;
                 });
     }

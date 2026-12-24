@@ -1,12 +1,16 @@
 package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
@@ -15,6 +19,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -43,7 +48,7 @@ final class ZLinkFanoutPublishShutdownTest {
         options.addFanoutChannel(CHANNEL)
                 .setNoDrop(true)
                 .setSendTimeout(
-                        stop == Stop.AT_DEADLINE ? Duration.ofSeconds(60) : Duration.ofSeconds(1))
+                        stop == Stop.AT_DEADLINE ? Duration.ofSeconds(60) : Duration.ofSeconds(3))
                 .enablePublisher(endpoint);
         var runtime = ZLinkFrameworkRuntimeTestAccess.start(options, backend);
         var publisherDone = new CompletableFuture<Void>();
@@ -63,8 +68,16 @@ final class ZLinkFanoutPublishShutdownTest {
                                         try {
                                             runtime.fanout()
                                                     .publish(CHANNEL, TOPIC, PAYLOAD)
-                                                    .submit();
-                                            publisherDone.complete(null);
+                                                    .submit()
+                                                    .whenComplete(
+                                                            (ignored, failure) -> {
+                                                                if (failure == null)
+                                                                    publisherDone.complete(null);
+                                                                else
+                                                                    publisherDone
+                                                                            .completeExceptionally(
+                                                                                    failure);
+                                                            });
                                         } catch (Throwable failure) {
                                             publisherDone.completeExceptionally(failure);
                                         }
@@ -89,7 +102,16 @@ final class ZLinkFanoutPublishShutdownTest {
                 }
                 awaitStop(CompletableFuture.runAsync(runtime::close));
             }
-            publisherDone.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            var publication =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> publisherDone.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            var failure = assertInstanceOf(ZLinkFrameworkException.class, publication.getCause());
+            assertEquals(
+                    stop == Stop.AT_DEADLINE
+                            ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                            : ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    failure.kind());
         } finally {
             if (!stopping) awaitStop(CompletableFuture.runAsync(runtime::close));
         }
@@ -104,8 +126,9 @@ final class ZLinkFanoutPublishShutdownTest {
                 fullSince = 0;
             } else {
                 long now = System.nanoTime();
+                // A slow machine refuses a publication for a moment before the buffers are full.
                 if (fullSince == 0) fullSince = now;
-                else if (now - fullSince >= TimeUnit.MILLISECONDS.toNanos(150)) return;
+                else if (now - fullSince >= TimeUnit.SECONDS.toNanos(1)) return;
             }
             Thread.yield();
         }

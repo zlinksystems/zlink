@@ -1479,6 +1479,9 @@ public final class ZLinkChannelRuntime
                 }
             } catch (TimeoutException expired) {
                 onSubmissionDeadline.run();
+            } catch (InterruptedException interrupted) {
+                onSubmissionDeadline.run();
+                throw interrupted;
             } finally {
                 submissions.join();
                 closeSpotRouteBridges();

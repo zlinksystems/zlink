@@ -236,6 +236,89 @@ final class ZLinkChannelShutdownInFlightTest {
     }
 
     @Test
+    void interruptedSubmissionWaitRunsTheDeadlineCallbackBeforeItWaitsOn() throws Exception {
+        var router = new ReplyingRouter();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("orders").server().listen(0);
+        var backend = router.backend();
+        var closer = new CompletableFuture<Thread>();
+        ExecutorService executor = ZLinkChannelRuntime.createInfrastructureExecutor();
+        var observed =
+                (ExecutorService)
+                        Proxy.newProxyInstance(
+                                ExecutorService.class.getClassLoader(),
+                                new Class<?>[] {ExecutorService.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("shutdown"))
+                                        closer.complete(Thread.currentThread());
+                                    return method.invoke(executor, arguments);
+                                });
+        var runtime =
+                new ZLinkChannelRuntime(
+                        backend,
+                        backend.createContext(),
+                        true,
+                        null,
+                        null,
+                        options.registration(),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.services(),
+                        null,
+                        (ignoredBackend, ignoredKey) ->
+                                (ignoredSubmission, ignoredCleanup) -> {
+                                    throw new AssertionError("unexpected one-way admission");
+                                },
+                        System::nanoTime,
+                        java.util.concurrent.locks.LockSupport::parkNanos,
+                        Executors.newSingleThreadScheduledExecutor(
+                                Thread.ofPlatform().daemon().factory()),
+                        observed);
+        CompletableFuture<Void> closing;
+        var replying =
+                CompletableFuture.runAsync(() -> router.replyThrough(runtime, ReplyPath.RECEIVED));
+        try {
+            assertTrue(router.entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            var submissionDeadline = new CountDownLatch(1);
+            closing =
+                    runtime.closeAsync(
+                                    System.nanoTime() + TimeUnit.HOURS.toNanos(1),
+                                    submissionDeadline::countDown)
+                            .toCompletableFuture();
+            var closeThread = closer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitSubmissionWait(closeThread);
+            closeThread.interrupt();
+            assertTrue(submissionDeadline.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            assertAwaitsSubmissions(closing);
+            assertFalse(router.closed.get());
+        } finally {
+            router.release.countDown();
+            replying.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        }
+        var failure =
+                assertThrows(
+                        ExecutionException.class,
+                        () -> closing.get(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(InterruptedException.class, failure.getCause().getClass());
+        assertTrue(router.closed.get());
+    }
+
+    /** Returns once the close waits for the submissions inside the binding. */
+    private static void awaitSubmissionWait(Thread closeThread) throws TimeoutException {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (System.nanoTime() < limit) {
+            var frames = closeThread.getStackTrace();
+            for (int index = 1; index < frames.length; index++) {
+                if (frames[index].getMethodName().equals("closeCore")
+                        && frames[index - 1].getMethodName().equals("get")) {
+                    return;
+                }
+            }
+            Thread.yield();
+        }
+        throw new TimeoutException("observe the wait for submissions inside the binding");
+    }
+
+    @Test
     void closeAwaitsBothReplyAndPublishSubmissions() throws Exception {
         var router = new ReplyingRouter();
         var entered = new CountDownLatch(1);
