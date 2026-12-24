@@ -200,7 +200,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                 var peer = new ZLinkJavaRawMeshNode(context, "mesh")) {
             admit(local, peer, "ending-exchange");
             var hello = new Submission(false, submissionEndsAsItIsAwaited);
-            putExchange(local, peer, hello);
+            putExchange(local, peer, hello, null);
             sendAdmission(peer, local, ServiceRecord.ADMIT_FIELD_NUMBER);
             await(hello.awaited::isDone);
             if (submissionEndsAsItIsAwaited) {
@@ -226,7 +226,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                 var peer = new ZLinkJavaRawMeshNode(context, "mesh")) {
             admit(local, peer, "two-submissions");
             var admit = new Submission(false, false);
-            putExchange(local, peer, new Submission(true, false)).admitSubmission = admit;
+            putExchange(local, peer, new Submission(true, false), admit);
             sendAdmission(peer, local, ServiceRecord.ADMIT_FIELD_NUMBER);
             await(admit.awaited::isDone);
             assertTrue(local.helloExchanges.containsKey(peer.routingId()));
@@ -244,8 +244,11 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
         await(() -> !local.helloExchanges.containsKey(peer.routingId()));
     }
 
-    private static ZLinkJavaRawMeshNode.HelloExchange putExchange(
-            ZLinkJavaRawMeshNode local, ZLinkJavaRawMeshNode peer, Submission hello)
+    private static void putExchange(
+            ZLinkJavaRawMeshNode local,
+            ZLinkJavaRawMeshNode peer,
+            Submission hello,
+            Submission admit)
             throws Exception {
         String connectionId = local.topology.peer(peer.routingId()).orElseThrow().connectionId();
         var exchange =
@@ -254,8 +257,8 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                         Long.parseUnsignedLong(connectionId, 16),
                         hello,
                         descriptor(local));
+        exchange.admitSubmission = admit;
         local.helloExchanges.put(peer.routingId(), exchange);
-        return exchange;
     }
 
     /** A handshake submission that can end at the two points where its exchange looks at it. */
