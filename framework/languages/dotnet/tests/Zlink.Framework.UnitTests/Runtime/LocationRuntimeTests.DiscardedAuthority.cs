@@ -504,6 +504,8 @@ public sealed partial class LocationRuntimeTests
         var discardFailure = await Record.ExceptionAsync(() =>
             runtime.DiscardLocationExecutionAsync(actor).AsTask()
         );
+        // The failed step does not keep the steps after it from running.
+        Assert.False(runtime.TryGetActorState(actorId, out _));
         var sinkError = await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var shutdownFailure = await Record.ExceptionAsync(() =>
             runtime.ForceStopAsync(CancellationToken.None).AsTask()
@@ -1331,6 +1333,7 @@ public sealed partial class LocationRuntimeTests
     {
         public IZLinkSpotContext Context { get; } = context;
         public int Messages;
+        public int Ticks;
 
         public void Configure()
         {
@@ -1361,6 +1364,19 @@ public sealed partial class LocationRuntimeTests
 
         public ValueTask OnLeaveActorAsync(OutageExecutionActor actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
+    }
+
+    private sealed class DiscardedAuthorityTick : IZLinkSpotTimerHandler<DiscardedAuthoritySpot>
+    {
+        public ValueTask HandleAsync(
+            DiscardedAuthoritySpot spot,
+            ZLinkTimerTick tick,
+            CancellationToken ct
+        )
+        {
+            Interlocked.Increment(ref spot.Ticks);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class DiscardedAuthoritySpotRequestHandler

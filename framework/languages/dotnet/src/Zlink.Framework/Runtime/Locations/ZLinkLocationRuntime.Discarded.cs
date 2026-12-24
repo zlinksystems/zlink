@@ -132,6 +132,13 @@ internal sealed partial class ZLinkLocationRuntime
         if (outage is { Discarded: true })
             outage = null;
         outage?.RequireReplacement();
+        // An object that opens now was judged with the token that this turn drops.
+        foreach (var reopening in _reopening)
+            if (
+                outage?.Executions.Contains(reopening.Execution) != true
+                && !HasEnded(reopening.Execution)
+            )
+                FenceReopeningOnLane(reopening);
         var discarded = new HashSet<object>();
         var settling = new List<(object Execution, Task Settled)>();
         foreach (var execution in CaptureExecutions?.Invoke() ?? new HashSet<object>())
@@ -192,16 +199,32 @@ internal sealed partial class ZLinkLocationRuntime
             _ => false,
         };
 
+    // The relocated objects that open now. Only the state lane reads and writes it.
+    private readonly List<Reopening> _reopening = [];
+
+    private sealed class Reopening(object execution)
+    {
+        internal object Execution { get; } = execution;
+        internal bool Fenced { get; set; }
+    }
+
+    private void FenceReopeningOnLane(Reopening reopening)
+    {
+        reopening.Fenced = true;
+        ExecutionsDiscarded?.Invoke(new HashSet<object> { reopening.Execution });
+    }
+
     /// <summary>
-    /// Ends a relocation that settled on this host. When the record still names an owner token that
-    /// was replaced meanwhile, the object is fenced first, so no work that the reopen hands back
-    /// starts, and it is discarded afterwards. The second check covers a token that is replaced
-    /// while the object opens.
+    /// Ends a relocation that settled on this host. When the record names an owner token that was
+    /// replaced, the object is fenced before any work that the reopen hands back can start, and it
+    /// is discarded afterwards (location runtime §5.1). This turn makes that decision for a token
+    /// that is already replaced. The turn that drops the token makes it while the object opens.
     /// </summary>
     internal async ValueTask ReopenRelocatedAsync(object execution, Func<ValueTask> reopen)
     {
         var recorded = await ReadRecordAsync(execution).ConfigureAwait(false);
-        var (reopens, fenced) = await _lane
+        var reopening = new Reopening(execution);
+        var reopens = await _lane
             .RunAsync(() =>
             {
                 // The discard of its Spot already owns this Actor and answers the work it held.
@@ -213,11 +236,12 @@ internal sealed partial class ZLinkLocationRuntime
                         || actor.ContextInvalidated && !actor.Handoff.IsSourceMigrationInProgress
                     )
                 )
-                    return (false, false);
-                var replaced = IsOwnerReplacedOnLane(execution, recorded);
-                if (replaced)
-                    ExecutionsDiscarded?.Invoke(new HashSet<object> { execution });
-                return (true, replaced);
+                    return false;
+                if (IsOwnerReplacedOnLane(execution, recorded))
+                    FenceReopeningOnLane(reopening);
+                else
+                    _reopening.Add(reopening);
+                return true;
             })
             .ConfigureAwait(false);
         if (!reopens)
@@ -228,17 +252,22 @@ internal sealed partial class ZLinkLocationRuntime
         }
         finally
         {
-            await DiscardIfOwnerReplacedAsync(execution, Task.CompletedTask, fenced)
+            await _lane
+                .RunAsync(() =>
+                {
+                    _reopening.Remove(reopening);
+                    if (reopening.Fenced)
+                        DiscardExecutionsOnLane(
+                            new HashSet<object> { execution },
+                            ZLinkExecutionDiscardReason.LeaseExpired
+                        );
+                })
                 .ConfigureAwait(false);
         }
     }
 
-    // The one decision for an object that was not steady when its owner token was replaced.
-    private async Task DiscardIfOwnerReplacedAsync(
-        object execution,
-        Task settled,
-        bool fenced = false
-    )
+    // The decision for an object whose creation still ran when its owner token was replaced.
+    private async Task DiscardIfOwnerReplacedAsync(object execution, Task settled)
     {
         try
         {
@@ -252,7 +281,7 @@ internal sealed partial class ZLinkLocationRuntime
         await _lane
             .RunAsync(() =>
             {
-                if (fenced || !HasEnded(execution) && IsOwnerReplacedOnLane(execution, recorded))
+                if (!HasEnded(execution) && IsOwnerReplacedOnLane(execution, recorded))
                     DiscardExecutionsOnLane(
                         new HashSet<object> { execution },
                         ZLinkExecutionDiscardReason.LeaseExpired

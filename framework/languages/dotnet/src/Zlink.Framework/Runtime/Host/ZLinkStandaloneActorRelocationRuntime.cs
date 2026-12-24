@@ -3924,25 +3924,43 @@ internal sealed partial class ZLinkFrameworkRuntime
     ) =>
         ReopenRelocatedAsync(
             actorState,
-            () =>
+            () => RestoreHeldRelocationFramesAsync(actorState, receiverMeshName)
+        );
+
+    internal async ValueTask RestoreHeldRelocationFramesAsync(
+        ZLinkActorRuntimeState actorState,
+        string receiverMeshName
+    )
+    {
+        if (
+            actorState.ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost
+            || actorState.NativeActorRef is not { } source
+        )
+        {
+            actorState.Handoff.AbortCapture(
+                (frame, start) => AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
+            );
+            return;
+        }
+        // This Actor starts no handler now, so its queue cannot answer the held requests.
+        if (actorState.ContextInvalidated)
+        {
+            await RejectHeldRelocationFramesAsync(actorState, source, onlyIfCapturing: true)
+                .ConfigureAwait(false);
+            return;
+        }
+        // Only the admission deadline passed. A renewal of the same token opens this Actor again
+        // (location runtime §5.1), so its source is not retired.
+        var frames = new List<ZLinkActorHandoffFrame>();
+        actorState.Handoff.AbortCapture(
+            (frame, _) =>
             {
-                // A fenced Actor starts no handler, so its queue cannot answer the held requests.
-                if (
-                    actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
-                    && actorState.NativeActorRef is { } source
-                )
-                    return RejectHeldRelocationFramesAsync(
-                        actorState,
-                        source,
-                        onlyIfCapturing: true
-                    );
-                actorState.Handoff.AbortCapture(
-                    (frame, start) =>
-                        AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
-                );
-                return ValueTask.CompletedTask;
+                frames.Add(frame);
+                return Task.CompletedTask;
             }
         );
+        await RejectRelocationFramesAsync(actorState, source, frames).ConfigureAwait(false);
+    }
 
     internal ValueTask FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
@@ -3961,9 +3979,20 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         ZLinkBackendActorRef sourceActorRef,
         bool onlyIfCapturing = false
+    ) =>
+        await RejectRelocationFramesAsync(
+                actorState,
+                sourceActorRef,
+                actorState.Handoff.ExpireSourceCapture(sourceActorRef, onlyIfCapturing)
+            )
+            .ConfigureAwait(false);
+
+    private async ValueTask RejectRelocationFramesAsync(
+        ZLinkActorRuntimeState actorState,
+        ZLinkBackendActorRef sourceActorRef,
+        IReadOnlyList<ZLinkActorHandoffFrame> frames
     )
     {
-        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef, onlyIfCapturing);
         if (frames.Count == 0)
             return;
         var failure = new ZLinkFrameworkException(
