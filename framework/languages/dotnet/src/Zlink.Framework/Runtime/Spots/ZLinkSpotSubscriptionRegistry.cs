@@ -237,20 +237,31 @@ internal sealed class ZLinkSpotSubscriptionRegistry
         CancellationToken cancellationToken
     )
     {
-        if (message.Parts.Count == 0)
-            return;
-
         ZLinkEnvelopeHeader header;
         try
         {
+            if (message.Parts.Count != 2)
+                throw new ZLinkEnvelopeProtocolException(default!, "Publish requires two parts.");
             header = ZLinkEnvelopeCodec.DecodeHeader(
                 message.Parts,
                 dispatchErrors.Flow.CaptureEnabled
             );
             ZLinkEnvelopeCodec.ValidateDispatchHeader(header);
         }
-        catch (ZLinkEnvelopeProtocolException)
+        catch (ZLinkEnvelopeProtocolException error)
         {
+            dispatchErrors.Report(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.SpotSubscription,
+                    ZLinkDispatchMessageKind.Publish,
+                    ZLinkDispatchErrorReason.InvalidFrame,
+                    ZLinkDispatchErrorAction.Drop,
+                    null,
+                    message.ChannelName,
+                    message.Topic,
+                    Exception: error
+                )
+            );
             return;
         }
         using var currentFlow = ZLinkFlowContext.Enter(
@@ -272,7 +283,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
             message.ChannelName,
             header.MessageName!,
             header.ContentType,
-            metadata: null,
+            metadata: message.Metadata,
             header.CorrelationId,
             message.Topic,
             header.Source,
