@@ -242,7 +242,7 @@ void zlink::asio_ws_connecter_t::start_connecting ()
     boost::asio::ip::tcp protocol = asio_tcp_protocol_for_endpoint (_endpoint);
 
     boost::system::error_code ec;
-    _socket.open (protocol, ec);
+    open_asio_socket (_socket, protocol, ec);
     if (ec) {
         WS_CONNECTER_DBG ("start_connecting: socket open failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
