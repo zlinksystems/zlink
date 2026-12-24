@@ -23,7 +23,7 @@ jobs:
         run: |
           set -e
           for v in 1.34.1 1.32.0; do
-            mkdir -p run/$v; (cd run/$v; gh release download core/v$v -R "$GITHUB_REPOSITORY" -p libzlink-windows-x64.zip; unzip -q libzlink-windows-x64.zip)
+            mkdir -p run/$v; (cd run/$v; gh release download core/v$v -R "$GITHUB_REPOSITORY" -p libzlink-windows-x64.tar.gz; tar xzf libzlink-windows-x64.tar.gz)
             d=$(dirname "$(dirname "$(find run/$v -name zlink.dll | head -1)")"); cp "$d"/bin/*.dll run/$v/
             MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c++17 /O2 /EHsc /MD /D_CRT_SECURE_NO_WARNINGS "/I$d/include" tools-tmp/latency.cpp "/Fe:run/$v/latency.exe" "/Fo:run/$v/" /link "$d/lib/zlink.lib" | grep -iE 'error|warning' || true
             test -x run/$v/latency.exe
