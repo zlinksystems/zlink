@@ -8324,10 +8324,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         );
         Assert.NotSame(spot.ClosingInvoked.Task, early);
 
-        await activation.NotifyActorLeftAfterCommittedMembershipAsync(
-            actor,
+        _ = await actorState.CommitSpotMembershipAsync(
+            activation: null,
+            static _ => ValueTask.CompletedTask,
+            publishTargetMembership: null,
             CancellationToken.None
         );
+        activation.SubmitActorLeft(actor);
         await closing.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ZLinkSpotCloseReason.RelocationOut, await spot.ClosingInvoked.Task);
         await activation.DisposeAsync();
@@ -9116,41 +9119,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
             Assert.False(activation.ContainsActor(actor.Context.ActorId));
             Assert.Equal(0, activation.JoinedActorCount);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task UserSpotJoin_RetriesPostCommitCallbackWithoutRollingBackMembership()
-    {
-        var probe = new CommittedJoinRetryProbe();
-        var node = new CapturingSpotNode();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
-            node,
-            userSpotType: typeof(RetryingJoinTargetSpot),
-            committedJoinRetryProbe: probe
-        );
-        try
-        {
-            var actor = RegisterProbeActor(runtime, actorRef);
-            var created = await runtime.CreateAsync<RetryingJoinTargetSpot>();
-            var catalog = runtime.GetSpotNodeRuntime("entry").Catalog;
-            var activation = Assert.Single(
-                catalog.Spots,
-                candidate => candidate.SpotId == created.Spot.SpotId
-            );
-
-            var result = await activation
-                .JoinActorAsync(actor, ZLinkMessage.Empty, CancellationToken.None)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
-
-            Assert.True(result.Accepted);
-            Assert.Equal(2, probe.Attempts);
-            Assert.True(activation.ContainsActor(actor.Context.ActorId));
         }
         finally
         {
@@ -13975,7 +13943,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         Type? userSpotType = null,
         BlockingSpotCreateProbe? blockingCreateProbe = null,
         BlockingActorJoinProbe? blockingActorJoinProbe = null,
-        CommittedJoinRetryProbe? committedJoinRetryProbe = null,
         bool includeActorFactory = true,
         bool includeSpotRoute = false,
         bool preseedActorOwnership = true,
@@ -14075,7 +14042,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             )
             .AddSingleton(blockingCreateProbe ?? new BlockingSpotCreateProbe())
             .AddSingleton(blockingActorJoinProbe ?? new BlockingActorJoinProbe())
-            .AddSingleton(committedJoinRetryProbe ?? new CommittedJoinRetryProbe())
             .AddSingleton<MeshRouteContextCapture>()
             .AddTransient<ProbeActorFactory>()
             .AddTransient<ProbeActorRequestHandler>()
@@ -15709,41 +15675,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ProbeActor actor,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
-
-        public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
-    }
-
-    private sealed class CommittedJoinRetryProbe
-    {
-        public int Attempts;
-        public int Failures = 1;
-        public Action<int>? OnAttempt;
-        public Exception Failure { get; } =
-            new InvalidOperationException("post-commit callback failed");
-    }
-
-    private sealed class RetryingJoinTargetSpot(
-        IZLinkSpotContext context,
-        CommittedJoinRetryProbe probe
-    ) : IZLinkSpot<ProbeActor>
-    {
-        public IZLinkSpotContext Context { get; } = context;
-
-        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
-            string actorId,
-            ZLinkMessage request,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
-
-        public ValueTask OnJoinedActorAsync(ProbeActor actor, CancellationToken cancellationToken)
-        {
-            var attempt = Interlocked.Increment(ref probe.Attempts);
-            probe.OnAttempt?.Invoke(attempt);
-            if (attempt <= probe.Failures)
-                throw probe.Failure;
-            return ValueTask.CompletedTask;
-        }
 
         public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;

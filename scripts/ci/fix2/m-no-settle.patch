@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkActorOwnershipCoordinator.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkActorOwnershipCoordinator.cs
+@@ -1699,7 +1699,7 @@
+                         .ConfigureAwait(false);
+                 }
+                 catch (Exception error)
+-                    when (ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None))
++                    when (error is null)
+                 {
+                     var confirmed = await ConfirmMembershipAsync(attempt).ConfigureAwait(false);
+                     if (confirmed is null)
