@@ -126,7 +126,7 @@ TEST (CppFrameworkLaneGetters, WarmActorIngressRetainsExistingIndexEntry)
         .get ();
 
     for (int i = 0; i < 16; ++i) {
-        detail::actor_dispatch_admission_token_t admission (node, key, {}, {}, {});
+        detail::actor_dispatch_admission_token_t admission (node, key, {}, {}, {}, false);
         const auto acquired = admission.acquire_dispatch_phase (actor);
         ASSERT_TRUE (acquired);
         ASSERT_TRUE (acquired.value ().warm_materialization);
