@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
@@ -436,11 +437,7 @@ public sealed partial class SpotCloseConformanceTests
         {
             host.Store.AfterRead = key =>
             {
-                if (
-                    !key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                    || !key.Value.EndsWith("\0" + spotId, StringComparison.Ordinal)
-                    || !reached.TrySetResult()
-                )
+                if (!IsAuthorityOf(key, spotId) || !reached.TrySetResult())
                     return Task.CompletedTask;
                 return release.Task;
             };
@@ -483,7 +480,8 @@ public sealed partial class SpotCloseConformanceTests
     private static async Task<InstanceSpotActivationTerminal> ActivateAtAsync(
         SpotCloseHost host,
         string spotId,
-        string marker
+        string marker,
+        TimeSpan? timeout = null
     )
     {
         var runtime = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
@@ -494,7 +492,7 @@ public sealed partial class SpotCloseConformanceTests
                 ZLinkMessageKind.Request,
                 SpotCloseHost.MeshName,
                 nameof(SpotCloseProbeRequest),
-                Wait
+                timeout ?? Wait
             ),
             new SpotCloseProbeRequest(marker),
             host.Runtime.Registration.Codecs
@@ -516,7 +514,7 @@ public sealed partial class SpotCloseConformanceTests
                 string.Empty,
                 parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
                 request: true,
-                checked((ulong)DateTimeOffset.UtcNow.Add(Wait).ToUnixTimeMilliseconds()),
+                checked((ulong)DateTimeOffset.UtcNow.Add(timeout ?? Wait).ToUnixTimeMilliseconds()),
                 metadata: null,
                 CancellationToken.None
             );
@@ -561,6 +559,214 @@ public sealed partial class SpotCloseConformanceTests
         {
             release();
         }
+    }
+
+    // The deadline of a message ends only that message. One that came behind it runs, whether the
+    // authority was read or reserved by then, and after what the first one still has to undo.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Expired_activation_does_not_drop_the_message_behind_it(bool reserved)
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var spotId = $"expired-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var route = await ResolveRouteAsync(host, spotId);
+        var (reached, release) = HoldStage(host, "deleted", spotId);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            host.State.HandlerMode = "closeAndReturn";
+            await host.RequestInstanceAsync(spotId);
+            host.State.HandlerMode = null;
+            await reached.WaitAsync(Wait);
+            // Only the delete of the Close is held, not the one that undoes a reservation.
+            host.Store.HoldAuthorityDeleteFor = null;
+            if (reserved)
+            {
+                host.Store.HoldAfterPut = true;
+                host.Store.HoldNextPutFor = spotId;
+            }
+            else
+                host.Store.AfterRead = key =>
+                    IsAuthorityOf(key, spotId) && read.TrySetResult()
+                        ? resume.Task
+                        : Task.CompletedTask;
+
+            var ahead = ActivateAtAsync(host, spotId, "ahead", TimeSpan.FromSeconds(2));
+            await (reserved ? host.Store.PutHeld.Task : read.Task).WaitAsync(Wait);
+            await ArriveAsync(host, () => SendOnRouteAsync(host, route, "behind"));
+            var expired = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                ahead.WaitAsync(Wait)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, expired.Kind);
+            resume.TrySetResult();
+
+            Assert.True(await HandledAsync(host, "behind"));
+            Assert.DoesNotContain("ahead", host.State.InstanceHandlerMarkers);
+        }
+        finally
+        {
+            resume.TrySetResult();
+            host.Store.ReleasePut.TrySetResult();
+            release();
+        }
+    }
+
+    // Spot messaging §4.2: a message that joined an activation ends with the failure of it.
+    [Fact]
+    public async Task Failed_activation_ends_the_message_that_joined_it()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var spotId = $"joined-{Guid.NewGuid():N}";
+        var node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        host.Store.HoldAfterPut = true;
+        host.Store.HoldNextPutFor = spotId;
+        var initializations = 0;
+        host.State.OnInstanceInitializing = _ =>
+        {
+            Interlocked.Increment(ref initializations);
+            throw new SpotCloseProbeFailure();
+        };
+        try
+        {
+            var first = ActivateAtAsync(host, spotId, "first");
+            await host.Store.PutHeld.Task.WaitAsync(Wait);
+            var joined = ActivateAtAsync(host, spotId, "joined");
+            using (var deadline = new CancellationTokenSource(Wait))
+                while (
+                    node.GetInstanceSpotMonitoringSnapshots()
+                        .Aggregate(0UL, static (sum, type) => sum + type.PendingMessageCount) != 2
+                )
+                    await Task.Delay(10, deadline.Token);
+            host.Store.ReleasePut.TrySetResult();
+
+            await Assert.ThrowsAnyAsync<Exception>(() => first.WaitAsync(Wait));
+            await Assert.ThrowsAnyAsync<Exception>(() => joined.WaitAsync(Wait));
+            Assert.True(first.IsFaulted && joined.IsFaulted);
+            Assert.Equal(1, initializations);
+        }
+        finally
+        {
+            host.Store.ReleasePut.TrySetResult();
+        }
+    }
+
+    private static bool IsAuthorityOf(ZLinkStoreKey key, string spotId) =>
+        key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+        && key.Value.EndsWith("\0" + spotId, StringComparison.Ordinal);
+
+    // Spot messaging §7: the arrival decides once whether the release is known. A release that
+    // ends while the owner copies the message leaves that decision as it was.
+    [Fact]
+    public async Task Release_that_ends_during_the_arrival_keeps_the_message()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var spotId = $"arriving-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var target = (await ResolveRouteAsync(host, spotId)).Snapshot;
+        var (reached, release) = HoldStage(host, "delete-held", spotId);
+        try
+        {
+            host.State.HandlerMode = "closeAndReturn";
+            await host.RequestInstanceAsync(spotId);
+            host.State.HandlerMode = null;
+            await reached.WaitAsync(Wait);
+
+            await Task.Run(() =>
+                HandOver(
+                    host,
+                    target,
+                    "arriving",
+                    parts => new PartsReadDuring(
+                        parts,
+                        () =>
+                        {
+                            release();
+                            Assert.True(host.State.ContextCloseTask!.Wait(Wait));
+                        }
+                    )
+                )
+            );
+
+            Assert.True(await HandledAsync(host, "arriving"));
+        }
+        finally
+        {
+            release();
+        }
+    }
+
+    private sealed class PartsReadDuring(IReadOnlyList<Message> parts, Action step)
+        : IReadOnlyList<Message>
+    {
+        private Action? _step = step;
+
+        public Message this[int index] => parts[index];
+        public int Count => parts.Count;
+
+        public IEnumerator<Message> GetEnumerator()
+        {
+            Interlocked.Exchange(ref _step, null)?.Invoke();
+            return parts.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+            GetEnumerator();
+    }
+
+    // A send on a Ready route that leaves the node mailbox when nobody receives for its Spot.
+    private static void HandOver(
+        SpotCloseHost host,
+        ZLinkSpotHandleSnapshot target,
+        string marker,
+        Func<IReadOnlyList<Message>, IReadOnlyList<Message>>? wrap = null
+    )
+    {
+        var node = Assert.IsType<ZLinkBackendSpotNodeWrapper>(
+            host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node
+        );
+        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+            ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
+                ZLinkMessageKind.Command,
+                SpotCloseHost.MeshName,
+                nameof(SpotCloseProbeSignal)
+            ),
+            new SpotCloseProbeSignal(marker),
+            host.Runtime.Registration.Codecs
+        );
+        var record = new MeshReceiveRecord(
+            MeshRecordKind.SpotSend,
+            MeshReadyDomains.Application,
+            node.RoutingId,
+            string.Empty,
+            node.MeshStatus().LifecycleGeneration,
+            default,
+            default,
+            default,
+            null,
+            null,
+            null,
+            0,
+            0,
+            0,
+            0,
+            null,
+            readyInstanceRoute: ZLinkServiceWireCodec.CreateInstanceReadyRoute(target, true)
+        );
+        ((ZLinkManagedMeshNode)node.NativeNode).EndUnreceivedSpotMessage(
+            target.SpotId,
+            record,
+            new ZLinkBackendRouteReceived(
+                wrap?.Invoke(parts) ?? parts,
+                node.RoutingId,
+                string.Empty,
+                null,
+                null
+            )
+        );
     }
 
     // A message can leave the node mailbox after its Spot stopped receiving. It is not kept
@@ -627,9 +833,6 @@ public sealed partial class SpotCloseConformanceTests
         var spotId = $"handed-over-{Guid.NewGuid():N}";
         await host.RequestInstanceAsync(spotId);
         var target = (await ResolveRouteAsync(host, spotId)).Snapshot;
-        var node = Assert.IsType<ZLinkBackendSpotNodeWrapper>(
-            host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node
-        );
         var activation = await host
             .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
             .Catalog.TryGetInstanceActivationAsync(spotId, SpotCloseHost.InstanceType, null);
@@ -649,41 +852,7 @@ public sealed partial class SpotCloseConformanceTests
             await reached.WaitAsync(Wait);
             await pending.WaitAsync(Wait);
 
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                ZLinkClientCallCodec.CreateEnvelope(
-                    TimeProvider.System,
-                    ZLinkMessageKind.Command,
-                    SpotCloseHost.MeshName,
-                    nameof(SpotCloseProbeSignal)
-                ),
-                new SpotCloseProbeSignal("handed-over"),
-                host.Runtime.Registration.Codecs
-            );
-            var generation = node.MeshStatus().LifecycleGeneration;
-            var record = new MeshReceiveRecord(
-                MeshRecordKind.SpotSend,
-                MeshReadyDomains.Application,
-                node.RoutingId,
-                string.Empty,
-                generation,
-                default,
-                default,
-                default,
-                null,
-                null,
-                null,
-                0,
-                0,
-                0,
-                0,
-                null,
-                readyInstanceRoute: ZLinkServiceWireCodec.CreateInstanceReadyRoute(target, true)
-            );
-            ((ZLinkManagedMeshNode)node.NativeNode).EndUnreceivedSpotMessage(
-                spotId,
-                record,
-                new ZLinkBackendRouteReceived(parts, node.RoutingId, string.Empty, null, null)
-            );
+            HandOver(host, target, "handed-over");
 
             Assert.True(await HandledAsync(host, "handed-over"));
         }

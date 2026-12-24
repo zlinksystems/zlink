@@ -428,7 +428,8 @@ internal sealed class ZLinkInstanceSpotOperationGate<T>
     internal async Task<T> RunAsync(
         string operationKey,
         Func<Task<T>> operation,
-        Func<T, Task<T>>? join = null
+        Func<T, Task<T>>? join = null,
+        Func<T, Task?>? unfinished = null
     )
     {
         var candidate = new Lazy<Task<T>>(operation, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -455,14 +456,29 @@ internal sealed class ZLinkInstanceSpotOperationGate<T>
                     break;
             }
         }
+        Task? work = null;
         try
         {
-            return await selected.Value.ConfigureAwait(false);
+            var result = await selected.Value.ConfigureAwait(false);
+            work = unfinished?.Invoke(result);
+            return result;
         }
         finally
         {
-            pending.TryRemove(new KeyValuePair<string, Lazy<Task<T>>>(operationKey, selected));
+            // What comes while the work still runs joins behind it.
+            if (work is null or { IsCompleted: true })
+                Remove();
+            else
+                _ = work.ContinueWith(
+                    _ => Remove(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
         }
+
+        void Remove() =>
+            pending.TryRemove(new KeyValuePair<string, Lazy<Task<T>>>(operationKey, selected));
     }
 }
 
@@ -482,9 +498,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private const int RecoveryScanPageSize = 128;
     private static readonly TimeSpan RecoveryRetention = TimeSpan.FromHours(24);
-    private readonly ZLinkInstanceSpotOperationGate<
-        Task<InstanceSpotActivationTerminal>
-    > operationGate = new();
+    private readonly ZLinkInstanceSpotOperationGate<ActivationTurn> operationGate = new();
     private readonly ZLinkInstanceSpotMonitoring monitoring = new();
 
     public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
@@ -512,50 +526,113 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
         async Task<InstanceSpotActivationTerminal> DispatchAsync()
         {
-            var terminal = await operationGate
-                .RunAsync(
-                    operation.Target.TargetSpotId,
-                    () => ActivateEntryAsync(),
-                    _ => JoinAsync()
-                )
+            var turn = await EnterAsync(operation, false, metadata, payload, cancellationToken)
                 .ConfigureAwait(false);
-            return await terminal.ConfigureAwait(false);
+            return await turn.Answer.ConfigureAwait(false);
         }
-
-        async Task<Task<InstanceSpotActivationTerminal>> JoinAsync()
-        {
-            try
-            {
-                return await ActivateEntryAsync().ConfigureAwait(false);
-            }
-            catch (Exception error)
-                when (error is ZLinkFrameworkException or OperationCanceledException)
-            {
-                // A participant's refusal belongs to that operation, not to the activation.
-                return Task.FromException<InstanceSpotActivationTerminal>(error);
-            }
-        }
-
-        Task<Task<InstanceSpotActivationTerminal>> ActivateEntryAsync() =>
-            operation.IsRequest
-                ? RunBeforeDeadlineAsync(
-                    deadlineToken =>
-                        ActivateCoreAsync(operation, false, metadata, payload, deadlineToken),
-                    operation.DeadlineUnixMs,
-                    cancellationToken
-                )
-                : ActivateCoreAsync(operation, false, metadata, payload, cancellationToken);
     }
 
-    private async Task<Task<InstanceSpotActivationTerminal>> RunBeforeDeadlineAsync(
-        Func<CancellationToken, Task<Task<InstanceSpotActivationTerminal>>> action,
+    // One message's turn in the gate of its Spot ID. The answer is its own. The messages behind
+    // it share the failure of the activation that they joined (Spot messaging §4.2), and wait for
+    // work that this message left running.
+    private sealed class ActivationTurn
+    {
+        internal Task<InstanceSpotActivationTerminal> Answer = null!;
+        internal Exception? ActivationFailure;
+        internal Task? Unfinished;
+
+        // The authority is reserved and the Spot is not open yet.
+        internal bool Activating;
+
+        // The deadline or the cancellation of this message came, whatever the activation did.
+        internal bool Ended;
+    }
+
+    private Task<ActivationTurn> EnterAsync(
+        InstanceSpotActivationOperation operation,
+        bool onReadyRoute,
+        Pb.MetadataFrame? metadata,
+        IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        CancellationToken cancellationToken
+    )
+    {
+        return operationGate.RunAsync(
+            operation.Target.TargetSpotId,
+            () => TakeTurnAsync(null),
+            TakeTurnAsync,
+            static turn => turn.Unfinished
+        );
+
+        async Task<ActivationTurn> TakeTurnAsync(ActivationTurn? previous)
+        {
+            var turn = new ActivationTurn { ActivationFailure = previous?.ActivationFailure };
+            try
+            {
+                if (turn.ActivationFailure is { } joined)
+                    turn.Answer = Task.FromException<InstanceSpotActivationTerminal>(joined);
+                else
+                    turn.Answer = operation.IsRequest
+                        ? await RunBeforeDeadlineAsync(
+                                turn,
+                                deadlineToken =>
+                                    RunAsync(turn, previous?.Unfinished, deadlineToken),
+                                operation.DeadlineUnixMs,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                        : await RunAsync(turn, previous?.Unfinished, cancellationToken)
+                            .ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                // Messages that followed a Close came before any activation: none joined another.
+                if (turn is { Activating: true, Ended: false } && !onReadyRoute)
+                    turn.ActivationFailure = error;
+                turn.Answer = Task.FromException<InstanceSpotActivationTerminal>(error);
+            }
+            return turn;
+        }
+
+        async Task<Task<InstanceSpotActivationTerminal>> RunAsync(
+            ActivationTurn turn,
+            Task? unfinished,
+            CancellationToken token
+        )
+        {
+            if (unfinished is not null)
+            {
+                if (operation.IsRequest)
+                    await EndAsync(unfinished).ConfigureAwait(false);
+                else
+                    await RunBeforeDeadlineAsync(
+                            turn,
+                            _ => EndAsync(unfinished),
+                            operation.DeadlineUnixMs,
+                            token
+                        )
+                        .ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+            }
+            return await ActivateCoreAsync(operation, onReadyRoute, metadata, payload, turn, token)
+                .ConfigureAwait(false);
+        }
+
+        static async Task<bool> EndAsync(Task work)
+        {
+            await work.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return true;
+        }
+    }
+
+    private async Task<T> RunBeforeDeadlineAsync<T>(
+        ActivationTurn turn,
+        Func<CancellationToken, Task<T>> action,
         ulong deadlineUnixMs,
         CancellationToken cancellationToken
     )
     {
-        var remaining =
-            DateTimeOffset.FromUnixTimeMilliseconds(checked((long)deadlineUnixMs))
-            - _time.GetUtcNow();
+        var deadlineAt = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)deadlineUnixMs));
+        var remaining = deadlineAt - _time.GetUtcNow();
         using var timeout = new CancellationTokenSource(
             remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
             _time
@@ -566,85 +643,81 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         );
         if (remaining <= TimeSpan.Zero)
             deadline.Cancel();
+        Task<T>? work = null;
         try
         {
             deadline.Token.ThrowIfCancellationRequested();
-            return await action(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+            work = action(deadline.Token);
+            return await work.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException error)
-            when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        catch (Exception error)
         {
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DeadlineExceeded,
-                "Instance Spot activation deadline expired.",
-                innerException: error
-            );
+            if (work is { IsCompleted: false })
+                turn.Unfinished = work;
+            // The Store can refuse a commit for its deadline before the timer runs.
+            turn.Ended = deadline.IsCancellationRequested || _time.GetUtcNow() >= deadlineAt;
+            if (
+                error is OperationCanceledException
+                && !cancellationToken.IsCancellationRequested
+                && deadline.IsCancellationRequested
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    "Instance Spot activation deadline expired.",
+                    innerException: error
+                );
+            throw;
         }
     }
 
-    public bool IsClosing(string spotId) => catalog.FindUnreleasedClose(spotId) is not null;
-
-    public async Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
+    public Task<InstanceSpotActivationTerminal?>? FollowClose(
         InstanceSpotActivationOperation operation,
         bool instanceIntent,
         Pb.MetadataFrame? metadata,
-        IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        Func<IReadOnlyList<ReadOnlyMemory<byte>>> copyPayload,
         CancellationToken cancellationToken
     )
     {
-        // Decided at arrival, from what this node's own Close knows: a message that came before
-        // the release belongs to the next incarnation, however long it then waits for its turn.
+        // Decided once, at arrival, from what this node's own Close knows: a message that came
+        // before the release belongs to the next incarnation, however long it then waits.
         if (catalog.FindUnreleasedClose(operation.Target.TargetSpotId) is not { } closing)
             return null;
         if (!instanceIntent)
-            return closing is { HasCommittedClose: true, HasCompletedClose: false }
-                ? new InstanceSpotActivationTerminal(
-                    RequestResult.NotFound,
-                    Pb.FrameworkErrorCode.SpotRouteNotFound,
-                    []
-                )
-                : null;
+            return Task.FromResult(
+                closing is { HasCommittedClose: true, HasCompletedClose: false }
+                    ? new InstanceSpotActivationTerminal(
+                        RequestResult.NotFound,
+                        Pb.FrameworkErrorCode.SpotRouteNotFound,
+                        []
+                    )
+                    : null
+            );
 
-        var followed = operation with
-        {
-            Target = operation.Target with
-            {
-                MeshName = registration.SpotNodeName,
-                StableType = closing.StableType,
-            },
-        };
         // The gate of this Spot ID is entered before the first await, so messages keep their
         // arrival order with each other and with cold activations.
-        var entered = operationGate.RunAsync(
-            operation.Target.TargetSpotId,
-            FollowAsync,
-            _ => FollowAsync()
+        var entered = EnterAsync(
+            operation with
+            {
+                Target = operation.Target with
+                {
+                    MeshName = registration.SpotNodeName,
+                    StableType = closing.StableType,
+                },
+            },
+            true,
+            metadata,
+            copyPayload(),
+            cancellationToken
         );
         catalog.CloseFollowed?.Invoke();
-        var terminal = await entered.ConfigureAwait(false);
-        return ReferenceEquals(terminal, OwnedElsewhere)
-            ? null
-            : await terminal.ConfigureAwait(false);
+        return AnswerAsync();
 
-        async Task<Task<InstanceSpotActivationTerminal>> FollowAsync()
+        async Task<InstanceSpotActivationTerminal?> AnswerAsync()
         {
-            try
-            {
-                return followed.IsRequest
-                    ? await RunBeforeDeadlineAsync(
-                            token => ActivateCoreAsync(followed, true, metadata, payload, token),
-                            followed.DeadlineUnixMs,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false)
-                    : await ActivateCoreAsync(followed, true, metadata, payload, cancellationToken)
-                        .ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                // The failure belongs to this message, not to the ones behind it.
-                return Task.FromException<InstanceSpotActivationTerminal>(error);
-            }
+            var turn = await entered.ConfigureAwait(false);
+            return ReferenceEquals(turn.Answer, OwnedElsewhere)
+                ? null
+                : await turn.Answer.ConfigureAwait(false);
         }
     }
 
@@ -699,6 +772,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         bool onReadyRoute,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        ActivationTurn turn,
         CancellationToken cancellationToken
     )
     {
@@ -834,10 +908,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         savedReference,
                         metadata,
                         payload,
+                        turn,
                         cancellationToken
                     )
                     .ConfigureAwait(false)
                 : await RunBeforeDeadlineAsync(
+                        turn,
                         deadlineToken =>
                             ActivateColdAsync(
                                 operation,
@@ -846,6 +922,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                                 savedReference,
                                 metadata,
                                 payload,
+                                turn,
                                 deadlineToken
                             ),
                         operation.DeadlineUnixMs,
@@ -862,6 +939,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         string? reference,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        ActivationTurn turn,
         CancellationToken cancellationToken
     )
     {
@@ -985,6 +1063,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             throw ReserveFailure(operation, reserve);
         }
 
+        turn.Activating = true;
         PreparedReservedSpot? prepared = null;
         ZLinkInstanceSpotAuthorityPayload readyPayload;
         try
@@ -1062,7 +1141,6 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 ),
                 ConcludeAsync
             )
-            .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (first is not null)
             return first;
@@ -1101,6 +1179,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         )
         {
             await PublishAsync(prepared, operation.Target.StableType, ready).ConfigureAwait(false);
+            turn.Activating = false;
             return await AdmitMessageAsync(
                     prepared.Activation,
                     operation,

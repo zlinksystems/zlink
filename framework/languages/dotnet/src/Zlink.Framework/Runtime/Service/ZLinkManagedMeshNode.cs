@@ -10082,12 +10082,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Action<InstanceSpotActivationTerminal> reply
     )
     {
-        if (
-            Volatile.Read(ref _instanceSpotActivationTarget) is not { } target
-            || !target.IsClosing(targetSpotId)
-        )
+        if (Volatile.Read(ref _instanceSpotActivationTarget) is not { } target)
             return false;
-        var followed = target.FollowCloseAsync(
+        var following = target.FollowClose(
             new InstanceSpotActivationOperation(
                 new InstanceSpotActivationTarget(
                     _meshName,
@@ -10114,9 +10111,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ),
             instanceIntent,
             metadata,
-            copyPayload().ToArray(),
+            () => copyPayload().ToArray(),
             _stop?.Token ?? CancellationToken.None
         );
+        if (following is not { } followed)
+            return false;
         if (!RunInboundOperation(CompleteAsync))
             _ = CompleteAsync();
         return true;
