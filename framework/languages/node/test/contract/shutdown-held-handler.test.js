@@ -69,8 +69,8 @@ test('shutdown returns at its deadline while a handler ignores cancellation', as
           assert.equal(facts.sameAddress, 'started', text);
           // The host is gone when the handler ends: its reply is not sent and its failure is not
           // left unhandled.
-          assert.equal(facts.ended, 1, text);
-          assert.equal(facts.request?.reply, undefined, text);
+          assert.equal(facts.ended, facts.entered, text);
+          for (const request of facts.requests) assert.equal(request?.reply, undefined, text);
           assert.deepEqual(facts.unhandled, [], text);
         });
     })

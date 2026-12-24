@@ -298,16 +298,19 @@ async function main() {
       .inMesh(MESH)
       .submit();
   const setup = performance.now();
-  let request;
+  // A slow machine may let more than one attempt in, so every attempt is kept.
+  const requests = [];
   while (entered === 0) {
     if (performance.now() - setup > SETUP_MS)
-      throw new Error(`setup: no handler ran. ${JSON.stringify(await request)}`);
-    request = Promise.resolve()
-      .then(() => send(from))
-      .then(
-        (reply) => ({ reply }),
-        (error) => ({ error: `${error?.kind ?? error?.name}: ${error?.message}` })
-      );
+      throw new Error(`setup: no handler ran. ${JSON.stringify(await requests.at(-1))}`);
+    requests.push(
+      Promise.resolve()
+        .then(() => send(from))
+        .then(
+          (reply) => ({ reply }),
+          (error) => ({ error: `${error?.kind ?? error?.name}: ${error?.message}` })
+        )
+    );
     for (let turn = 0; turn < 50 && entered === 0; turn += 1) await delay(10);
   }
 
@@ -335,8 +338,13 @@ async function main() {
   stopped = true;
   release();
   // The caller may keep waiting for its own timeout; only an answer would be wrong.
-  facts.request = kind.startsWith('fanout') ? undefined : (await within(request, 1_000)).value;
+  facts.requests = kind.startsWith('fanout')
+    ? []
+    : (await Promise.all(requests.map((request) => within(request, 1_000)))).map(
+        ({ value }) => value
+      );
   await delay(200);
+  facts.entered = entered;
   facts.ended = ended;
 }
 
