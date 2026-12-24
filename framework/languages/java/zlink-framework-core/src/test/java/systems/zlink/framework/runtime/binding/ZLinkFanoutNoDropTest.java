@@ -127,6 +127,10 @@ final class ZLinkFanoutNoDropTest {
             String large = "large-" + "x".repeat(24 * (int) HWM_BYTES);
             String last = payload(1);
 
+            // No warm-up event follows this one, so the next readable event is the unread one.
+            scenario.publish("ready");
+            assertReceives(scenario.fast, "ready");
+            assertReceives(scenario.slow, "ready");
             scenario.publish(unread);
             assertReceives(scenario.fast, unread);
             // The slow subscriber holds an unread event when the large one arrives.
