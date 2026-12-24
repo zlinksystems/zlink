@@ -18,6 +18,11 @@ namespace zlink::framework::tests::type_scan
 // executable links both. The linker keeps one copy of their inline and template code
 // without a warning. The friend types that the product names (*_test_access_t) can never
 // be in an unnamed namespace, so they are where this happens most easily.
+//
+// CPP-TEST-TYPE-02: a member of a type in an unnamed namespace is a template argument
+// (add_handler<&room_t::sent>) in one file only. GCC gives such an instantiation external
+// linkage under a name that is the same in every file, so the linker keeps one copy and
+// the other file runs a member of a type it does not have.
 
 // An identifier, a number, "::", "\"\"" for any literal, "#if", "#else" or "#endif" for a
 // conditional, or one other character. Comments and other directives leave no token.
@@ -293,8 +298,43 @@ struct type_scan_t
 {
     // Name with its namespaces -> file -> line of the first definition in that file.
     std::map<std::string, std::map<std::string, std::size_t>> definitions;
+    // The same for each member of an unnamed namespace's type that is a template argument.
+    std::map<std::string, std::map<std::string, std::size_t>> unnamed_member_arguments;
     std::vector<std::string> unreadable;
 };
+
+// Records every `<&type::member` and `&type::member>` whose type is in `unnamed_types`.
+inline void scan_member_arguments (const std::vector<token_t> &tokens,
+                                   const std::vector<std::string> &unnamed_types,
+                                   const std::string &path,
+                                   type_scan_t &scan)
+{
+    for (std::size_t at = 1; at < tokens.size (); ++at) {
+        if (tokens[at].text != "&")
+            continue;
+        auto end = at + 1;
+        std::string type;
+        std::string member;
+        while (end < tokens.size () && is_word (tokens[end].text)) {
+            if (!member.empty ())
+                type += (type.empty () ? "" : "::") + member;
+            member = tokens[end++].text;
+            if (end >= tokens.size () || tokens[end].text != "::")
+                break;
+            ++end;
+        }
+        if (type.empty () || end >= tokens.size ()
+            || (tokens[at - 1].text != "<" && tokens[end].text != ">"))
+            continue;
+        for (const auto &unnamed : unnamed_types) {
+            if (unnamed == type || unnamed.ends_with ("::" + type)) {
+                scan.unnamed_member_arguments[unnamed + "::" + member].emplace (path,
+                                                                               tokens[at].line);
+                break;
+            }
+        }
+    }
+}
 
 // Follows braces only. A shape it cannot follow is reported, not skipped.
 inline void scan_types (const std::string &source, const std::string &path, type_scan_t &scan)
@@ -324,7 +364,8 @@ inline void scan_types (const std::string &source, const std::string &path, type
     const auto unreadable = [&] (std::size_t line, const char *reason) {
         scan.unreadable.push_back (path + ":" + std::to_string (line) + ": " + reason);
     };
-    for (const auto &token : cpp_tokens (source)) {
+    const auto tokens = cpp_tokens (source);
+    for (const auto &token : tokens) {
         const auto text = token.text;
         if (text == "#if") {
             conditionals.push_back ({nesting, {}});
@@ -399,19 +440,33 @@ inline void scan_types (const std::string &source, const std::string &path, type
     if (nesting.body_depth != 0 || !nesting.namespaces.empty () || !conditionals.empty ()
         || open_parentheses != 0)
         unreadable (1, "a bracket or a conditional is still open at the end of the file");
+    scan_member_arguments (tokens, unnamed_types, path, scan);
 }
 
-inline std::vector<std::string> repeated_types (const type_scan_t &scan)
+inline std::vector<std::string>
+repeated_names (const std::map<std::string, std::map<std::string, std::size_t>> &names,
+                std::string_view what)
 {
     std::vector<std::string> repeated;
-    for (const auto &[name, sites] : scan.definitions) {
+    for (const auto &[name, sites] : names) {
         if (sites.size () < 2)
             continue;
-        auto message = name + " is defined in " + std::to_string (sites.size ()) + " files:";
+        auto message =
+          name + " is " + std::string (what) + " in " + std::to_string (sites.size ()) + " files:";
         for (const auto &[path, line] : sites)
             message += "\n  " + path + ":" + std::to_string (line);
         repeated.push_back (std::move (message));
     }
     return repeated;
+}
+
+inline std::vector<std::string> repeated_types (const type_scan_t &scan)
+{
+    return repeated_names (scan.definitions, "defined");
+}
+
+inline std::vector<std::string> repeated_member_arguments (const type_scan_t &scan)
+{
+    return repeated_names (scan.unnamed_member_arguments, "a template argument");
 }
 } // namespace zlink::framework::tests::type_scan
