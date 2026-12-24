@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/framework.hpp>
 

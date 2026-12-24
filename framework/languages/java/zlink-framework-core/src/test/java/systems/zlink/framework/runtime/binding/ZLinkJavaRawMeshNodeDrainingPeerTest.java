@@ -145,10 +145,13 @@ final class ZLinkJavaRawMeshNodeDrainingPeerTest {
                 assertEquals(0, routeTopology.readyPeerCount());
                 assertTrue(routeTopology.requiredPeerUnavailable());
             } else {
+                // Location says that the peer needs a connection. The connection rows stay empty.
                 assertTrue(node.peers().isEmpty());
                 assertEquals(0, node.readyPeerCount());
-                assertTrue(routeTopology.peers().isEmpty());
-                assertFalse(routeTopology.requiredPeerUnavailable());
+                assertEquals(
+                        ZLinkPeerState.NOT_CONNECTED, routeTopology.peers().getFirst().state());
+                assertEquals(0, routeTopology.readyPeerCount());
+                assertTrue(routeTopology.requiredPeerUnavailable());
             }
         }
     }

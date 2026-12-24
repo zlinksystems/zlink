@@ -766,15 +766,15 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         return meshNode.requestCanonicalActorJoin(canonical, remaining)
                 .thenCompose(
                         reply -> {
+                            if (!reply.accepted()) {
+                                return decodeCanonicalJoinResult(
+                                        rejectedRemoteJoin(sourceActor, reply.applicationReply()));
+                            }
                             Message applicationReply =
                                     reply.applicationReply().isEmpty()
                                             ? Message.from(new byte[0])
                                             : Message.from(reply.applicationReply().getFirst());
                             reply.applicationReply().forEach(Message::close);
-                            if (!reply.accepted()) {
-                                return decodeCanonicalJoinResult(
-                                        rejectedRemoteJoin(sourceActor, applicationReply));
-                            }
                             return submitCanonicalRelocation(
                                     target,
                                     reply.handoffId() == null
@@ -906,17 +906,15 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     }
 
     private ZLinkBackendActorJoinResult rejectedRemoteJoin(
-            ZLinkBackendActorRef currentActorRef, Message reply) {
-        try (reply) {
-            return new ZLinkBackendActorJoinResult(
-                    ZLinkBackendRequestResult.OK,
-                    1,
-                    currentActorRef,
-                    spotId,
-                    currentActorRef.generation(),
-                    0,
-                    List.of(Message.from(reply)));
-        }
+            ZLinkBackendActorRef currentActorRef, List<Message> replyParts) {
+        return new ZLinkBackendActorJoinResult(
+                ZLinkBackendRequestResult.OK,
+                1,
+                currentActorRef,
+                spotId,
+                currentActorRef.generation(),
+                0,
+                replyParts);
     }
 
     private CompletionStage<SpotTransportAddress> resolveRemoteAddress(String spotId) {

@@ -600,14 +600,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             Optional<SealedSessionRoute> sessionRoute,
             Throwable failure) {
         var source = owned.snapshot();
-        return coordinator
-                .abortSourceProgress(
-                        primary,
-                        relocationId,
-                        source.ownerId(),
-                        source.ownerLeaseGeneration(),
-                        () -> false)
-                .thenCompose(ignored -> actors.abortActorRelocationAsync(owned.actorId(), seal))
+        return actors.abortActorRelocationAsync(owned.actorId(), seal)
                 .thenCompose(
                         restored -> {
                             if (!restored) {
@@ -622,12 +615,29 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         })
                 .thenCompose(
                         ignored ->
-                                coordinator.clearStandaloneSourceProgress(
-                                        primary,
-                                        relocationId,
-                                        source.ownerId(),
-                                        source.ownerLeaseGeneration(),
-                                        () -> false))
+                                ZLinkRelocationHandOff.removeRecordAfterResume(
+                                        relocationReplies.telemetryHost(),
+                                        owned.actorId(),
+                                        () ->
+                                                coordinator
+                                                        .abortSourceProgress(
+                                                                primary,
+                                                                relocationId,
+                                                                source.ownerId(),
+                                                                source.ownerLeaseGeneration(),
+                                                                () -> false)
+                                                        .thenCompose(
+                                                                aborted ->
+                                                                        coordinator
+                                                                                .clearStandaloneSourceProgress(
+                                                                                        primary,
+                                                                                        relocationId,
+                                                                                        source
+                                                                                                .ownerId(),
+                                                                                        source
+                                                                                                .ownerLeaseGeneration(),
+                                                                                        () ->
+                                                                                                false))))
                 .thenCompose(ignored -> failed(unwrap(failure)));
     }
 
@@ -1595,13 +1605,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                     return retainCommitOnLane();
                                 })
                         .thenCompose(stage -> stage)
-                        .thenCompose(retained -> finishCapture(retained).thenApply(cut -> retained))
                         .thenCompose(
                                 retained ->
                                         actors.abortRelocationMessageFollowAsync(sourceRoute())
                                                 .thenCompose(
                                                         routeFinished -> {
-                                                            return retained.complete()
+                                                            return retained.discard()
                                                                     .thenCompose(
                                                                             queueCompleted ->
                                                                                     relocationReplies
@@ -1623,93 +1632,133 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             }
         }
 
+        /**
+         * Frees the retained copies of a unit whose authority stayed undecided (host relocation
+         * §14). The queue stays closed, no caller is answered and the Store is not called.
+         */
+        CompletionStage<Void> releaseUnsettled() {
+            return stateLane
+                    .runNowOrQueue(
+                            () -> {
+                                if (terminal || committed) {
+                                    throw new IllegalStateException(
+                                            "Actor relocation source is already settled");
+                                }
+                                terminal = true;
+                                return retainCommitOnLane();
+                            })
+                    .thenCompose(stage -> stage)
+                    .thenCompose(
+                            systems.zlink.framework.runtime.internal.relocation
+                                            .ZLinkRetainedSerialQueueCommit.Commit
+                                    ::discard);
+        }
+
+        /** Ends a unit before relay readiness: the Aborted record precedes source restoration. */
         CompletionStage<Void> abort() {
-            var source = owned.snapshot();
-            var primary =
-                    new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
-                            ZLinkAuthorityKeyCodec.actor(owned.actorId()),
-                            source.objectGeneration(),
-                            source.authorityOwnerGeneration());
-            try {
-                return stateLane
-                        .runNowOrQueue(
-                                () -> {
-                                    if (terminal || committed) {
-                                        throw new IllegalStateException(
-                                                "committed Actor relocation cannot be aborted");
-                                    }
-                                    return relocationCommit;
-                                })
-                        .thenCompose(
-                                retained ->
-                                        coordinator
-                                                .abortSourceProgress(
-                                                        primary,
-                                                        stageRequest.fence().aggregateId(),
-                                                        source.ownerId(),
-                                                        source.ownerLeaseGeneration(),
-                                                        () -> false)
-                                                .thenCompose(
-                                                        ignoredAbort ->
-                                                                actors.abortRelocationMessageFollowAsync(
-                                                                                sourceRoute())
-                                                                        .thenCompose(
-                                                                                ignored ->
-                                                                                        retained
-                                                                                                        == null
-                                                                                                ? actors
-                                                                                                        .abortActorRelocationAsync(
-                                                                                                                owned
-                                                                                                                        .actorId(),
-                                                                                                                seal)
-                                                                                                : retained.handle(
-                                                                                                                (commit,
-                                                                                                                        failure) ->
-                                                                                                                        failure
-                                                                                                                                        == null
-                                                                                                                                ? commit
-                                                                                                                                        .abort()
-                                                                                                                                : actors
-                                                                                                                                        .abortActorRelocationAsync(
-                                                                                                                                                owned
-                                                                                                                                                        .actorId(),
-                                                                                                                                                seal))
-                                                                                                        .thenCompose(
-                                                                                                                stage ->
-                                                                                                                        stage))))
-                        .thenCompose(
-                                restored -> {
-                                    if (!restored) {
-                                        throw new IllegalStateException(
-                                                "Actor relocation source queue was lost");
-                                    }
-                                    relocationReplies.resumeActorTimersAfterRelocationAbort(
-                                            owned.actorId());
-                                    return abortSessionRoute(
-                                                    relocationReplies.telemetryHost(),
-                                                    sessionSealer,
-                                                    sealedSessionRoute)
-                                            .thenCompose(
-                                                    ignored ->
-                                                            stateLane.runNowOrQueue(
-                                                                    () -> {
-                                                                        terminal = true;
-                                                                        return null;
-                                                                    }))
-                                            .thenCompose(
-                                                    ignored ->
-                                                            coordinator
-                                                                    .clearStandaloneSourceProgress(
-                                                                            primary,
-                                                                            relocationId,
-                                                                            source.ownerId(),
-                                                                            source
-                                                                                    .ownerLeaseGeneration(),
-                                                                            () -> false));
-                                });
-            } catch (RuntimeException failure) {
-                return failed(failure);
-            }
+            return checkUnsettled()
+                    .thenCompose(ignored -> abortRecord())
+                    .thenCompose(ignored -> restoreSource())
+                    .thenCompose(ignored -> clearRecord());
+        }
+
+        /**
+         * Resumes the source whose {@code Preserve} fence won (spec 28 §4.4). The fence already
+         * decided the owner, so removing the record follows and cannot stop the source.
+         */
+        CompletionStage<Void> resumePreserved() {
+            return resumeSource(this::clearRecord);
+        }
+
+        CompletionStage<Void> resumeRejected() {
+            return resumeSource(() -> abortRecord().thenCompose(ignored -> clearRecord()));
+        }
+
+        private CompletionStage<Void> resumeSource(
+                java.util.function.Supplier<CompletionStage<Void>> cleanup) {
+            return checkUnsettled()
+                    .thenCompose(ignored -> restoreSource())
+                    .thenCompose(
+                            ignored ->
+                                    ZLinkRelocationHandOff.removeRecordAfterResume(
+                                            metrics.telemetryHost(), owned.actorId(), cleanup));
+        }
+
+        private CompletionStage<Void> checkUnsettled() {
+            return stateLane.runNowOrQueue(
+                    () -> {
+                        if (terminal || committed) {
+                            throw new IllegalStateException(
+                                    "Actor relocation source is already settled");
+                        }
+                        return null;
+                    });
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary() {
+            return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                    ZLinkAuthorityKeyCodec.actor(owned.actorId()),
+                    owned.snapshot().objectGeneration(),
+                    owned.snapshot().authorityOwnerGeneration());
+        }
+
+        private CompletionStage<Void> abortRecord() {
+            return coordinator.abortSourceProgress(
+                    primary(),
+                    stageRequest.fence().aggregateId(),
+                    owned.snapshot().ownerId(),
+                    owned.snapshot().ownerLeaseGeneration(),
+                    () -> false);
+        }
+
+        private CompletionStage<Void> clearRecord() {
+            return coordinator.clearStandaloneSourceProgress(
+                    primary(),
+                    relocationId,
+                    owned.snapshot().ownerId(),
+                    owned.snapshot().ownerLeaseGeneration(),
+                    () -> false);
+        }
+
+        /** Returns the sealed work to the source, then sends command 44 (Location Runtime §9.4). */
+        private CompletionStage<Void> restoreSource() {
+            return actors.abortRelocationMessageFollowAsync(sourceRoute())
+                    .thenCompose(ignored -> stateLane.runNowOrQueue(() -> relocationCommit))
+                    .thenCompose(
+                            retained ->
+                                    retained == null
+                                            ? actors.abortActorRelocationAsync(
+                                                    owned.actorId(), seal)
+                                            : retained.handle(
+                                                            (commit, failure) ->
+                                                                    failure == null
+                                                                            ? commit.abort()
+                                                                            : actors
+                                                                                    .abortActorRelocationAsync(
+                                                                                            owned
+                                                                                                    .actorId(),
+                                                                                            seal))
+                                                    .thenCompose(stage -> stage))
+                    .thenCompose(
+                            restored -> {
+                                if (!restored) {
+                                    throw new IllegalStateException(
+                                            "Actor relocation source queue was lost");
+                                }
+                                relocationReplies.resumeActorTimersAfterRelocationAbort(
+                                        owned.actorId());
+                                return abortSessionRoute(
+                                        relocationReplies.telemetryHost(),
+                                        sessionSealer,
+                                        sealedSessionRoute);
+                            })
+                    .thenCompose(
+                            ignored ->
+                                    stateLane.runNowOrQueue(
+                                            () -> {
+                                                terminal = true;
+                                                return null;
+                                            }));
         }
 
         private void finish() {
