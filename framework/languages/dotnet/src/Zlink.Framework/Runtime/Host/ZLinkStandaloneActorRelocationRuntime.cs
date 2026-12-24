@@ -3126,7 +3126,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             !fenceSettled
             && stage.TargetActivation is not { IsDisposed: true }
             && Volatile.Read(ref _targetAttemptAdmissionSealed) == 0
-            && !runtime.DrainAdmission.IsSealedForShutdown
+            && !runtime.DrainAdmission.IsTerminallySealed
         )
             return false;
         if (stage.TryBeginSettledCleanup(() => slot.TryRemoveStage(stage)) is { } previousPhase)
