@@ -430,6 +430,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                 $"Actor '{actorRef.ActorId}' session binding is stale.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+        var packet = ZLinkApplicationJobQueueInvocation.CurrentScope;
         var acceptedFrame = false;
         ulong acceptedHighWater = 0;
         if (header.Kind == ZlinkStreamMessageKind.Send)
@@ -470,6 +471,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                                             .ConfigureAwait(false)
                                     ).RecordBoundSessionAccepted(actorRef.BindingToken);
                                     await DispatchLocalAsync(
+                                            packet,
                                             actorRef,
                                             header,
                                             retained,
@@ -637,7 +639,14 @@ internal sealed class ZLinkSessionActorCoordinator(
                 acceptedFrame = false;
                 return;
             }
-            await DispatchLocalAsync(actorRef, header, payload, replyRawAsync, cancellationToken)
+            await DispatchLocalAsync(
+                    packet,
+                    actorRef,
+                    header,
+                    payload,
+                    replyRawAsync,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         finally
@@ -781,7 +790,10 @@ internal sealed class ZLinkSessionActorCoordinator(
         return _bindings.CleanupAsync(context, cancellationToken);
     }
 
+    // The packet's invocation has returned its permit, and a held relay runs after it
+    // ended. The relay to an Actor on this host counts a job of its own.
     private async ValueTask DispatchLocalAsync(
+        ZLinkApplicationJobQueueInvocation.Scope? packet,
         ZLinkSessionActor actorRef,
         ZlinkStreamHeader header,
         Message payload,
@@ -789,6 +801,7 @@ internal sealed class ZLinkSessionActorCoordinator(
         CancellationToken cancellationToken
     )
     {
+        using var job = packet?.EnterRelay();
         using var actorPayload = payload.Copy();
         // Only genuine requests take the reply path (a relayed Send can
         // carry a request seq from stream-level bookkeeping).
