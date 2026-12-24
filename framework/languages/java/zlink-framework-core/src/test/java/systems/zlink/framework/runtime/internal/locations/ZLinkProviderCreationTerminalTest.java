@@ -681,7 +681,7 @@ final class ZLinkProviderCreationTerminalTest {
     @EnumSource(
             value = ZLinkPlacementObjectKind.class,
             names = {"ACTOR", "USER_SPOT", "INSTANCE_SPOT"})
-    void reservationBatchStoresCreationRequestWithExactKey(ZLinkPlacementObjectKind kind) {
+    void reservationRetainsOnlyTheDataRequiredByItsObjectKind(ZLinkPlacementObjectKind kind) {
         var fixture = new Fixture(kind);
         var write = fixture.reservationWrite;
         var key = fixture.requestKey();
@@ -711,9 +711,11 @@ final class ZLinkProviderCreationTerminalTest {
                             await(
                                     fixture.repository.read(
                                             fixture.reservation.authorityKey(), () -> false)));
-            assertEquals(
-                    "test-root",
-                    snapshot.pendingCreation().orElseThrow().requestContentReference());
+            var pending = snapshot.pendingCreation().orElseThrow();
+            assertTrue(!pending.reservationId().isBlank());
+            assertNull(pending.requestContentReference());
+            assertArrayEquals(new byte[0], pending.requestSha256());
+            assertEquals(0, pending.requestEncodedSize());
         } else {
             assertEquals(List.of(new ZLinkStoreMissingCondition(key)), requestConditions);
             assertEquals(1, requestMutations.size());
@@ -983,10 +985,6 @@ final class ZLinkProviderCreationTerminalTest {
                     objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                             ? new byte[0]
                             : new byte[4],
-                    objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                            ? new ZLinkObjectReservationRequest.InstanceActivationContent(
-                                    "test-root", new byte[32], 4)
-                            : null,
                     new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                     descriptor.lifecycleGeneration(),
                     owner,

@@ -12,6 +12,7 @@
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <future>
 #include <thread>
 #include <cstdio>

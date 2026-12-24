@@ -12,6 +12,7 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include <algorithm>
