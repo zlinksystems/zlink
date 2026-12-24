@@ -975,7 +975,7 @@ public sealed partial class SessionActorCoordinatorTests
         await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None);
 
         using var payload = Message.From(ActorFrame([1, 2, 3]));
-        Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var binding));
+        Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out var binding));
         var result = await runtime.SendActorBoundSessionIfCurrentAsync(
             actor.ActorId,
             binding.BindingToken,
