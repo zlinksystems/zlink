@@ -766,14 +766,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            actorState.MarkRelocationSessionAuthorityCommitted(
-                request.HandoffId,
-                actorRef,
-                committedAuthority.AuthorityOwnerGeneration,
-                committedAuthority.MeshName,
-                committedAuthority.NodeGeneration,
-                committedAuthority.OwnerLeaseGeneration
-            );
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
@@ -1423,7 +1415,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var recoveryBoundRoute = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
             if (
                 recoveryBoundRoute.IsBound
-                && !actorState.TryGetStagedRelocationSessionRoute(request.HandoffId, out _)
+                && !actorState.Handoff.IsAuthorityCommitted(request.HandoffId)
             )
             {
                 var committedAuthority = publishedActorAuthority;
@@ -1932,6 +1924,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             handoffId,
             sourceObjectGeneration,
             actorRef.Generation
+        );
+        // The local authority admits new binds, so the binding that relocated is committed first.
+        actorState.MarkRelocationSessionAuthorityCommitted(
+            handoffId,
+            actorRef,
+            committedAuthority.AuthorityOwnerGeneration,
+            committedAuthority.MeshName,
+            committedAuthority.NodeGeneration,
+            committedAuthority.OwnerLeaseGeneration
         );
         GetMeshNodeRuntime(meshName)
             .Node.SetLocalActorAuthority(actorRef, committedAuthority.AuthorityOwnerGeneration);
@@ -4491,22 +4492,6 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool TryGetActorBoundSession(string actorId, out ZLinkActorBoundSession session)
     {
         return _actorBoundSessionCoordinator.TryGetActorBoundSession(actorId, out session);
-    }
-
-    internal bool TryGetActorBoundSessionForOutbound(
-        string actorId,
-        out ZLinkActorBoundSession session
-    )
-    {
-        return GetOrCreateActorState(actorId).TryGetBoundSessionForOutbound(out session);
-    }
-
-    private bool TryGetActorStagedSessionRoute(
-        string actorId,
-        out ZLinkRemoteActorBoundSessionRoute route
-    )
-    {
-        return GetOrCreateActorState(actorId).TryGetAnyStagedRelocationSessionRoute(out route);
     }
 
     internal async ValueTask ResetActorRuntimeGenerationAsync(
