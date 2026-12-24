@@ -135,7 +135,9 @@ arrives, and withholds a permit only when memory reaches its limit.
 - **Job memory** is the sum of `4 KiB + payload bytes × 2` for every job that waits for a handler to start. It is added when
   the job enters the owner queue and removed when the permit is returned. The payload bytes are the sum of all parts of the
   received record, header included. A same-host job without a received record adds the header and payload that the queue holds.
-  1:N jobs that share one payload each add it.
+  1:N jobs that share one payload each add it. A
+  [ClientServer reply waiting for room to send](../02-channel-transport/03-client-server-channel.en.md#reply-wait) adds the same
+  sum while it waits.
 - **The limit** is 5% of the smallest known value below, and at most 512 MiB. The fraction is dropped, and 0 becomes 1 byte. When
   no value is known, the limit is 512 MiB. It is set once at startup and does not change. There is no separate public setting.
   - The memory limit that Core uses: `CoreHwmMemoryLimitBytes`, or the value Core detects when it is not set.
@@ -170,11 +172,12 @@ drops the message when the Core queue has filled for that reason is defined by t
 
 **A permit needed for something already in memory does not wait.** The conditions above are checked only once, before a record is
 received or before a call on the same host creates its job. Withholding a permit that is needed after that frees no memory, so it is
-given at once. There are three cases.
+given at once. There are four cases.
 
 - The second and later 1:N jobs that one record or one publish creates
 - A job created when a Session relays a received packet to an Actor on the same host
 - A durable record that was held and can run again (later in this section)
+- The job that runs the first request of an Instance Spot, the one that made the Spot be created, after the Spot opens
 
 These jobs are also added to the number of waiting jobs and to job memory, and to the combined number when the source that first
 received them is STREAM, PUB/SUB, or Classic fanout. These values can therefore exceed their limits. Whether a new permit is given is
@@ -377,6 +380,9 @@ shutdown clean up waiters and handed-off permits exactly once.
   paths and a request's deadline and terminal handling. A sustained wait/capacity cycle in
   this scope is not grounds for a bypass — it is a protocol or runtime bug. A request's
   deadline handling does not wait for an application gate or a permit.
+- **A thread, loop, or lane that receives does not wait for send space, and does not wait for a lock held by a call that
+  waits for send space.** If it stopped, it could not take what the peer sent, and neither side would ever free the other's
+  send space.
 - **An application handler that keeps its gate while awaiting a request that
   [Handler turn §6](02-handler-turn-and-execution-gate.en.md#6-the-trap-in-acquiring-processing-authority-implementation)
   allows is not subject to the prohibition above.** While saturation delays the target
@@ -556,7 +562,10 @@ defaults to `64 KiB`, and does not apply to server-to-client outbound.
 | Memory of the Application job queue | Host-instance job memory ([§3](#job-memory)) | Cancellable shared-cap wait |
 | Number in the Application job queue | The combined number of STREAM, PUB/SUB, and Classic fanout ([§3](#job-memory)) | Cancellable wait of these three kinds of source only |
 
-No path creates a separate unbounded backlog, polling, busy-spin, or silent replay.
+No path creates a separate unbounded backlog, polling, busy-spin, or silent replay. The one exception is a
+[ClientServer reply waiting for room to send](../02-channel-transport/03-client-server-channel.en.md#reply-wait): it is
+submitted again at a fixed interval, only while such a reply waits. Its queue does not grow without end, because no new work
+is received once waiting replies bring job memory to the limit.
 
 ## 9. Large Payloads
 
@@ -566,8 +575,8 @@ No path creates a separate unbounded backlog, polling, busy-spin, or silent repl
   they can reach this limit even when they are few, and receiving stops. Bytes then accumulate in the
   local Core queue, and what follows is the contract of Core's HWM. There is no need to tune
   `MaxQueuedApplicationJobs` to the payload size.
-- Job memory counts only jobs already received. It neither reads the bytes of a Core queue nor changes a
-  Core HWM value.
+- Job memory counts only jobs already received and ClientServer replies waiting for room to send. It neither reads the
+  bytes of a Core queue nor changes a Core HWM value.
 - Limit an individual message size separately with `MaxMessageSize`. Do not connect the Core
   profile to the Framework profile or restore retained-credit leases.
 
@@ -665,7 +674,8 @@ internal confirmation condition.
   HWM, and `PAUSED` in the Core single FIFO. If the configured request timeout
   ends first, the late reply doesn't create a second terminal.
 - Framework does not use retained receive, a `send_ready` waiter, or a separate send
-  retry.
+  retry. A ClientServer reply waiting for room to send is the exception, and
+  [ClientServer §9](../02-channel-transport/03-client-server-channel.en.md#9-verification-requirements) confirms it.
 
 The specific configuration values are defined by [Framework API](../00-foundation/06-framework-api.en.md);
 status and metric names by [Runtime Status](../06-observability/01-runtime-monitoring.en.md) and
