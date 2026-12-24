@@ -15,7 +15,6 @@ const (
 	maxPayloadBytes = 1 << 20
 
 	clockBytes     = 8
-	storeIDBytes   = 16
 	metadataBytes  = 14
 	metadataFormat = 1
 	flagExpiry     = 1
@@ -34,7 +33,6 @@ type keys struct {
 	metadata  string // prefix of the metadata keys
 	payload   string // prefix of the payload keys
 	clock     string
-	storeID   string
 }
 
 func keysOf(namespace string) keys {
@@ -44,7 +42,6 @@ func keysOf(namespace string) keys {
 		metadata:  prefix + "m\x00",
 		payload:   prefix + "p\x00",
 		clock:     prefix + "c",
-		storeID:   prefix + "i",
 	}
 }
 

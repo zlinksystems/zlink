@@ -67,7 +67,6 @@ func runWithExecutable(m *testing.M) int {
 const (
 	startTimeout = 30 * time.Second
 	clockKey     = "zlink\x00c"
-	storeIDKey   = "zlink\x00i"
 	ownerCounter = "zlink\x00p\x00zlink:v11:owner-counter"
 	floorCounter = "zlink\x00p\x00zlink:v12:generation-floor"
 
@@ -235,6 +234,15 @@ func storeTime(t *testing.T, client *clientv3.Client) int64 {
 	return int64(binary.BigEndian.Uint64(response.Kvs[0].Value))
 }
 
+func clusterID(t *testing.T, client *clientv3.Client) uint64 {
+	t.Helper()
+	response, err := client.Get(deadline(t), clockKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.Header.ClusterId
+}
+
 func waitForLaterStoreTime(t *testing.T, client *clientv3.Client, than int64) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); storeTime(t, client) <= than; time.Sleep(100 * time.Millisecond) {
@@ -309,7 +317,7 @@ func TestRestartKeepsTheRecordsAndTheStoreTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForLaterStoreTime(t, client, storeTime(t, client))
-	before, storeID := storeTime(t, client), read(t, client, storeIDKey)
+	before := storeTime(t, client)
 	stop(t, s, os.Interrupt)
 
 	s = start(t, "--config", path)
@@ -320,9 +328,6 @@ func TestRestartKeepsTheRecordsAndTheStoreTime(t *testing.T) {
 	}
 	if len(stored.Kvs) != 1 || string(stored.Kvs[0].Value) != "value" || stored.Kvs[0].ModRevision != written.Header.Revision {
 		t.Errorf("read %v", stored.Kvs)
-	}
-	if got := read(t, client, storeIDKey); len(got) != 16 || got != storeID {
-		t.Errorf("the Store ID changed from %x to %x", storeID, got)
 	}
 	if stored.Header.ClusterId != written.Header.ClusterId {
 		t.Error("the cluster ID changed")
@@ -354,7 +359,6 @@ func TestAStoreInANewFolderStartsWithHigherNumbers(t *testing.T) {
 	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
 	path := writeConfig(t, map[string]any{"data": data, "listen": address})
 	var issued int64
-	var storeID string
 	for range 2 {
 		s := start(t, "--config", path)
 		s.waitReady()
@@ -366,11 +370,6 @@ func TestAStoreInANewFolderStartsWithHigherNumbers(t *testing.T) {
 		number, err := strconv.ParseInt(first, 10, 64)
 		if err != nil || number <= issued {
 			t.Errorf("starts at %q after %d was issued, %v", first, issued, err)
-		}
-		if got := read(t, client, storeIDKey); got == storeID {
-			t.Error("the new store has the Store ID of the lost one")
-		} else {
-			storeID = got
 		}
 		for issued = number; issued < number+100; issued++ { // Issue numbers as the Framework does.
 			if _, err := client.Put(deadline(t), ownerCounter, strconv.FormatInt(issued+1, 10)); err != nil {
@@ -651,7 +650,7 @@ func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	fill(t, client, func(int) string { return "rewritten" })
-	storeID, before := read(t, client, storeIDKey), storeTime(t, client)
+	before := storeTime(t, client)
 	s.kill()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -682,9 +681,6 @@ func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
 	}
 	if got := read(t, client, "rewritten"); got != strings.Repeat("v", 1<<20) {
 		t.Errorf("the rewritten record has %d bytes", len(got))
-	}
-	if got := read(t, client, storeIDKey); got != storeID {
-		t.Error("the Store ID changed")
 	}
 	if got := storeTime(t, client); got < before {
 		t.Errorf("the Store time went back by %d ms", before-got)

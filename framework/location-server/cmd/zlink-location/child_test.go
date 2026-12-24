@@ -97,7 +97,7 @@ func TestReadyPortsAndStdin(t *testing.T) {
 		addr := child.address()
 		addresses = append(addresses, addr)
 		client := connect(t, addr, nil)
-		if storeTime(t, client) == 0 || len(read(t, client, storeIDKey)) != 16 {
+		if storeTime(t, client) == 0 {
 			t.Fatal("namespace incomplete on first read")
 		}
 		if _, err := client.Put(deadline(t), "sample", "value"); err != nil {
@@ -222,7 +222,7 @@ func TestCredentialsOnRestart(t *testing.T) {
 	folder := t.TempDir()
 	const data = "자료 저장 위치"
 	const secret = "test-private-value"
-	var saved string
+	var saved uint64
 	for _, pair := range [][2]string{{"app", secret}, {"app", secret + "-two"}, {"next", secret + "-three"}} {
 		s := launch(t, folder, inputFor(data, pair[0], pair[1]), false)
 		address := s.address()
@@ -231,9 +231,9 @@ func TestCredentialsOnRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		now := storeTime(t, c)
-		id := read(t, c, storeIDKey)
-		if saved != "" && id != saved {
-			t.Fatal("store identity changed")
+		id := clusterID(t, c)
+		if saved != 0 && id != saved {
+			t.Fatal("a different store")
 		}
 		saved = id
 		if _, err := c.Put(deadline(t), "zlink\x00p\x00test", "value"); err != nil {
@@ -267,7 +267,7 @@ func TestCredentialsOnRestart(t *testing.T) {
 		}
 	}
 	open := launch(t, folder, inputFor(data, "", ""), false)
-	if id := read(t, connect(t, open.address(), nil), storeIDKey); id != saved {
+	if id := clusterID(t, connect(t, open.address(), nil)); id != saved {
 		t.Fatal("different store without credentials")
 	}
 }

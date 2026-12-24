@@ -424,7 +424,7 @@ func TestInitializeOnceWhenManyStartTogether(t *testing.T) {
 	}
 }
 
-// Draft 6.1: one transaction writes the Store time, the Store ID and both first numbers.
+// Draft 6.1: one transaction writes the Store time and both first numbers.
 func TestInitializeWritesEverythingInOneTransaction(t *testing.T) {
 	namespace := newNamespace()
 	k := keysOf(namespace)
@@ -437,7 +437,7 @@ func TestInitializeWritesEverythingInOneTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if transactions != 1 || len(response.Kvs) != 6 {
+	if transactions != 1 || len(response.Kvs) != 5 {
 		t.Errorf("%d transactions wrote %d keys", transactions, len(response.Kvs))
 	}
 	for _, record := range response.Kvs {
@@ -447,9 +447,6 @@ func TestInitializeWritesEverythingInOneTransaction(t *testing.T) {
 	}
 	if got := clockOf(t, namespace); got != startMs {
 		t.Errorf("the Store time starts at %d", got)
-	}
-	if got := valueOf(t, namespace+"\x00i"); len(got) != 16 {
-		t.Errorf("the Store ID is %x", got)
 	}
 	for _, key := range []string{"zlink:v12:generation-floor", "zlink:v11:owner-counter"} {
 		if got := valueOf(t, k.payload+key); got != "1700000000000" {
@@ -462,22 +459,8 @@ func TestInitializeWritesEverythingInOneTransaction(t *testing.T) {
 	if err := newManager(etcd, &testTime{wall: maxTimeMs}, namespace).cleanup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := count(t, k.namespace); got != 6 {
+	if got := count(t, k.namespace); got != 5 {
 		t.Errorf("cleanup left %d keys", got)
-	}
-}
-
-func TestEveryNamespaceGetsItsOwnStoreID(t *testing.T) {
-	seen := map[string]bool{}
-	for range 2 {
-		namespace := newNamespace()
-		if err := newManager(etcd, &testTime{wall: startMs}, namespace).Open(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		seen[valueOf(t, keysOf(namespace).storeID)] = true
-	}
-	if len(seen) != 2 {
-		t.Errorf("two namespaces have %d Store IDs", len(seen))
 	}
 }
 
@@ -517,15 +500,15 @@ func TestOpenContinuesAnUnrememberedInitialization(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			namespace, folder := newNamespace(), &testFolder{}
 			before(t, New(etcd, folder, &testTime{wall: startMs}, namespace, zap.NewNop()))
-			storeID := valueOf(t, keysOf(namespace).storeID)
+			written := count(t, keysOf(namespace).namespace)
 			if err := New(etcd, folder, &testTime{wall: startMs + 5000}, namespace, zap.NewNop()).Open(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if !folder.initialized.Load() {
 				t.Error("the folder does not remember the initialization")
 			}
-			if got := valueOf(t, keysOf(namespace).storeID); len(got) != 16 || storeID != "" && got != storeID {
-				t.Errorf("the Store ID changed from %x to %x", storeID, got)
+			if got := clockOf(t, namespace); written != 0 && got != startMs {
+				t.Errorf("the Store time was written again as %d", got)
 			}
 		})
 	}
@@ -551,8 +534,6 @@ func TestOpenRejectsAStoreThatLostItsContent(t *testing.T) {
 			}
 		},
 		"the Store time":     func(t *testing.T, k keys) { remove(t, k.clock) },
-		"the Store ID":       func(t *testing.T, k keys) { remove(t, k.storeID) },
-		"a part of the ID":   func(t *testing.T, k keys) { put(t, k.storeID, "short") },
 		"the time's meaning": func(t *testing.T, k keys) { put(t, k.clock, "damaged") },
 	} {
 		t.Run(name, func(t *testing.T) {

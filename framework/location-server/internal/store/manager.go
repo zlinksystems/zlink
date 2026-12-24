@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -146,9 +145,7 @@ func (m *Manager) initialize(ctx context.Context) (created bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	storeID := make([]byte, storeIDBytes)
-	rand.Read(storeID)
-	changes := []clientv3.Op{clientv3.OpPut(m.keys.clock, clock), clientv3.OpPut(m.keys.storeID, string(storeID))}
+	changes := []clientv3.Op{clientv3.OpPut(m.keys.clock, clock)}
 	for _, key := range []string{generationFloorKey, ownerCounterKey} {
 		changes = append(changes,
 			clientv3.OpPut(m.keys.metadata+key, encodeMetadata(metadata{payloadLength: uint32(len(first))})),
@@ -159,19 +156,10 @@ func (m *Manager) initialize(ctx context.Context) (created bool, err error) {
 	return err == nil && response.Succeeded, err
 }
 
-// check finds out whether the namespace still has what initialize wrote for the server itself.
+// check finds out whether the namespace still has the Store time that initialize wrote.
 func (m *Manager) check(ctx context.Context) error {
-	if _, err := m.readClock(ctx); err != nil {
-		return err
-	}
-	storeID, err := m.get(ctx, m.keys.storeID)
-	if err != nil {
-		return err
-	}
-	if len(storeID.Kvs) == 0 || len(storeID.Kvs[0].Value) != storeIDBytes {
-		return fmt.Errorf("%w: the Store ID is missing or damaged", ErrLost)
-	}
-	return nil
+	_, err := m.readClock(ctx)
+	return err
 }
 
 // reading is the Store time as known at a monotonic time of this computer.
