@@ -1,0 +1,430 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/channels/channel-receive-loops.ts b/framework/languages/node/packages/framework/src/runtime/channels/channel-receive-loops.ts
+index 6ba08d53b1..8ac118ad4c 100644
+--- a/framework/languages/node/packages/framework/src/runtime/channels/channel-receive-loops.ts
++++ b/framework/languages/node/packages/framework/src/runtime/channels/channel-receive-loops.ts
+@@ -231,11 +231,13 @@ class PendingDispatchCounter {
+     }
+   }
+ 
+-  waitForZero(): Promise<void> {
++  /** Rejects when `signal` ends the wait before the last handler ends. */
++  waitForZero(signal?: AbortSignal): Promise<void> {
+     if (this.count === 0) return COMPLETED_IDLE;
+-    return new Promise<void>((resolve) => {
++    const zero = new Promise<void>((resolve) => {
+       this.waiters.push(resolve);
+     });
++    return awaitWithAbort(zero, signal);
+   }
+ }
+ 
+@@ -477,15 +479,15 @@ export class ZLinkChannelReceiveLoop {
+   }
+ 
+   waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
+-    return awaitWithAbort(this.pending.waitForZero(), signal);
++    return this.pending.waitForZero(signal);
+   }
+ 
+-  async stop(): Promise<void> {
++  async stop(signal?: AbortSignal): Promise<void> {
+     this.stoppedFlag = true;
+     this.capacityStop.abort();
+     try {
+       await this.running;
+-      await this.pending.waitForZero();
++      await this.pending.waitForZero(signal);
+     } finally {
+       this.roundRobin?.unregister(this.receiveOwner);
+       this.poller.dispose();
+@@ -663,12 +665,12 @@ export class ZLinkSubscriberReceiveLoop {
+     }
+   }
+ 
+-  async stop(): Promise<void> {
++  async stop(signal?: AbortSignal): Promise<void> {
+     this.stoppedFlag = true;
+     this.capacityStop.abort();
+     try {
+       await this.running;
+-      await this.pending.waitForZero();
++      await this.pending.waitForZero(signal);
+     } finally {
+       this.roundRobin?.unregister(this.receiveOwner);
+       this.poller.dispose();
+@@ -875,12 +877,12 @@ export class ZLinkRouteReceiveLoop {
+     }
+   }
+ 
+-  async stop(): Promise<void> {
++  async stop(signal?: AbortSignal): Promise<void> {
+     this.stoppedFlag = true;
+     this.capacityStop.abort();
+     try {
+       await this.running;
+-      await this.pending.waitForZero();
++      await this.pending.waitForZero(signal);
+     } finally {
+       this.roundRobin?.unregister(this.receiveOwner);
+       this.poller.dispose();
+diff --git a/framework/languages/node/packages/framework/src/runtime/channels/channel-runtime-lifecycle.ts b/framework/languages/node/packages/framework/src/runtime/channels/channel-runtime-lifecycle.ts
+index 701cc0e3ee..96aed3babf 100644
+--- a/framework/languages/node/packages/framework/src/runtime/channels/channel-runtime-lifecycle.ts
++++ b/framework/languages/node/packages/framework/src/runtime/channels/channel-runtime-lifecycle.ts
+@@ -80,7 +80,7 @@ interface ChannelRuntimeDisposeWork {
+   readonly channelLoops: readonly ZLinkChannelReceiveLoop[];
+   readonly subscriberLoops: readonly ZLinkSubscriberReceiveLoop[];
+   readonly manualTransitions: readonly Promise<void>[];
+-  readonly routeLoops: readonly { stop(): Promise<void> }[];
++  readonly routeLoops: readonly { stop(signal?: AbortSignal): Promise<void> }[];
+   readonly clientServerLocation?: ZLinkClientServerLocationRuntime;
+   readonly fanoutLocation?: ZLinkFanoutLocationRuntime;
+   readonly spotRouteBridges: readonly ZLinkBackendSpotRouteBridge[];
+@@ -106,7 +106,7 @@ export class ZLinkChannelRuntimeLifecycle {
+   private readonly subscriberReceiveLoops: ZLinkSubscriberReceiveLoop[] = [];
+   readonly manualFanoutSubscribers = new Map<string, ManualFanoutSubscriberState>();
+   private readonly manualFanoutSubscriberOwners = new Set<object>();
+-  private readonly routeReceiveLoops: Array<{ stop(): Promise<void> }> = [];
++  private readonly routeReceiveLoops: Array<{ stop(signal?: AbortSignal): Promise<void> }> = [];
+   private readonly meshChannelDispatchers = new Map<string, ZLinkChannelRequestDispatcher>();
+   private readonly meshRouteDispatchers = new Map<string, ZLinkRoutePacketDispatcher>();
+   private nextManualFanoutIndex = 0;
+@@ -448,12 +448,12 @@ export class ZLinkChannelRuntimeLifecycle {
+     signal?: AbortSignal,
+     listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+   ): Promise<void> {
+-    const work = await this.lane.run(() => this.beginDisposeCore());
++    const work = await this.lane.run(() => this.beginDisposeCore(signal));
+     const transportStopped = await startOutsideStateLane(() =>
+       Promise.allSettled([
+-        ...work.channelLoops.map((loop) => loop.stop()),
+-        ...work.subscriberLoops.map((loop) => loop.stop()),
+-        ...work.routeLoops.map((loop) => loop.stop()),
++        ...work.channelLoops.map((loop) => loop.stop(signal)),
++        ...work.subscriberLoops.map((loop) => loop.stop(signal)),
++        ...work.routeLoops.map((loop) => loop.stop(signal)),
+         ...work.manualTransitions
+       ])
+     );
+@@ -500,7 +500,7 @@ export class ZLinkChannelRuntimeLifecycle {
+     });
+   }
+ 
+-  private beginDisposeCore(): ChannelRuntimeDisposeWork {
++  private beginDisposeCore(signal?: AbortSignal): ChannelRuntimeDisposeWork {
+     const channelLoops = [...this.channelReceiveLoops];
+     const manualStates = [...this.manualFanoutSubscribers.values()];
+     for (const state of manualStates) state.desired = false;
+@@ -516,7 +516,7 @@ export class ZLinkChannelRuntimeLifecycle {
+       (loop) => !manualLoops.has(loop)
+     );
+     const manualTransitions = manualStates.map((state) =>
+-      this.drainManualFanoutSubscriberCore(state)
++      this.drainManualFanoutSubscriberCore(state, signal)
+     );
+     const routeLoops = [...this.routeReceiveLoops];
+     const clientServerLocation = this.clientServerLocation;
+@@ -855,7 +855,8 @@ export class ZLinkChannelRuntimeLifecycle {
+ 
+   private async closeManualFanoutSubscriber(
+     state: ManualFanoutSubscriberState,
+-    expectedToken?: symbol
++    expectedToken?: symbol,
++    signal?: AbortSignal
+   ): Promise<void> {
+     const active = await this.lane.run(() =>
+       this.beginCloseManualFanoutSubscriberCore(state, expectedToken)
+@@ -863,7 +864,7 @@ export class ZLinkChannelRuntimeLifecycle {
+     if (active === undefined) return;
+     const errors: unknown[] = [];
+     try {
+-      await startOutsideStateLane(() => active.loop.stop());
++      await startOutsideStateLane(() => active.loop.stop(signal));
+     } catch (error) {
+       errors.push(error);
+     }
+@@ -906,11 +907,13 @@ export class ZLinkChannelRuntimeLifecycle {
+     state.stopping = undefined;
+   }
+ 
+-  private drainManualFanoutSubscriberCore(state: ManualFanoutSubscriberState): Promise<void> {
+-    state.transition = state.transition.then(
+-      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state)),
+-      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state))
+-    );
++  private drainManualFanoutSubscriberCore(
++    state: ManualFanoutSubscriberState,
++    signal?: AbortSignal
++  ): Promise<void> {
++    const close = () =>
++      startOutsideStateLane(() => this.closeManualFanoutSubscriber(state, undefined, signal));
++    state.transition = state.transition.then(close, close);
+     return state.transition;
+   }
+ 
+@@ -918,7 +921,7 @@ export class ZLinkChannelRuntimeLifecycle {
+     channelName: string,
+     connectionId: string,
+     subscriber: import('../backend/contracts').ZLinkBackendSubscriberSocket
+-  ): () => Promise<void> {
++  ): (signal?: AbortSignal) => Promise<void> {
+     const taskRunner = this.taskRunner;
+     const channel = this.options.registration.channels.get(channelName);
+     if (taskRunner === undefined || channel === undefined) {
+@@ -958,8 +961,8 @@ export class ZLinkChannelRuntimeLifecycle {
+     void taskRunner.run(`subscriber:${channelName}:automatic:${connectionId}`, (signal) =>
+       loop.run(signal)
+     );
+-    return async () => {
+-      await startOutsideStateLane(() => loop.stop());
++    return async (signal) => {
++      await startOutsideStateLane(() => loop.stop(signal));
+       await this.lane.run(() => this.removeSubscriberReceiveLoopCore(loop));
+     };
+   }
+diff --git a/framework/languages/node/packages/framework/src/runtime/channels/fanout-location-runtime.ts b/framework/languages/node/packages/framework/src/runtime/channels/fanout-location-runtime.ts
+index 55a6279988..16d3b5a069 100644
+--- a/framework/languages/node/packages/framework/src/runtime/channels/fanout-location-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/channels/fanout-location-runtime.ts
+@@ -29,7 +29,7 @@ interface FanoutTarget {
+ 
+ interface ActiveFanoutConnection {
+   readonly connectionId: string;
+-  stopReceiver: () => Promise<void>;
++  stopReceiver: (signal?: AbortSignal) => Promise<void>;
+   state: 'connecting' | 'ready';
+ }
+ 
+@@ -59,7 +59,7 @@ export class ZLinkFanoutLocationRuntime {
+       channelName: string,
+       connectionId: string,
+       subscriber: ZLinkBackendSubscriberSocket
+-    ) => () => Promise<void>
++    ) => (signal?: AbortSignal) => Promise<void>
+   ) {
+     if (stores.fanoutStore === undefined) {
+       throw new ZLinkConfigurationException(
+@@ -103,7 +103,7 @@ export class ZLinkFanoutLocationRuntime {
+     if (timer !== undefined) timer.cancel();
+     const targets = await this.lane.run(() => [...this.targets]);
+     const targetResults = await Promise.allSettled(
+-      targets.map(([id, target]) => this.removeTarget(id, target))
++      targets.map(([id, target]) => this.removeTarget(id, target, signal))
+     );
+     const publisherResults = await Promise.allSettled([this.removeLocalPublishers(signal)]);
+     finishResourceCleanup(
+@@ -362,13 +362,17 @@ export class ZLinkFanoutLocationRuntime {
+     );
+   }
+ 
+-  private async removeTarget(connectionId: string, target: FanoutTarget): Promise<void> {
++  private async removeTarget(
++    connectionId: string,
++    target: FanoutTarget,
++    signal?: AbortSignal
++  ): Promise<void> {
+     const detached = await this.lane.run(() => {
+       if (this.targets.get(connectionId) !== target) return undefined;
+       this.targets.delete(connectionId);
+       return this.detachConnection(target);
+     });
+-    await this.closeDetachedConnection(target.descriptor, detached);
++    await this.closeDetachedConnection(target.descriptor, detached, signal);
+   }
+ 
+   private async closeConnection(target: FanoutTarget): Promise<void> {
+@@ -384,12 +388,13 @@ export class ZLinkFanoutLocationRuntime {
+ 
+   private async closeDetachedConnection(
+     descriptor: ZLinkFanoutPublisherDescriptor,
+-    current: ActiveFanoutConnection | undefined
++    current: ActiveFanoutConnection | undefined,
++    signal?: AbortSignal
+   ): Promise<void> {
+     if (current === undefined) return;
+     this.sockets.removeFanoutPublisher(descriptor, current.connectionId);
+     await closeResources([
+-      { close: () => current.stopReceiver() },
++      { close: () => current.stopReceiver(signal) },
+       { close: () => this.sockets.closeFanoutSubscriberConnection(current.connectionId) }
+     ]);
+   }
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/index.ts b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index b84b9720a3..b40b858435 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -144,7 +144,7 @@ import { ZLinkSpotActivationRegistry } from './spot-activation-registry';
+ import type { ZLinkSpotActivation } from './spot-activation-state';
+ import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
+ import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
+-import { ZLinkSpotActorMembership } from './spot-actor-membership';
++import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
+ 
+ import {
+   ZLinkFormalRemoteActorAdmissionRegistry,
+@@ -424,6 +424,7 @@ export class DefaultZLinkSpotManager {
+           : this.activations.resolve(meshName, spotId),
+       providerResolver: options.providerResolver,
+       messageSerializers: options.messageSerializers,
++      closeErrorSink: options.closeErrorSink,
+       dispatchErrors: options.dispatchErrors,
+       entrySpotCallbacks: options.entrySpotCallbacks,
+       nodeRid: options.nodeRid,
+@@ -3536,29 +3537,6 @@ function requireUserActorSerialExecutor(
+   return activation.serialExecutor;
+ }
+ 
+-function reportActorJoinCallbackFailure(
+-  options: ZLinkSpotManagerOptions,
+-  meshName: string,
+-  actorId: string,
+-  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
+-  error: unknown
+-): void {
+-  options.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
+-  const reporter = options.dispatchErrors;
+-  if (reporter?.captureEnabled() === true) {
+-    reporter.report({
+-      surface: ZLinkDispatchErrorSurface.ActorRelocation,
+-      messageKind: ZLinkDispatchMessageKind.Control,
+-      reason: dispatchReasonFromError(error),
+-      action: ZLinkDispatchErrorAction.Drop,
+-      packetName,
+-      meshName,
+-      actorId,
+-      error
+-    });
+-  }
+-}
+-
+ interface ZLinkFormalRemoteTransferRequest {
+   readonly actorType: string;
+   readonly actorId?: string;
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
+index 7ee121778d..36b16041c3 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
+@@ -24,6 +24,8 @@ import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '.
+ import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
+ import { ZLinkDispatchErrorReporter } from '../channels';
+ import { ZLinkConfigurationException } from '../configuration';
++import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
++import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
+ import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
+ import type { ZLinkSpotActivation } from './spot-activation-state';
+ import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
+@@ -36,6 +38,7 @@ export interface ZLinkSpotActorMembershipOptions {
+   ) => ZLinkSpotActivation | undefined;
+   readonly providerResolver?: ZLinkProviderResolver;
+   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
++  readonly closeErrorSink?: ZLinkDispatchErrorSink;
+   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+   readonly entrySpotCallbacks?: {
+     onLeaveActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void>;
+@@ -49,6 +52,33 @@ export interface ZLinkSpotActorMembershipOptions {
+   readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
+ }
+ 
++/**
++ * OnJoinedActor and OnJoinCompleted run after the Join commit, so their failure is
++ * reported and does not change the committed result.
++ */
++export function reportActorJoinCallbackFailure(
++  sinks: Pick<ZLinkSpotActorMembershipOptions, 'closeErrorSink' | 'dispatchErrors'>,
++  meshName: string,
++  actorId: string,
++  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
++  error: unknown
++): void {
++  sinks.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
++  const reporter = sinks.dispatchErrors;
++  if (reporter?.captureEnabled() === true) {
++    reporter.report({
++      surface: ZLinkDispatchErrorSurface.ActorRelocation,
++      messageKind: ZLinkDispatchMessageKind.Control,
++      reason: dispatchReasonFromError(error),
++      action: ZLinkRuntimeDispatchErrorAction.Drop,
++      packetName,
++      meshName,
++      actorId,
++      error
++    });
++  }
++}
++
+ export class ZLinkSpotActorMembership {
+   constructor(private readonly options: ZLinkSpotActorMembershipOptions) {}
+ 
+@@ -92,21 +122,28 @@ export class ZLinkSpotActorMembership {
+       activation.commitActorJoin(actor);
+       try {
+         await dispatcher.notifyJoinActor(actor);
+-      } finally {
+-        if (leaveSource === undefined) {
+-          void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
+-            this.options.dispatchErrors?.report({
+-              surface: ZLinkDispatchErrorSurface.SpotActor,
+-              messageKind: ZLinkDispatchMessageKind.ActorSend,
+-              reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
+-              action: ZLinkRuntimeDispatchErrorAction.Drop,
+-              actorId: actor.context.actorId,
+-              error
+-            });
++      } catch (error) {
++        reportActorJoinCallbackFailure(
++          this.options,
++          activation.meshName,
++          actor.context.actorId,
++          'OnJoinedActor',
++          error
++        );
++      }
++      if (leaveSource === undefined) {
++        void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
++          this.options.dispatchErrors?.report({
++            surface: ZLinkDispatchErrorSurface.SpotActor,
++            messageKind: ZLinkDispatchMessageKind.ActorSend,
++            reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
++            action: ZLinkRuntimeDispatchErrorAction.Drop,
++            actorId: actor.context.actorId,
++            error
+           });
+-        } else {
+-          await leaveSource();
+-        }
++        });
++      } else {
++        await leaveSource();
+       }
+     }
+     return {
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-node-runtime-manager.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-node-runtime-manager.ts
+index 2e8144e53b..17d3c1057d 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-node-runtime-manager.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-node-runtime-manager.ts
+@@ -101,6 +101,7 @@ import {
+ } from '../messaging/submission-result';
+ import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
+ import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
++import { reportActorJoinCallbackFailure } from './spot-actor-membership';
+ import { ZLinkEntrySpotActivation } from './spot-entry-activation';
+ import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
+ import {
+@@ -908,7 +909,16 @@ export class ZLinkSpotNodeRuntimeManager {
+ 
+   notifyPrimaryEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
+     const activation = this.primaryEntryActivation();
+-    return activation?.notifyJoinActor(actor, signal) ?? Promise.resolve();
++    if (activation === undefined) return Promise.resolve();
++    return activation.notifyJoinActor(actor, signal, (error) =>
++      reportActorJoinCallbackFailure(
++        { closeErrorSink: this.options.errorSink, dispatchErrors: this.options.dispatchErrors },
++        actor.context.meshName,
++        actor.context.actorId,
++        'OnJoinedActor',
++        error
++      )
++    );
+   }
+ 
+   discardActorActivation(actor: ZLinkActor, error: unknown): void {

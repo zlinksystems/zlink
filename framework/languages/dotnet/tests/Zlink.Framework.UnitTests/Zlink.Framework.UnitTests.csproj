@@ -117,6 +117,7 @@
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
+        <Compile Include="Runtime/ShutdownHeldHandlerTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberReplayFailureTests.cs"/>
