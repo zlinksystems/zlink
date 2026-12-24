@@ -123,6 +123,8 @@
         <Compile Include="Runtime/SpotWideTargetAdmissionTests.cs"/>
         <Compile Include="Runtime/SpotWideTargetSpotAdmissionTests.cs"/>
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
+        <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
+        <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
@@ -383,6 +385,7 @@
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.cs"/>
         <Compile Include="Runtime/StreamByteStreamUnreliableTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.PacketOrder.cs"/>
         <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueWireTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueFixtureTests.cs"/>

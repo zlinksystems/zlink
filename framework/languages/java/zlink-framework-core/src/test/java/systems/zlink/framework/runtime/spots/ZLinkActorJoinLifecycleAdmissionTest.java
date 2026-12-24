@@ -463,7 +463,7 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
 
                         @Override
                         public void admitCanonical(CanonicalAdmission admission) {
-                            registrationInTurn = activation.context.serials.isCurrentSpotTurn();
+                            registrationInTurn = activation.context.serials.spotQueue.isCurrent();
                             registrations.incrementAndGet();
                         }
                     });

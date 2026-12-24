@@ -203,6 +203,15 @@ async function startActorHost(t, fault) {
     ? await createBrowserSafeStreamApp(createApp, 'clients')
     : await createApp();
   t.after(() => app.close());
+  const cleanupFailures = [];
+  const cleanupFailed = deferred();
+  app
+    .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
+    .errorSink.onRuntimeTaskException(({ taskName, error }) => {
+      if (taskName !== 'Actor terminal cleanup') return;
+      cleanupFailures.push(error);
+      cleanupFailed.resolve(error);
+    });
   actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
   const create = () => actors.getOrCreate('destroy-player', 'player').inMesh('destroy').submit();
   const warmup = await create();
@@ -223,6 +232,8 @@ async function startActorHost(t, fault) {
     actorRef,
     create,
     storeError,
+    cleanupFailures,
+    cleanupFailed: cleanupFailed.promise,
     closingObserved: closingObserved.promise,
     allowClosing: allowClosing.resolve,
     requestResolved: requestResolved.promise,
@@ -365,28 +376,27 @@ test(
       throw error;
     });
     assert.equal(result, true);
-    assert.equal((await host.readRecord()).kind, 'missing');
+    const next = await host.create();
+    assert.equal(next.status, 'created');
+    assert.ok(next.actor.objectGeneration > host.actorRef.objectGeneration);
   }
 );
 
 for (const self of [true, false]) {
   test(
-    `destroy retains the failed terminal for its exact incarnation (self=${self})`,
+    `a failed destroy step is reported once and keeps its exact incarnation (self=${self})`,
     { timeout: 20000 },
     async (t) => {
       const host = await startActorHost(t, 'throw');
       host.arm();
-      if (self) {
-        assert.deepEqual(await host.selfDestroy(), { state: 'closing' });
-        await host.deleteObserved;
-      }
-      const error = await host.actors.destroy(host.actorRef).catch((error) => error);
+      if (self) assert.deepEqual(await host.selfDestroy(), { state: 'closing' });
+      else assert.equal(await host.actors.destroy(host.actorRef), true);
+      const error = await host.cleanupFailed;
       assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
       assert.equal(error.cause, host.storeError);
-      await assert.rejects(
-        () => host.actors.destroy(host.actorRef),
-        (observed) => observed.kind === error.kind && observed.cause === host.storeError
-      );
+      assert.equal(await host.actors.destroy(host.actorRef), true);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(host.cleanupFailures, [error]);
       assert.equal(await host.actors.find(host.actorRef.actorId), undefined);
       assert.equal(host.contextGeneration, host.actorRef.objectGeneration);
       assert.equal(host.deleteCalls, 1);
@@ -398,20 +408,15 @@ for (const self of [true, false]) {
 }
 
 test(
-  'destroy fails when both authority delete CAS attempts conflict',
+  'destroy reports a failure when both authority delete CAS attempts conflict',
   { timeout: 20000 },
   async (t) => {
     const host = await startActorHost(t, 'conflict');
     host.arm();
-    await assert.rejects(
-      () => host.actors.destroy(host.actorRef),
-      (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
-    );
+    assert.equal(await host.actors.destroy(host.actorRef), true);
+    assert.equal((await host.cleanupFailed).kind, ZLinkFrameworkErrorKind.Unavailable);
     assert.equal(host.conflicts, 2);
-    await assert.rejects(
-      () => host.actors.destroy(host.actorRef),
-      (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
-    );
+    assert.equal(await host.actors.destroy(host.actorRef), true);
     assert.equal(host.deleteCalls, 2);
     assert.equal(await host.actors.find(host.actorRef.actorId), undefined);
     const authority = await host.authority();
@@ -464,20 +469,14 @@ for (const operation of ['find', 'create', 'join', 'self', 'stale']) {
         ]) {
           assert.equal(closing[field], ready[field]);
         }
-        const second = host.actors.destroy(host.actorRef);
-        joined.push(second);
-        const observed = await Promise.race([
-          second,
-          new Promise((resolve) => setImmediate(resolve, 'pending'))
-        ]);
-        assert.equal(observed, 'pending');
+        assert.equal(await host.actors.destroy(host.actorRef), true);
+        assert.equal(actorAuthorityState(await host.authority()), 'closing');
       }
     } finally {
       host.allowDelete();
       await destroy;
       await Promise.allSettled(joined);
     }
-    if (operation === 'join' || operation === 'self') assert.equal(await joined[0], true);
     if (operation === 'create' || operation === 'stale') {
       const next = await (joined[0] ?? host.create());
       assert.equal(next.status, 'created');
@@ -499,5 +498,6 @@ test('bound push reports NotFound after its Actor is destroyed', { timeout: 2000
   const push = () => bound.send({}).packetName('Push').submit();
   await assert.rejects(push(), { kind: ZLinkFrameworkErrorKind.InvalidOperation });
   assert.equal(await host.actors.destroy(host.actorRef), true);
+  assert.equal((await host.create()).status, 'created');
   await assert.rejects(push(), { kind: ZLinkFrameworkErrorKind.NotFound });
 });

@@ -25,6 +25,10 @@ on:
         required: true
         default: false
         type: boolean
+  # Once a day (03:00 KST) main builds the framework packages a release would, without publishing.
+  # The owner allowed this automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 # A tag push always publishes. Only the jobs that push to nuget.org may request its credential.
 permissions:
@@ -32,6 +36,10 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Whether this run publishes. A job `if` cannot read env: publish-framework-dotnet takes the value from
+  # the job that built the packages, and check-mirror-access, which waits for no job, repeats the
+  # condition. If the two ever differ, nothing is published.
+  PUBLISH_REGISTRY: ${{ github.event_name == 'push' || inputs.publish_registry || false }}
   # The projects in framework/languages/dotnet/src that a framework release publishes.
   # release-check.sh reads both lists and fails for a packable project that is in neither, so a
   # new one cannot be forgotten.
@@ -323,13 +331,13 @@ jobs:
 
       - name: Log in to NuGet with trusted publishing
         id: login
-        if: github.event_name == 'push' || inputs.publish_registry
+        if: env.PUBLISH_REGISTRY == 'true'
         uses: NuGet/login@v1
         with:
           user: zlink
 
       - name: Publish packages to nuget.org
-        if: github.event_name == 'push' || inputs.publish_registry
+        if: env.PUBLISH_REGISTRY == 'true'
         shell: bash
         run: |
           # Push the package without its adjacent symbols first; nuget.org accepts
@@ -363,13 +371,25 @@ jobs:
       ref: ${{ github.ref_name }}
       language: all
 
+  # Runs next to the build job and makes its own build of the same commit.
+  test-dotnet:
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    name: Test the .NET framework
+    uses: ./.github/workflows/framework-dotnet.yml
+    with:
+      full: true
+      concurrency_key: release-dotnet-${{ github.run_id }}
+
   # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
   build-framework-dotnet:
-    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build .NET framework packages
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.versions.outputs.version }}
+      # Also selects the binding these packages are built with, so packages built with an unpublished
+      # binding cannot reach publish-framework-dotnet.
+      publish_registry: ${{ env.PUBLISH_REGISTRY }}
     steps:
       - uses: actions/checkout@v5
 
@@ -387,11 +407,14 @@ jobs:
           else
             version="${REQUESTED_VERSION}"
           fi
+          framework_version=$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/dotnet/VERSION)
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            version="${framework_version}"
+          fi
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid framework version: ${version:-<missing>}" >&2
             exit 1
           fi
-          framework_version=$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/dotnet/VERSION)
           if [ "${version}" != "${framework_version}" ]; then
             echo "Framework version mismatch: requested=${version}, framework/languages/dotnet/VERSION=${framework_version}" >&2
             exit 1
@@ -421,13 +444,15 @@ jobs:
       # packages (Zlink.HttpClient, Zlink.Framework.AspNetCore,
       # Systems.Zlink.Stream.Connector) depend on Zlink.Framework and
       # Zlink.Framework.Contracts, so a partial push would leave consumers
-      # unable to restore. The binding Systems.Zlink is restored from nuget.org,
-      # which is why the binding release precedes the framework release.
-      # nuget.config maps the binding (Zlink) and Zlink.HttpClient to the local
-      # package source %ZLINK_LOCAL_PACKAGE_ROOT%/nuget, so the runner materializes
-      # that source: the published binding from nuget.org plus the in-repo
+      # unable to restore. Directory.Build.props adds the local package source
+      # $ZLINK_LOCAL_PACKAGE_ROOT/nuget, so the runner materializes that source: the
+      # binding (Zlink) from one of the next two steps plus the in-repo
       # http-client/connector/contracts packs (scripts/local-package/http-client).
-      - name: Materialize the local package source
+      #
+      # A run that publishes uses the published binding from nuget.org,
+      # which is why the binding release precedes the framework release.
+      - name: Download the published .NET binding
+        if: env.PUBLISH_REGISTRY == 'true'
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
@@ -449,6 +474,28 @@ jobs:
           done
           test -s "${ZLINK_LOCAL_PACKAGE_ROOT}/nuget/Zlink.${binding_version}.nupkg" \
             || { echo "::error::Zlink ${binding_version} is not available on nuget.org after 45 minutes" >&2; exit 1; }
+
+      # main can use binding API that no published binding has yet. nuget.org can have other packages
+      # with the same versions, so every restore after this step takes Zlink* only from this run.
+      - name: Build the .NET binding of this commit
+        if: env.PUBLISH_REGISTRY != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+        run: |
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
+            --platform linux-x64 --cache-dir "${RUNNER_TEMP}/zlink-core")"
+          bash scripts/local-package/dotnet/build-wsl.sh --core-prefix "${core_prefix}"
+          # NuGet fails on a local source that does not exist yet.
+          mkdir -p dist/framework-dotnet
+          echo "RestoreConfigFile=${GITHUB_WORKSPACE}/scripts/local-package/dotnet/unpublished.nuget.config" >> "${GITHUB_ENV}"
+
+      - name: Materialize the local package source
+        shell: bash
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+        run: |
           bash scripts/local-package/http-client/build-wsl.sh dotnet
           ls "${ZLINK_LOCAL_PACKAGE_ROOT}/nuget"
 
@@ -535,13 +582,24 @@ jobs:
             dist/framework-dotnet/*.snupkg
           if-no-files-found: error
 
+  # Runs the examples on the packages that build-framework-dotnet uploaded, which
+  # publish-framework-dotnet then publishes. A binding release skips the build and so this job.
+  examples-dotnet:
+    name: Run the .NET examples on the unpublished packages
+    needs: build-framework-dotnet
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["dotnet"]'
+      packages_artifact: framework-dotnet-${{ needs.build-framework-dotnet.outputs.version }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
   # and a skipped one (a binding release) also holds the publication back.
   publish-framework-dotnet:
-    if: github.event_name == 'push' || inputs.publish_registry
+    if: needs.build-framework-dotnet.outputs.publish_registry == 'true'
     name: Publish .NET framework packages
     runs-on: ubuntu-24.04
-    needs: [check-mirror-access, build-framework-dotnet]
+    needs: [check-mirror-access, test-dotnet, build-framework-dotnet, examples-dotnet]
     permissions:
       id-token: write
     steps:
@@ -658,7 +716,9 @@ jobs:
       - prepare-dotnet-windows-native
       - release-dotnet
       - check-mirror-access
+      - test-dotnet
       - build-framework-dotnet
+      - examples-dotnet
       - publish-framework-dotnet
       - release-network-sync-unity
       - wait-tutorial-dotnet
@@ -673,5 +733,5 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           TARGET: ${{ github.event_name != 'push' && inputs.target || startsWith(github.ref_name, 'dotnet/v') && 'binding' || 'framework' }}
-          PUBLISHING: ${{ github.event_name == 'push' || inputs.publish_registry }}
+          PUBLISHING: ${{ env.PUBLISH_REGISTRY }}
         run: python3 scripts/ci/release-result.py release-dotnet

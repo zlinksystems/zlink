@@ -166,6 +166,8 @@ export type ZLinkActorCreationAttemptResult =
 export interface ZLinkActorDestroyOperation {
   readonly accepted: Promise<void>;
   readonly terminal: Promise<void>;
+  /** The turns that started or joined this destroy (Actor model §6.5, §6.8). */
+  readonly callerTurns: Set<object>;
 }
 
 export function startActorTeardown(
@@ -175,7 +177,7 @@ export function startActorTeardown(
 ): ZLinkActorDestroyOperation {
   const accepted = publishClosing();
   const ready = drained === undefined ? accepted : Promise.all([accepted, drained]);
-  return { accepted, terminal: ready.then(teardown) };
+  return { accepted, terminal: ready.then(teardown), callerTurns: new Set() };
 }
 
 export class ZLinkActorRuntimeState {
@@ -321,6 +323,11 @@ export class ZLinkActorRuntimeState {
 
   get isDestroying(): boolean {
     return this.destroyTask !== undefined;
+  }
+
+  /** True while a destroy that one of these turns started or joined is running. */
+  isDestroyCalledFrom(turns: readonly object[]): boolean {
+    return turns.some((turn) => this.destroyTask?.callerTurns.has(turn) === true);
   }
 
   get isSteadyReady(): boolean {

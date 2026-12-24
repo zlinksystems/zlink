@@ -4690,7 +4690,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public Exception? SendAsyncFailure { get; init; }
 
-        public Exception? DisconnectFailure { get; init; }
+        public Exception? DisconnectFailure { get; set; }
 
         public TaskCompletionSource SendAsyncStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

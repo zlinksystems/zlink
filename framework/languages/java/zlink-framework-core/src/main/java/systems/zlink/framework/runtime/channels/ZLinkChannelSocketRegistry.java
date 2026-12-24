@@ -44,8 +44,12 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 final class ZLinkChannelSocketRegistry {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkChannelSocketRegistry.class.getName());
     private final Map<String, ChannelRegistration> registrations = new ConcurrentHashMap<>();
     private final ZLinkApplicationJobQueue applicationJobQueue;
 
@@ -1023,7 +1027,12 @@ final class ZLinkChannelSocketRegistry {
             if (closeable != null && closed.add(closeable)) {
                 try {
                     closeable.close();
-                } catch (ZlinkCloseException ignored) {
+                } catch (ZlinkCloseException failure) {
+                    // A refused close leaves the socket open and the context waits for it.
+                    LOGGER.log(
+                            Level.WARNING,
+                            "closing channel socket " + closeable.name() + " failed",
+                            failure);
                 }
             }
         }
