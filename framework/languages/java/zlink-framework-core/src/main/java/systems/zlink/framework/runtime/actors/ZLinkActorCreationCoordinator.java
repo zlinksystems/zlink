@@ -188,7 +188,7 @@ public final class ZLinkActorCreationCoordinator
                                                             && authority.state()
                                                                     != ZLinkActorAuthorityPayloadCodec
                                                                             .State.CREATING) {
-                                                        return hasLiveOwner(snapshot)
+                                                        return snapshot.hasLiveOwner(locations)
                                                                 .thenCompose(
                                                                         live ->
                                                                                 live
@@ -444,17 +444,6 @@ public final class ZLinkActorCreationCoordinator
             return Duration.ofNanos(1);
         }
         return Duration.ofMillis(remainingMillis);
-    }
-
-    private CompletionStage<Boolean> hasLiveOwner(ZLinkAuthoritySnapshot snapshot) {
-        return locations
-                .readOwnerLease(snapshot.ownerId())
-                .thenApply(
-                        owner ->
-                                owner instanceof ZLinkOwnerLeaseFound found
-                                        && found.isLiveFor(
-                                                snapshot.ownerId(),
-                                                snapshot.ownerLeaseGeneration()));
     }
 
     private CompletionStage<ZLinkActorCreateResult> existing(
@@ -738,7 +727,14 @@ public final class ZLinkActorCreationCoordinator
                                                 actor.actorId(),
                                                 published)
                                         .thenCompose(
-                                                ignored -> actors.confirmReady(actor.actorId()))
+                                                ignored ->
+                                                        actors.confirmReady(
+                                                                actor.actorId(),
+                                                                ZLinkAuthorityStored.created(
+                                                                                snapshot, ready)
+                                                                        .snapshot(
+                                                                                reservation
+                                                                                        .authorityKey())))
                                         .thenCompose(ignored -> response(envelope));
                             }
                             return actors.discardReservedActor(

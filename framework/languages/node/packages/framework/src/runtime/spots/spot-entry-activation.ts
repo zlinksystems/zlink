@@ -203,16 +203,18 @@ export class ZLinkEntrySpotActivation {
       packetHandlers: options.packetHandlers,
       subscriptionHandlers: options.subscriptionHandlers
     });
+    const entrySpot = () => this.entrySpot as unknown as ZLinkSpot;
+    // Dispatch compares activations by identity before it runs a handler.
+    const packetActivation = {
+      spotId: this.spotId,
+      get spot() {
+        return entrySpot();
+      },
+      serial: this.serial,
+      handlers: this.handlers
+    };
     this.packetDispatch = new ZLinkRoutedSpotPacketDispatch({
-      resolveActivation: (spotId) =>
-        spotId === this.spotId
-          ? {
-              spotId: this.spotId,
-              spot: this.entrySpot as unknown as ZLinkSpot,
-              serial: this.serial,
-              handlers: this.handlers
-            }
-          : undefined,
+      resolveActivation: (spotId) => (spotId === this.spotId ? packetActivation : undefined),
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors
     });

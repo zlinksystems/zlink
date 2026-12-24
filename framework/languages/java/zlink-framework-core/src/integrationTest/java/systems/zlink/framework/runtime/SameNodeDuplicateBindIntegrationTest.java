@@ -18,6 +18,7 @@ import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -316,7 +317,16 @@ final class SameNodeDuplicateBindIntegrationTest {
                 if (outcome.equals("destroyed") || outcome.equals("recreated")) {
                     assertTrue(await(runtime.actorManager().destroy(created.actor())));
                     if (outcome.equals("recreated")) {
-                        await(runtime.actorManager().create("bound-player", "player").submit());
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Created.class,
+                                await(
+                                        runtime.actorManager()
+                                                .getOrCreate("bound-player", "player")
+                                                .submit()));
+                    } else {
+                        await(
+                                ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                        player.runtime, "bound-player"));
                     }
                     var failure =
                             assertThrows(

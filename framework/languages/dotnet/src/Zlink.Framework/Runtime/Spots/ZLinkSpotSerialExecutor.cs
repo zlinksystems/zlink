@@ -1288,9 +1288,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                     _relocationBarrier?.Generation != seal.Generation
                     || _queue.TryImportAcceptedRelocation(
                         seal.QueueSeal,
-                        job.FrozenRecord is null ? job.Payload : default,
-                        job.FrozenRecord?.MeasureLength() ?? job.Payload.Length,
-                        job.FrozenRecord is null ? null : job,
+                        default,
+                        job.RequireFrozenRecord().MeasureLength(),
+                        job,
                         CreateAcceptedOperation(operation, relocationRelease),
                         relocationRelease,
                         out var admitted

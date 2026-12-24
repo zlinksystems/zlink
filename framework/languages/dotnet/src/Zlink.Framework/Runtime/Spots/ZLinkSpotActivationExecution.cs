@@ -2860,21 +2860,63 @@ internal abstract partial class ZLinkSpotActivation
         return ValueTask.CompletedTask;
     }
 
-    internal async ValueTask<Task> AdmitAcceptedRelocationJobAsync(
-        ZLinkRelocationQueuedJob job,
-        string sourceMeshName,
+    internal ValueTask<Task> AdmitRelocationReplayAsync(
+        ZLinkSpotRelocationReplay replay,
         ZLinkSpotRelocationSeal admissionSeal,
         Func<byte[][]?, CancellationToken, ValueTask> complete,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var journal = DecodeRelocationReplayRecord(job, sourceMeshName);
-        if (journal.ReplyRouteId != 0 && job.CanonicalRequest is null)
-            throw new ZLinkRelocationDataLostException(
-                "A legacy relocation reply has no exact request-source fence for service-wire relay."
-            );
-        var parts = ZLinkRawRouterServicePort.CreateMessages(journal.Parts);
+        return replay switch
+        {
+            ZLinkSpotRelocationReplay.Publish publish => AdmitPublishReplayAsync(
+                publish,
+                admissionSeal
+            ),
+            ZLinkSpotRelocationReplay.Route route => AdmitRouteReplayAsync(
+                route,
+                admissionSeal,
+                complete
+            ),
+            _ => throw new InvalidOperationException("Unknown Spot relocation replay."),
+        };
+    }
+
+    private async ValueTask<Task> AdmitPublishReplayAsync(
+        ZLinkSpotRelocationReplay.Publish publish,
+        ZLinkSpotRelocationSeal admissionSeal
+    )
+    {
+        var message = new ZLinkBackendSubscribeMessage(
+            publish.Message.ChannelName,
+            publish.Message.Topic,
+            ZLinkRawRouterServicePort.CreateMessages(publish.Parts),
+            ZLinkMeshMetadataCodec.ProjectWireMetadata(publish.Message.Metadata)
+        );
+        var terminal = await ImportReplayAsync(
+                publish.Job,
+                admissionSeal,
+                message,
+                (activation, token) =>
+                    activation._dispatcher.DispatchSubscriptionAsync(message, token)
+            )
+            .ConfigureAwait(false);
+        // A publish has no caller. The Spot queue already reported its failure, as it does for a
+        // publish received from the mesh, so only the end of the turn reaches the relocation.
+        return ObserveTurnEndAsync(terminal);
+
+        static async Task ObserveTurnEndAsync(Task turn) =>
+            await turn.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    private ValueTask<Task> AdmitRouteReplayAsync(
+        ZLinkSpotRelocationReplay.Route route,
+        ZLinkSpotRelocationSeal admissionSeal,
+        Func<byte[][]?, CancellationToken, ValueTask> complete
+    )
+    {
+        var journal = route.Journal;
         byte[][]? capturedReply = null;
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
         if (journal.ReplyRouteId != 0)
@@ -2886,7 +2928,7 @@ internal abstract partial class ZLinkSpotActivation
             };
         }
         var received = new ZLinkBackendRouteReceived(
-            parts,
+            ZLinkRawRouterServicePort.CreateMessages(journal.Parts),
             journal.SourceNodeRid,
             journal.SpotId,
             journal.RequestSequence,
@@ -2901,6 +2943,27 @@ internal abstract partial class ZLinkSpotActivation
             requestSource: journal.RequestSource,
             instanceIntent: journal.InstanceIntent
         );
+        return ImportReplayAsync(
+            route.Job,
+            admissionSeal,
+            received,
+            async (activation, token) =>
+            {
+                await activation
+                    ._dispatcher.DispatchRouteAsync(received, token)
+                    .ConfigureAwait(false);
+                await complete(capturedReply, token).ConfigureAwait(false);
+            }
+        );
+    }
+
+    private async ValueTask<Task> ImportReplayAsync(
+        ZLinkRelocationQueuedJob job,
+        ZLinkSpotRelocationSeal admissionSeal,
+        IDisposable received,
+        Func<ZLinkSpotActivation, CancellationToken, ValueTask> dispatch
+    )
+    {
         try
         {
             return await _serial
@@ -2910,12 +2973,7 @@ internal abstract partial class ZLinkSpotActivation
                     async (activation, token) =>
                     {
                         using (received)
-                        {
-                            await activation
-                                ._dispatcher.DispatchRouteAsync(received, token)
-                                .ConfigureAwait(false);
-                            await complete(capturedReply, token).ConfigureAwait(false);
-                        }
+                            await dispatch(activation, token).ConfigureAwait(false);
                     },
                     received.Dispose
                 )
@@ -2926,77 +2984,6 @@ internal abstract partial class ZLinkSpotActivation
             received.Dispose();
             throw;
         }
-    }
-
-    internal static ZLinkSpotAcceptedJournalRecord DecodeRelocationReplayRecord(
-        ZLinkRelocationQueuedJob job,
-        string channelName
-    )
-    {
-        if (job.CanonicalRequest is not { } request)
-            return ZLinkSpotAcceptedJournal.Decode(job.Payload.Span);
-        return new ZLinkSpotAcceptedJournalRecord(
-            RoutingId.FromHex(request.Source.NodeRid),
-            request.Source.NodeGeneration,
-            new ZLinkServiceWireCodec.RequestSourceFence(
-                request.Source.OwnerId,
-                request.Source.OwnerLeaseGeneration,
-                RoutingId.FromHex(request.Source.NodeRid),
-                request.Source.NodeGeneration
-            ),
-            request.SourceSpotId,
-            request.ReplyRouteId != 0 ? request.ReplyRouteId : null,
-            request.ReplyRouteId,
-            new MeshOperationId(request.OperationHigh, request.OperationLow),
-            request.TargetNodeGeneration,
-            request.TargetAuthorityOwnerGeneration,
-            request.TargetOwnerLeaseGeneration,
-            0,
-            request.Metadata,
-            MaterializeCanonicalReplayParts(request, channelName),
-            request.InstanceIntent
-        );
-    }
-
-    private static IReadOnlyList<ReadOnlyMemory<byte>> MaterializeCanonicalReplayParts(
-        ZLinkCanonicalAcceptedRequest request,
-        string channelName
-    )
-    {
-        var application = request.ApplicationPayload;
-        if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
-        {
-            if (
-                application.ContentType
-                    != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
-                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
-                    application.Payload,
-                    out var parts
-                )
-            )
-                throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
-            return parts;
-        }
-        var kind = request.ReplyRouteId == 0 ? ZLinkMessageKind.Command : ZLinkMessageKind.Request;
-        using var header = ZLinkEnvelopeCodec.EncodeHeader(
-            new ZLinkEnvelopeHeader(
-                kind,
-                channelName,
-                request.ApplicationPayload.PacketName,
-                request.ApplicationPayload.ContentType,
-                request.ReplyRouteId == 0
-                    ? null
-                    : request.ReplyRouteId.ToString(
-                        System.Globalization.CultureInfo.InvariantCulture
-                    ),
-                null,
-                null,
-                null,
-                null,
-                request.SourceSpotId
-            )
-        );
-        return [header.ToArray(), application.Payload];
     }
 
     private async ValueTask<bool> DispatchTimerAsync(

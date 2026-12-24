@@ -513,15 +513,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return ValueTask.CompletedTask;
     }
 
-    internal static bool TrySetHeldRecords(
-        TargetStage stage,
-        IReadOnlyList<ZLinkSpotRetireHeldRecord> records
-    )
-    {
-        var digest = ComputeHeldDigest(records);
-        return stage.TrySetHeldRecords(records, digest);
-    }
-
     internal static void ValidateHeldRecords(IReadOnlyList<ZLinkSpotRetireHeldRecord> records)
     {
         long bytes = 0;
@@ -2646,11 +2637,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         TargetStageTerminalOutcome outcome
     )
     {
-        var heldRelayDigest = stage.GetHeldRelayDigest();
         var tombstone = new TargetStageTombstone(
             stage.SourceNodeRid,
             stage.StageRequestDigest.ToArray(),
-            heldRelayDigest,
             outcome,
             Stopwatch.GetElapsedTime(0) + TombstoneRetention
         );
@@ -2660,26 +2649,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             stage.Terminal.TrySetResult();
         _terminalOrder.Enqueue(fence);
         return true;
-    }
-
-    private static byte[] ComputeHeldDigest(IReadOnlyList<ZLinkSpotRetireHeldRecord> records)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> number = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt64BigEndian(number, checked((ulong)records.Count));
-        hash.AppendData(number);
-        foreach (var record in records)
-        {
-            BinaryPrimitives.WriteUInt64BigEndian(number, record.AcceptedSequence);
-            hash.AppendData(number);
-            BinaryPrimitives.WriteUInt64BigEndian(
-                number,
-                checked((ulong)record.Payload.LongLength)
-            );
-            hash.AppendData(number);
-            hash.AppendData(record.Payload);
-        }
-        return hash.GetHashAndReset();
     }
 }
 
@@ -2704,7 +2673,6 @@ internal enum TargetStageTerminalOutcome
 internal sealed record TargetStageTombstone(
     RoutingId SourceNodeRid,
     byte[] StageRequestDigest,
-    byte[]? HeldRelayDigest,
     TargetStageTerminalOutcome Outcome,
     TimeSpan ExpiresAt
 ) : ITargetStageEntry
@@ -2719,12 +2687,6 @@ internal sealed record TargetStageTombstone(
         && StageRequestDigest
             .AsSpan()
             .SequenceEqual(ZLinkSpotRetireTargetRuntime.ComputeStageRequestDigest(request));
-
-    internal bool MatchesRelay(RoutingId sourceNodeRid, ReadOnlySpan<byte> relayDigest) =>
-        SourceNodeRid == sourceNodeRid
-        && Outcome == TargetStageTerminalOutcome.Completed
-        && HeldRelayDigest is { } expected
-        && expected.AsSpan().SequenceEqual(relayDigest);
 }
 
 internal sealed record TargetStage(
@@ -2862,18 +2824,50 @@ internal sealed record TargetStage(
                 is ZLinkPlacementObjectKind.UserSpot
                     or ZLinkPlacementObjectKind.InstanceSpot
         );
-    public byte[]? HeldDigest;
-    public byte[]? HeldRelayDigest;
+
+    // A stage exists only after every saved record of its Spot has its replay form.
+    internal required IReadOnlyList<ZLinkSpotRelocationReplay> SavedRecords { get; init; }
 
     // The state lane owns the relay list and replaces it with the verified
-    // array at cutover. Consumers read through SnapshotHeldRecords.
-    public IReadOnlyList<ZLinkRelocationQueuedJob> HeldRecords { get; private set; } =
-        new List<ZLinkRelocationQueuedJob>();
+    // array at cutover. Consumers read through the two snapshots.
+    private IReadOnlyList<ZLinkSpotRelocationReplay> HeldRecords { get; set; } =
+        new List<ZLinkSpotRelocationReplay>();
 
-    internal ZLinkRelocationQueuedJob[] SnapshotHeldRecords() =>
+    // The saved work of one participant and the records relayed to it.
+    internal ZLinkRelocationQueuedJob[] SnapshotAcceptedJobs(
+        ZLinkRelocationParticipantEnvelope participant
+    ) =>
         AwaitStateLane(
-            _lane.RunAsync(() => HeldRecords as ZLinkRelocationQueuedJob[] ?? HeldRecords.ToArray())
+            _lane.RunAsync(() =>
+                participant
+                    .AcceptedJobs.Concat(
+                        HeldRecords
+                            .Where(replay => ParticipantKey(replay) == participant.AuthorityKey)
+                            .Select(static replay => replay.Job)
+                    )
+                    .ToArray()
+            )
         );
+
+    // The saved records precede the relayed records (relocation flow §4.6).
+    internal ZLinkSpotRelocationReplay[] SnapshotSpotReplays() =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                SavedRecords
+                    .Concat(
+                        HeldRecords.Where(static replay =>
+                            replay is not ZLinkSpotRelocationReplay.MemberActor
+                        )
+                    )
+                    .OrderBy(static replay => replay.Job.AcceptedSequence)
+                    .ToArray()
+            )
+        );
+
+    private ZLinkAuthorityKey ParticipantKey(ZLinkSpotRelocationReplay replay) =>
+        replay is ZLinkSpotRelocationReplay.MemberActor member
+            ? member.Participant
+            : SpotParticipant.AuthorityKey;
 
     // Relocation flow §4.4: a resent batch replaces any partial relay prefix
     // on the same stage once cutover verifies the last declared records.
@@ -2883,7 +2877,7 @@ internal sealed record TargetStage(
             _lane.RunAsync(() =>
             {
                 var held = HeldRecords;
-                var verified = held as ZLinkRelocationQueuedJob[];
+                var verified = held as ZLinkSpotRelocationReplay[];
                 var count = cutover.BoundaryRecordCount;
                 if (
                     count > (ulong)held.Count
@@ -2897,8 +2891,8 @@ internal sealed record TargetStage(
                 if (
                     cutover.BoundaryChecksumCrc32c
                     != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                        batch.Select(static job =>
-                            job.RequireFrozenRecord().ReceivedBytes
+                        batch.Select(static replay =>
+                            replay.Job.RequireFrozenRecord().ReceivedBytes
                             ?? throw new InvalidDataException(
                                 "The boundary record bytes are missing."
                             )
@@ -2911,19 +2905,53 @@ internal sealed record TargetStage(
                 if (verified is not null)
                     return;
 
-                var lastCapturedSequence = SpotParticipant
-                    .AcceptedJobs.Select(static job => job.AcceptedSequence)
-                    .DefaultIfEmpty(0UL)
-                    .Max();
-                HeldRecords = batch
-                    .Select(
-                        (job, index) =>
-                            job with
+                // Each record runs behind the saved work of its own participant.
+                var sequences = Envelope.Participants.ToDictionary(
+                    static participant => participant.AuthorityKey,
+                    static participant =>
+                        participant
+                            .AcceptedJobs.Where(static job => !job.IsJoinRecovery)
+                            .Select(static job => job.AcceptedSequence)
+                            .DefaultIfEmpty(0UL)
+                            .Max()
+                );
+                var records = batch
+                    .Select(replay =>
+                    {
+                        var key = ParticipantKey(replay);
+                        var sequence = sequences[key] = checked(sequences[key] + 1);
+                        var job = replay.Job with { AcceptedSequence = sequence };
+                        return replay is ZLinkSpotRelocationReplay.MemberActor member
+                            ? member with
                             {
-                                AcceptedSequence = checked(lastCapturedSequence + (ulong)index + 1),
+                                Job = job,
+                                Frame = member.Frame with
+                                {
+                                    ArrivalIndex = checked((long)sequence),
+                                },
                             }
-                    )
+                            : replay with
+                            {
+                                Job = job,
+                            };
+                    })
                     .ToArray();
+                // The commit follows this verification, so a refused import never commits.
+                foreach (
+                    var member in records
+                        .OfType<ZLinkSpotRelocationReplay.MemberActor>()
+                        .GroupBy(static record => record.Participant)
+                )
+                    ActorStates
+                        .Single(state =>
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(state.ActorId)
+                            == member.Key
+                        )
+                        .Handoff.AppendCanonicalMaintenanceImport(
+                            Envelope.AggregateId.ToString("N"),
+                            member.Select(static record => record.Frame).ToArray()
+                        );
+                HeldRecords = records;
             })
         );
     }
@@ -3032,36 +3060,13 @@ internal sealed record TargetStage(
         );
     }
 
-    internal bool TrySetHeldRecords(
-        IReadOnlyList<ZLinkSpotRetireHeldRecord> records,
-        byte[] digest
-    ) =>
-        AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (HeldDigest is { } priorDigest)
-                    return priorDigest.AsSpan().SequenceEqual(digest);
-                HeldDigest = digest;
-                HeldRecords = records
-                    .Select(static record => new ZLinkRelocationQueuedJob(
-                        record.AcceptedSequence,
-                        record.Payload.ToArray()
-                    ))
-                    .ToList();
-                return true;
-            })
-        );
-
-    internal byte[]? GetHeldRelayDigest() =>
-        AwaitStateLane(_lane.RunAsync(() => HeldRelayDigest?.ToArray()));
-
     internal ValueTask AppendCanonicalInboundDataAsync(
         ZLinkServiceWireCodec.RelocationDataRecord data
     ) =>
         _lane.RunAsync(() =>
         {
             if (
-                HeldRecords is not List<ZLinkRelocationQueuedJob> held
+                HeldRecords is not List<ZLinkSpotRelocationReplay> held
                 || Volatile.Read(ref AuthorityPublished) != 0
             )
                 throw new InvalidDataException(
@@ -3073,7 +3078,7 @@ internal sealed record TargetStage(
                 data.FrozenRecord,
                 data.Object
             );
-            held.Add(job);
+            held.Add(ZLinkSpotRelocationReplay.Create(job, SourceMeshName, Envelope.Participants));
         });
 
     private AbortCleanupPreparation PrepareAbortCleanup()
