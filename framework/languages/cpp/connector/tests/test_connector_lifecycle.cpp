@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/stream_connector.hpp>
 #include "../../tests/support/cpp_source_root.hpp"
+#include "../../tests/support/triage_flags.hpp"
 #include <boost/asio.hpp>
 #include <atomic>
 #include <barrier>
@@ -51,6 +52,8 @@ int main (int argc, char **argv)
           "tcp://127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
         options.connect_timeout = std::chrono::seconds (3);
         options.reconnect.enabled = false;
+        if (triage::flag ("close-reservation"))
+            reservation.close ();
         auto connector = sc::connector_factory_t::create (options);
         const auto started = std::chrono::steady_clock::now ();
         const auto result = connector.connect ();

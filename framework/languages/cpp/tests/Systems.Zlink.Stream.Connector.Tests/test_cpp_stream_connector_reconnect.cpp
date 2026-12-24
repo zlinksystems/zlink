@@ -43,6 +43,7 @@
 #include "../support/stream_connector_typed_messages.hpp"
 #include "../support/stream_connector_callback_sync.hpp"
 #include "../support/stream_connector_failure.hpp"
+#include "../support/triage_flags.hpp"
 
 using namespace stream_connector_fixture;
 
@@ -63,6 +64,8 @@ int verify_reconnect_and_endpoint_scheme (
     const auto reconnect_success_port = reserved_reconnect_acceptor.local_endpoint ().port ();
     const auto reconnect_success_endpoint =
       std::string ("tcp://127.0.0.1:") + std::to_string (reconnect_success_port);
+    if (triage::flag ("close-reservation"))
+        reserved_reconnect_acceptor.close ();
     std::atomic_bool reconnect_success_send_seen{false};
     zlink::stream_connector::connector_options_t reconnect_success_options;
     reconnect_success_options.endpoint = reconnect_success_endpoint;
@@ -73,7 +76,7 @@ int verify_reconnect_and_endpoint_scheme (
       zlink::stream_connector::connector_factory_t::create (reconnect_success_options);
     std::atomic_bool reconnect_success_connect_finished{false};
     joining_thread_t reconnect_success_server_thread (
-      [acceptor = std::move (reserved_reconnect_acceptor), &reconnect_success_connector,
+      [reconnect_success_port, acceptor = std::move (reserved_reconnect_acceptor), &reconnect_success_connector,
        &reconnect_success_connect_finished, &reconnect_success_send_seen] () mutable {
           while (!reconnect_success_connect_finished
                  && reconnect_success_connector.state ()
@@ -82,6 +85,12 @@ int verify_reconnect_and_endpoint_scheme (
           }
           if (reconnect_success_connect_finished) {
               return;
+          }
+          if (!acceptor.is_open ()) {
+              acceptor.open (boost::asio::ip::tcp::v4 ());
+              acceptor.set_option (boost::asio::socket_base::reuse_address (true));
+              acceptor.bind (
+                {boost::asio::ip::make_address ("127.0.0.1"), reconnect_success_port});
           }
           acceptor.listen ();
           boost::asio::ip::tcp::socket socket (acceptor.get_executor ());

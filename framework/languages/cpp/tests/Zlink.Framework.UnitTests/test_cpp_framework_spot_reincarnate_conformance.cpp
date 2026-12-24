@@ -10,6 +10,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include <iostream>
 #include <gtest/gtest.h>
 #include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -1197,6 +1198,12 @@ void configure_app (zf::app_t &app,
         zf::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
           options.configure_dispatch (),
           [evidence] (const zf::message_dispatch_error_event_t &event) {
+              std::cerr << "triage dispatch error: packet=" << event.packet_name.value_or ("-")
+                        << " surface=" << zf::detail::enum_name (event.surface)
+                        << " reason=" << zf::detail::enum_name (event.reason)
+                        << " send=" << (event.message_kind == zf::dispatch_message_kind_t::send)
+                        << " type=" << event.error_type.value_or ("-")
+                        << " message=" << event.error_message.value_or ("-") << std::endl;
               if ((evidence->branch == branch_t::late_intent
                    || evidence->branch == branch_t::late_intent_follow)
                   && event.packet_name == intent_request_t::packet_name && event.exception) {

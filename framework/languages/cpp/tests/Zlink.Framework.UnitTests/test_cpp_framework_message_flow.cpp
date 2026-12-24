@@ -6,6 +6,7 @@
 // the off mode (dispatch_error_reporter_t). Tests install an application logger;
 // a runtime without a configured logger must not write to a process console.
 
+#include "../support/atomic_shared_ptr_compat.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/allocation_counter.hpp"
 

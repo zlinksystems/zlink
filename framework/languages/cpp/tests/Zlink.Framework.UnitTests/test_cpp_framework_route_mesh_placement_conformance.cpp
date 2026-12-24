@@ -3,6 +3,7 @@
 // RouteMesh placement counts come from the reporting MeshNode's activation records, and
 // IsAvailable follows runtime monitoring §5 and MeshNode §5.1.
 
+#include "../support/atomic_shared_ptr_compat.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/host/app_internal.hpp"
 #include "runtime/host/app_test_access.hpp"

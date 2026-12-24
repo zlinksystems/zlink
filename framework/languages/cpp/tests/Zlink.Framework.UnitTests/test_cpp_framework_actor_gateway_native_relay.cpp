@@ -337,6 +337,13 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
               return std::any_of (key_events.begin (), key_events.end (),
                                   [&] (const auto &key) { return key.size == event.size; });
           });
+        std::cerr << "triage key sizes:";
+        for (const auto &key : key_events)
+            std::cerr << ' ' << key.size;
+        std::cerr << " | all sizes:";
+        for (std::size_t index = 0; index != log.count; ++index)
+            std::cerr << ' ' << events[index].size;
+        std::cerr << '\n';
         std::cerr << surface << " app_metadata=" << with_metadata
                   << " handoff_key_sized_allocations=" << matching << " handler_calls=" << handlers
                   << " reply_calls=" << replies
