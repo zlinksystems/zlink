@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -173,14 +174,21 @@ func (s *server) kill() {
 	<-s.exited
 }
 
+// lastPort counts up below the ports that every OS hands out by itself, so neither a connection nor
+// another test can take the address of a server between two starts.
+var lastPort atomic.Uint32
+
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 1000 {
+		address := fmt.Sprintf("127.0.0.1:%d", 20000+(uint32(os.Getpid())*50+lastPort.Add(1))%10000)
+		if listener, err := net.Listen("tcp", address); err == nil {
+			listener.Close()
+			return address
+		}
 	}
-	defer listener.Close()
-	return listener.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 func writeConfig(t *testing.T, settings map[string]any) string {
