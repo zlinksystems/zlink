@@ -23,7 +23,7 @@ title: "Backpressure — 처리보다 도착이 빠를 때 · C#/.NET"
     Core HWM과 Application job queue가 backpressure를 만드는 경로와 운영 지표를 구분할 수 있다.
     이 장의 코드는 [언어별 예제 저장소](https://github.com/zlinksystems/zlink-dotnet-examples)에서 가져온다.
 
-Core HWM은 Core queue의 byte를, Application job queue는 handler 시작을 기다리는 job 수를 제한한다.
+Core HWM은 Core queue의 byte를, Application job queue는 받아 둔 채 handler 시작을 기다리는 job의 memory를 제한한다.
 이 장은 두 제한이 sender의 대기와 관찰 지표로 이어지는 경로를 설명한다.
 
 ## 1. 처리 능력을 넘는 유입이 발생할 때의 선택지
@@ -42,10 +42,16 @@ ZLink는 세 번째 방식을 사용한다. 이렇게 **받는 쪽의 처리 지
 ## 2. Core HWM과 Application job queue
 
 Framework host의 backpressure는 서로 다른 두 자원을 제한한다. Core HWM은 일반 send·receive
-queue에 남아 있는 byte를 보낸 곳마다 제한한다. Framework의 Application job queue는 handler 실행을
-기다리는 job 수를 host instance 전체에서 제한한다.
+queue에 남아 있는 byte를 보낸 곳마다 제한한다. Framework의 Application job queue는 받아 둔 채 handler 실행을
+기다리는 job을 host instance 전체에서 센다. 세는 것은 둘이고 쓰임이 다르다.
 
-Byte와 job을 같은 상한으로 합치거나 서로 환산하지 않는다.
+- **수**로는 상대에게 그만 보내라고 알린다. 상대가 멈출 때까지 도착하는 것은 memory에 여유가 있는 동안 계속 받는다.
+- **memory**로는 받기를 멈춘다. 상한에 닿으면 새 일반 message를 받지 않는다. 그때 이미 받고 있던 것과, 받기 전에 최종
+  reply·error로 식별되는 것은 이 제한을 받지 않는다.
+
+RouteMesh와 ClientServer의 상대에게는 알릴 수 있으므로 memory로만 멈춘다. STREAM, PUB/SUB, Classic fanout의 상대에게는
+알릴 방법이 없어 수로도 멈춘다. 정확한 규칙은
+[Application job queue](../../../common/spec/server/01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)가 정한다.
 
 Core queue가 application message를 binding·Framework에 넘기면 그 message는 Core receive HWM에
 더는 포함되지 않는다.
@@ -59,10 +65,9 @@ Message payload는 최종 reply나 error가 필요할 때까지 Framework가 보
 <iframe class="zlink-diagram" src="/common/diagrams/04-flow.html" title="Backpressure 경로 — 송신에서 수신까지, 응답은 점선으로" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/04-flow.html" target="_blank">↗ 크게 보기</a></p>
 
-Application job queue 상한에 도달하면, 받기 전에 최종 reply·error임을 알 수 있는 message를 제외한
-일반 message는 다음 receive 전에 처리 자리가 날 때까지 기다린다. 이미 받아들인 message를 부하 때문에
-버리거나 capacity error로 바꾸지 않는다. Core 일반 receive queue가 차면 보낸 곳별 byte HWM이
-압력을 sender까지 전달한다.
+받아 둔 job의 memory가 상한에 닿으면, 받기 전에 최종 reply·error임을 알 수 있는 message를 제외한 일반 message는 다시 자리가 날
+때까지 받지 않는다. 이미 받아들인 message를 부하 때문에 버리거나 capacity error로 바꾸지 않는다. 받지 않은 것은 Core 일반
+receive queue에 쌓이고, 그 queue가 차면 보낸 곳별 byte HWM이 압력을 sender까지 전달한다.
 
 ## 3. 동작 원리
 
@@ -82,11 +87,17 @@ Application job queue 상한에 도달하면, 받기 전에 최종 reply·error�
 
 ### 3.2 수신 지연이 송신으로 전파되는 경로
 
-세 단계를 거친다. 앞 두 단계는 받는 쪽 Framework와 Core가 처리하고, 마지막 단계에서 보내는
-application이 대기를 겪는다.
+받는 쪽은 두 가지를 한다. 기다리는 job의 수가 경계에 닿으면 상대에게 그만 보내라고 알리고, 그 job의 memory가 상한에 닿으면
+받기를 멈춘다. 둘은 따로 정해지므로, 큰 message가 몰리면 알리기 전에 받기를 먼저 멈출 수도 있다.
 
-**1단계 — 받는 쪽의 동시 처리 상한이 찬다.** 받는 쪽 handler가 처리 속도를 못 따라가면, handler가
-시작하기를 기다리는 job까지 포함한 처리 자리의 상한이 찬다. Framework는 다음 일반 message를 받지 않는다.
+**수가 경계에 닿으면 — 상대에게 알린다.** 받는 쪽 handler가 처리 속도를 못 따라가 기다리는 job의 수가 경계(기본 80%)에 닿으면,
+RouteMesh와 ClientServer의 상대에게 그만 보내라고 알린다. 알림을 받은 쪽의 새 `send`는 기다린다. 이미 보낸 것은 계속 도착하고,
+받는 쪽은 memory에 여유가 있으면 그것도 받는다. 수가 다른 경계(기본 60%) 이하로 내려가면 다시 보내도 된다고 알린다.
+
+알릴 수 없는 상대이거나 memory가 상한에 닿으면 아래 세 단계를 거친다.
+
+**1단계 — 받아 둔 job의 memory가 상한에 닿는다.** Framework는 다음 일반 message를 받지 않는다. STREAM, PUB/SUB, Classic
+fanout은 셋을 합한 수가 상한에 닿아도 받지 않는다.
 
 **2단계 — 받는 쪽 Core receive queue의 byte 상한에 닿는다.** Framework가 일반 message를 더 받지 않으면
 Core receive queue의 byte가 쌓인다. 보낸 곳별 receive HWM에 닿으면 sender 쪽 흐름이 늦어진다.
@@ -98,7 +109,8 @@ operation의 HWM 대기를 처리한다. Framework는 기다리는 operation을 
 
 ```text
 받는 쪽 handler가 처리 속도를 못 따라감
-  → 받는 쪽의 동시 처리 상한이 차서 더 받지 않음
+  → 기다리는 job 수가 경계에 닿아 상대에게 그만 보내라고 알림 (RouteMesh, ClientServer)
+  → 그래도 쌓이면 job의 memory가 상한에 닿아 더 받지 않음
   → 받는 쪽 Core receive queue의 byte 상한에 닿음
   → 보내는 쪽 송신 queue도 못 비워 send가 기다림
 ```
@@ -110,11 +122,11 @@ capacity를 기다린다는 사실뿐이며, 대기 시간만으로 어디에서
 
 ### 3.3 Reply 연결이 포화를 우회하는 경로
 
-처리 상한은 handler가 시작하는 순간 하나 비워지고 handler가 기다리는 동안 다시 잡지 않는다.
+받아 둔 job은 handler가 시작하는 순간 하나 빠지고, handler가 기다리는 동안 다시 세지 않는다.
 이미 보낸 요청의 답장과 오류는 다른 줄로 오므로 유입이 막혀도 계속 돌아온다.
 
-처리 자리는 가장 오래 기다린 일반 message source에 먼저 돌아가며, 새 receive는 기존 waiter를
-앞지르지 못한다. receive 전에 최종 reply·error로 식별되는 record는 일반 처리 자리와 Core HWM을
+자리가 나면 지금 받을 수 있는 source 가운데 가장 오래 기다린 것이 먼저 받는다. 수의 상한 때문에 기다리는 STREAM은
+RouteMesh를 막지 않는다. receive 전에 최종 reply·error로 식별되는 record는 일반 처리 자리와 Core HWM을
 사용하지 않지만, 그 밖의 control·잘못된 record는 분류를 마칠 때까지 처리 자리를 사용한다.
 
 한 상대와 연결하면 두 개의 경로를 만든다.
@@ -189,8 +201,10 @@ request는 보낼 자리와 상대의 reply를 모두 기다리므로, 정체가
 --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:mesh-register"
 ```
 
-timeout은 backpressure를 조절하는 수단이 아니라 **더 기다리지 않는 경계**다. 호출자가
-timeout으로 끝나도 이미 시작된 remote handler의 실행은 취소되거나 되돌려지지 않는다.
+timeout은 backpressure를 조절하는 수단이 아니라 **더 기다리지 않는 경계**다. 보낼 자리를 기다리는 동안 timeout이 지나거나
+취소하면 Framework는 그 request를 거두고, 그 뒤에는 자리가 나도 새로 전송하지 않는다. 다만 거두는 순간 이미 시작한 전송은 나갈
+수 있으므로, timeout이나 취소로 끝났다고 해서 전송되지 않았다고 볼 수는 없다. 이미 전송된 뒤에 호출자가 timeout으로 끝나면
+remote handler의 실행은 취소되거나 되돌려지지 않는다.
 
 ## 5. 영향을 주는 옵션
 
@@ -201,7 +215,7 @@ timeout으로 끝나도 이미 시작된 remote handler의 실행은 취소되�
 | `SendHighWaterMark` | 상대별로 **보내려고** 보관할 수 있는 byte. `0`은 무제한 | `ConfigureRouterSocket()` |
 | `ReceiveHighWaterMark` | 상대별로 **받아서** 보관할 수 있는 byte. `0`은 무제한 | `ConfigureRouterSocket()` |
 | `CoreHwmMemoryLimitBytes` · `CoreHwmBudgetBytes` · `CoreHwmProfile` | Core context의 ordinary queue byte budget | root inbound-dispatch 설정 |
-| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume threshold | host instance의 queued application job 상한과 flow 전이 경계 | root inbound-dispatch 설정 |
+| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume threshold | Profile이나 manual 값이 job 수를 정하고, 두 비율은 그 수에서 상대에게 알리는 경계를 계산한다. STREAM·PUB/SUB·Classic fanout은 비율이 아니라 그 수 자체에 닿으면 새로 받지 않는다 | root inbound-dispatch 설정 |
 
 Send·reply·relay와 commit된 Logical Multicast의 target별 제출에는 시간 상한과 caller cancellation이 없다.
 Route resolve와 ClientServer ready 대기도 같은 계약을 따른다. Request timeout은 outbound admission과
@@ -223,7 +237,7 @@ Classic fanout publisher만 송신 timeout을 사용한다. 기본값과 값의 
 
 Manual socket HWM을 지정하지 않아도 Framework가 connection 수 구간표를 계산하지 않는다.
 Framework root는 Core memory 설정을 같은 Core context에 전달하고, Core가 physical queue census와
-방향별 HWM을 계산한다. Application job queue는 이 byte 계산과 별도로 job 수를 제한한다.
+방향별 HWM을 계산한다. Application job queue는 이 byte 계산과 별도로 받아 둔 job을 센다.
 
 ### 5.1 Core HWM — Core가 소유하는 byte budget
 
@@ -258,34 +272,40 @@ snapshot의 current·peak byte, blocked ratio, throughput, latency와 process me
 - **Reply lane에는 적용하지 않는다.** Receive 전에 최종 reply·error임을 식별할 수
   있는 진행 경로에는 public send·receive HWM을 복사하지 않는다.
 
-### 5.3 Application Job Queue HWM — host 전체 job 상한
+### 5.3 Application Job Queue HWM — host 전체에서 받아 둔 job
 
-Application Job Queue HWM은 handler 시작을 기다리는 job 수를 Framework host instance 전체에서
-제한한다. Core HWM과 함께 backpressure를 만들지만 byte나 memory 비율을 세지 않는다.
+받아 둔 채 handler 시작을 기다리는 job을 Framework host instance 전체에서 센다. **그만 보내라고 알리는 것은 수로, 받기를 멈추는
+것은 memory로** 정한다. Core HWM과 함께 backpressure를 만들지만 Core queue의 byte를 세지 않는다.
+
+- **memory의 상한**은 설정하지 않는다. Core가 쓰는 memory limit의 5%이고 512 MiB를 넘지 않는다. Java와 Kotlin은 JVM heap의
+  최댓값도 견줘 작은 쪽의 5%를 쓴다. Job 하나는 payload의 두 배에 4 KiB를 더해 센다.
+- **수의 경계**는 아래 표의 설정으로 정한다.
 
 | | Core HWM | Application Job Queue HWM |
 | --- | --- | --- |
 | owner | Core context의 origin별 ordinary queue | Framework host instance의 shared queue |
-| 단위 | Core가 보유 중인 byte | receive 전에 확보한 자리와 queued application job 수 |
-| 획득 | Core queue admission | 일반 receive 직전 |
+| 단위 | Core가 보유 중인 byte | 받아 둔 job의 수와 memory |
+| 세기 시작 | Core queue admission | 받은 job을 실행 대기열에 넣을 때 |
 | 반환 | Core queue가 frame 소유권을 내놓을 때 | 사용자 callback의 실제 첫 instruction 직전 |
-| 포화 결과 | 해당 보낸 곳의 sender가 기다린다 | 다음 일반 message가 처리 자리를 기다린다 |
+| 포화 결과 | 해당 보낸 곳의 sender가 기다린다 | 수의 경계: 상대에게 그만 보내라고 알린다. memory의 상한: 다음 일반 message를 받지 않는다 |
 | 설정 | `CoreHwmMemoryLimitBytes` · `CoreHwmBudgetBytes` · `CoreHwmProfile` | `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · `ApplicationJobQueuePauseThresholdPercent` · `ApplicationJobQueueResumeThresholdPercent` |
 
-Manual `MaxQueuedApplicationJobs`는 `1..2,147,483,647` 범위의 정확한 상한이다. `0`은 unlimited가
-아니라 startup configuration error다. Manual 값이 없으면 effective processor 수와 profile을 사용해
+Manual `MaxQueuedApplicationJobs`는 `1..2,147,483,647` 범위의 정확한 job 수이고, 아래 두 경계를 이 수로 계산한다. RouteMesh와
+ClientServer가 받는 수를 제한하지 않으므로 기다리는 job이 이보다 많을 수 있다. STREAM, PUB/SUB, Classic fanout은 셋의 기다리는
+job과 미리 확보한 자리를 합한 수가 여기에 닿으면 새로 받지 않는다. 이미 받은 message 하나에서 job이 더 생기면 이 수를 넘을 수
+있다. `0`은 unlimited가 아니라 startup configuration error다. Manual 값이 없으면 effective processor 수와 profile을 사용해
 startup에서 한 번 계산한다.
 
-Framework는 기본적으로 사용 중인 처리 자리가 상한의 80%에 도달하면 `paused`, 60% 이하로
-회복되면 `running`으로 바꾼다. Pause 자리 수는 올림, resume 자리 수는 내림으로
-계산한다. `ApplicationJobQueuePauseThresholdPercent`(`1..100`)와
+Framework는 기본적으로 기다리는 job이 이 수의 80%에 도달하면 `paused`, 60% 이하로
+회복되면 `running`으로 바꾼다. Pause 값은 올림, resume 값은 내림으로
+계산한다. 받기 전에 미리 확보한 자리는 세지 않는다. `ApplicationJobQueuePauseThresholdPercent`(`1..100`)와
 `ApplicationJobQueueResumeThresholdPercent`(`0..99`)로 조정할 수 있지만 resume 값은 pause
 값보다 작아야 한다.
 
 Pressure 상태 자체는 readiness나 liveness를 바꾸지 않는다.
 
-Receive-flow 연동 대상은 RouteMesh와 ClientServer의 paired DEALER/ROUTER뿐이며 PUB/SUB와
-STREAM에는 이 pressure 상태를 적용하지 않는다.
+상대에게 알리는 socket은 RouteMesh의 ROUTER와 ClientServer Server의 ROUTER뿐이다. PUB/SUB와 STREAM에는 이 pressure
+상태를 적용하지 않는다.
 
 | profile | effective processor 하나당 job |
 | --- | ---: |
@@ -297,15 +317,14 @@ STREAM에는 이 pressure 상태를 적용하지 않는다.
 `CoreHwmProfile`과 `ApplicationJobQueueProfile`은 같은 label을 사용하지만 서로 다른 public type과
 계산이다. Profile은 benchmark를 시작하기 위한 bootstrap 값이다.
 
-운영에서는 목표 CPU 사용률과 허용 latency에서 receive 전에 확보한 자리와 queued job의 분포, payload 크기
-분포와 process memory를 함께 측정해 manual job 상한을 정한다.
+운영에서는 목표 CPU 사용률과 허용 latency에서 queued job의 분포, payload 크기 분포와 process memory를 함께 측정해 manual job
+수를 정한다.
 
-큰 payload를 오래 유지하는 workload에서는 Core profile을 바꾸는 대신
-`MaxQueuedApplicationJobs`를 낮춰 Framework가 동시에 보관할 message 수를 줄인다.
+큰 payload가 몰려도 이 수를 낮출 필요가 없다. 받아 둔 job의 memory가 상한에 닿으면 수가 적어도 받기를 멈춘다.
 
-상한에 도달하면 새 일반 message는 가장 오래 기다린 source부터 처리 자리가 날 때까지 기다린다. Batch와
-1:N local dispatch도 확보한 처리 자리보다 많은 handler job을 먼저 만들지 않는다. Receive 전에 식별할 수
-있는 최종 reply·error는 이 처리 자리를 사용하지 않는다.
+Memory가 상한에 닿으면 새 일반 message는 모두 자리가 날 때까지 기다린다. 합한 수가 상한에 닿으면 STREAM, PUB/SUB, Classic
+fanout만 기다린다. 자리가 나면 그때 받을 수 있는 source 가운데 가장 오래 기다린 것이 먼저 받는다. Receive 전에 식별할 수 있는
+최종 reply·error는 이 처리 자리를 사용하지 않는다.
 
 ## 6. 정체 발생 확인 방법
 
@@ -340,8 +359,8 @@ gauge를 유지하고 peak를 current로 재기준화하며 현재 epoch의 coun
 | --- | --- |
 | 흐름 제어 신호(FLOWSTATE)를 쉬지 않고 보내면 `DONTWAIT` 일반 송신이 `BACKPRESSURED`될 수 있다 | 흐름 제어 frame은 HWM admission을 우회하지만 같은 socket의 일반 송신과 byte 장부를 공유한다. 흐름 제어 신호는 송신 진행에 맞춰 보낸다 ([ZMP §4.1](../../../../../../core/doc/spec/core/protocol/01-zmp.en.md#41-request-reply-lane)). |
 | Classic fanout publish가 `DeadlineExceeded`로 끝난다 | 보낼 자리가 끝까지 생기지 않았다. 상한을 올리기 전에 받는 쪽의 Core `blocked_ratio`, Application job queue waiter와 handler 실행 시간을 확인한다. |
-| Core 보유 byte는 낮은데 수신이 기다린다 | Application job queue의 처리 자리가 찼을 수 있다. `reserved`, `queued`, `in_use`와 capacity waiter를 확인한다. |
-| Application job queue의 `queued`가 낮은데 상한에 닿는다 | receive 직전에 확보한 `reserved` 자리도 `in_use`에 포함한다. Manual 상한은 `reserved + queued` 기준으로 정한다. |
+| Core 보유 byte는 낮은데 수신이 기다린다 | 받아 둔 job의 memory가 상한에 닿았거나, STREAM·PUB/SUB·Classic fanout의 합한 수가 상한에 닿았을 수 있다. `queued`와 capacity waiter를 확인한다. |
+| `queued`가 `limit`보다 크다 | 정상이다. `limit`은 상대에게 알리는 경계를 계산하는 수이고 RouteMesh와 ClientServer가 받는 수를 제한하지 않는다. 받기는 memory의 상한에서 멈춘다. |
 | Handler가 시작됐는데 job 수가 줄지 않는다 | executor task 게시가 아니라 사용자 callback의 실제 첫 instruction에서 처리 자리를 비운다. 시작 gate가 열렸는지 확인한다. |
 | `MaxQueuedApplicationJobs = 0`을 주었더니 시작이 실패한다 | `0`은 unlimited가 아니다. Auto 값을 사용하려면 manual 값을 지정하지 않는다. |
 | 두 profile을 같은 값으로 바꿨는데 byte와 job 상한이 같은 비율로 움직이지 않는다 | `CoreHwmProfile`과 `ApplicationJobQueueProfile`은 label만 같고 계산과 단위가 다르다. |

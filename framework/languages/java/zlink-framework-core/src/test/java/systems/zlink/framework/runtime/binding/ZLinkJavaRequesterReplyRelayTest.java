@@ -25,6 +25,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAuthorityFence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
@@ -519,7 +520,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
                                             ZLinkLocationRole.ROUTER,
                                             endpoint,
                                             1,
-                                            false,
+                                            ZLinkFrameworkRuntimeState.SERVING,
                                             peer.lifecycleGeneration(),
                                             Map.of(),
                                             List.of(),
