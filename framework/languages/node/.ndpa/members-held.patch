@@ -1,0 +1,11 @@
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
+@@ -104,7 +104,7 @@
+       new ZLinkSpotSerialExecutor(this.serial, this.executionMode, options.spotId);
+     this.executionBarrier =
+       options.executionBarrier ??
+-      new ZLinkExecutionBarrier(this.executionMode === ZLinkUserSpotExecutionMode.SpotWide);
++      new ZLinkExecutionBarrier();
+     this.serialExecutor.setExecutionBarrier(this.executionBarrier);
+     if (typeof options.timers.setExecutionBarrier === 'function') {
+       options.timers.setExecutionBarrier(this.executionBarrier);

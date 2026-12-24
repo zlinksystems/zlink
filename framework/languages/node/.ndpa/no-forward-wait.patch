@@ -1,0 +1,10 @@
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -678,7 +678,6 @@
+     const activation = this.activations.resolve(meshName, spotId);
+     if (activation === undefined || !activation.isRelocated || activation.hasMembers) return;
+     this.options.detachedTaskRunner.runDetached('Close relocated Spot source', async () => {
+-      await this.options.actorHandoffRuntime?.whenMessageFollowSettled?.(activation.departedActors);
+       if (this.activations.resolve(meshName, spotId) === activation)
+         await this.closeRelocationSource(activation);
+     });
