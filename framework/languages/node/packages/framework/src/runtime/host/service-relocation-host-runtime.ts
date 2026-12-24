@@ -2026,7 +2026,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             failures.push(error);
           }
           try {
-            await this.requireActorManager().completeRelocationSource(session.state.actorId);
+            await this.requireActorManager().completeRelocationSource(session.state);
           } catch (error) {
             failures.push(error);
           }
@@ -2572,7 +2572,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (retainSourceForActorJoin) {
             this.requireActorManager().detachRelocationSource(state);
           } else {
-            await this.requireActorManager().completeRelocationSource(state.actorId);
+            await this.requireActorManager().completeRelocationSource(state);
           }
         } catch (error) {
           failures.push(error);
@@ -2585,11 +2585,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       abortSeal: async () => {
         if (prepareOwnSession && ownSession !== undefined) await ownSession.prepared.rollback();
       },
-      discardSeal: (reason) =>
-        (prepareOwnSession
-          ? ownSession
-          : sessions.find((value) => value.state === state)
-        )?.prepared.discard(reason)
+      discardSeal: async (reason) => {
+        if (!prepareOwnSession) {
+          await sessions.find((value) => value.state === state)?.prepared.discard(reason);
+          return;
+        }
+        await ownSession?.prepared.discard(reason, () =>
+          this.requireActorManager().completeRelocationSource(state)
+        );
+      }
     };
   }
 
@@ -3152,8 +3156,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           `Relocation '${relayAuthorityId}' source authority ended (source owner lease expired, authority Missing, or owner changed).`,
           true
         );
-        await captured.discardSource(unavailable);
-        throw new ServiceRelocationAuthorityError(unavailable.message, { cause: unavailable });
+        let cause: unknown = unavailable;
+        try {
+          await captured.discardSource(unavailable);
+        } catch (cleanupError) {
+          // The authority is gone whether or not the local cleanup succeeds.
+          cause = new AggregateError([unavailable, cleanupError], unavailable.message);
+        }
+        throw new ServiceRelocationAuthorityError(unavailable.message, { cause });
       }
       for (const session of sessions) session.prepared.setReplayResults([]);
       await captured.commitSource(settlement.followAuthorities);
