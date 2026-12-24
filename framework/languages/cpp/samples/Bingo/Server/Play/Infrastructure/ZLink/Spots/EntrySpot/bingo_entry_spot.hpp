@@ -11,6 +11,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <syncstream>
 #include <utility>
 #include <vector>
 
@@ -66,9 +67,11 @@ class bingo_entry_spot_t : public entry_spot_t<player_actor_t>
             co_return;
         }
         const auto actor_id = actor.actor_id;
-        std::cout << "entry spot: actor destroy requested. actor=" << actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "entry spot: actor destroy requested. actor=" << actor_id << std::endl;
         co_await _context.destroy_actor (actor);
-        std::cout << "bingo-lifecycle entry-destroy-complete actor=" << actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "bingo-lifecycle entry-destroy-complete actor=" << actor_id << std::endl;
     }
     // --8<-- [end:doc-bingo-entry-destroy]
 
@@ -77,7 +80,8 @@ class bingo_entry_spot_t : public entry_spot_t<player_actor_t>
         joined_actor_ids.erase (
           std::remove (joined_actor_ids.begin (), joined_actor_ids.end (), actor.actor_id),
           joined_actor_ids.end ());
-        std::cout << "bingo-lifecycle entry-leave actor=" << actor.actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "bingo-lifecycle entry-leave actor=" << actor.actor_id << std::endl;
         co_return;
     }
 
