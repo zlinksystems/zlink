@@ -96,7 +96,7 @@ timeouts are defined by the documents in §4.
 
 1. Read §1–§3 of this document to get the whole picture.
 2. Read [01. Location Runtime](01-location-runtime.en.md)'s overview and roles
-   section for what each of the two Stores is responsible for.
+   section for what the Location Store is responsible for.
 3. Read §1–§4 of [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md)
    for the normal handoff sequence.
 

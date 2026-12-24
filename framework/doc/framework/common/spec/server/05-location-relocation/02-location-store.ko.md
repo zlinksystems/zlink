@@ -264,8 +264,8 @@ incarnation과 owner 순서만 구분하고, 서로 다른 ID의 값을 비교�
   ActorRef·SpotRef에는 수명 상한이 없으므로([Location runtime §7.1](01-location-runtime.ko.md)), 행이
   사라진 뒤 같은 ID가 낮은 값을 다시 받으면 옛 ref의 제어가 새 incarnation에 닿을 수 있다. 저장 공간은
   발급한 ID 수에 비례한다.
-- **시작값:** 행이 없을 때 다음 값은 `zlink:v12:generation-floor`(bare decimal)의 값이다. Store를 초기화하는 쪽이 이 key를 한 번
-  쓰며 그 뒤에는 바꾸지 않는다. 이 key가 없으면 `1`로 본다.
+- **시작값:** 행이 없을 때 다음 값은 `zlink:v12:generation-floor`(bare decimal)의 값이다. 이 key는 Store를 초기화하는 쪽만
+  쓸 수 있고, 한 번 쓰면 바꾸지 않는다. 쓰지 않아도 되며, 이 key가 없으면 `1`로 본다.
 - **Relocation:** aggregate relocation은 participant마다 그 ID의 `authority-owner-counter`에서 하나씩
   발급한다. 전역 연속 범위를 나눠 주지 않는다.
 

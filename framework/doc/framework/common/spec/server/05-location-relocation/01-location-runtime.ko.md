@@ -497,7 +497,7 @@ Actor와 User Spot을 만드는 node는 생성 요청 record(§7)를 읽어 그 
 
 `aggregate` field는 aggregate marker field와 선택적인 `relocation` field를 담는다. Aggregate marker가 아직 materialize되지 않은 relocation에서는 `aggregate`에 `relocation`만 기록할 수 있으며, 이 형태는 aggregate transaction marker가 준비되었음을 뜻하지 않는다. `aggregate`가 있으면 marker field는 전부 있거나 전부 없어야 하고, 빈 object는 유효하지 않다. Aggregate marker를 materialize하거나 갱신하는 authority 변경은 기존 `aggregate.relocation`을 보존하며, 그동안 `visibleStoreVersion`은 aggregate 준비 전 공개 StoreVersion을 유지한다. Relocation 진행 정보는 기존 terminal cleanup의 조건부 authority 변경에서 제거하고, 제거 뒤 marker도 없으면 `aggregate` field를 쓰지 않는다.
 
-`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이 표현 하나만 읽고 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
+`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이 표현 하나만 읽고 쓴다. 이 field는 `recordVersion` 1의 선택 field다. Field가 없다는 것만으로 relocation이 없다고 추측하지 않는다.
 
 **읽을 수 없는 authority record는 `DataLost`로 끝낸다.** Authority record의 canonical JSON이나 `payload`(`ZLAU` envelope)를 decode할 수 없거나, 위 표의 필수 field가 없거나 형식이 다르면 그 ID의 조회·생성·삭제·이동은 `DataLost`로 실패한다. 그 record를 '없음'으로 보지 않고 덮어쓰지 않으며, 아래 §3.5 절차 밖에서 지우지 않는다 — 깨진 record에 남은 owner·relocation 정보를 잃으면 같은 object가 두 node에 만들어질 수 있기 때문이다. Framework는 실패할 때마다 object 종류·ID와 Location Store key를 log에 남긴다. 이 실패를 remote reply로 보낼 때는 [오류 모델 §2.1](../00-foundation/07-framework-error-model.ko.md#21-wire-failure-code와-errorkind)에 따라 `DataLost` 행의 code `relocationDataLost`를 쓰며 새 code를 두지 않는다. Framework는 그 record를 바로 지우지 않고 [§3.5](#35-읽을-수-없는-authority-record의-격리와-자동-제거)에 따라 격리한 뒤, 그 ID를 가질 수 있는 모든 host가 손을 뗀 것을 확인했을 때만 지운다(2026-12-15 사용자 결정, #129 — 2026-12-11 '운영자가 지운다' 규칙을 대체한다).
 
@@ -1035,7 +1035,7 @@ Framework는 그 reservation을 만든 자격 없이 `Reserved → Missing`으�
 반납한다. 요청은 처음 읽은 authority `StoreVersion`, 읽은 owner lease record의 상태(version 또는
 없음), 읽은 descriptor record의 상태와 수용 공간 record를 조건으로 함께 검사한다. 수용 공간은
 [Location Store §4.1](02-location-store.ko.md)의 counter key이며 예약이 항상 만들므로, 반납할 key가 없으면
-Store 데이터 손상이다(v11에서 전환할 때 수용 공간 record를 counter key로 옮긴 뒤부터). 수용 공간 record는 Mesh 이름과 RID마다 하나이고 MeshNode
+Store 데이터 손상이다. 수용 공간 record는 Mesh 이름과 RID마다 하나이고 MeshNode
 lifecycle이 바뀌어도 이어진다 — 해제하지 않은 모든 allocation을 집계하며 descriptor를 다시
 게시해도 초기화하지 않는다. 따라서 이전 lifecycle의 reservation을 해제할 때 같은 record에서
 반납한다. 반납 결과가 0보다 작아지면 Store 데이터 손상으로 판정하고

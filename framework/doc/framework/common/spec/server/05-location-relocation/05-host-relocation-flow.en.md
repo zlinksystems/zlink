@@ -75,7 +75,7 @@ cutover, and the handoff result. The node currently processing an Actor/Spot is 
 the [owner](../00-foundation/02-glossary.en.md#owner). The record by which multiple nodes together
 judge an Actor/Spot's owner and location is called
 [authority](../00-foundation/02-glossary.en.md#authority). The order in which the Framework uses
-authority and the two Stores is defined by
+authority and the Location Store is defined by
 [Location Runtime](01-location-runtime.en.md). The provider contract for the
 [Location Store](../00-foundation/02-glossary.en.md#location-store), which stores the current owner
 and location, is defined by

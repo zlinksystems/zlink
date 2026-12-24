@@ -310,8 +310,9 @@ condition.
   expiry. A caller's ActorRef or SpotRef has no lifetime bound ([Location runtime §7.1](01-location-runtime.en.md)),
   so if the row disappeared and the same ID received a lower value again, an old ref's control could
   reach the new incarnation. Storage grows with the number of IDs issued.
-- **Starting value:** when the row is absent, the next value is the value of `zlink:v12:generation-floor` (a bare decimal). Whoever
-  initializes the Store writes this key once, and it does not change after that. When this key is absent, it counts as `1`.
+- **Starting value:** when the row is absent, the next value is the value of `zlink:v12:generation-floor` (a bare decimal). Only
+  whoever initializes the Store can write this key, and once written it does not change. Writing it is optional; when it is absent, it
+  counts as `1`.
 - **Relocation:** an aggregate relocation issues one value per participant from that ID's
   `authority-owner-counter`. It does not hand out a global contiguous range.
 

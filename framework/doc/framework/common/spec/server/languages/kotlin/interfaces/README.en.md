@@ -47,9 +47,8 @@ optional overload that takes MeshName and
 [ChannelName](../../../00-foundation/02-glossary.en.md#channelname) together isn't
 added. Host `Relocate`/`Shutdown` uses Java's relocation mode/options/
 result type unchanged, and doesn't provide a separate drain facade. The
-Location Store's opaque key/value atomic batch and the Relocation
-Store's immutable blob contract based on a Framework-issued reference
-are also formally the Java public interface.
+Location Store's opaque key/value atomic batch contract is also owned
+by the Java public interface.
 
 Each feature document distinguishes the Kotlin source signature from the
 generated JVM signature the application actually links against. Default

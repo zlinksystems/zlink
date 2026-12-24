@@ -131,7 +131,7 @@ Location Store. This is called the positive route cache. This information
 isn't a separate authority replacing the Store's current authority — it's a
 snapshot of a recent lookup result. Round-tripping to the Location Store per
 message means most calls pay the cost of a hop to another process (such as
-Redis) on every call; this cache reduces that cost.
+etcd) on every call; this cache reduces that cost.
 
 | Item to check | Contract |
 |---|---|
