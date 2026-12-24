@@ -1,0 +1,89 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
+@@ -1115,10 +1115,6 @@
+                                       close_reservation_kind_t kind);
+ 
+     void clear_close_reservation_core (std::uint64_t token) noexcept;
+-
+-    // Closes the relocation boundary and takes the registered barrier, which the caller
+-    // cancels outside the lane. A completion that already has an owner keeps its phase.
+-    std::shared_ptr<deferred_barrier_t> take_relocation_ready_core ();
+ 
+     bool idle_age_allows_close_core (const spot_node_builder_state_t &owner) const;
+ 
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
+@@ -463,14 +463,7 @@
+               finish (std::move (report));
+           });
+     };
+-    const auto readiness = owner->lane
+-                             .run ([&] {
+-                                 closed = reason;
+-                                 return take_relocation_ready_core ();
+-                             })
+-                             .get ();
+-    if (readiness)
+-        readiness->cancel ();
++    owner->lane.run ([&] { closed = reason; }).get ();
+     cancel_timers ();
+     bool closing_failed = false;
+     try {
+@@ -894,17 +887,10 @@
+     // earlier Join callbacks have settled and later ones remain behind it.
+     auto reserved =
+       serial_queue->reserve_barrier_next ("relocation-ready", true, [self = shared_from_this ()] {
+-          using queues_t = std::vector<std::shared_ptr<runtime::serial_execution_queue_t>>;
+-          const auto owner = self->state_lane_owner ();
+-          if (!owner) {
+-              // Without its state owner the Spot has no member and no relocation.
+-              self->end_relocation_ready ();
+-              return task_t<queues_t> (result_t<queues_t>::success ({}));
+-          }
+-          return owner->lane.run_task ([self, owner] {
+-              queues_t queues;
++          return self->state_lane_owner ()->lane.run_task ([self] {
++              std::vector<std::shared_ptr<runtime::serial_execution_queue_t>> queues;
+               const auto coordinator = self->ensure_spot_serial_executor ();
+-              for (const auto &[key, membership] : owner->actor_spot_ids) {
++              for (const auto &[key, membership] : self->node->actor_spot_ids) {
+                   if (membership == self->spot_id)
+                       queues.push_back (coordinator->actor_executor (key)->queue ());
+               }
+@@ -964,19 +950,9 @@
+         run_relocation_ready_completion (owned.second, outcome);
+ }
+ 
+-std::shared_ptr<deferred_barrier_t> spot_context_state_t::take_relocation_ready_core ()
+-{
+-    relocation_boundary_active = false;
+-    // A target_pending phase holds no barrier, and its commit still owes the Relocated callback.
+-    if (relocation_ready.phase != relocation_ready_phase_t::source_registered)
+-        return {};
+-    return std::exchange (relocation_ready, {}).barrier;
+-}
+-
+ void spot_context_state_t::end_relocation_ready ()
+ {
+-    if (const auto barrier = state_sync ([this] { return take_relocation_ready_core (); }))
+-        barrier->cancel ();
++    complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
+ }
+ 
+ void spot_context_state_t::run_relocation_ready_completion (
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+@@ -519,9 +519,7 @@
+         if (!context)
+             continue;
+         try {
+-            // The target owner reports Relocated (Host relocation §10.5). The readiness
+-            // item ends first, so Close takes the next lifecycle position.
+-            context->end_relocation_ready ();
++            context->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
+         }
+         catch (...) {
+             report_failure (source);
