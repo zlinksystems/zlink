@@ -145,13 +145,9 @@ public sealed partial class HostRelocationSealStageTests
         ZLinkSessionRelocationContext relocation
     )
     {
-        var bound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.SessionHandler.Bound = bound;
         await using var client = CreateBoundMemberConnector(context.SessionServices);
         await client.Connect.Async();
         await client.Send(new SealStageBind(context.ActorId)).Async();
-        // #846: the next message on a new connection can still overtake this one.
-        await bound.Task.WaitAsync(SealTimeoutWait);
         var second = await ChangeStateAsync(context, client, actorHost, 0);
         Assert.Equal(
             (first.Session.ActorId, first.Session.Generation),

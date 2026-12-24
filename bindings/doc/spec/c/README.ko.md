@@ -262,8 +262,8 @@ SEND·REQUEST의 result·ID·대기 토큰·입력 보관 및 재제출 조건�
 [Core request](../../../../core/doc/spec/core/socket/README.ko.md#request와-reply)를 따른다.
 C는 언어 terminal이나 completion registry를 추가하지 않는다.
 
-ROUTER REQUEST receive는 nonzero `zlink_reply_token_t`를 반환한다. Token은 responder ROUTER
-socket과 source logical RID 범위의 opaque capability다. DATA의 token은 `0`이다. Application은
+ROUTER REQUEST receive는 nonzero `zlink_reply_token_t`를 반환한다. Token은 REQUEST가 들어온
+transport pair에 속하는 opaque capability이고 그 pair와 함께 끝난다. DATA의 token은 `0`이다. Application은
 REQUEST의 모든 part를 받은 뒤 source RID와 token을 그대로 reply에 사용한다.
 
 STREAM은 첫 successful bind/connect 전에 `RAW` 또는 `PACKET` receive mode를 선택한다.
