@@ -261,11 +261,11 @@ Instance Spot 한정으로 추가했다([Spot 모델](01-spot-model.ko.md)). Use
 
 ## 6. 메모리 회계를 어느 단위로 하는가
 
-**메모리를 byte로 재는 곳은 Core 하나다.** Core의 byte HWM이 queue가 보유한 frame byte를
+**Core는 아직 받지 않은 byte를 센다.** Core의 byte HWM이 queue가 보유한 frame byte를
 제한하고, 못 읽으면 그 byte가 쌓여 보내는 쪽을 막는다.
 
-**Framework는 건수만 센다.** Host가 handler 시작을 기다리는 job 수를 세고, 그 수가 상한의
-80 %에 이르면 `PAUSED`를 건다. 세는 자리는 host 하나뿐이다. 실행 queue, mailbox, worker
+**Framework는 받은 job의 수와 memory를 센다.** Handler 시작을 기다리는 job의 수가 경계에
+이르면 `PAUSED`를 걸고, 그 job의 memory가 상한에 닿으면 받기를 멈춘다. 세는 자리는 host 하나뿐이다. 실행 queue, mailbox, worker
 대기열에는 각자의 상한이 없다 — 있으면 같은 것을 두 번 세게 되고, 어느 층에서 막혔는지에
 따라 결과가 갈린다.
 

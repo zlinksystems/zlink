@@ -126,14 +126,15 @@ exception is linked as its cause, and `ErrorKind` follows this section. Restorin
 exception from a remote wire failure is outside this guarantee.
 
 <a id="bounded-queue-failure"></a>
-**A full Framework-owned queue is not an error.** The work waits until room appears. The only way to slow
-what is coming in is the `PAUSED` state of
-[§6](../01-execution/04-application-job-queue-and-backpressure.en.md#6-pressure-state-and-socket-control).
+**A full Framework-owned queue is not an error.** The work waits until room appears. There are two ways to slow
+what is coming in: the [`PAUSED`](../01-execution/04-application-job-queue-and-backpressure.en.md#6-pressure-state-and-socket-control)
+state that tells the peer, and [to stop receiving](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory) at a limit.
 
 - **Every queue is the same in this respect.** The Spot/Actor queues in the same runtime, the
   worker queue, a slot to hold the reply, the in-progress call table and the completion slot
-  all behave this way. While waiting, the work still holds its host permit, so the number of
-  permits in use rises and `PAUSED` goes out at the threshold.
+  all behave this way. A job that waits for a handler to start is counted in the host's number of jobs and
+  their memory. A call in progress, a slot to hold a reply, and a completion slot use no permit and follow
+  their own completion contracts.
 - **Another node's queue is the same.** When the target falls behind, its `PAUSED` and Core's
   byte limit slow this side's send. Errors are not split by who owns the queue.
 - **Observation is outside this rule.** A status snapshot, a trace, or an observer
@@ -149,14 +150,11 @@ what is coming in is the `PAUSED` state of
   after a relocation — and the relocation ingress hold have no record-count or
   byte bound defined by relocation itself.**
   - The amount retained in this queue or hold does
-    not by itself produce an error. While retained, the record keeps holding its host permit,
-    so as more pile up the number of permits in use rises and `PAUSED` goes out at the
-    threshold.
+    not by itself produce an error. A retained record returns its host permit and
+    acquires one again, without waiting, when it can run
+    ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order)).
   - The negotiated limit for one message and the
     limits set by transport, the deadline, and cancellation still apply.
-  - Once retained work is
-    admitted to an ordinary application execution lane, that lane's reservation applies, but
-    this reservation is not used as a storage bound for the relay queue or hold.
   - If one of those limits causes a failure, the error follows the rules above
     ([Spot Actor](../03-spot-actor/05-spot-actor-membership.en.md), [Location runtime](../05-location-relocation/01-location-runtime.en.md)).
 
