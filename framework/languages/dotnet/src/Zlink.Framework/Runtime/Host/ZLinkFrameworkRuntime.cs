@@ -1862,6 +1862,22 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         var failures = new List<Exception>();
+        if (forceStopToken.CanBeCanceled && state is not null && !OperationsAreQuiescent)
+        {
+            var drained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
+            if (!drained.IsCompleted)
+            {
+                Capture(state.Context.Shutdown);
+                try
+                {
+                    await drained.WaitAsync(forceStopToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
+                {
+                    // Continue component cleanup at the forced stop deadline.
+                }
+            }
+        }
         ZLinkWorkerPool? workerPool = null;
         ZLinkWorkerPool? logicalMulticastWorkerPool = null;
         var logicalMulticastPoolDisposed = false;
