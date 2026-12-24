@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_handler_participant.hpp"
@@ -2060,6 +2061,7 @@ task_t<bool> serial_execution_queue_t::release_relocation_seal (
         std::unique_lock lock (_mutex, std::defer_lock);
         if (!owns_shared_gate ())
             lock.lock ();
+        stall_probe::mark ("seal-release", _relocation_seal == binding);
         if (_relocation_seal != binding)
             return false;
         _relocation_seal.reset ();
@@ -3181,8 +3183,10 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                                std::function<void ()> resume)
 {
     if (options.lane == serial_work_lane_t::application
-        && std::holds_alternative<new_handler_t> (origin) && execution_paused ())
+        && std::holds_alternative<new_handler_t> (origin) && execution_paused ()) {
+        stall_probe::mark ("queue-paused", static_cast<long> (execution_status ()));
         return false;
+    }
     auto &lane = lane_locked (options.lane);
     work_item_t item;
     std::shared_ptr<serial_turn_handle_impl_t> admitted_turn;

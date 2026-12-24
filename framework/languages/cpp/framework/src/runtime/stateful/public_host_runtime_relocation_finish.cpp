@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
@@ -136,6 +137,7 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                 && _relocation_gate && _relocation_resume) {
                 if (auto gate = co_await _relocation_gate (primary))
                     staging->spot_restore = co_await gate->hold_relocation_restore ();
+                stall_probe::mark ("restore-held", static_cast<bool> (staging->spot_restore));
             }
             co_await await_relocation_session_routes (pending, staging->session_routes);
             if (co_await activate_relocation_assembly (key, pending, staging))

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
@@ -62,6 +63,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         }
         return true;
     });
+    stall_probe::mark ("finalize-begin", attempt_current);
     if (!attempt_current)
         co_return true;
     if (relocation_target_terminal (attempt))
@@ -89,6 +91,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             result_t<relocation_target_settlement_t>::success (
               commit_relocation_target_authority (attempt)));
       });
+    stall_probe::mark ("finalize-settled", static_cast<long> (settlement));
     if (settlement == relocation_target_settlement_t::reply_batch_rejected) {
         trace_mesh_host ("relocation-completion-rejected",
                          "Accepted relocation replies exceed the Location Store commit batch");
@@ -132,6 +135,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         attempt.authority_committed_at = found->second.authority_committed_at;
         return true;
     });
+    stall_probe::mark ("finalize-stamped", stamped);
     if (!stamped)
         co_return false;
 
@@ -220,6 +224,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             }
         };
     }
+    stall_probe::mark ("finalize-commit", 1);
     try {
         // Membership §4.2 steps 7-8: lifecycle and queue opening precede command 44.
         committed = attempt.targets.size () == 1
@@ -232,6 +237,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     catch (...) {
         commit_failure = std::current_exception ();
     }
+    stall_probe::mark ("finalize-committed", commit_failure ? -1 : static_cast<long> (committed));
     if (commit_failure) {
         co_await discard_attempt ();
         std::rethrow_exception (commit_failure);
@@ -245,12 +251,15 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         // The committed raw owner supplies the saved and relayed prefix to the
         // same execution gate that admits new native Spot messages.
         const auto &spot = stateful::relocation_primary (attempt.targets);
+        stall_probe::mark ("finalize-gate", 1);
         if (auto gate = co_await _relocation_gate (spot)) {
+            stall_probe::mark ("finalize-gate", 2);
             attempt.spot_restore->bound.store (false, std::memory_order_release);
             (void) co_await dispatch_stateful_owner (spot, _relocation_resume, std::move (gate),
                                                      attempt.spot_restore);
         }
     }
+    stall_probe::mark ("finalize-opened", static_cast<bool> (attempt.spot_restore));
 
     if (actor_join_dispatch_open)
         co_return true;

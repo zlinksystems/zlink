@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "spot_runtime_internal.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
@@ -173,7 +174,9 @@ bool spot_node_runtime_t::commit_relocation_materialization (
     if (!owner_fences.empty () && !authority_store)
         return false;
     for (const auto &[key, target] : owner_fences) {
+        stall_probe::mark ("commit-read", 1);
         const auto authority = authority_store->read (target.kind, target.key);
+        stall_probe::mark ("commit-read", authority ? -1 : -2);
         if (!authority || authority->target.kind != target.kind
             || authority->target.key != target.key
             || authority->target.object_generation != target.object_generation
@@ -224,6 +227,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
     }
     for (const auto &state : ready) {
         if (const auto preparation = state->spot_serial_executor->preparation_lifecycle ()) {
+            const stall_probe::span_t span ("commit-initialize");
             const auto initialized =
               preparation
                 ->run ([state] () -> task_t<void> {

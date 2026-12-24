@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include "completion_turn.hpp"
@@ -188,7 +189,13 @@ void dispatch_completion_work (Work work,
     }
     if (!dispatcher)
         dispatcher = borrow_completion_dispatcher ();
+    stall_probe::posted.fetch_add (1);
     dispatcher->post ([work = std::move (work), owner, dispatcher] {
+        stall_probe::started.fetch_add (1);
+        const struct finish_t
+        {
+            ~finish_t () { stall_probe::finished.fetch_add (1); }
+        } finish{};
         const completion_turn_scope_t scope{owner != nullptr ? owner : &process_completion_owner,
                                             dispatcher};
         work ();

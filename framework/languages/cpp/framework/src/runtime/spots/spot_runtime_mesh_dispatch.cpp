@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "spot_runtime_ingress_internal.hpp"
 
 namespace zlink::framework
@@ -370,6 +371,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             };
             auto target = record.application_record ? record.application_record->target : nullptr;
             if (!target) {
+                const stall_probe::span_t span ("spot-target-wait");
                 const auto prepared =
                   prepare_spot_dispatch (owner.spot_id, record.spot_route).result ();
                 if (!prepared) {

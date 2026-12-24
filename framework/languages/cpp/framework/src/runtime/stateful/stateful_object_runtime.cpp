@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
@@ -1417,6 +1418,7 @@ stateful_error_t stateful_object_runtime_t::complete_claim_on_lane (const object
         return stateful_error_t::conflict;
     }
     active = false;
+    stall_probe::mark ("claim-returned", static_cast<long> (_quiescence_waiters.size ()));
     if (domain == turn_domain_t::application)
         object->queue.application_active_bytes = 0;
     else

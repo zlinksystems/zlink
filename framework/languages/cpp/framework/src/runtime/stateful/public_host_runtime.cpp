@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -1072,13 +1073,20 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
                std::shared_ptr<stateful::relocation_seal_binding_t> restoring) -> task_t<bool> {
         bool dispatched = false;
         for (;;) {
+            stall_probe::mark ("open-claim", 1);
             auto claim = co_await self->_stateful_dispatch->try_claim_async (object);
+            stall_probe::mark ("open-claimed",
+                               claim.delivery ? 100 : static_cast<long> (claim.error));
             if (claim.error != stateful::stateful_error_t::none || !claim.delivery) {
-                if (restoring)
-                    (void) co_await gate->release_relocation_seal (std::move (restoring));
+                if (restoring) {
+                    const bool released =
+                      co_await gate->release_relocation_seal (std::move (restoring));
+                    stall_probe::mark ("open-released", released);
+                }
                 co_return dispatched;
             }
             dispatched = deliver (claim) || dispatched;
+            stall_probe::mark ("open-delivered", dispatched);
             // Publication import returns the native claim before the next owner claim.
             // New root handlers remain behind this same seal until the prefix is in the FIFO.
             (void) co_await gate->admit_native_application ({});
@@ -1514,6 +1522,7 @@ task_t<void> public_host_runtime_t::admit_spot_application (
             publish ();
     };
     auto restoring = co_await gate->admit_native_application (publish_before_cut);
+    stall_probe::mark ("native-admitted", static_cast<bool> (restoring));
     while (restoring) {
         (void) co_await dispatch_stateful_owner (object, dispatch, gate, std::move (restoring));
         restoring = co_await gate->admit_native_application (publish_before_cut);

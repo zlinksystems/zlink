@@ -12,19 +12,28 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/diagnostics/stall_probe.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <gtest/gtest.h>
 #include <zlink/framework.hpp>
 #include <zlink/json.hpp>
 
+#if defined(__linux__)
+#include <sched.h>
+#endif
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <future>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -33,6 +42,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -475,9 +485,69 @@ class SpotRelocationSingleExecution
 {
 };
 
-TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
+namespace probe = zlink::framework::stall_probe;
+
+// Diagnostic only: the runner of the failure has four processors, which other work shares.
+class shared_machine_t
 {
-    const auto [coordination, kind] = GetParam ();
+  public:
+    shared_machine_t ()
+    {
+#if defined(__linux__)
+        cpu_set_t available, limited;
+        CPU_ZERO (&available);
+        CPU_ZERO (&limited);
+        if (::sched_getaffinity (::getpid (), sizeof (available), &available) == 0) {
+            for (int cpu = 0, taken = 0; cpu != CPU_SETSIZE && taken != 4; ++cpu)
+                if (CPU_ISSET (cpu, &available)) {
+                    CPU_SET (cpu, &limited);
+                    ++taken;
+                }
+            (void) ::sched_setaffinity (::getpid (), sizeof (limited), &limited);
+            (void) ::sched_setaffinity (0, sizeof (limited), &limited);
+        }
+#endif
+        for (int index = 0; index != 12; ++index)
+            _load.emplace_back ([this, index] (std::stop_token stop) {
+                while (!stop.stop_requested ()) {
+                    if (index >= _active.load ()) {
+                        std::this_thread::sleep_for (5ms);
+                        continue;
+                    }
+                    const auto until = std::chrono::steady_clock::now () + 3ms;
+                    while (std::chrono::steady_clock::now () < until) {
+                    }
+                    std::this_thread::sleep_for (std::chrono::microseconds (200 * (index + 1)));
+                }
+            });
+        _watch = std::jthread ([this] (std::stop_token stop) {
+            while (!stop.stop_requested ()) {
+                std::this_thread::sleep_for (200ms);
+                if (std::chrono::steady_clock::now ().time_since_epoch ().count ()
+                    < _limit.load ())
+                    continue;
+                probe::print_events ("the run did not end");
+                probe::print_stacks ("the run did not end");
+                std::_Exit (3);
+            }
+        });
+    }
+    void begin (int run)
+    {
+        _active.store (std::array{0, 3, 6, 12}[static_cast<std::size_t> (run % 4)]);
+        _limit.store ((std::chrono::steady_clock::now () + 40s).time_since_epoch ().count ());
+    }
+
+  private:
+    std::atomic_int _active{0};
+    std::atomic<std::chrono::steady_clock::rep> _limit{
+      std::numeric_limits<std::chrono::steady_clock::rep>::max ()};
+    std::vector<std::jthread> _load;
+    std::jthread _watch;
+};
+
+void run_accepted_items (coordination_t coordination, kind_t kind)
+{
     const bool signaled = coordination == coordination_t::application_signaled;
     const bool requested = kind == kind_t::spot_request;
     scenario_t scenario;
@@ -594,8 +664,11 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
           items, [&] (int item) { return scenario.executions.total (item) != 0; });
     });
     ASSERT_NO_FATAL_FAILURE (submit (fence));
-    ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (fence) != 0; }))
-      << scenario.executions.describe ();
+    if (!observe ([&] { return scenario.executions.on_target (fence) != 0; })) {
+        probe::print_events ("the target ran nothing");
+        probe::print_stacks ("the target ran nothing");
+        FAIL () << scenario.executions.describe ();
+    }
     for (const int item : items) {
         EXPECT_EQ (scenario.executions.total (item), 1)
           << "item " << item << " must run exactly once\n"
@@ -617,6 +690,24 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
                              << (answer.error () ? answer.error ()->what () : "");
         EXPECT_EQ (answer.value ().item, item) << "each sender must receive its own reply";
     }
+}
+
+TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
+{
+    const auto [coordination, kind] = GetParam ();
+    shared_machine_t machine;
+    const auto until = std::chrono::steady_clock::now () + 70s;
+    int run = 0;
+    for (; std::chrono::steady_clock::now () < until && !HasFailure (); ++run) {
+        machine.begin (run);
+        probe::mark ("run", run);
+        run_accepted_items (coordination, kind);
+        if (HasFailure ()) {
+            probe::print_events ("after a failed run ended");
+            break;
+        }
+    }
+    std::fprintf (stderr, "[probe] runs=%d failed=%d\n", run, HasFailure () ? 1 : 0);
 }
 
 std::string case_name (const testing::TestParamInfo<std::tuple<coordination_t, kind_t>> &info)
