@@ -104,7 +104,9 @@ jobs:
           gh api --paginate "repos/${GITHUB_REPOSITORY}/tags" --jq '.[].name' > "${RUNNER_TEMP}/framework-tags"
           refs="$(python3 scripts/tutorial/latest_framework_tags.py < "${RUNNER_TEMP}/framework-tags")"
           REFS="${refs}" python3 -c 'import json,os; [print(f"{k} -> {v}") for k,v in json.loads(os.environ["REFS"]).items()]'
-          if [ "${EVENT_NAME}" = "schedule" ]; then
+          # In a called workflow github.event_name is the caller's event (push for a tag, schedule for
+          # the daily build, …), never "workflow_call" — so a given ref decides first.
+          if [ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]; then
             chosen="$(REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); print(json.dumps([l for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l in r]))')"
             REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); [print(f"no framework-{l}/v* tag: {l} lane skipped") for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l not in r]'
             ref=""
@@ -112,8 +114,6 @@ jobs:
             chosen="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,os,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in json.loads(os.environ["SUPPORTED_LANGUAGES"])]))')"
             ref="${INPUT_REF}"
           fi
-          # In a called workflow github.event_name is the caller's event (push for a
-          # tag, …), never "workflow_call" — so a non-empty input decides first.
           if [ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]; then
             echo "::error::unsupported trigger ${EVENT_NAME}"
             exit 1
@@ -150,14 +150,14 @@ jobs:
 
       - name: Export the examples trees at this ref
         env:
-          EVENT_NAME: ${{ github.event_name }}
           LANGUAGES: ${{ needs.resolve.outputs.languages }}
           REFS: ${{ needs.resolve.outputs.refs }}
           REF: ${{ needs.resolve.outputs.ref }}
         run: |
           set -euo pipefail
           mkdir -p .artifacts/examples
-          if [ "${EVENT_NAME}" = schedule ]; then
+          # Without a ref (the nightly run) each language is exported at its own latest tag.
+          if [ -z "${REF}" ]; then
             while IFS= read -r lang; do
               [ -n "${lang}" ] || continue
               ref="$(REFS="${REFS}" EXAMPLE_LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["EXAMPLE_LANG"]])')"
@@ -169,7 +169,7 @@ jobs:
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${REF}"
             engine_ref="${REF}"
           fi
-          if [ "${EVENT_NAME}" = schedule ]; then
+          if [ -z "${REF}" ]; then
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${engine_ref}" --engines-only
           fi
 

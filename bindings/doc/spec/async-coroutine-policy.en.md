@@ -80,6 +80,9 @@ invalid-argument error before the native call. In C++ and Rust, the token also h
 created by the ROUTER wrapper, so a reused wrapper address cannot make tokens from different sockets
 equal.
 
+A token ends with the transport pair that carried its REQUEST. It cannot answer after the requester
+reconnects. Results follow [Core Request and reply](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+
 Reply provides exactly one flag-free synchronous terminal in every high-level binding. The C++, Go,
 Node, Python, and Rust reply builders also accept no flags.
 
