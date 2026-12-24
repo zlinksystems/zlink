@@ -335,12 +335,12 @@ final class ZLinkFanoutNoDropTest {
         }
     }
 
-    private static final class LowHwmBackendProvider implements ZLinkBackendAdapterProvider {
+    static final class LowHwmBackendProvider implements ZLinkBackendAdapterProvider {
         private final ZLinkJavaBackendAdapterFactory delegate =
                 new ZLinkJavaBackendAdapterFactory();
         private final LowHwmChannelAdapter channels;
 
-        private LowHwmBackendProvider() {
+        LowHwmBackendProvider() {
             channels = new LowHwmChannelAdapter();
         }
 
@@ -374,7 +374,7 @@ final class ZLinkFanoutNoDropTest {
             return channels.publisher();
         }
 
-        private boolean tryPublishNoWait(String payload) {
+        boolean tryPublishNoWait(String payload) {
             return channels.tryPublishNoWait(payload);
         }
 

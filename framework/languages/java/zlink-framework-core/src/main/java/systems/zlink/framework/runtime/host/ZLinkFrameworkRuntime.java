@@ -2435,14 +2435,20 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 });
     }
 
-    private void closeBackendContext() {
+    private void stopBackendContext(boolean interruptSubmissions) {
         inCapacityStateLane(
                 () -> {
+                    if (!coreHwmContextActive.get()) return null;
                     coreHwmBudgetSnapshot()
                             .ifPresent(snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
                     coreHwmContextActive.set(false);
+                    if (interruptSubmissions) backendContext.shutdown();
                     return null;
                 });
+    }
+
+    private void closeBackendContext() {
+        stopBackendContext(false);
         applicationJobQueue.close();
         capacityMetricRegistration.close();
         applicationJobQueuePressureMetricRegistration.close();
@@ -2556,7 +2562,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (channels() != null) {
             shutdown.deferCloseStage(
                     "channel_close",
-                    () -> channels().closeAsync(hostStop.deadline().monotonicTime()));
+                    () ->
+                            channels()
+                                    .closeAsync(
+                                            hostStop.deadline().monotonicTime(),
+                                            () -> stopBackendContext(true)));
         }
         if (locationAutoConnectHost != null) {
             shutdown.deferCloseStage("auto_connect_stop", locationAutoConnectHost::stop);
