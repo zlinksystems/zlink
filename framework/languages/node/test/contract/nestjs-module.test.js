@@ -2687,8 +2687,8 @@ test('framework runtime host starts registered stream nodes and disposes their r
   assert.deepEqual(calls, [
     'context:create',
     'stream:create',
-    'stream:bind:tcp://127.0.0.1:9100',
     'monitor:open',
+    'stream:bind:tcp://127.0.0.1:9100',
     'monitor:dispose',
     'stream:dispose',
     'context:dispose'
