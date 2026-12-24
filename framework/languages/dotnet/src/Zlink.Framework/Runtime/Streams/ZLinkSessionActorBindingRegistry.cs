@@ -189,6 +189,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
 
         async Task NotifyBestEffortAsync(ZLinkSessionActor actor)
         {
+            var shutdown = runtime.ShutdownToken;
             try
             {
                 await actor
@@ -196,6 +197,14 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                     .AsTask()
                     .WaitAsync(runtime.Registration.DefaultRequestTimeout, cancellationToken)
                     .ConfigureAwait(false);
+            }
+            catch (ZLinkFrameworkException failure)
+                when (
+                    failure.Kind == ZLinkFrameworkErrorKind.ShuttingDown
+                    && shutdown.IsCancellationRequested
+                )
+            {
+                // The runtime ended the pending disconnect request.
             }
             catch (Exception failure)
             {

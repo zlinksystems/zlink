@@ -33,7 +33,30 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         if (flags is not (SendFlags.None or SendFlags.DontWait))
             throw new ArgumentOutOfRangeException(nameof(flags));
         var raw = payload.ToRawMessage(_codecs);
-        return WriteRaw(raw);
+        using var withdrawal = flags == SendFlags.DontWait ? new CancellationTokenSource() : null;
+        try
+        {
+            var admission = _socket.SendAsync(
+                _routingId,
+                raw,
+                withdrawal?.Token ?? CancellationToken.None
+            );
+            if (!admission.IsCompleted)
+                withdrawal?.Cancel();
+            admission.GetAwaiter().GetResult();
+            return true;
+        }
+        catch (Exception failure)
+            when (
+                failure
+                    is ZlinkSubmitException
+                        or ZLinkFrameworkException
+                        or OperationCanceledException
+                        or ObjectDisposedException
+            )
+        {
+            return false;
+        }
     }
 
     public ValueTask CloseAsync()

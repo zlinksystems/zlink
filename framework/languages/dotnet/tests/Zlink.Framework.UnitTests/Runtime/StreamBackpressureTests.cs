@@ -109,24 +109,56 @@ public sealed class StreamBackpressureTests(ITestOutputHelper output)
     }
 #endif
 
-    [Theory]
-    [InlineData(SendFlags.None)]
-    [InlineData(SendFlags.DontWait)]
-    public async Task StreamWrite_RetainsBackpressuredPayloadWithoutTerminalRefusal(SendFlags flags)
+    [Fact]
+    public async Task StreamWrite_DontWait_returns_before_the_socket_send_timeout()
+    {
+        await using var fixture = await SaturatedStream.CreateAsync(output);
+        fixture.Socket.Options.SendTimeout = TimeSpan.FromSeconds(1);
+        await fixture.Stream.CloseAsync();
+
+        var payload = ZLinkMessage.From(new byte[] { 42 });
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var accepted = fixture.Stream.Write(payload, SendFlags.DontWait);
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        output.WriteLine($"DontWait: {elapsed.TotalMilliseconds:F3} ms, returned {accepted}");
+        Assert.False(accepted);
+        Assert.True(elapsed < TimeSpan.FromMilliseconds(500), elapsed.ToString());
+
+        var message = Message.From(new byte[] { 42 });
+        start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var submission = fixture.Stream.SubmitRawAsync(message, fixture.Token);
+        elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(() => submission);
+        output.WriteLine($"Async: {elapsed.TotalMilliseconds:F3} ms, result {failure.Result}");
+    }
+
+    [Fact]
+    public async Task StreamWrite_DontWait_withdraws_a_backpressured_submission()
     {
         await using var fixture = await SaturatedStream.CreateAsync(output);
         var saturation = await fixture.SaturateAsync();
-        IZLinkStream stream = fixture.Stream;
-        var expected = Enumerable.Repeat((byte)91, 2048).ToArray();
 
-        Assert.True(stream.Write(ZLinkMessage.From(expected), flags));
+        Assert.False(fixture.Stream.Write(ZLinkMessage.From(new byte[2048]), SendFlags.DontWait));
+        await fixture.DrainAsync(saturation);
+        await fixture.AssertMarkerAsync();
+    }
+
+    [Fact]
+    public async Task StreamWrite_waits_for_admission_under_backpressure()
+    {
+        await using var fixture = await SaturatedStream.CreateAsync(output);
+        var saturation = await fixture.SaturateAsync();
+        var expected = Enumerable.Repeat((byte)91, 2048).ToArray();
+        var write = Task.Run(() => fixture.Stream.Write(ZLinkMessage.From(expected)));
+
         var received = await fixture.ReadSubmissionAsync(
             saturation,
             JsonSerializer.SerializeToUtf8Bytes(expected).Length
         );
+        await fixture.PumpUntilAsync(write);
+        Assert.True(await write);
         Assert.Equal(expected, JsonSerializer.Deserialize<byte[]>(received));
         await fixture.AssertMarkerAsync();
-        output.WriteLine($"public Write({flags}) returned true; payload delivered once in order");
     }
 
     [Theory]
@@ -490,6 +522,13 @@ public sealed class StreamBackpressureTests(ITestOutputHelper output)
             throw new Xunit.Sdk.XunitException(
                 "Did not reach native STREAM backpressure within 10000 messages."
             );
+        }
+
+        public async Task DrainAsync(Saturation saturation)
+        {
+            for (var sequence = 0; sequence < saturation.Count; sequence++)
+                AssertFiller(sequence, await ReadAsync(FillerSize));
+            await saturation.Admitted.WaitAsync(Token);
         }
 
         public async Task<byte[]> ReadSubmissionAsync(
