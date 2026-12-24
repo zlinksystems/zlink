@@ -4597,7 +4597,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
               handoffId: canonicalHandoffId!,
               requestContentType: 'application/json',
               request: Buffer.from('canonical-request'),
-              replyContentType: 'application/octet-stream',
               reply: Buffer.alloc(0),
               actorNodeGeneration: 2n,
               expectedOwnerLeaseGeneration: 3n,
