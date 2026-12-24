@@ -11014,6 +11014,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         _deadlineTimeProvider
                     );
                 RebuildChannelSelectionPlansUnderLock();
+                // A pending Hello can change the advertised host state before Admit.
+                if (decision == ZLinkServiceAdmissionDecision.Accept)
+                    Publish(MeshMonitorEventKind.PeerConnecting, peerRid: sourceRid);
             }
             admissionCompleted = peer.Admitted;
         }
