@@ -61,7 +61,7 @@ connector의 의존성은 transport·codec·압축처럼 client 실행에 필요
 | Cocos | C++ connector(Axmol 어댑터) | TypeScript connector(Cocos Creator web) |
 | Unreal | C++ connector(plugin) | 해당 없음 |
 | 브라우저 웹 client | — | TypeScript connector |
-| React Native 앱(Android, iOS) | TypeScript connector | TypeScript connector |
+| React Native 앱(Android, iOS) | TypeScript connector | 해당 없음 |
 | 데스크톱·서버 애플리케이션 | `.NET` · Java · C++ connector | — |
 
 **웹으로 빌드하는 순간 언어와 무관하게 TypeScript connector를 사용한다.** 브라우저 샌드박스에서
@@ -84,7 +84,7 @@ endpoint scheme이 transport를 정한다. 따로 지정하지 않으면 아래 
 
 브라우저 계열(웹, Cocos web, Unity WebGL, Godot Web)과 React Native가 사용할 수 있는 transport는 `ws`와 `wss`뿐이다.
 이 환경에 `tcp://`·`tls://` endpoint를 주면 연결을 시도하지 않고 구성 오류로 즉시 실패한다. 이는
-구현의 제약이 아니라 플랫폼의 제약이다. 네이티브 빌드는 위 표의 transport를 모두 사용한다.
+구현의 제약이 아니라 플랫폼의 제약이다. `.NET`·C++·Java connector는 위 표의 transport를 모두 사용한다.
 
 ## 5. 주고받는 단위
 
@@ -120,7 +120,7 @@ payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 정하�
 
 웹 계열은 브라우저·Cocos web·Unity WebGL·Godot Web이 모두 브라우저 런타임이므로 npm package 하나를
 공유한다. React Native도 같은 package를 쓰며 0.80 이상과 Hermes가 필요하다. 앱에 polyfill을 넣지 않는다. 앱이 배경에 있는
-동안에는 JavaScript timer가 멈출 수 있어, 돌아왔을 때 연결이 끊긴 것으로 판정되고 다시 연결될 수 있다. 네이티브 엔진 어댑터는 엔진 빌드 시스템에 소스로 편입되는 관례를 따라 source로 배포한다.
+동안에는 JavaScript timer가 늦어질 수 있어, 돌아왔을 때 연결이 끊긴 것으로 판정되고 다시 연결될 수 있다. 네이티브 엔진 어댑터는 엔진 빌드 시스템에 소스로 편입되는 관례를 따라 source로 배포한다.
 Unity 네이티브와 Godot C#은 별도 package 없이 `.NET` connector를 그대로 사용한다.
 
 ## 7. 다음 장

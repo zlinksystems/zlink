@@ -95,13 +95,13 @@ declaration. Browsers and React Native use the same file. `/browser` and
 - The package root's bundle graph **doesn't include a Node-only
   module such as `net`/`tls`/`Buffer`.** The verification scope is
   owned by §7's document.
-- The `exports` of the package root and the public codec packages resolve
-  to the same file in a resolver that doesn't use the `import` condition,
-  such as React Native's Jest environment.
+- In the `exports` of the package root and the public codec packages, the
+  `import` and `default` conditions point to the same client file.
 - **Importing and using the package root and the public codec packages
-  doesn't need `TextDecoder`.** In every environment, the result of
-  decoding UTF-8, including invalid bytes and a BOM, is the same as with
-  the browser's `TextDecoder`.
+  doesn't need the environment's `TextDecoder`.** The handling of invalid
+  bytes and a BOM defined for JSON, control frames, and error payloads
+  ([Common Spec §5](../../32-stream-connector.en.md#5-packet-model)) is
+  the same in every execution environment.
 - The common wire layer (`@zlink-systems/stream-wire`) runs as **the
   same code** in both runtimes. The browser ESM and server CommonJS
   deliverables use the same source and wire constants, and their
@@ -122,11 +122,12 @@ Since the platform performs the handshake and framing, the connector
 doesn't implement it directly.
 
 - The endpoint's scheme is case-insensitive, and an endpoint without a
-  host fails with `ConfigurationError`. The result doesn't depend on the
-  platform's `URL` implementation.
-- When a `WebSocket` abandoned by a connect timeout, a cancellation, or
-  `close()` opens later, the connector closes it at once. No connection
-  is left behind even on a platform that ignores `close()` before open.
+  host fails with `ConfigurationError`. The decision on the scheme and
+  host doesn't depend on the platform's `URL` implementation.
+- When the `WebSocket` of a connection attempt that has already ended by a
+  connect timeout, a cancellation, or `close()` opens later, the connector
+  closes it at once. The state, close reason, and reconnect of the current
+  connection don't change.
 
 ### 3.1 Transport Factory Injection
 
@@ -335,8 +336,8 @@ class ZlinkStreamException extends Error {
 }
 ```
 
-**`TlsValidationFailed` does not occur in a browser runtime**, because the
-browser's WebSocket API does not distinguish a TLS failure from an ordinary
+**`TlsValidationFailed` does not occur in this connector's execution
+environments**, because the platform's WebSocket API does not distinguish a TLS failure from an ordinary
 connection failure. The code stays in the closed enum above and simply goes
 unused there; the set itself does not change
 ([Common Spec §9.1](../../32-stream-connector.en.md#91-the-closed-error-code-set)).
@@ -549,12 +550,14 @@ React Native is checked with an app that adds no polyfill.
   `WebSocket`, and completes JSON and Protobuf requests, a server push,
   and a reconnect after the connection is lost.
 - The package root and the public codec packages, bundled with Metro, are
-  imported in Hermes, and decoding UTF-8 input with invalid bytes and a
-  BOM gives the same result as in a browser.
+  imported in Hermes, and for each of JSON, control frames, and error
+  payloads, input with invalid bytes and a BOM gives the same result as in
+  a browser.
 - An uppercase scheme such as `WS://` is accepted, and an endpoint without
   a host fails with `ConfigurationError`.
-- An abandoned `WebSocket` that opens later is closed and raises no
-  connection event.
+- When the `WebSocket` of an attempt ended by each of a timeout, a
+  cancellation, and `close()` opens later, it is closed and no further
+  `Connected` event is raised.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->

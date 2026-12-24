@@ -46,7 +46,7 @@ connector를 사용하는지는 **언어가 아니라 "엔진 × 빌드 타깃"*
 | **Cocos** | C++ connector(Axmol 어댑터) | **TypeScript** connector(Cocos Creator web) |
 | **Unreal** | C++ connector(plugin) | (해당 없음) |
 | **브라우저 웹 client** | — | **TypeScript** connector |
-| **React Native 앱**(Android, iOS) | **TypeScript** connector | **TypeScript** connector |
+| **React Native 앱**(Android, iOS) | **TypeScript** connector | (해당 없음) |
 | **데스크톱·서버 애플리케이션** | `.NET` / Java / C++ connector | — |
 
 **규칙 하나로 요약하면 — 웹(브라우저·WASM)으로 빌드하는 순간 언어와 무관하게 TypeScript
@@ -59,7 +59,7 @@ connector를 사용한다.** 브라우저 샌드박스에서 OS 소켓을 열 �
 | 게임 엔진(공통) | 엔진 객체를 main thread 밖에서 다룰 수 없다 | 수신 callback 실행 문맥을 정하는 dispatch mode의 기본값은 **`Manual`**이다. Main thread에서 명시적으로 pump한다(§7). |
 | 게임 엔진(C++) | 예외·coroutine이 비활성인 빌드가 있다 | C++ connector core는 **no-exception·no-coroutine**. public header가 `<coroutine>`을 노출하지 않는다 |
 | **브라우저·WASM** | **OS 소켓을 열 수 없다**(보안 샌드박스) | **`tcp`·`tls` 사용 불가.** `ws`·`wss`만 사용하며 플랫폼의 네이티브 WebSocket API 위에서 동작한다(§3.2) |
-| **React Native**(0.80 이상, Hermes) | OS 소켓 API가 없고 플랫폼 WebSocket만 있다. `TextDecoder`가 없고 `URL`이 표준과 다르다. 앱이 배경에 있으면 JavaScript timer가 멈출 수 있다 | `ws`·`wss`만 사용한다(§3.2). **없거나 다른 API는 connector가 스스로 해결하며 application에 polyfill을 요구하지 않는다.** 배경에 있는 동안 heartbeat와 시간 초과 판정이 멈출 수 있고, 돌아온 뒤에는 §6의 종료와 재연결 규칙을 그대로 따른다 |
+| **React Native**(0.80 이상, Hermes) | OS 소켓 API가 없고 플랫폼 WebSocket만 있다. 일부 웹 표준 API가 없거나 다르게 동작한다(예: `TextDecoder`, `URL`). 앱이 배경에 있으면 JavaScript timer의 실행이 늦어질 수 있다 | `ws`·`wss`만 사용한다(§3.2). **UTF-8 해석과 endpoint 검증을 connector와 공개 codec이 스스로 하며, application에 polyfill을 요구하지 않는다.** Timer가 늦어져도 deadline은 늘어나지 않는다. 앱이 돌아온 뒤 기존 deadline과 §6의 heartbeat·종료·재연결 규칙을 그대로 적용한다 |
 | Node.js | TypeScript connector의 제품 실행 환경이 아니다 | 서버 process와 browser test runner만 담당한다 |
 
 ## 3. Transport
@@ -782,8 +782,8 @@ transport 끊김, heartbeat timeout, transport write 실패, `FrameDecodeFailed`
 위 표의 **13개가 전부다.** 구현이 코드를 더하거나 빼지 않는다. 언어별 문서는 이름의 표기만
 소유한다.
 
-한 가지 예외를 명시한다 — **브라우저 런타임에서는 `TlsValidationFailed`가 발생하지 않는다.**
-브라우저의 WebSocket API가 TLS 실패를 일반 연결 실패와 구분해 주지 않기 때문이다. 코드는
+한 가지 예외를 명시한다 — **플랫폼 WebSocket API를 쓰는 런타임(브라우저 계열, React Native)에서는
+`TlsValidationFailed`가 발생하지 않는다.** 그 API가 TLS 실패를 일반 연결 실패와 구분해 주지 않기 때문이다. 코드는
 집합에 그대로 남고, 그 런타임에서 쓰이지 않을 뿐이다. 집합을 런타임마다 다르게 하면 위
 영향 표도 런타임마다 달라진다.
 
@@ -902,13 +902,13 @@ connector는 **테스트에서 push를 관측하는 대기 표면**을 공개 AP
 | **Unity(네이티브)** | 위 `.NET` 패키지를 **그대로 사용**(전용 패키지 없음) | NuGet |
 | **Godot C#** | 위 `.NET` 패키지를 **그대로 사용** | NuGet |
 | Java | `systems.zlink:zlink-stream-connector` | Maven |
-| **브라우저 계열**(웹·Cocos web·Unity WebGL·Godot Web) | `@zlink-systems/stream-connector` package root | npm |
+| **브라우저 계열**(웹·Cocos web·Unity WebGL·Godot Web), **React Native** | `@zlink-systems/stream-connector` package root | npm |
 | **Unity WebGL 어댑터** | `@zlink-systems/stream-connector`의 browser bundle과 jslib·C# interop source | `com.zlink.stream-connector.webgl` UPM source package |
 | (공통) wire 계층 | `@zlink-systems/stream-wire` | npm |
 
 **배포 원칙:**
 
-- **웹 계열은 npm package root 하나를 공유한다.** 브라우저·Cocos web·Unity
+- **웹 계열과 React Native는 npm package root 하나를 공유한다.** 브라우저·Cocos web·Unity
   WebGL·Godot Web은 전부 브라우저 런타임이므로 대상별로 패키지를 늘리지 않는다.
 - **네이티브 엔진 어댑터는 source 배포다**(Unreal plugin, GDExtension, Axmol CMake). 엔진
   빌드 시스템에 소스로 편입되는 것이 관례다.

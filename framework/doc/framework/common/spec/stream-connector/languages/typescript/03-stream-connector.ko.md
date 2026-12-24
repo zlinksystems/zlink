@@ -82,10 +82,10 @@ wire runtime 안에 남으며 public C# 값으로 노출하지 않는다. Connec
 
 - package root의 번들 그래프에는 **`net`·`tls`·`Buffer` 같은 Node 전용 모듈이 포함되지
   않는다.** 검증 범위는 §7의 문서가 소유한다.
-- package root와 공개 codec package의 `exports`는 `import` 조건을 쓰지 않는 해석기(예: React Native의 Jest 환경)에서도 같은
-  파일로 해석된다.
-- **package root와 공개 codec package를 import하고 사용하는 데 `TextDecoder`가 필요하지 않다.** 잘못된 byte와 BOM을 포함한
-  UTF-8 해석 결과는 어느 환경에서나 브라우저의 `TextDecoder`를 쓴 것과 같다.
+- package root와 공개 codec package의 `exports`에서 `import`와 `default` 조건은 같은 client 파일을 가리킨다.
+- **package root와 공개 codec package를 import하고 사용하는 데 실행 환경의 `TextDecoder`가 필요하지 않다.** JSON, 제어 frame,
+  오류 payload마다 정해진 잘못된 byte와 BOM의 처리([공통 스펙 §5](../../32-stream-connector.ko.md#5-packet-모델))는 모든 실행
+  환경에서 같다.
 - 공통 wire 계층(`@zlink-systems/stream-wire`)은 두 런타임에서 **같은 코드**로 동작한다.
   브라우저 ESM과 server CommonJS 산출물은 같은 source와 wire 상수를 사용하며 `Uint8Array` byte
   fixture가 일치해야 한다.
@@ -101,10 +101,10 @@ TypeScript connector가 사용할 수 있는 transport는 **`ws`와 `wss`뿐**�
 `ws`·`wss`는 **플랫폼의 네이티브 `WebSocket`** 으로 구현한다. 핸드셰이크와 프레이밍을
 플랫폼이 수행하므로 connector가 직접 구현하지 않는다.
 
-- Endpoint의 scheme은 대소문자를 구분하지 않으며, host가 없는 endpoint는 `ConfigurationError`로 실패한다. 결과는 플랫폼의
-  `URL` 구현에 따라 달라지지 않는다.
-- 연결 시간 초과, 취소나 `close()`로 포기한 `WebSocket`이 나중에 열리면 connector가 바로 닫는다. 열리기 전의 `close()`를
-  따르지 않는 플랫폼에서도 연결이 남지 않는다.
+- Endpoint의 scheme은 대소문자를 구분하지 않으며, host가 없는 endpoint는 `ConfigurationError`로 실패한다. Scheme과 host의
+  판정은 플랫폼의 `URL` 구현에 따라 달라지지 않는다.
+- 연결 시간 초과, 취소나 `close()`로 이미 끝난 연결 시도의 `WebSocket`이 나중에 열리면 connector가 바로 닫는다. 이때 현재
+  연결의 상태, 종료 사유와 재연결은 바뀌지 않는다.
 
 ### 3.1 transport factory 주입
 
@@ -311,7 +311,7 @@ class ZlinkStreamException extends Error {
 }
 ```
 
-**브라우저 런타임에서는 `TlsValidationFailed`가 발생하지 않는다.** 브라우저의 WebSocket API가
+**이 connector의 실행 환경에서는 `TlsValidationFailed`가 발생하지 않는다.** 플랫폼의 WebSocket API가
 TLS 실패를 일반 연결 실패와 구분해 주지 않기 때문이다. 코드는 위 닫힌 enum에 그대로 남고 이
 런타임에서 쓰이지 않을 뿐이며, 집합 자체는 바뀌지 않는다([공통 스펙
 §9.1](../../32-stream-connector.ko.md#91-닫힌-오류-코드-집합)).
@@ -490,10 +490,10 @@ React Native는 polyfill을 넣지 않은 앱에서 다음을 확인한다.
 
 - 앱을 Android 에뮬레이터에서 실행해, 네이티브 `WebSocket`으로 연결하고 JSON과 Protobuf의 request, server push, 연결이 끊긴
   뒤의 재연결이 된다.
-- Metro로 묶은 package root와 공개 codec package가 Hermes에서 import되고, 잘못된 byte와 BOM이 든 입력의 UTF-8 해석 결과가
-  브라우저와 같다.
+- Metro로 묶은 package root와 공개 codec package가 Hermes에서 import되고, JSON·제어 frame·오류 payload마다 잘못된 byte와 BOM이
+  든 입력의 결과가 브라우저와 같다.
 - `WS://`처럼 대문자인 scheme이 받아들여지고, host가 없는 endpoint는 `ConfigurationError`로 실패한다.
-- 포기한 `WebSocket`이 나중에 열려도 닫히고 연결 이벤트를 내지 않는다.
+- 시간 초과, 취소, `close()` 각각으로 끝난 연결 시도의 `WebSocket`이 나중에 열리면 닫히고, `Connected` 이벤트를 더 내지 않는다.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->
