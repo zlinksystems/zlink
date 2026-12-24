@@ -782,6 +782,7 @@ export class ZLinkFrameworkRuntimeHost
       factories?.createBoundSessionRelay ??
       ((relayOptions: ZLinkBoundSessionRelayOptions) => new ZLinkBoundSessionRelay(relayOptions));
     this.boundSessionRelay = createBoundSessionRelay({
+      applicationJobQueue: this.applicationJobQueue,
       messageSerializers: options.registration.messageSerializers,
       diagnosticLease: this.diagnosticLease,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
@@ -853,35 +854,26 @@ export class ZLinkFrameworkRuntimeHost
       sessionRelocationWire: () => this.serviceRelocation,
       clearRemoteActorPacketTarget: (actorId) =>
         this.boundSessionRelay.clearRemoteActorPacketTarget(actorId),
-      prepareApplicationJob: async (preparationSignal, origin) => {
+      prepareApplicationJob: async (preparationSignal, origin, payloadBytes) => {
         const runtimeSignal = this.executionState?.abortController.signal;
         const signal =
           runtimeSignal === undefined
             ? preparationSignal
             : AbortSignal.any([runtimeSignal, preparationSignal]);
-        const permit = await this.applicationJobQueue.acquire(signal, origin);
+        signal.throwIfAborted();
+        const permit = this.applicationJobQueue.takeResident(origin);
+        permit.markApplicationQueued(payloadBytes);
         let state: 'ready' | 'running' | 'closed' = 'ready';
         let closedReason: unknown;
-        let abort: (() => void) | undefined;
+        const abort = (): void => cancel(signal.reason);
         const cancel = (reason?: unknown): void => {
           if (state !== 'ready') return;
           state = 'closed';
           closedReason = reason;
-          if (abort !== undefined) signal.removeEventListener('abort', abort);
+          signal.removeEventListener('abort', abort);
           permit.releaseAfterInternalProcessing();
         };
-        try {
-          if (signal.aborted) {
-            cancel(signal.reason);
-            throw signal.reason;
-          }
-          permit.markApplicationQueued();
-          abort = () => cancel(signal.reason);
-          signal.addEventListener('abort', abort, { once: true });
-        } catch (error) {
-          cancel(error);
-          throw error;
-        }
+        signal.addEventListener('abort', abort, { once: true });
         return {
           run: async <T>(operation: () => Promise<T>): Promise<T> => {
             if (state !== 'ready') {
@@ -934,7 +926,11 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       spotManager: () => this.spotManager,
-      acquireSpotReplayPermit: (signal) => this.applicationJobQueue.acquire(signal, 'remote'),
+      acquireSpotReplayPermit: (payloadBytes) => {
+        const permit = this.applicationJobQueue.takeResident('remote');
+        permit.markApplicationQueued(payloadBytes);
+        return permit;
+      },
       actorManager: () => this.actorManager,
       actorTransfer: this.actorTransferRuntime,
       boundSessionRelocation: {
@@ -1673,6 +1669,9 @@ export class ZLinkFrameworkRuntimeHost
     if (coreHwm !== undefined) {
       context.configureCoreHwm(coreHwm);
     }
+    this.applicationJobQueue.configureJobMemoryLimit(
+      coreHwm?.memoryLimitBytes ?? context.getCoreHwmBudgetSnapshot().resolvedMemoryLimitBytes
+    );
     let channelRuntime: ZLinkChannelRuntimeManager | undefined;
     let spotNodeRuntime: ZLinkSpotNodeRuntimeManager | undefined;
     let streamRuntime: ZLinkStreamRuntimeManager | undefined;
@@ -3853,7 +3852,9 @@ export class ZLinkFrameworkRuntimeHost
             state.abortController.signal,
             'local'
           );
-          permit.markApplicationQueued();
+          permit.markApplicationQueued(
+            ownedParts.reduce((bytes, part) => bytes + part.data().byteLength, 0)
+          );
           await runWithApplicationJobPermit(permit, () =>
             channelRuntime.dispatchLocalMeshRoute(meshName, sourceNodeRid, ownedParts)
           );

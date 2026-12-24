@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const {
   ZLinkActorSerialExecutor
 } = require('../../packages/framework/dist/internal');
@@ -56,7 +57,7 @@ test(
     const prefix = mailbox.admitDurablePrefix(records);
     await running;
     const initial = await queue.acquire(undefined, 'remote');
-    initial.markApplicationQueued();
+    initial.markApplicationQueued(0);
     const q = runWithApplicationJobPermit(initial, () =>
       mailbox.execute(() => {
         releaseApplicationJobPermitBeforeHandler();
@@ -85,7 +86,7 @@ for (const phase of ['waiting', 'prepared']) {
         resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
       );
       const mailbox = new ZLinkActorSerialExecutor('actor', 'spot');
-      const blocker = phase === 'waiting' ? await queue.acquire(undefined, 'local') : undefined;
+      const blocker = phase === 'waiting' ? holdJobMemory(queue) : undefined;
       let withdraw;
       let prepared;
       let attempts = 0;

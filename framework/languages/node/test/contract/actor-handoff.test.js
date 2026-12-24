@@ -1672,7 +1672,7 @@ test('durable request handoff returns its initial permit before capacity-one rep
   coordinator.beginProvisional('actor-1', 1n);
   const parts = frame('capacity-one-request');
   const initialPermit = await queue.acquire(undefined, 'remote');
-  initialPermit.markApplicationQueued();
+  initialPermit.markApplicationQueued(0);
   const ingress = runWithApplicationJobPermit(initialPermit, () =>
     coordinator.capture(
       'remote',
@@ -1691,7 +1691,7 @@ test('durable request handoff returns its initial permit before capacity-one rep
   let replayAdmissions = 0;
   const release = coordinator.releaseDeferred('actor-1', undefined, async (operation) => {
     const permit = await queue.acquire(undefined, 'remote');
-    permit.markApplicationQueued();
+    permit.markApplicationQueued(0);
     replayAdmissions += 1;
     return await runWithApplicationJobPermit(permit, operation);
   });
