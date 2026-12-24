@@ -93,6 +93,7 @@ interface ServerAssertionReq {
   inventoryFailureOrderId: string;
   paymentFailureOrderId: string;
   scaleOutOrderIds: readonly string[];
+  drainOrderIds?: readonly string[];
 }
 
 interface ServerAssertionRes {

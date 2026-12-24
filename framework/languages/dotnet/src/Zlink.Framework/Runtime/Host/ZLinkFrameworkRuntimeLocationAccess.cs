@@ -256,7 +256,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
-        if (DrainAdmission.IsSealedForShutdown)
+        if (DrainAdmission.IsTerminallySealed)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "ZLink framework runtime is shutting down.",

@@ -8,7 +8,7 @@ title: "Location runtime"
 
 > Framework가 application object의 현재 위치를 찾고 다른 node로 옮기는 방법을 정의한다.
 
-## 1. Location 개요 — 두 Store의 책임
+## 1. Location 개요 — Location Store의 책임
 
 Message handler와 Actor를 실행하는 단위를 [Spot](../00-foundation/02-glossary.ko.md#spot)이라고 한다.
 Actor는 Entry Spot이나 User Spot에 속할 수 있다. Framework 시작과 함께 server 진입점으로
@@ -22,15 +22,13 @@ Actor·Spot 하나를 현재 처리하는 node를 [owner](../00-foundation/02-gl
 **Framework는 owner가 동시에 둘이 되지 않도록 관리한다.** 현재 owner와 위치를 여러 node가
 함께 확인하도록 보관하는 저장소를 [Location Store](../00-foundation/02-glossary.ko.md#location-store)라고
 한다. Instance Spot이 없을 때 최초 message로 새로 만들고 초기화하는 과정을
-[cold activation](../00-foundation/02-glossary.ko.md#cold-activation)이라고 한다. 이 cold activation의
-생성 기록을 보관하는 저장소는
-[Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)라고 한다. Actor·Spot relocation의
-application state·queue·timer handoff payload는 어느 Store도 거치지 않고 source가 target에 직접
-전송한다.
+[cold activation](../00-foundation/02-glossary.ko.md#cold-activation)이라고 한다. 최초 message와
+Actor·Spot relocation의 application state·queue·timer handoff payload는 저장하지 않는다. 최초 message는
+받은 target이 memory에 두고, handoff payload는 source가 target에 직접 전송한다.
 
-저장소 구현자가 지켜야 하는 정확한 SPI는 [Location Store provider](02-location-store-redis.ko.md)와
-[Relocation Store provider](03-relocation-store-redis.ko.md) 문서가 정의한다. 이 문서는
-Framework가 두 Store를 사용하는 순서와 실패했을 때 유지해야 하는 상태를 설명한다.
+저장소 구현자가 지켜야 하는 정확한 SPI는 [Location Store provider](02-location-store-redis.ko.md)
+문서가 정의한다. 이 문서는 Framework가 Location Store를 사용하는 순서와 실패했을 때 유지해야 하는
+상태를 설명한다.
 
 ### 1.1 Framework가 보장하는 결과
 
@@ -52,18 +50,16 @@ Framework는 다음 결과를 보장한다.
 Core transport는 byte를 전달할 뿐 Actor·Spot의 위치, 생성과 relocation 상태를 해석하지
 않는다.
 
-### 1.2 두 Store가 나누어 저장하는 정보
+### 1.2 Location Store에 저장하는 정보와 저장하지 않는 정보
 
-Framework는 위치를 판단하는 정보와 복구용 payload를 서로 다른 Store에 저장한다.
+Framework는 위치를 판단하는 정보와 완료 결과만 Location Store에 저장한다.
 
-| Store | 저장하는 정보 | Framework가 사용하는 방법 |
-|---|---|---|
-| Location Store | 현재 owner와 위치, 세대 번호, Spot membership, 확보한 수용 공간과 relocation 진행 상태 | 어떤 node를 현재 owner로 인정할지 최종 결정한다. |
-| Relocation Store | Instance Spot cold activation의 생성 정보와 최초 message | Cold activation 복구에 필요한 데이터를 제공한다. Relocation 뒤 완료되는 request의 결과는 Location Store row로 둔다(§9.3). |
-
-Actor·Spot relocation에서 새 owner가 복원할 application state, 실행하지 않은 queue와
-timer는 어느 Store에도 저장하지 않는다. Source가 memory에 유지하다가 target에 직접
-전송한다(§8).
+| 정보 | 두는 곳 |
+|---|---|
+| 현재 owner와 위치, 세대 번호, Spot membership, 확보한 수용 공간과 relocation 진행 상태 | Location Store. 어떤 node를 현재 owner로 인정할지 최종 결정한다. |
+| Relocation 뒤 완료되는 request의 결과 | Location Store row(§9.3) |
+| Instance Spot의 최초 message | 그 message를 받은 target의 memory. Target process가 종료되면 함께 사라진다(§7.1). |
+| 새 owner가 복원할 application state, 실행하지 않은 queue와 timer | Source의 memory. Target에 직접 전송한다(§8). |
 
 어떤 Actor가 User Spot에 속하는 관계를
 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership)이라고 한다. Location Store에
@@ -106,13 +102,12 @@ User Spot object list
 전체 항목 수와 내용 확인값으로 검증한다. **두 검증이 모두 성공해야 복원을 시작한다.**
 Actor용 Store와 Spot용 Store를 따로 만들지 않는다.
 
-**외부 Store provider는 Location Store SPI와 Relocation Store SPI만 구현하며, Framework의
+**외부 Store provider는 Location Store SPI만 구현하며, Framework의
 Actor·Spot 규칙을 provider가 직접 구현하지 않는다.**
 
 | 책임 | 담당 |
 |---|---|
 | 의미를 해석하지 않는 key와 bytes를 읽고, 지정한 버전이 그대로일 때만 함께 변경한다. | Location Store provider |
-| 한 번 저장하면 바꾸지 않는 payload를 저장하고 읽고 삭제한다. | Relocation Store provider |
 | 실행 중인 node 정보, owner 사용 기한과 현재 위치 record의 의미를 해석한다. | Framework |
 | 남은 수용 공간을 계산하고 여러 object를 함께 옮기며 실패 결과를 정리한다. | Framework |
 
@@ -132,14 +127,12 @@ authority record의 Redis key·byte 표현은 이 계약에서 provider가 자�
 구현이 아니라, [Location Store provider의 공식 Redis 구현](02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급)이
 정하는 공개 계약이다.** 서로 다른 언어의 runtime이 같은 논리 record를 읽고 써야 하므로,
 언어마다 다른 provider 구현이 저장해도 같은 Redis key와 같은 byte 표현을 만들어야 상호
-운용이 성립하기 때문이다. §3.4가 이 형식을 요약한다. Relocation Store가 보관하는 payload의
-Redis key·저장 형식도 별도로 버전을 매긴 공개 계약이며
-[Relocation Store의 공식 Redis 구현](03-relocation-store-redis.ko.md#8-공식-redis-provider)이
-정한다. Provider가 언어 전용으로 추가하는 보조 색인은 이 공개 계약에 포함되지 않는다.
+운용이 성립하기 때문이다. §3.4가 이 형식을 요약한다. Provider가 언어 전용으로 추가하는 보조 색인은
+이 공개 계약에 포함되지 않는다.
 
 Redis provider는 이 공개 계약을 넘어서는 범위에서 Lua script나 변경 감지 기능을 내부적으로
 사용할 수 있다. Framework는 Redis 구현체로 변환하여 이런 기능을 직접 호출하지 않는다.
-따라서 다른 database provider도 같은 두 Store SPI와 §3.4가 요약하는 record 형식을 구현할
+따라서 다른 database provider도 같은 Location Store SPI와 §3.4가 요약하는 record 형식을 구현할
 수 있다.
 
 Application이 사용하는 위치 조회와 readiness API는 Store 구현 API가 아니다. Application은
@@ -182,18 +175,17 @@ Restore 요청, 각 chunk와 target의 owner CAS는 같은 `RelocationId`, targe
 fence로 결합되고, Location Store의 owner CAS 한 번으로 새 owner를 공개한다 — 두 시스템을
 동기화하는 대신, 하나의 CAS만이 owner를 확정하는 유일한 지점이 되도록 설계했기 때문이다.
 
-Relocation Store 사용 여부는 이동 종류에 따라 다르다. Actor·Spot relocation의 handoff
-payload는 이 Store를 거치지 않는다.
+작업마다 payload를 다루는 방법이 다르다.
 
 | 작업 | Framework 동작 |
 |---|---|
 | Same-node Actor join | Location Store에서 membership만 변경하며 payload를 만들지 않는다. |
 | `DisableRelocation` cross-node 이동 | Capture 전에 거부한다. |
-| `RecreateOnRelocation` cross-node Actor·Spot 이동 | Application state 없이 실행 전 queue·timer를 capture하여 target에 직접 전송한다. Relocation Store에는 저장하지 않는다. |
-| `PreserveStateWith` cross-node Actor·Spot 이동 | Application state와 실행 전 queue·timer를 capture하여 target에 직접 전송한다. Relocation Store에는 저장하지 않는다. |
+| `RecreateOnRelocation` cross-node Actor·Spot 이동 | Application state 없이 실행 전 queue·timer를 capture하여 target에 직접 전송한다. |
+| `PreserveStateWith` cross-node Actor·Spot 이동 | Application state와 실행 전 queue·timer를 capture하여 target에 직접 전송한다. |
 | Host maintenance의 Actor·User Spot 이동 | 이동 대상별 state와 완료되지 않은 작업을 target에 직접 전송한다. Relocation 뒤 완료되는 request의 결과만 Location Store row로 저장한다(§9.3). |
 | Cross-node Actor `JoinSpot`·`JoinEntrySpot` | 이동하는 Actor의 policy에 맞는 payload를 target에 직접 전송한다. |
-| Instance Spot을 처음 만들면서 message 처리 | 생성 정보와 최초 message를 Relocation Store에 함께 저장한다. Policy가 `DisableRelocation`이어도 사용한다. |
+| Instance Spot을 처음 만들면서 message 처리 | 생성 정보와 최초 message를 target에 직접 보낸다. Target은 최초 message를 memory에 두고 처리한다. Policy와 관계없이 같다(§7.1). |
 
 실행 중인 node를 알리는 정보는 해당 host의 owner 사용 기한이 끝나면 더 이상 사용하지
 않는다. Actor·Spot의 현재 위치 record는 정해진 조건으로 삭제할 때까지 유지한다. Transport가
@@ -203,8 +195,7 @@ message를 보낼 준비가 된 상태, node 정보의 존재와 Actor·Spot의 
 
 ## 2. 역할과 책임 — provider vs Framework
 
-Location Store와 Relocation Store는 Framework 설정에 각각 정확히 한 번 등록한다.
-**두 Store를 하나의 interface나 Redis 전용 등록 함수로 묶지 않는다.**
+Location Store는 Framework 설정에 정확히 한 번 등록한다.
 
 여러 runtime node가 message를 주고받는 연결 그룹을
 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)라고 한다. MeshNode는 RouteMesh에 참여하여
@@ -226,32 +217,22 @@ application state 없이 새 instance를 만들고,
 [PreserveStateWith](../00-foundation/02-glossary.ko.md#preserve-state-relocation-policy)는 저장한
 application state를 복원한다.
 
-**Object Server factory에 `RecreateOnRelocation` 또는 `PreserveStateWith` policy를 하나라도
-등록했거나 Instance Spot factory를 하나라도 등록한 Framework 설정에는 Relocation Store를
-정확히 하나 등록해야 한다.** 누락되거나 둘 이상이면 socket bind 전에 startup configuration
-error다. Instance Spot factory가 없고 모든 factory가 `DisableRelocation`일 때만 Relocation
-Store가 필요하지 않다.
-
 등록에 성공하면 Framework가 Store instance를 종료할 책임을 가진다. Store를 사용하는 작업을
-먼저 끝낸 뒤 instance를 정확히 한 번 정리한다. 두 Store가 같은 database connection을
-공유한다면 provider가 connection을 언제 닫을지 결정한다.
+먼저 끝낸 뒤 instance를 정확히 한 번 정리한다.
 
-다음 .NET 예제는 두 Store를 별도로 등록한다. 다른 언어도 같은 등록 규칙을 따른다.
+다음은 .NET의 등록 예제다. 다른 언어도 같은 등록 규칙을 따른다.
 
 ```csharp
 services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(locationStore);     // 현재 owner와 위치를 최종 결정한다.
-    options.AddRelocationStore(relocationStore); // 복원할 실제 데이터를 저장한다.
 });
 ```
 
-### 2.1 두 SPI가 공유하는 provider package 원칙
+### 2.1 Provider package 원칙
 
-Location Store SPI와 Relocation Store SPI 각각의 정확한 operation 목록은
-[02](02-location-store-redis.ko.md#2-공개-spi의-책임)와
-[03](03-relocation-store-redis.ko.md#2-공개-spi와-책임-경계)이 정의한다. 두 SPI가 공통으로
-따르는 package 경계는 다음과 같다.
+Location Store SPI의 정확한 operation 목록은
+[02](02-location-store-redis.ko.md#2-공개-spi의-책임)가 정의한다. Provider package의 경계는 다음과 같다.
 
 - **SPI type과 interface는 기본 Framework API와 분리된 provider abstraction package 또는
   module이 소유한다.** 기본 Framework package는 이 abstraction에 의존하지만 Store operation을
@@ -505,13 +486,13 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
 | `allocation` | 배치 정보(§3.3)다. dotnet `ZLinkPlacementAllocation`(내부 구현)에서 파생한다. `state`(`reserved \| active`), `objectKind`(`actor \| userSpot \| instanceSpot` — Entry Spot은 없다. Entry Spot의 Actor는 `actor`로 집계한다, §4), `stableType`, `descriptor`(`{meshName, routingIdHex}` — MeshNode descriptor key와 같은 모양), `descriptorLifecycleGeneration`(target MeshNode의 `lifecycleGeneration`과 CAS로 맞춰야 하는 값)과 `capacity`를 포함한다. `capacity`는 `{actors, spots, spotType}`이며 `actors`·`spots`는 이번 allocation이 확보한 정수 slot 수, `spotType`은 Spot이 아니면 `null`이고 Spot이면 `{objectKind, stableType, count}`다(§3.3의 "Spot slot 1과 해당 Spot 종류·stable type slot 1" — flat counter 하나로는 어떤 `(spotKind, stableType)` 조합을 확보했는지 표현할 수 없다). |
-| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`, `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)를 포함한다. Actor와 User Spot 생성에서 `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. Instance Spot cold activation에서는 이 field가 Relocation Store의 cold activation 기록 reference이고 그 저장·확인 규칙은 §10(Relocation Store payload 먼저 저장·확인)이 정한다 — 생성 요청 record를 쓰지 않는다. 그 밖의 값은 인식하지 않는다. |
+| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`를 포함한다. Actor와 User Spot 생성에서는 `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)도 포함한다. `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. 그 밖의 값은 인식하지 않는다. Instance Spot cold activation에서는 `reservationId`만 쓴다 — 최초 message를 저장하지 않기 때문이다(§7.1). Instance Spot의 `pendingCreation`에 다른 field가 있으면 아래의 읽을 수 없는 authority record다. |
 | `aggregate` | 이 record가 참여 중인 aggregate 변경의 진행 정보다(§8.1). 없으면 field를 쓰지 않는다. 있으면 `aggregateId`(lowercase canonical UUID), `aggregateGeneration`(문자열 정수), `index`(JSON number, 참여 목록 안의 위치), `expectedStoreVersion`, `ownerTransition`(`preserve \| newOwner`), `targetAuthorityOwnerGeneration`(문자열 정수), `authorityPayloadSha256`·`membershipMutationSha256`(hex 64자)를 포함한다. |
 | `visibleStoreVersion` | Aggregate 준비 전의 공개 `StoreVersion`이다. Aggregate marker를 materialize하는 변경이 쓰고, 준비가 이 record를 다시 써도 바꾸지 않는다. Framework가 공개 `StoreVersion`으로 내놓는 값은 marker가 가리키는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))의 `state`로 정한다. `preparing`·`prepared`이면 이 값을 내놓고, `committed`·`aborted`이면 이 record의 물리 `StoreVersion`을 내놓는다. `aborted`이면 marker를 무시하고 marker가 없는 authority로 읽는다. 이때 이 record의 relocation 단계를 어느 단계로 읽는지는 [§8.2](#82-단계마다-어느-node가-owner인지)가 정한다. `aggregate`가 없으면 field를 쓰지 않는다. |
 | `aggregate.relocation` | 이 authority record의 relocation 진행 정보다(§9.1). `relocationId`(lowercase canonical UUID), `phase`(`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256`(hex 64자), `applicationVersion`(문자열 정수)을 포함한다. `source`·`target`은 `nodeRid`, `nodeGeneration`, `ownerId`, `ownerLeaseGeneration`을 담고 `target`은 `attemptGeneration`도 담는다. `target`은 `preparing`·`captured`에서 `null`이고 `prepared`부터 전체 값을 갖는다. `aborted`는 abort 직전 phase의 `target`을 그대로 둔다. 그래서 `preparing`·`captured`에서 abort하면 `null`이고 `prepared` 이후에서 abort하면 전체 값이다. 64-bit 정수는 문자열로 쓴다. 이 목록이 field 전체이며, 목록에 없는 field(이전 형식의 `completion` 포함)가 있으면 읽지 않고 `DataLost`로 처리한다. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | 이동을 시작한 coordinator가 읽은 원래 authority StoreVersion이다. Opaque 문자열이며 같은 값인지만 비교한다. Phase CAS의 현재 expected StoreVersion과 구분한다. |
 
-생성을 실행하는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
+Actor와 User Spot을 만드는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
 `requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. Record가 없거나 어느 하나라도
 다르거나 요청 내용(application envelope)을 해석할 수 없으면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
 판정하므로 reference 문자열에는 별도의 checksum 구간을 두지 않는다.
@@ -526,15 +507,14 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 
 `aggregate` field는 aggregate marker field와 선택적인 `relocation` field를 담는다. Aggregate marker가 아직 materialize되지 않은 relocation에서는 `aggregate`에 `relocation`만 기록할 수 있으며, 이 형태는 aggregate transaction marker가 준비되었음을 뜻하지 않는다. `aggregate`가 있으면 marker field는 전부 있거나 전부 없어야 하고, 빈 object는 유효하지 않다. Aggregate marker를 materialize하거나 갱신하는 authority 변경은 기존 `aggregate.relocation`을 보존하며, 그동안 `visibleStoreVersion`은 aggregate 준비 전 공개 StoreVersion을 유지한다. Relocation 진행 정보는 기존 terminal cleanup의 조건부 authority 변경에서 제거하고, 제거 뒤 marker도 없으면 `aggregate` field를 쓰지 않는다.
 
-`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이전 언어별 relocation 표현은 호환 reader의 입력으로만 읽고 새 writer는 이 표현 하나만 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
+`aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이 표현 하나만 읽고 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
 
 **읽을 수 없는 authority record는 `DataLost`로 끝낸다.** Authority record의 canonical JSON이나 `payload`(`ZLAU` envelope)를 decode할 수 없거나, 위 표의 필수 field가 없거나 형식이 다르면 그 ID의 조회·생성·삭제·이동은 `DataLost`로 실패한다. 그 record를 '없음'으로 보지 않고 덮어쓰지 않으며, 아래 §3.5 절차 밖에서 지우지 않는다 — 깨진 record에 남은 owner·relocation 정보를 잃으면 같은 object가 두 node에 만들어질 수 있기 때문이다. Framework는 실패할 때마다 object 종류·ID와 Location Store key를 log에 남긴다. 이 실패를 remote reply로 보낼 때는 [오류 모델 §2.1](../00-foundation/07-framework-error-model.ko.md#21-wire-failure-code와-errorkind)에 따라 `DataLost` 행의 code `relocationDataLost`를 쓰며 새 code를 두지 않는다. Framework는 그 record를 바로 지우지 않고 [§3.5](#35-읽을-수-없는-authority-record의-격리와-자동-제거)에 따라 격리한 뒤, 그 ID를 가질 수 있는 모든 host가 손을 뗀 것을 확인했을 때만 지운다(2026-12-15 사용자 결정, #129 — 2026-12-11 '운영자가 지운다' 규칙을 대체한다).
 
-Relocation Store가 보관하는 payload(cold activation envelope)는 이 opaque
-record를 사용하지 않는다. 별도로 버전을 매긴 key 공간과 raw bytes 저장 형식을
-[Relocation Store의 공식 Redis 구현](03-relocation-store-redis.ko.md#8-공식-redis-provider)이
-정한다.
-
+**`payload`의 activation recovery 구간은 언제나 비어 있다.** `ZLAU` body의 마지막 구간은 존재 여부(1 byte)와
+길이(4 byte)로 시작한다. Writer는 둘을 `0`으로 쓰고 그 뒤에 아무것도 쓰지 않는다. Reader가 `0`이 아닌 값을 읽으면
+위의 읽을 수 없는 authority record로 처리한다. 최초 message를 저장소에 남기던 이전 판의 record가 여기에 해당한다.
+이전 판이 쓰던 저장소는 비우고 시작하며, 옛 값을 읽는 길을 두지 않는다.
 각 언어 구현은 opaque record의 key 파생과 value byte 표현을 확인하는 공용 golden fixture
 대상 conformance test를 실행해야 한다(§12).
 
@@ -1079,8 +1059,8 @@ Target owner lease가 유효하고 descriptor가 같은 lifecycle이면 해제�
 message다. 이 operation이 steady `Ready` record를 읽었고, 그 record의 owner lease가 없거나 다른
 `LeaseGeneration`이거나 만료됐으면 Location repository가 그 record를 해제한다. **그 type의 relocation 정책은
 보지 않는다.** 정책은 계획된 이동의 설정이고, owner가 끝난 뒤 되살릴 상태는 어느 정책에도 없기 때문이다. User Spot의 `Closing`은
-allocation이 `Active`라는 이유로 이 대상이 되지 않으며 자기 lifecycle 절차를 따른다. **Activation recovery pointer가
-남은 `Ready` Instance Spot은 이 해제에서 steady `Ready`로 본다.** 이 해제를 가리키는 다른 문서의 steady `Ready`도 같다.
+allocation이 `Active`라는 이유로 이 대상이 되지 않으며 자기 lifecycle 절차를 따른다. Instance Spot의 최초 message가
+끝났는지는 steady `Ready`의 판정에 영향을 주지 않는다. 이 해제를 가리키는 다른 문서의 steady `Ready`도 같다.
 Actor의 `Closing`은 destroy가 admission을 이미 닫은 상태이므로, owner lease가 없거나 다른
 `LeaseGeneration`이거나 만료됐으면 같은 조건부 batch로 해제한다. 이
 해제는 생성 operation과 같은 generation을 destroy하려는 호출이 시작한다. Instance Spot의 해제는 activation
@@ -1099,19 +1079,15 @@ transaction의 commit 조건은 [Spot·Actor membership §1](../03-spot-actor/05
 뒤에는 그 incarnation에 membership이 새로 commit되지 않는다. Snapshot이 만료되면 앞 page의 결과를 버리고
 다시 읽으며, Store failure나 끝까지 읽지 못한 scan을 빈 membership으로 보지 않는다. process 안의 목록으로도
 판정하지 않는다. Relocation 진행 정보나
-aggregate에 속한 record는 이 해제 대상이 아니며 각자의 복구 절차를 따른다. Activation recovery pointer가 남은
-`Ready`를 해제할 수 있는 것은, owner lease가 무효이고 해제 대기가 지났으면 옛 실행은 더는 Store를 바꾸지
-못하고 최초 message를 이어받을 실행도 없기 때문이다. 해제가 commit되면 저장한 최초 message를 실행하지
-않는다. 해제한 쪽은 commit을 확인한 뒤 그 pointer가 가리키던
-payload를 지운다. 지우지 못하면 보관 기한이 끝날 때 지워진다. 해제가 commit되지 않았거나 결과를 모르는
-동안에는 payload를 지우지 않는다. 해제는 위 reservation 해제와 같은 조건(authority `StoreVersion`, owner lease 상태,
+aggregate에 속한 record는 이 해제 대상이 아니며 각자의 복구 절차를 따른다. 최초 message의 handler가 끝나기 전에
+해제된 Instance Spot의 최초 message는 다시 실행하지 않는다. 해제는 위 reservation 해제와 같은 조건(authority `StoreVersion`, owner lease 상태,
 descriptor 상태, 수용 공간 record)을 한 batch로 검사하고, authority와 그 incarnation의 membership을
 함께 지우며 active 수용 공간을 반납한다. Owner가 끝난 member가 있으면 같은 batch에서 각 member Actor
 authority의 `StoreVersion`과 owner lease 무효를 함께 조건으로 걸고, 그 Actor authority와 수용 공간도
 같은 방식으로 해제한다. 해제된 member Actor는 `Missing`이 되며, 이후 같은 ActorId의 생성은 새
 incarnation으로 시작한다. 이 batch가 provider의 한 batch 상한을 넘으면 일부만 지우지 않고 아무것도
 바꾸지 않은 채 `Unavailable`을 반환한다. 해제가 commit된 뒤에만 `Missing`에서 새 incarnation을
-만든다 — 이전 incarnation의 상태, 수락된 operation과 recovery 정보는 이어받지 않는다. 해제 판정 전에
+만든다 — 이전 incarnation의 상태와 수락된 operation은 이어받지 않는다. 해제 판정 전에
 kind와 stable type이 같은지 확인한다(다르면 기존 `TypeMismatch`). Owner lease가 유효하면 type과
 operation에 따른 기존 결과를 반환한다. Owner lease가 무효이고 해제 조건을 만족하지 않으면
 `Unavailable`을 반환한다. 일반 message와 `Find`는 이 해제를 시작하지 않는다. 이 해제는 유효한 owner
@@ -1171,7 +1147,7 @@ deadline을 사용한다. 같은 option을 중복 지정하거나 같은 call을
 `InvalidOperation`이다.
 
 생성 요청의 저장 크기는 최대 1 MiB다. Actor와 User Spot 요청은 Location Store의 생성 요청
-record에 저장한다. Relocation Store에는 저장하지 않는다. 생성 요청 record는 JSON이 아니라 요청 bytes를
+record에 저장한다. 생성 요청 record는 JSON이 아니라 요청 bytes를
 그대로 저장하며(§8.3 participant 변경 bytes와 같은 방식), key는 [§3.4](#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)의
 opaque record 규칙을 따르는 logical key preimage `creation-request\0{reservationId}`다(`{reservationId}`는
 `pendingCreation.reservationId` 문자열 그대로). §8.3 aggregate key의 `{prefix}` 표기와는 다른 규칙이다.
@@ -1278,18 +1254,15 @@ Spot 주소로 보내는 일반 message는 이미 `Ready`인 Spot만 대상으�
 sequenceDiagram
     participant S as Source
     participant T as Target
-    participant B as Relocation Store
     participant L as Location Store
 
     S->>T: 생성 정보와 최초 message를 보낸다
-    T->>B: 최초 message를 복구할 수 있게 저장한다
+    T->>T: 최초 message를 memory에 둔다
     T->>L: 자신을 owner로 Creating record를 확보한다
     L-->>T: generation과 StoreVersion을 반환한다
     T->>T: factory와 initialization을 실행한다
     T->>L: Ready와 사용 중인 수용 공간을 기록한다
     T->>T: 최초 message를 queue 선두에서 처리한다
-    T->>L: 처리 완료를 기록하고 복구 정보 사용을 끝낸다
-    T->>B: 저장한 데이터를 삭제한다
 ```
 
 Request와 reply를 같은 호출로 연결하는 식별 정보를
@@ -1300,26 +1273,43 @@ host 실행 세대, 선택적인 source SpotId, operation ID, reply correlation,
 39 정보와 최초 message가 들어간다. Source는 owner나 generation을 미리 만들지 않는다.
 
 Target은 Location Store와 process 내부 Instance Spot 목록을 함께 확인한다. 자신이 같은
-generation의 `Ready` owner이면 기존 queue를 사용한다. Record가 없을 때만 최초 message를
-Relocation Store에 저장하고 `Creating` record와 수용 공간을 함께 확보한다. 동시에 여러
-target이 시도해도 성공한 하나만 factory를 실행한다.
+generation의 `Ready` owner이면 기존 queue를 사용한다. Record가 없을 때만 최초 message를 memory에 두고
+`Creating` record와 수용 공간을 함께 확보한다. 동시에 여러 target이 시도해도 성공한 하나만 factory를
+실행한다.
 
-`Ready`를 기록한 뒤에도 최초 message의 실행 완료를 기록할 때까지 저장 데이터를 유지한다.
-Framework는 최초 message를 queue 선두에 복원한 뒤 새 message를 받는다. Queue에 넣었다는
-사실만으로 저장 데이터를 삭제하지 않는다. Handler 완료 기록까지 저장한 뒤 Location Store에서
-사용 종료를 기록하고 payload를 삭제한다. Source는 최초 message를 다시 보내지 않는다.
+**최초 message는 저장하지 않는다.** Target은 factory와 초기화가 끝나면 그 message를 아직 열지 않은 queue의 선두에
+둔 채 `Ready`를 기록한다. 그동안 도착한 message를 최초 message 뒤에 도착한 순서로 넣은 다음 queue를 연다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
+Source는 최초 message를 다시 보내지 않는다.
 
-이 복구 정보는 `Ready` Instance Spot을 처음 만들 때만 남길 수 있다. Actor, 다른 Spot 종류,
-`Creating`, `Closing`, `Relocating` 또는 host relocation에는 사용하지 않는다.
+**같은 operation이 activation 중에 다시 도착하면 한 번만 실행한다.** Target은 queue를 열거나 activation이 실패로 끝날
+때까지 받은 operation의 source node RID·실행 세대와 operation ID를 memory에 둔다. 그동안 도착한 message는 합류하거나
+queue에 넣기 전에 먼저 이 값과 견주며, 셋이 모두 같으면 버린다. 내용은 대조하지 않는다. Queue를 연 뒤에 도착한
+message는 이미 있는 Spot에 온 message로 다룬다.
 
-| Process가 종료된 시점 | 다시 시작한 Framework의 처리 |
+**`Reserve`의 응답을 받지 못하면 authority를 다시 읽어 판정한다(§10).** Target은 `reservationId`를 요청하기 전에
+만들고, 다시 제출할 때 같은 값을 쓴다. 그 operation의 deadline이 지나면 새로 제출하거나 factory를 시작하지 않는다.
+
+- 다시 읽은 record의 `pendingCreation.reservationId`가 그 값이면 자기 예약이다. 그 record의 owner lease와 target
+  lifecycle이 유효하고 deadline 안이면 이어 간다. 아니면 그 예약을 정리한다.
+- `Missing`이면 다시 제출한다. 재제출이 `Conflict`이거나 다시 응답을 받지 못하면 authority를 또 읽어 같은 판정을 한다.
+  앞의 제출이 늦게 반영됐을 수 있기 때문이다.
+- 다른 예약이나 다른 owner의 record이면 아래의 `Reserve` 패배 결과를 따른다.
+- 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다.
+
+**Deadline 뒤에 반영된 예약은 그 예약을 제출한 target이 지운다.** 이미 제출한 쓰기는 deadline 뒤에도 반영될 수 있으므로
+`Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를
+갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지운 것을 확인했거나,
+제출한 쓰기가 모두 반영되지 않은 것으로 확정됐으면 그만둔다. 그 예약의 owner lease나 target lifecycle이 먼저 끝나면
+[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다.
+
+| Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|
-| Payload 저장 뒤 `Creating` 기록 전 | 어느 위치 record도 가리키지 않는 데이터이므로 보관 기한이 끝나면 삭제한다. |
+| `Creating` 기록 전 | 저장소에 남은 것이 없다. |
 | `Creating` 기록 뒤 `Ready` 전 | [§6.1](#61-read와-cas)의 reservation 해제 판정을 따른다. |
-| `Ready` 뒤 activation recovery pointer를 지우기 전 | 다시 시작한 host는 다른 실행이므로 최초 message를 이어받지 않는다. [§6.1](#61-read와-cas)의 해제 뒤 `Missing`이 된다. 최초 message의 handler는 실행되지 않았거나, 도중에 끊겼거나, 이미 끝났을 수 있으며 어느 경우에도 다시 실행하지 않는다. |
+| `Ready` 뒤 | 다시 시작한 host는 다른 실행이므로 이 authority를 이어받지 않는다. [§6.1](#61-read와-cas)의 해제 뒤 `Missing`이 된다. |
 
-같은 실행 세대이고 그 authority의 owner lease가 유효한 동안 복원이 끊긴 경우의 재개는
-[Wire protocol §8](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation-recovery)이 정한다.
+어느 경우에도 최초 message를 다시 실행하지 않는다. 그 handler는 실행되지 않았거나, 도중에 끊겼거나, 이미
+끝났을 수 있다. 결과를 받지 못한 request는 기존 완료 계약으로 끝난다.
 
 Owner lease가 무효인 steady `Ready` authority는 먼저 [§6.1](#61-read와-cas)의 해제를 요청하고, 해제가 commit되면
 `Missing`에서 `Reserve`한다. 이미 `Ready`인 authority가 유효한 다른 owner를 가리키거나 `Creating`이거나
@@ -1507,7 +1497,7 @@ relocation 뒤 완료되는 request의 결과는 request별 row로 둔다(§9.3)
 | `PerActor` User Spot 이동 record | Spot authority source·target, relocation operation ID, 전체 Actor 수와 source·target Actor 수 |
 | Request별 결과 row | Relocation 뒤 완료되는 request의 reply bytes와 전달 상태(§9.3) |
 
-복원할 application state·queue·timer는 source memory에만 있으며 어느 Store에도 저장하지
+복원할 application state·queue·timer는 source memory에만 있으며 Location Store에 저장하지
 않는다. 어떤 Actor가 User Spot에 속하는지는 Location Store의 전체 항목 수와 목록 내용
 확인값으로 판단한다.
 
@@ -1857,7 +1847,7 @@ binding §4](../04-session/02-session-actor-binding.ko.md#4-binding이-잇는-�
 owner가 수락할 때 이 값을 한 번 읽어 기록한다. Relay나 relocation으로 넘겨받은 request는 기록한 값을 그대로 쓰고
 Store를 다시 읽지 않는다. Peer admission은 Store에서 이 descriptor를 읽을 때까지 기다리지 않는다.
 
-**완료 결과는 request마다 Location Store row 하나로 저장한다.** Relocation Store blob과 authority의 집계 필드
+**완료 결과는 request마다 Location Store row 하나로 저장한다.** Authority의 집계 필드
 (완료 수, 전달 대기 수, payload reference·checksum)는 쓰지 않는다.
 
 **Row key와 값.** Row의 logical key는 `$zlink/relocation-reply/<relocationId>/<ownerId>.<leaseGeneration>.<nodeRid>.<nodeGeneration>/<operationId>`이다.
@@ -1948,8 +1938,7 @@ Framework가 Store 요청의 결과를 받지 못하면 성공이나 실패를 �
 처음 읽은 version으로 Store를 다시 확인한다. 이 규칙은 target이 실행한 Location Store
 CAS에 적용한다. Cutover와 Session route update는 one-way이므로 target이 source에 보내는
 completion reply가 없으며, source는 Location Store를 대신 갱신하지 않는다. Provider 함수의
-정확한 반환값과 입력 제한은 [Location Store](02-location-store-redis.ko.md)와
-[Relocation Store](03-relocation-store-redis.ko.md)가 정의한다.
+정확한 반환값과 입력 제한은 [Location Store](02-location-store-redis.ko.md)가 정의한다.
 
 일시적 오류나 불확정 응답의 target CAS는 같은 expected source fence, `RelocationId`와 expected `StoreVersion`으로 원래 `NewOwner` CAS(`SpotWide`에는 §8.1의 whole-unit batch)를 다시 제출한다. Target은 이 재제출에 deadline이나 별도 timeout을 두지 않는다. 재제출은 같은 `RelocationId`의 target commit 확인, 이 target commit을 배제하는 definitive `Conflict`, source `Preserve` 확인, commit 확인 전 target lease 만료 중 하나로 끝난다. Target commit이 확인되면 target dispatch를 열고, 나머지 경우에는 staging을 폐기한다. Commit 확인 전에는 dispatch를 열지 않는다.
 
@@ -2029,21 +2018,8 @@ Framework는 같은 key와 예상 `StoreVersion`을 다시 읽어 결과를 확�
 MeshNode descriptor 쓰기를 다시 보냈을 때 저장된 record가 보낸 descriptor와 갱신 시각(`updatedAtEpochMs`)만
 다르면 앞선 쓰기가 이미 반영된 것이므로, intent(`NewClaim`·`Renew`)와 관계없이 `Stored`로 끝난다.
 
-Relocation Store 쓰기는 Framework가 미리 정한 같은 reference로 다시 읽거나 다시 저장할 수
-있어야 한다. 이 재확인은 별도 기한을 두지 않고 그 쓰기를 시작한 operation의 deadline 안에서 한다. 같은 bytes가 저장된 것을 확인하면 성공으로 끝난다. 다시 읽은 결과가 없으면 같은 reference에 같은 bytes를 다시 저장한다. 저장이 `Conflict`를 반환하거나 다시 읽은 결과가 다른 bytes이면 같은 충돌로 보고 새 reference로 저장을 다시 시작한다. 재시도 횟수 상한이나 별도 기한 없이 그 operation의 deadline 안에서 진행한다. Location Store가 이미 가리키는 payload가 없거나 checksum이 다르면 이 규칙이 아니라 아래의 `DataLost` 처리를 따른다. Location Store가 가리키지 않는 payload는 보관 기한 뒤 삭제한다. Provider가
-비동기 요청이 끝난 뒤에도 입력 bytes를 보관하면 복사본을 만들어야 한다. 성공 결과로 반환한
+Provider가 비동기 요청이 끝난 뒤에도 입력 bytes를 보관하면 복사본을 만들어야 한다. 성공 결과로 반환한
 bytes는 이후 바뀌지 않아야 한다.
-
-**Relocation Store에 저장하는 payload — Instance Spot cold activation 기록 — 는 먼저 저장하고 다시 확인한다. 그 뒤에만 Location Store가 해당
-reference를 가리키도록 CAS한다.** Payload를 교체할 때도 새 payload를 먼저 저장하고 확인한
-뒤 reference, checksum과 항목 수를 함께 바꾼다. 삭제할 때는 Location Store에서 reference
-사용 종료를 먼저 기록하고 payload를 삭제한다. 두 Store를 distributed transaction이나 2PC로
-묶을 필요는 없으며 서로 다른 Redis에 둘 수 있다.
-
-Location Store가 가리키는 payload가 일시적으로 보이지 않으면 제한된 횟수만 다시 읽고 현재
-위치 record도 다시 확인한다. Payload가 영구적으로 없거나 checksum이 다르면 `DataLost`다.
-Runtime은 오류를 현재 위치 record에 기록한다. 이미 변경한 owner와 membership을 source로
-되돌리거나 다른 payload를 추측해서 사용하지 않는다.
 
 ## 11. Host가 종료될 때 Store record를 정리한다
 
@@ -2078,8 +2054,7 @@ Owner lease는 종료 lifecycle이 보유한 동일 token으로 해제한다. �
 ## 12. 구현 및 contract test 검증 요구
 
 공개 표면 — host startup의 결과(성공·startup error·취소), Location Store
-SPI(`ReadAsync`·`WriteAsync`·`ScanAsync`)와 Relocation Store SPI
-([03 §2](03-relocation-store-redis.ko.md#2-공개-spi와-책임-경계))의 결과, Manager의 `Create`·
+SPI(`ReadAsync`·`WriteAsync`·`ScanAsync`)의 결과, Manager의 `Create`·
 `GetOrCreate`·`Find`·`Destroy`·`Close` 결과, remote command 20·47·48·49의 응답, 그리고
 provider conformance test가 store record golden fixture로 관찰하는 key·value byte — 만으로
 다음을 확인한다. 각 항목은 test 하나로 이어진다.
@@ -2185,13 +2160,12 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 
 - 동시에 같은 ID를 요청해도 `Creating`이 하나만 생기고 하나의 target만 factory를 실행한다.
 - Instance Spot의 최초 message handler가 도는 도중에 process를 강제로 끝내고 다시 시작하면, lease 만료와 해제 대기 뒤에
-  같은 ID의 다음 Instance intent message가 새 `ObjectGeneration`으로 성공한다. 끊긴 최초 message는 다시 실행되지 않는다. 저장한
-  payload는 지워지며, 삭제가 실패하면 보관 기한 뒤에 지워진다. 같은 process가 owner lease를 잃었다가 새 lease를
+  같은 ID의 다음 Instance intent message가 새 `ObjectGeneration`으로 성공한다. 끊긴 최초 message는 다시 실행되지 않는다.
+  같은 process가 owner lease를 잃었다가 새 lease를
   얻은 경우에도 옛 authority를 이어 쓰지 않고 같은 결과가 된다. Owner lease가 유효한
   동안에는 해제되지 않는다.
 - 옛 실행의 최초 handler가 아직 도는 동안 lease가 무효가 되고 해제 대기가 지나 같은 ID의 새 incarnation이 만들어진
-  뒤에 옛 handler가 끝나면, 옛 실행이 Location Store에 쓰는 완료 기록은 거절되고 새 incarnation의 authority와 저장한 최초 message는 그대로
-  남는다.
+  뒤에 옛 handler가 끝나면, 옛 실행이 Location Store에 보내는 쓰기는 거절되고 새 incarnation의 authority는 그대로 남는다.
 - [§6.1](#61-read와-cas)의 owner가 끝난 record 해제는 provider와 in-memory repository, 네 구현에 같은 입력을
   적용한다. 해제되는 입력(Actor, member가 없거나 owner가 끝난 member만 남은 User Spot, steady `Ready` Instance Spot의 새 Instance
   intent)은 relocation 정책마다(`PerActor` User Spot 포함) 새 `ObjectGeneration`, 이전 allocation의 공간 반환과 factory 실행 한 번을 확인한다. 해제 조건을
@@ -2214,7 +2188,15 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - `Creating` record와 공간 확보·사용·반환은 각각 하나의 Store 요청으로 처리되며, 같은 공간
   정보를 Framework 내부 bytes에 중복 저장하지 않는다.
 - Instance Spot 최초 생성에서 source는 owner를 미리 만들지 않고, 하나의 target만 factory를
-  실행하며, 최초 message와 복구 정보는 `Ready` 전에 저장된다(§7.1).
+  실행한다. 최초 message는 저장소에 쓰이지 않고 새 Spot에서 가장 먼저 실행된다(§7.1).
+- 최초 request가 취소되거나 deadline이 지난 뒤에 도착한 message도 `Ready` 전에는 실행되지 않는다(§7.1).
+- Activation 중에 같은 source의 같은 operation이 다시 도착하면 handler는 한 번만 실행된다(§7.1).
+- `Reserve`가 반영되고 응답만 잃으면 같은 target이 그 예약을 이어 가고 factory를 한 번만 실행한다(§7.1).
+- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약을 지우고 같은 ID의 Instance intent message가 다시 성공한다(§7.1).
+- Activation recovery 구간이 비어 있지 않은 authority record와, 생성 요청 field가 있는 Instance Spot의
+  `pendingCreation`은 `DataLost`로 끝난다(§3.4).
+- Instance Spot factory와 `RecreateOnRelocation`·`PreserveStateWith` factory를 등록한 host가 Location Store만으로
+  시작하고, Actor·User Spot·Instance Spot을 다른 node로 옮긴다(§2).
 
 **Relocation 공간과 단계**
 
@@ -2244,10 +2226,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   전달 확인은 원 requester 응답 또는 source lease 종료로만 바뀐다. 다른 terminal 상태로의 두 번째 전이와 writer lease가
   끝난 CAS는 거절된다(§9.3).
 - 1 MiB를 넘는 reply는 `InternalFailure` 실패 reply로 저장되고, accepted row가 batch 상한을 넘는 relocation은 target commit 전에 abort된다. Dispatch가 열리면 `pending` row가 남아 있어도 `Completed`가 기록되고 다음 `Relocate`가 막히지 않는다(§9.3).
-- Relocation Store에 저장하는 payload는 저장과 확인이 Location Store CAS보다 먼저 관찰되고,
-  Location Store의 reference 사용 종료가 payload 삭제보다 먼저 관찰된다(§10).
-- Relocation Store에 저장한 payload가 영구적으로 없거나 checksum이 다르면 `DataLost`가
-  관찰된다. 직접 전송한 handoff payload의 checksum 불일치는 복원 전 명시적 실패로 관찰되며
+- 직접 전송한 handoff payload의 checksum 불일치는 복원 전 명시적 실패로 관찰되며
   부분 조립 payload로 복원되지 않는다. 이미 변경한 owner는 source로 되돌아가지 않는다.
 - Relay-ready reply가 accepted 상태가 되기 전 명시적 취소에서는 Location Store가 바뀌지
   않고 target temporary queue만 폐기된다. Bound Session이 있으면 command 44 abort가

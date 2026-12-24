@@ -433,13 +433,8 @@ Application listener의 `maxMessageSize` 기본값은 `16_777_216` bytes다.
 NestJS builder도 Entry Spot 구현 type과 그 Entry Spot이 받는 Actor stable type(`actorType`)만 등록하며, `actorType`의 의미는 [기본 builder](01-foundation-configuration.ko.md)와 같다. Entry Spot의 `SpotId`는 Framework가
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 형식으로 발급하며 caller 지정 identity option은 없다.
 
-`RecreateOnRelocation` 또는 `PreserveStateWith` factory가 하나라도 있거나 Instance Spot [factory](../../../00-foundation/02-glossary.ko.md#factory)가 하나라도 등록된 Object Server는
-`addRelocationStore(...)`를 정확히 한 번 호출해야 한다. [Instance Spot](../../../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot) factory가 없고 모든 factory가
-`DisableRelocation`인 same-node 구성만 Relocation Store를 생략할 수 있다. 누락과 중복은 socket bind 전에 configuration
-error다. Relocation Store는 Actor·Spot relocation의 state·queue·timer handoff payload를 보관하지
-않는다 — handoff payload는 source memory에서 target으로 직접 전송한다. Store는 Instance Spot cold
-activation의 최초 message·생성 정보 기록과, relocation 뒤 완료되는 pending request의 terminal 결과
-기록을 소유하므로 이 등록 요구는 그대로 유지된다.
+`addRelocationStore(...)`는 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store의 누락과 중복은 socket bind 전에
+configuration error다.
 
 `sessionRelocationSealTimeoutMs(value)`는 startup-only 양수 finite millisecond 값이고 기본값은
 3,000이다. 0, 음수, `NaN`, infinity, 정수가 아닌 값과 safe-integer 범위 초과는 socket bind 전에

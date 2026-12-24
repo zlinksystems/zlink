@@ -108,18 +108,13 @@ services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
  new ZLinkRedisLocationStore(redisOptions)); // provides atomic batch on opaque location records.
- options.AddRelocationStore(
- new ZLinkRedisRelocationStore(relocationOptions)); // holds Instance Spot cold activation and pending-request terminal records as a separate capability.
 });
 ```
 
 A Redis-specific registration helper isn't provided. The root's
-`AddLocationStore(...)` and `AddRelocationStore(...)` each take one
-interface instance. The Location instance provides direct read,
-conditional atomic batch, and bounded snapshot scan. The Relocation
-instance stores an immutable payload at a framework-issued reference. One
-instance implementing both capabilities together isn't provided as the
-official Redis contract.
+`AddLocationStore(...)` takes one interface instance. The Location instance provides direct read,
+conditional atomic batch, and bounded snapshot scan. No factory needs `AddRelocationStore(...)`
+([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 
 A [MeshNode](../../../00-foundation/02-glossary.en.md#meshnode) that only uses manual
 peers and doesn't use distributed location features can start without a
@@ -165,9 +160,6 @@ The host validates the following conditions before network bind.
 - Host `ApplicationVersion` range and `MaintenanceWave` format
 - Whether `PreserveStateWith`'s Actor/Spot adapter type matches its
  factory target
-- Whether exactly one Relocation Store is registered when there's any
- `RecreateOnRelocation` or `PreserveStateWith` factory, or any Instance
- Spot factory
 - The store instance needed for automatic discovery or distributed
  location features
 - RID prefix format, and a fixed-RID reclaim conflict

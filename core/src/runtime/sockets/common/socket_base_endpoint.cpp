@@ -1196,7 +1196,7 @@ int zlink::socket_base_t::term_endpoint_internal (
         //  session would treat the peer pipe termination as a transport failure
         //  and redial an endpoint the caller has just removed.
         if (current->second.transport_pair_state)
-            current->second.transport_pair_state->disable_reconnect ();
+            current->second.transport_pair_state->retire_intent ();
         if (current->second.transport_pair_connect_intent)
             forget_pending_connect_routing_id (
               current->second.transport_pair_connect_intent->pair_id);
