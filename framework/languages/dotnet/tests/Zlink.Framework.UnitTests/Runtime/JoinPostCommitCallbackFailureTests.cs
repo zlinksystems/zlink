@@ -73,6 +73,86 @@ public sealed class JoinPostCommitCallbackFailureTests
         await AssertPublishedAsync(locationStore, actorId, target.LocalNodeRid, transport);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(int.MaxValue)]
+    public async Task Target_OnJoinedActor_failures_keep_the_actor_in_the_target_spot(int failures)
+    {
+        var trace = new RelocationBehaviorTrace();
+        var calls = 0;
+        trace.OnTargetJoined = _ =>
+            Interlocked.Increment(ref calls) <= failures
+                ? ValueTask.FromException(
+                    new InvalidOperationException("target OnJoinedActor failed")
+                )
+                : ValueTask.CompletedTask;
+        trace.ReleaseJoinHandler.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        trace.ReleaseSourceLeave.SetResult();
+        var locationStore = new RecordingLocationStore(
+            new ZLinkInMemoryProviderLocationStore(),
+            trace
+        );
+        var relocationStore = new SynchronizedRelocationStore();
+        var actorId = $"joined-failures-{Guid.NewGuid():N}";
+        var targetSpotId = $"joined-failures-spot-{Guid.NewGuid():N}";
+        trace.ActorId = actorId;
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: false
+        );
+        _ = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Async()
+        );
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: true
+        );
+        await WaitForPeersAsync(source, target);
+        await CreateTargetSpotAsync(source, target, targetSpotId);
+
+        var started = Stopwatch.GetTimestamp();
+        await JoinAsync(source, actorId, targetSpotId);
+        await trace.WaitAsync("publicJoinCompleted");
+        var completedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var completion = Assert.Single(trace.JoinCompletions).Completion;
+        var reply = await target
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BehaviorWork("direct"))
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Async<BehaviorAck>();
+        await Task.Delay(500);
+        var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(locationStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                authority.Snapshot.Payload.Span,
+                out var payload
+            )
+        );
+        var line =
+            $"@@join remote failures={(failures == 1 ? "once" : "always")} completion={completion.GetType().Name} afterMs={completedMs:F0} onJoined={Volatile.Read(ref calls)} next={reply.Marker} store={(payload.CurrentSpotId == targetSpotId ? "target" : payload.CurrentSpotId)} delivered=[{string.Join(", ", trace.DeliveredMarkers)}] leave={trace.Events.Count(static item => item.Contains("Leave", StringComparison.Ordinal))}";
+        if (Environment.GetEnvironmentVariable("DREP_OUT") is { Length: > 0 } path)
+            File.AppendAllText(path, line + "\n");
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion);
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.Equal(targetSpotId, payload.CurrentSpotId);
+    }
+
     [Fact]
     public async Task Completion_callback_failure_keeps_accepted_and_finishes_publication()
     {
