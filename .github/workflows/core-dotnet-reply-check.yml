@@ -6,6 +6,7 @@ on:
       node: { description: Run the Node application, default: false, type: boolean }
       tcphold: { description: Hold connections, default: false, type: boolean }
       javarepeat: { description: Repeat one Java test class, default: false, type: boolean }
+      kick: { description: Disconnect a full connection, default: false, type: boolean }
       mesh: { description: Run the two-node applications, default: false, type: boolean }
       open3: { description: Bound the open calls, default: false, type: boolean }
       headers: { description: Compile one header, default: false, type: boolean }
@@ -17,7 +18,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold && !inputs.javarepeat && !inputs.mesh }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold && !inputs.javarepeat && !inputs.mesh && !inputs.kick }}
     strategy:
       fail-fast: false
       matrix:
@@ -173,7 +174,7 @@ jobs:
           dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.102 -o out | tail -3
           for o in 0 3 0 3; do echo "open $o"; OPEN=$o PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16; done
   tcphold:
-    if: ${{ inputs.tcphold }}
+    if: ${{ inputs.tcphold || inputs.kick }}
     strategy:
       fail-fast: false
       matrix:
@@ -198,6 +199,12 @@ jobs:
           set +e; p=21000
           show() { for f in "$@"; do echo "== $f"; grep -v 'send result' $f; grep 'send result' $f | tail -3; done; }
           susp() { powershell -NoProfile -Command "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(System.IntPtr h);'; [W.N]::NtSuspendProcess((Get-Process -Id $1).Handle)"; }
+          if [ "${{ inputs.kick }}" = true ]; then
+            export KICK=8; for m in unread frozen keep; do p=$((p+1)); c=$m; [ $m = frozen ] && c=keep; echo "$p: $m"
+              ./tcphold server $p 0 40 > s$p.log 2>&1 & ./tcphold client $p 0 36 $c > c$p.log 2>&1 & k=$!
+              [ $m = frozen ] && (sleep 5; if [ "$RUNNER_OS" = Windows ]; then w=$(cat /proc/$k/winpid); susp $w; sleep 20; powershell -NoProfile -Command "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"ntdll.dll\")] public static extern int NtResumeProcess(System.IntPtr h);'; [W.N]::NtResumeProcess((Get-Process -Id $w).Handle)"; else kill -STOP $k; sleep 20; kill -CONT $k; fi; echo "$p frozen from 5 to 25") &
+            done; sleep 43; for f in s*.log c*.log; do echo "== $f"; grep -v 'send result [01] ' $f | head -30; grep 'send result' $f | tail -4; done; exit 0
+          fi
           for rt in 15000 0; do for m in unread slow keep frozen cut; do p=$((p+1)); c=$m; [ $m = frozen ] || [ $m = cut ] && c=keep
             [ $m = cut ] && [ "$RUNNER_OS" = Windows ] && continue
             echo "$p: $m maxrt $rt"; ./tcphold server $p $rt 100 > s$p.log 2>&1 &
@@ -243,9 +250,13 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 5
     steps:
-      - run: |
-          printf '#include <memory_resource>\nint main(){std::pmr::monotonic_buffer_resource r; return r.allocate(8)!=nullptr ? 0 : 1;}\n' > a.cpp
-          for v in 13.3 14.0; do echo "== $v"; clang++ -std=c++20 -mmacosx-version-min=$v -c a.cpp 2>&1 | grep -E 'error|note: .*has been' || echo compiles; done
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set +e; gh release download framework-cpp/v0.36.1 -R "$GITHUB_REPOSITORY" -p 'zlink-framework-cpp-0.36.1-macos-arm64.tar.gz'; mkdir x; tar xzf *.tar.gz -C x; inc=$(dirname "$(dirname "$(find x -path '*include/zlink/json.hpp' | head -1)")"); echo "$inc"; ls "$inc" "$inc/zlink" | head -60
+          printf '#include <memory_resource>\nint main(){std::pmr::monotonic_buffer_resource r; return r.allocate(8)!=nullptr ? 0 : 1;}\n' > pmr.cpp
+          find "$inc/zlink/framework" -name 'request_task.hpp'; (cd "$inc"; ls zlink/*.hpp zlink/framework/*.hpp 2>/dev/null) | sed 's/.*/#include <&>/' > all.cpp; echo 'int main(){}' >> all.cpp; echo '#include <zlink/framework/contracts/dispatch/request_task.hpp>' > task.cpp
+          for v in 13.2 13.3 14.0; do for f in pmr task all; do clang++ -std=c++20 -isystem /opt/homebrew/include -I "$inc" -Wunguarded-availability -mmacosx-version-min=$v -fsyntax-only $f.cpp > o.txt 2>&1; echo "== $f at $v: rc $?, errors $(grep -c 'error:' o.txt)"; grep -E 'error:|only available|unavailable|introduced' o.txt | sort | uniq -c | sort -rn | cut -c1-230 | head -4; done; done
+          grep -n 'AVAILABILITY_PMR' -A3 $(xcrun --show-sdk-path)/usr/include/c++/v1/__configuration/availability.h | head -20; exit 0
   mesh-java:
     if: ${{ inputs.mesh }}
     strategy:
