@@ -233,6 +233,7 @@
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
         <Compile Include="Runtime/ClientServerSentRequestShutdownTests.cs"/>
+        <Compile Include="Runtime/RouteMeshSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>

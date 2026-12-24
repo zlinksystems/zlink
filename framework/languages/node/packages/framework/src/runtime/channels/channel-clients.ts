@@ -715,18 +715,24 @@ class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
     abortSignal?: AbortSignal
   ): ZLinkRequest<TReply> {
     const options = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
-    return createZLinkRequest((onAdmitted) => {
-      throwIfAborted(options.signal);
-      this.admission?.requireCall();
-      this.validate();
-      return this.submitter<TReply>(
-        this.message,
-        this.timeoutMs ?? this.defaultRequestTimeoutMs,
-        this.selectedMetadata === undefined ? EMPTY_CALL_METADATA : new Map(this.selectedMetadata),
-        onAdmitted,
-        options
-      );
-    });
+    return createZLinkRequest(
+      (onAdmitted) => {
+        throwIfAborted(options.signal);
+        this.admission?.requireCall();
+        this.validate();
+        return this.submitter<TReply>(
+          this.message,
+          this.timeoutMs ?? this.defaultRequestTimeoutMs,
+          this.selectedMetadata === undefined
+            ? EMPTY_CALL_METADATA
+            : new Map(this.selectedMetadata),
+          onAdmitted,
+          options
+        );
+      },
+      undefined,
+      true
+    );
   }
 
   yield<TReply>(signal?: AbortSignal): Promise<TReply>;
