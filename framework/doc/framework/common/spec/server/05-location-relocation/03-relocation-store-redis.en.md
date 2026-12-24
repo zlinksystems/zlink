@@ -10,6 +10,8 @@ title: "Relocation Store Provider SPI and the Official Redis Implementation"
 > payload needed for the Instance Spot cold-activation record — and the key format and data type the official Redis
 > implementation must follow for cross-language interoperability.
 
+> **The framework doesn't use this SPI.** It doesn't require its registration and stores no payload in it ([Location runtime §2](01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+
 ## 1. The Contract This Document Fixes
 
 The node currently responsible for running a [Spot](../00-foundation/02-glossary.en.md#spot) — a logical
@@ -69,7 +71,7 @@ provider's responsibilities.
 Millisecond conversion of retention follows [Location Store §3](02-location-store-redis.en.md#3-key-value-version-and-clock).
 
 The provider abstraction package boundary that the SPI type and interface follow is defined by
-[Location Runtime §2.1](01-location-runtime.en.md#21-package-principles-shared-by-the-two-spis).
+[Location Runtime §2.1](01-location-runtime.en.md#21-provider-package-principles).
 
 A separate public method or DTO isn't added per relocation phase, manifest, participant, replay
 cursor, or completion. No operation for querying Actor/Spot move history is added either — move

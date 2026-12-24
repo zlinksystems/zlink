@@ -284,7 +284,8 @@ behavior are defined only by the immutable byte value.
   completion.
 - Request `Submit()` and `Async(CancellationToken)` wait through reply, timeout, or typed error. The
   builder's `Timeout(...)` sets the Core request timeout.
-- `CancellationToken` represents either rejection before the native call or caller-wait cancellation
+- `CancellationToken` represents rejection before the native call, withdrawal of an operation that waits for
+  resubmission ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)), or caller-wait cancellation
   after successful submit. Runtime drain releases the payload and operation state on late completion.
 - Publish retains synchronous `Submit()` on a separate operation.
 

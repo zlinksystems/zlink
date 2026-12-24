@@ -233,6 +233,7 @@ jobs:
         run: >-
           cp scripts/tutorial/extract_readme_step.py scripts/tutorial/run_readme_step.sh
           scripts/tutorial/start-linux-docker.ps1 scripts/tutorial/install-linux-docker.sh
+          scripts/tutorial/check_jvm_packages.sh
           .artifacts/examples/
 
       # upload-artifact stores no file modes, and the READMEs run `./run_sample.sh`
@@ -889,6 +890,7 @@ jobs:
     needs: [resolve, export]
     if: needs.resolve.outputs.jvm_languages != '[]'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -917,6 +919,19 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # Every build below reads this repository before Maven Central.
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}
+          path: packages/maven
+
+      - name: Point the examples at the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: echo "ZLINK_LOCAL_PACKAGE_ROOT=${GITHUB_WORKSPACE//\\//}/packages" >> "${GITHUB_ENV}"
+
       - name: Quickstart build (quickstart.ko.md §5)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/quickstart
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -924,6 +939,11 @@ jobs:
       - name: Tutorial build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
+
+      - name: Confirm the tutorial was built with the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/tutorial" packages/maven
 
       - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
         run: |
@@ -959,6 +979,7 @@ jobs:
               zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
             esac
           fi
+
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -966,12 +987,19 @@ jobs:
       - name: Prepare sample run artifact directory
         run: mkdir -p sample-run
 
-      - name: Sample run (README's own 실행/linux block)
+      - name: Sample run (README's own 실행/linux block, one sample at a time)
+        id: samples
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         env:
           ZLINK_SAMPLE_KEEP_RUN_DIR: '1'
           TMPDIR: ${{ github.workspace }}/sample-run
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
+        run: bash ../../run_readme_step.sh README.ko.md 실행 linux each
+
+      # The run installs the samples, so this follows it, also when one of them failed.
+      - name: Confirm the samples were built with the packages of this run
+        if: ${{ !cancelled() && inputs.packages_artifact != '' && steps.samples.outcome != 'skipped' }}
+        shell: bash
+        run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/samples" packages/maven
 
       - name: Upload sample run directory on failure
         if: failure()
@@ -983,10 +1011,12 @@ jobs:
           if-no-files-found: warn
 
   java-windows:
-    name: ${{ matrix.lang }} / windows-2022 (no checkout)
+    name: ${{ matrix.lang }} / windows-2025 (no checkout)
     needs: [resolve, export]
     if: needs.resolve.outputs.jvm_languages != '[]'
-    runs-on: windows-2022
+    # The Linux Docker below needs WSL2, which the windows-2022 image does not have.
+    runs-on: windows-2025
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1012,32 +1042,49 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      # windows-2022 has no python3 on PATH by default; run_readme_step.sh needs it.
+      # run_readme_step.sh needs python3.
       - uses: actions/setup-python@v6
         with:
           python-version: '3.x'
+
+      # Every build below reads this repository before Maven Central.
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}
+          path: packages/maven
+
+      - name: Point the examples at the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: echo "ZLINK_LOCAL_PACKAGE_ROOT=${GITHUB_WORKSPACE//\\//}/packages" >> "${GITHUB_ENV}"
 
       - name: Tutorial build (README's own 빌드/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
-      # See the dotnet/windows-2022 job for why Docker Redis is unavailable
-      # here and why Memurai substitutes for it.
-      - name: Install a Windows-native Redis-compatible server (Memurai)
-        run: choco install memurai-developer -y --no-progress
+      - name: Confirm the tutorial was built with the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/tutorial" packages/maven
 
-      - name: Wait for the Redis-compatible server on 6379
+      # The tutorial and every sample use Redis as a Linux container.
+      - name: Start Linux Docker
+        shell: pwsh
+        run: ./examples/start-linux-docker.ps1
+
+      - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
         shell: pwsh
         run: |
-          $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
-          if ($svc) { Write-Host "Memurai service: $($svc.Status)"; if ($svc.Status -ne 'Running') { Start-Service -Name Memurai } }
+          docker run -d --rm --name zlink-redis-tutorial -p 6379:6379 redis:7-alpine
+          if ($LASTEXITCODE -ne 0) { throw "docker run failed ($LASTEXITCODE)" }
           $ready = $false
           for ($i = 0; $i -lt 60; $i++) {
             try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 6379); $c.Close(); $ready = $true; break } catch { Start-Sleep -Seconds 1 }
           }
-          if (-not $ready) { throw "no Redis-compatible server on 127.0.0.1:6379 after 60 s" }
-          Write-Host "127.0.0.1:6379 accepts connections"
+          if (-not $ready) { throw "no Redis on 127.0.0.1:6379 after 60 s" }
 
       - name: Tutorial run (README's own 실행/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
@@ -1058,11 +1105,14 @@ jobs:
             if (Test-Path $file) { Write-Host "::group::$file"; Get-Content $file -Tail 200; Write-Host "::endgroup::" }
           }
 
-      - name: Stop tutorial processes
+      - name: Stop tutorial processes and Redis
         if: always()
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 종료 windows
+        run: |
+          bash ../../run_readme_step.sh README.ko.md 종료 windows
+          docker rm -f zlink-redis-tutorial
+
       - name: Sample build (README's own 빌드/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         shell: bash
@@ -1072,18 +1122,21 @@ jobs:
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path sample-run | Out-Null
 
-      # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
-      # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. The build still runs.
-      - name: Sample run (README's own 실행/windows block)
-        if: false
+      - name: Sample run (README's own 실행/windows block, one sample at a time)
+        id: samples
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         shell: bash
         env:
           ZLINK_SAMPLE_KEEP_RUN_DIR: '1'
           TEMP: ${{ github.workspace }}\sample-run
           TMP: ${{ github.workspace }}\sample-run
-        run: bash ../../run_readme_step.sh README.ko.md 실행 windows
+        run: bash ../../run_readme_step.sh README.ko.md 실행 windows each
+
+      # The run installs the samples, so this follows it, also when one of them failed.
+      - name: Confirm the samples were built with the packages of this run
+        if: ${{ !cancelled() && inputs.packages_artifact != '' && steps.samples.outcome != 'skipped' }}
+        shell: bash
+        run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/samples" packages/maven
 
       - name: Upload sample run directory on failure
         if: failure()

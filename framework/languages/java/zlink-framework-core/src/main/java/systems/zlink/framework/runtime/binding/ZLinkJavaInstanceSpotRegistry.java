@@ -5,6 +5,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.InstanceSpotActivationHandler;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -381,8 +382,9 @@ final class ZLinkJavaInstanceSpotRegistry {
     CompletionStage<Void> recovered(
             String stableType,
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
             Throwable failure) {
-        return factories.get(stableType).hook().recovered(route, failure);
+        return factories.get(stableType).hook().recovered(route, committed, failure);
     }
 
     CompletionStage<Void> completed(

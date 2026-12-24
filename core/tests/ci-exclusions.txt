@@ -8,8 +8,6 @@
 
 windows test_core_receive_wake_races          #803 flaky 18 of 18 beside other tests in run 51426300209, 1 of 1 alone in run 51441792641: 10 s limit, no output
 windows unittest_monitor_close_socket         #803 flaky 18 of 18 beside other tests in run 51426300209: 10 s limit, no output. Alone it passed in 8.76 s (run 51441792641)
-windows test_request_writable_contract        #803 flaky 17 of 18 in run 51426300209: test_request_writable_contract.cpp:784, then the 10 s limit
-windows unittest_phase3_request_reply_owners  #803 flaky 7 of 18 in run 51426300209: unittest_phase3_request_reply_owners.cpp:836
 windows unittest_request_timeout_scheduler    #803 flaky 3 of 18 in run 51426300209: time limit
 windows test_pubsub                           #803 flaky 2 of 18 in run 51426300209: test_pubsub.cpp:404
 windows test_stream_packet_progress           #803 flaky 2 of 18 in run 51426300209: time limit
