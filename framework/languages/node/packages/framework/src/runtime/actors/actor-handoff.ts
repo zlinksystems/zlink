@@ -2016,7 +2016,7 @@ export async function replayActorHandoffBacklog(
   return results;
 }
 
-function handoffFailure(index: number, error: unknown): ZLinkActorHandoffResult {
+export function handoffFailure(index: number, error: unknown): ZLinkActorHandoffResult {
   return {
     index,
     ok: false,
