@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -79,7 +80,11 @@ public interface ZLinkActorDispatchTarget {
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission);
 
-    boolean isActorQueueCurrent(String actorId);
+    /**
+     * Whether this target belongs to an Entry Spot and {@code turn} is a turn of that Spot (its
+     * Spot handler, timer or lifecycle callback).
+     */
+    boolean isEntrySpotTurn(ZLinkHandlerTurn turn);
 
     CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActorRelocation(String actorId);
 

@@ -194,7 +194,7 @@ compare their routing IDs and choose the same single direction, and the pipe of
 the losing direction is kept as standby rather than closed
 ([ROUTER §5](07-router.en.md)). A request already admitted on the direction that loses that
 choice does not carry over to the chosen direction. Replies remain scoped to
-the submit-time transport pair and cannot complete through the new direction.
+the transport pair that carried the REQUEST and cannot complete through the new direction.
 Request completion when that pair leaves the selection follows
 [Request and reply](#request-and-reply). Which pipe is selected for each RID is observed through the snapshot in
 [ROUTER §10.1](07-router.en.md#101-observing-the-selected-route).
@@ -1367,38 +1367,46 @@ use the same FIFO. If DEALER does not dequeue the preceding DATA or keeps local 
 REPLY cannot overtake it and the request timeout can create the terminal completion first.
 
 `zlink_reply()` is a synchronous admission function without flags, timeout, context, or completion
-ID. A single call submits the whole reply record (`parts_` array) and consumes every input slot. It
-validates the RID, token, and completed REQUEST state, then snapshots `SNDTIMEO` and waits for
-admission on the reply route to the same logical source RID: the current ready Application pipe for a
-DEALER peer, or the current ready Completion pipe for a ROUTER peer. Only a successful submission
-consumes the token; it does not confirm receipt or acceptance by the requester application. A reply submit creates neither a completion ID nor a completion record.
+ID. A single call submits the whole reply record (`parts_` array) and consumes every input slot.
+A reply goes only to [the transport pair that carried its REQUEST](#routing-id-duplicate-policy): that
+pair's Application pipe for a DEALER peer, or its Completion pipe for a ROUTER peer. A pair that has
+left the selection is still used until it ends. The call validates the RID, token, and completed
+REQUEST state, then snapshots `SNDTIMEO` and waits while that pipe is blocked by HWM or PAUSED. It does
+not wait for a reconnect or another pair of the same RID. A successful submission consumes the token;
+it does not confirm receipt or acceptance by the requester application. A reply submit creates neither a completion ID nor a completion record.
 
 Reply-wait expiration returns `ZLINK_SUBMIT_BACKPRESSURED` with `EAGAIN`;
 allocation failure returns `ZLINK_SUBMIT_OUT_OF_MEMORY` with `ENOMEM`; another
 runtime failure returns `ZLINK_SUBMIT_INTERNAL_ERROR` with `EIO`; context
 termination returns `ZLINK_SUBMIT_TERMINATED` with `ETERM`; and socket shutdown
-returns `ZLINK_SUBMIT_TERMINATED` with `ESHUTDOWN`. RID removal and a missing,
-consumed, or RID-mismatched token return `ZLINK_SUBMIT_NOT_FOUND` with `ENOENT`.
+returns `ZLINK_SUBMIT_TERMINATED` with `ESHUTDOWN`. RID removal and a token that is missing,
+consumed, RID-mismatched, or ended with its pair return `ZLINK_SUBMIT_NOT_FOUND` with `ENOENT`.
 A reply before the REQUEST is complete returns `ZLINK_SUBMIT_INVALID_STATE` with
-`EBUSY`. A failed submission consumes its input slots, but a token whose RID and socket remain live
-can be resubmitted from the beginning with the complete reply retained by the caller (whole-record
-retry).
+`EBUSY`. A submission made while the pair is ending, or whose pair ends while it waits, returns
+`ZLINK_SUBMIT_NOT_CONNECTED` with `ENOTCONN` and consumes the token. When the
+end of the pair causes either `NOT_FOUND` or `NOT_CONNECTED`, the reply has nowhere to go and
+resubmitting cannot succeed. A failed submission consumes
+its input slots. While the token has not ended, the caller can resubmit from the beginning with the
+complete reply it retained (whole-record retry).
 
-A reply token is an opaque nonzero capability scoped to `(responding ROUTER
-socket, source logical RID)`. Applications do not interpret, create, or modify
-it. Physical disconnect, generation change, and requester timeout do not
-invalidate it. Only a successful reply submission, logical RID removal, responding
-socket close, or context termination invalidates it. There is no public abandon
+A reply token is an opaque nonzero capability that belongs to the transport pair that carried its
+REQUEST and ends with that pair. Applications do not interpret, create, or modify it. When the same
+requester socket reconnects by itself, that is a new pair, so earlier tokens have ended. Leaving the
+selection does not end a pair, and a requester timeout does not end a token. A successful reply
+submission, the end of the pair, logical RID removal, responding socket close, or context termination
+ends it. There is no public abandon
 or cancel API. A responder closes each received REQUEST with a successful reply
 submission; if it has no payload, it sends a record of one valid zero-length part. Discarding a
-token without replying retains its slot until logical RID removal or responding socket close.
+token without replying retains its slot until the end of the pair, logical RID removal, or responding
+socket close. If a disconnected pair still holds records that have not been received, the pair is
+still ending; the pair and its tokens end once those records are received or discarded.
 
 The live-token registry of a responding ROUTER holds 65,536 entries per
 socket. At capacity, Core does not dequeue a new REQUEST to the application;
 it stops reads and credit on that source pipe. DATA on other pipes and already
 admitted records can proceed, but DATA behind the REQUEST on the same pipe does
 not overtake it. When a slot is released, paused pipes resume round-robin. Core
-neither evicts a token automatically nor drops the REQUEST.
+neither evicts a token because the registry is full nor drops the REQUEST.
 
 ### Completion pull and ownership
 

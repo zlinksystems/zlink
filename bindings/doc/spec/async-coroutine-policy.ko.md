@@ -77,6 +77,9 @@ owner와 receiver socket이 다른 경우 native 호출 전에 language invalid-
 C++과 Rust는 ROUTER wrapper가 만든 shared owner tag를 token이 함께 보유하여 wrapper 주소가
 재사용돼도 다른 socket의 token과 같아지지 않게 한다.
 
+Token은 REQUEST가 들어온 transport pair와 함께 끝난다. Requester가 다시 연결하면 이전 token으로 답할 수
+없다. 결과는 [Core Request와 reply](../../../core/doc/spec/core/socket/README.ko.md#request와-reply)를 따른다.
+
 Reply는 모든 고수준 binding에서 flag 없는 synchronous terminal 하나만 제공한다. C++·Go·Node·
 Python·Rust reply builder도 flags를 받지 않는다.
 
