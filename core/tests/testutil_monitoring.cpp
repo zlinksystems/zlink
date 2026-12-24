@@ -353,9 +353,16 @@ bool test_monitor_probe_wait_no_additional (test_monitor_probe_t *probe_,
                                             int baseline_,
                                             int timeout_ms_)
 {
-    const bool saw_additional = zlink_test_wait_until_step (
-      timeout_ms_, 10, [=] { return test_monitor_probe_count (probe_) > baseline_; });
-    return !saw_additional && test_monitor_probe_count (probe_) == baseline_;
+    // The window ends by the clock. Counting 10 ms sleeps made it last over a second on a busy
+    // macOS machine, long enough to see an event that is due only after the window.
+    const auto end =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms_);
+    while (test_monitor_probe_count (probe_) == baseline_) {
+        if (std::chrono::steady_clock::now () >= end)
+            return true;
+        msleep (10);
+    }
+    return false;
 }
 
 bool test_monitor_probe_wait_event_after (test_monitor_probe_t *probe_,
