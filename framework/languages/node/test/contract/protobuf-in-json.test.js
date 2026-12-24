@@ -28,7 +28,7 @@ const connector = require('../../packages/stream-connector/dist');
 const portableJson = require('@zlink-systems/stream-wire/internal/json');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
-const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
+const { waitForClientServerStatus } = require('./helpers/client-server-readiness');
 const { createPbjsFixture } = require('./helpers/pbjs-fixture');
 
 const registry = createCodecRegistry(undefined).registeredSerializers;
@@ -183,20 +183,23 @@ test('Connector send and request end with ValidationFailed and write nothing', a
       }
     }
   });
-  await client.connect();
-  for (const wrap of Object.values(shapes)) {
-    for (const operation of ['send', 'request']) {
-      assert.throws(
-        () => client[operation](wrap(new ReflectionKept(fields))),
-        (failure) =>
-          failure instanceof connector.ZlinkStreamException &&
-          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
-          refusal.test(failure.message)
-      );
+  try {
+    await client.connect();
+    for (const wrap of Object.values(shapes)) {
+      for (const operation of ['send', 'request']) {
+        assert.throws(
+          () => client[operation](wrap(new ReflectionKept(fields))),
+          (failure) =>
+            failure instanceof connector.ZlinkStreamException &&
+            failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+            refusal.test(failure.message)
+        );
+      }
     }
+    assert.equal(frames.length, 0);
+  } finally {
+    await client.close();
   }
-  assert.equal(frames.length, 0);
-  await client.close();
 });
 
 test('channel send and request reach nobody and a refused reply ends as an error reply', async () => {
@@ -240,14 +243,22 @@ test('channel send and request reach nobody and a refused reply ends as an error
       clientRegistration,
       client.channelTransport
     );
-    await waitForClientServerTargets(client.clientServerRuntime, 'work', 1);
+    await waitForClientServerStatus(
+      client.clientServerRuntime,
+      'work',
+      (status) => status.readyTargetCount === 1,
+      5000
+    );
     const refused = new Carrier('refused', new ReflectionKept(fields));
 
     await assert.rejects(async () => channel.sendToChannel('work', refused).submit(), refusal);
     await assert.rejects(async () => channel.requestToChannel('work', refused).submit(), refusal);
     await assert.rejects(
       async () => channel.requestToChannel('work', new Carrier('refused reply')).submit(),
-      (error) => error instanceof framework.ZLinkFrameworkException
+      (error) =>
+        error instanceof framework.ZLinkFrameworkException &&
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        refusal.test(error.message)
     );
     assert.deepEqual(await channel.requestToChannel('work', new Carrier('valid')).submit(), {
       text: 'valid'
@@ -346,7 +357,14 @@ test(
 
       await assert.rejects(publish(new Carrier('refused', new Kept(fields))), refusal);
       await publish(new Kept(fields));
-      await delivered;
+      await Promise.race([
+        delivered,
+        require('node:timers/promises')
+          .setTimeout(5000, undefined, { ref: false })
+          .then(() => {
+            throw new Error('Multicast delivery timed out');
+          })
+      ]);
       assert.equal(received.length, 1);
       assert.ok(received[0] instanceof Kept);
       assert.deepEqual([...received[0].ids], fields.ids);
@@ -548,4 +566,210 @@ class Carrier {
     this.text = text;
     if (body !== undefined) this.body = body;
   }
+}
+
+function asMessage(part) {
+  const bytes = Buffer.from(part.data?.() ?? part);
+  return { data: () => bytes, size: () => bytes.length, close() {} };
+}
+
+test('Channel JSON request rejects a declared Protobuf handler before invocation', async () => {
+  const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const {
+    ZLinkChannelDispatchPipeline
+  } = require('../../packages/framework/dist/runtime/channels/channel-dispatch-pipeline');
+  const pipeline = new ZLinkChannelDispatchPipeline({
+    dispatchErrors: { flow: { begin() {}, flowCreationEnabled: () => false }, report() {} }
+  });
+  const parts = wire.encodeChannelEnvelopeParts(
+    1,
+    'work',
+    'Ask',
+    { text: 'json' },
+    1000,
+    undefined,
+    undefined,
+    wire.newChannelCorrelationId()
+  );
+  const envelope = wire.decodeChannelEnvelope(parts.map(asMessage));
+  let calls = 0;
+  let failure;
+  await pipeline.dispatchRequest({
+    fields: { packetName: 'Ask' },
+    envelope,
+    context: {},
+    messageType: { type: ReflectionKept },
+    handler: {
+      handle() {
+        calls++;
+      }
+    },
+    writeReply() {},
+    writeError(error) {
+      failure = error;
+    }
+  });
+  assert.equal(calls, 0);
+  assert.equal(failure.kind, framework.ZLinkFrameworkErrorKind.ProtocolError);
+  assert.match(failure.cause.message, decodeRefusal);
+});
+
+test('direct Spot JSON request rejects a declared Protobuf handler before invocation', async () => {
+  let calls = 0;
+  class AskHandler {
+    handle() {
+      calls++;
+    }
+  }
+  const dispatch = new ZLinkSpotRoutePacketDispatch({
+    packetHandlers: new Map([
+      ['Ask', [{ handlerType: AskHandler, messageType: { type: ReflectionKept } }]]
+    ]),
+    nativeSpotId: 'target',
+    serial: { execute: async (work) => work() },
+    getTarget: () => ({})
+  });
+  const replies = [];
+  const reply = {
+    message(part) {
+      replies.push(asMessage(part));
+      return reply;
+    },
+    submit() {}
+  };
+  const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const bytes = Buffer.from(
+    JSON.stringify({
+      marker: SPOT_DIRECT_ENVELOPE,
+      kind: 1,
+      channelName: 'mesh',
+      packetName: 'Ask',
+      correlationId: wire.newChannelCorrelationId(),
+      payload: fields
+    })
+  );
+  await dispatch.dispatch({
+    parts: [{ data: () => bytes }],
+    routingId: 'source',
+    replyToken: 7n,
+    requestSeq: 7n,
+    reply: () => reply
+  });
+  assert.equal(calls, 0);
+  assert.throws(() => decodeChannelReply(replies), decodeRefusal);
+});
+
+for (const errorFirst of [true, false]) {
+  const winner = errorFirst ? 'error' : 'response';
+  const options = { timeout: 5000 };
+  test('session overlapping replies write one frame when ' + winner + ' wins', options, async (t) => {
+    const {
+      ZLinkStreamSessionRuntime
+    } = require('../../packages/framework/dist/runtime/streams/stream-session-runtime');
+    const {
+      ZLinkStreamBindingRuntime
+    } = require('../../packages/framework/dist/runtime/streams/index');
+    const {
+      ZLinkBufferMessage
+    } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+    const {
+      zlinkStreamLz4CompressionCodec
+    } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
+    const {
+      decodeStreamFrame,
+      decodeStreamHeader,
+      ZLinkStreamMessageKind,
+      ZLinkStreamCodec
+    } = require('../../packages/framework/dist/runtime/streams/protocol');
+    const header = {
+      requestSeq: 7n,
+      name: 'Ask',
+      kind: ZLinkStreamMessageKind.Request,
+      codec: ZLinkStreamCodec.Json,
+      flags: 0,
+      metadata: new Map()
+    };
+    const frames = [];
+    const errors = [];
+    let release;
+    const sending = new Promise((resolve) => (release = resolve));
+    let sent;
+    const submitted = new Promise((resolve) => (sent = resolve));
+    let complete;
+    const finished = new Promise((resolve) => (complete = resolve));
+    let second;
+    let failure;
+    let respond;
+    let compressed = 0;
+    const bindingRuntime = new ZLinkStreamBindingRuntime({
+      flowCreationEnabled: () => false,
+      streamCompression: {
+        codec: {
+          compress(bytes) {
+            compressed++;
+            return zlinkStreamLz4CompressionCodec.compress(bytes);
+          }
+        }
+      },
+      messageFactory: {
+        createBinaryMessage(bytes) {
+          const decoded = decodeStreamHeader(decodeStreamFrame(bytes).header);
+          if (!errorFirst && decoded.kind === ZLinkStreamMessageKind.Error) {
+            second = respond();
+          }
+          return ZLinkBufferMessage.from(Buffer.from(bytes));
+        }
+      }
+    });
+    const runtimeOptions = {
+      bindingRuntime,
+      socket: {
+        async submit(_route, frame) {
+          frames.push(decodeStreamHeader(decodeStreamFrame(frame.data()).header));
+          sent();
+          await sending;
+        }
+      },
+      onError: (error) => errors.push(error),
+      sessionFactory: (context) => ({
+        context,
+        async onDispatch() {
+          respond = () => context.client.reply({ ok: true }).compress().submit();
+          try {
+            await context.client.reply({ body: new ReflectionKept(fields) }).submit();
+          } catch (error) {
+            failure = error;
+            throw error;
+          }
+        }
+      })
+    };
+    const session = new ZLinkStreamSessionRuntime(runtimeOptions, 'session');
+    t.after(() => session.dispose());
+    session.enqueueConnected('tcp://local', 'tcp://peer');
+    await session.session;
+    session.enqueuePacket(ZLinkBufferMessage.from(Buffer.from('{}')), header, { close: complete });
+    try {
+      await submitted;
+      assert.match(failure.message, refusal);
+      if (errorFirst) {
+        second = respond();
+        release();
+        await assert.rejects(second, /already has a reply submission/);
+      }
+    } finally {
+      release();
+    }
+    await finished;
+    if (!errorFirst) await second;
+    assert.equal(compressed, 1);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0], failure);
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].requestSeq, header.requestSeq);
+    assert.equal(
+      frames[0].kind,
+      errorFirst ? ZLinkStreamMessageKind.Error : ZLinkStreamMessageKind.Response
+    );
+  });
 }
