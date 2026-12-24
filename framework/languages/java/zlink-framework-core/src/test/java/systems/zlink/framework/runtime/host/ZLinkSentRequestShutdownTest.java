@@ -276,6 +276,59 @@ class ZLinkSentRequestShutdownTest {
         }
     }
 
+    /** Closing the host without Shutdown does not wait for a reply. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void closeEndsASentRequestWithShuttingDown(Kind kind) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            hosts.warmUp(kind);
+            var gate = gate("held");
+            var reply = kind.submit(hosts.source, TARGET, new Ask("held")).toCompletableFuture();
+            await(gate.entered());
+
+            await(CompletableFuture.runAsync(hosts.source::close));
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void closeEndsASentObjectOperationWithShuttingDown(ObjectOperation operation) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source);
+            await(gate.entered());
+
+            await(CompletableFuture.runAsync(hosts.source::close));
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    /** Closing stops the discovered connections before it closes the client. */
+    @Test
+    void closeEndsARequestToADiscoveredServerWithShuttingDown() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        var options = options(SOURCE, locations, relocations);
+        options.addClientServerChannel(CLIENT_SERVER).client();
+        try (var target = start(server(TARGET, locations, relocations));
+                var source = start(options)) {
+            var gate = gate("held");
+            var reply =
+                    Kind.CLIENT_SERVER
+                            .submit(source, TARGET, new Ask("held"))
+                            .toCompletableFuture();
+            await(gate.entered());
+
+            await(CompletableFuture.runAsync(source::close));
+
+            assertShuttingDown(reply);
+            gate.answer().complete(null);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Kind.class)
     void cancelledRequestDoesNotHoldShutdown(Kind kind) throws Exception {
