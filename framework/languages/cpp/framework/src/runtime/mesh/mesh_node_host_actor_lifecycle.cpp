@@ -10,7 +10,6 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
-#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 
 #include <algorithm>
@@ -211,18 +210,14 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             if (!released)
                 _runtime_failures->report_diagnostic (released.exception ());
             // The owner node joins its own operation only to record the calling turn.
-            if (node && !(released && released.value ())) {
-                auto spots = node->actor_spot_runtime ();
+            if (node && !(released && released.value ()))
                 (void) co_await await_result (
-                  spots.open_actor_destroy (local_actor (), std::nullopt, snapshot->store_version));
-            }
+                  node->join_application_actor_destroy (local_actor ()));
             co_return true;
         }
-        if (node) {
-            auto spots = node->actor_spot_runtime ();
-            co_return co_await spots.destroy_actor (local_actor (), std::nullopt,
-                                                    snapshot->store_version);
-        }
+        if (node)
+            co_return co_await node->destroy_application_actor (local_actor (),
+                                                                snapshot->store_version);
         if (!co_await live_location_reader_t (*_location_store).owner_available (snapshot->owner))
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor owner lease is not valid");
