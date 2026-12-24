@@ -56,6 +56,9 @@ class shared_worker_budget_t
 
 std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ();
 
+// Experiment for #720 only.
+inline std::atomic<int> i720_mode{0};
+
 class offload_executor_t
 {
   public:

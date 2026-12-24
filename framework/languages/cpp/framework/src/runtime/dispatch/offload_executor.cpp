@@ -440,6 +440,8 @@ void offload_executor_t::start_transport (std::shared_ptr<role_t> role)
         throw std::runtime_error ("transport executor is stopped");
     _workers.reserve (_live_workers + 1);
     start_worker_locked (retired.workers, false, std::move (role));
+    if (i720_mode.load () == 1)
+        std::this_thread::sleep_for (std::chrono::milliseconds (200));
     ++_active;
     ++_role_active;
 }
@@ -663,8 +665,11 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
 {
     retired_worker_joiner_t retired;
     std::unique_lock lock (_mutex, std::try_to_lock);
-    if (!lock.owns_lock ())
-        return nullptr;
+    if (!lock.owns_lock ()) {
+        if (i720_mode.load () != 3)
+            return nullptr;
+        lock.lock ();
+    }
     auto &role = std::get<std::shared_ptr<role_t>> (worker.assignment->work);
     if (auto *turns = role ? role->completions () : nullptr) {
         // Only a pool whose other workers run continuations takes the rotation;
@@ -768,7 +773,8 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 }
                 auto woken = try_handoff (worker);
                 if (!woken) {
-                    (*role)->dispatch_remaining ();
+                    if (i720_mode.load () != 2)
+                        (*role)->dispatch_remaining ();
                     woken = assign_after_rotation (**role);
                 }
                 if (woken)

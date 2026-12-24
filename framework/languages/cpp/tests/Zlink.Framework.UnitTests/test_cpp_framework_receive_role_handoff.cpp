@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <sstream>
+#include <string>
 
 #ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
 #include <pthread.h>
@@ -176,10 +178,178 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationWithAndWithoutIdleWorker)
     }
 }
 
+std::string pending_state (rt::offload_executor_t &executor,
+                           std::size_t ran,
+                           std::size_t turns,
+                           std::size_t fallbacks)
+{
+    std::ostringstream state;
+    state << "ran=" << ran << " turns=" << turns << " fallbacks=" << fallbacks
+          << " idle=" << access_t::idle (executor) << " queued=" << access_t::queued (executor);
+    return state.str ();
+}
+
 // A busy application worker still owns the rotation: the receiver queues every
 // continuation, keeps receiving, and the worker claims them after its item.
 TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
 {
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        // The handoff only tries the pool's lock, which start_transport holds
+        // while it starts this role's thread.
+        std::latch started{1};
+        std::thread::id receiver;
+        std::thread::id second;
+        std::atomic<bool> resumed{false};
+        std::array<std::thread::id, 64> callers{};
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+
+        bool run () override
+        {
+            started.wait ();
+            if (receiver != std::thread::id{}) {
+                second = std::this_thread::get_id ();
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            receiver = std::this_thread::get_id ();
+            for (std::size_t index = 0; index != callers.size (); ++index)
+                turns.emplace_back ([this, index] {
+                    callers[index] = std::this_thread::get_id ();
+                    ++ran;
+                });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override { fallback_count += turns.size (); }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    std::latch release{1};
+    std::promise<std::thread::id> busy_thread;
+    ASSERT_TRUE (executor.try_submit_internal ([&] {
+        busy_thread.set_value (std::this_thread::get_id ());
+        release.wait ();
+    }));
+    const auto worker = busy_thread.get_future ().get ();
+    auto role = std::make_shared<transport_t> ();
+    executor.start_transport (role);
+    role->started.count_down ();
+    ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_EQ (0u, role->ran.load ());
+    release.count_down ();
+    ASSERT_TRUE (until ([&] { return role->ran.load () == role->callers.size (); }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
+    executor.drain ();
+    EXPECT_EQ (0u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+    EXPECT_EQ (role->receiver, role->second);
+    for (const auto &caller : role->callers)
+        EXPECT_EQ (worker, caller);
+}
+
+// While another thread holds the pool's lock the receiver does not wait for it.
+// The whole rotation stays with the role, which publishes it by itself.
+TEST (ReceiveRoleHandoff, TransportCompletionRotationStaysWithRoleWhileLockHeld)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        explicit transport_t (rt::offload_executor_t &executor_) : executor (executor_) {}
+
+        rt::offload_executor_t &executor;
+        std::latch started{1};
+        std::promise<void> returned;
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+        std::atomic<bool> resumed{false};
+        bool first = true;
+
+        bool run () override
+        {
+            started.wait ();
+            if (!std::exchange (first, false)) {
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            for (int index = 0; index != 64; ++index)
+                turns.emplace_back ([this] { ++ran; });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override
+        {
+            fallback_count = turns.size ();
+            returned.set_value ();
+            EXPECT_TRUE (executor.try_submit_native_batch (turns));
+        }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    auto role = std::make_shared<transport_t> (executor);
+    auto returned = role->returned.get_future ();
+    executor.start_transport (role);
+    auto lock = std::unique_lock (access_t::mutex (executor));
+    role->started.count_down ();
+    const auto returned_before_release = returned.wait_for (5s);
+    lock.unlock ();
+    EXPECT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_TRUE (until ([&] { return role->ran.load () == 64; }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
+    executor.drain ();
+    EXPECT_EQ (std::future_status::ready, returned_before_release);
+    EXPECT_EQ (64u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+}
+
+// One rotation is one queued batch, but a blocked continuation does not hold
+// the others: an idle worker claims the next item (§4.4 independent callbacks).
+TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::latch started{1};
+        std::promise<void> second_ran;
+        std::shared_future<void> second{second_ran.get_future ().share ()};
+        std::promise<bool> first_saw_second;
+        std::atomic<int> runs{0};
+        rt::offload_executor_t::turns_t turns;
+
+        bool run () override
+        {
+            started.wait ();
+            if (runs++ != 0)
+                return false;
+            turns.emplace_back ([this] {
+                first_saw_second.set_value (second.wait_for (5s) == std::future_status::ready);
+            });
+            turns.emplace_back ([this] { second_ran.set_value (); });
+            return true;
+        }
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+    };
+
+    rt::offload_executor_t executor (2, 2, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 2; }));
+    auto role = std::make_shared<transport_t> ();
+    auto first = role->first_saw_second.get_future ();
+    executor.start_transport (role);
+    role->started.count_down ();
+    ASSERT_EQ (std::future_status::ready, first.wait_for (10s));
+    EXPECT_TRUE (first.get ());
+    executor.drain ();
+}
+
+TEST (ReceiveRoleHandoff, I720DelayOldFixtureTransportCompletionRotationQueuesWhileWorkersBusy)
+{
+    rt::i720_mode = 1;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
     struct transport_t final : rt::offload_executor_t::role_t
     {
         std::thread::id receiver;
@@ -224,7 +394,8 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
     ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
     EXPECT_EQ (0u, role->ran.load ());
     release.count_down ();
-    ASSERT_TRUE (until ([&] { return role->ran.load () == role->callers.size (); }));
+    ASSERT_TRUE (until ([&] { return role->ran.load () == role->callers.size (); }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
     executor.drain ();
     EXPECT_EQ (0u, role->fallback_count);
     EXPECT_TRUE (role->turns.empty ());
@@ -233,10 +404,10 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
         EXPECT_EQ (worker, caller);
 }
 
-// One rotation is one queued batch, but a blocked continuation does not hold
-// the others: an idle worker claims the next item (§4.4 independent callbacks).
-TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
+TEST (ReceiveRoleHandoff, I720DelayOldFixtureTransportCompletionBatchItemsStayIndependent)
 {
+    rt::i720_mode = 1;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
     struct transport_t final : rt::offload_executor_t::role_t
     {
         std::promise<void> second_ran;
@@ -250,7 +421,7 @@ TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
             if (runs++ != 0)
                 return false;
             turns.emplace_back ([this] {
-                first_saw_second.set_value (second.wait_for (5s) == std::future_status::ready);
+                first_saw_second.set_value (second.wait_for (2s) == std::future_status::ready);
             });
             turns.emplace_back ([this] { second_ran.set_value (); });
             return true;
@@ -263,9 +434,258 @@ TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
     auto role = std::make_shared<transport_t> ();
     auto first = role->first_saw_second.get_future ();
     executor.start_transport (role);
-    ASSERT_EQ (std::future_status::ready, first.wait_for (10s));
+    ASSERT_EQ (std::future_status::ready, first.wait_for (3s));
     EXPECT_TRUE (first.get ());
     executor.drain ();
+}
+
+TEST (ReceiveRoleHandoff, I720DelayNewFixtureTransportCompletionRotationQueuesWhileWorkersBusy)
+{
+    rt::i720_mode = 1;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        // The handoff only tries the pool's lock, which start_transport holds
+        // while it starts this role's thread.
+        std::latch started{1};
+        std::thread::id receiver;
+        std::thread::id second;
+        std::atomic<bool> resumed{false};
+        std::array<std::thread::id, 64> callers{};
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+
+        bool run () override
+        {
+            started.wait ();
+            if (receiver != std::thread::id{}) {
+                second = std::this_thread::get_id ();
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            receiver = std::this_thread::get_id ();
+            for (std::size_t index = 0; index != callers.size (); ++index)
+                turns.emplace_back ([this, index] {
+                    callers[index] = std::this_thread::get_id ();
+                    ++ran;
+                });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override { fallback_count += turns.size (); }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    std::latch release{1};
+    std::promise<std::thread::id> busy_thread;
+    ASSERT_TRUE (executor.try_submit_internal ([&] {
+        busy_thread.set_value (std::this_thread::get_id ());
+        release.wait ();
+    }));
+    const auto worker = busy_thread.get_future ().get ();
+    auto role = std::make_shared<transport_t> ();
+    executor.start_transport (role);
+    role->started.count_down ();
+    ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_EQ (0u, role->ran.load ());
+    release.count_down ();
+    ASSERT_TRUE (until ([&] { return role->ran.load () == role->callers.size (); }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
+    executor.drain ();
+    EXPECT_EQ (0u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+    EXPECT_EQ (role->receiver, role->second);
+    for (const auto &caller : role->callers)
+        EXPECT_EQ (worker, caller);
+}
+
+TEST (ReceiveRoleHandoff, I720DelayNewFixtureTransportCompletionBatchItemsStayIndependent)
+{
+    rt::i720_mode = 1;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::latch started{1};
+        std::promise<void> second_ran;
+        std::shared_future<void> second{second_ran.get_future ().share ()};
+        std::promise<bool> first_saw_second;
+        std::atomic<int> runs{0};
+        rt::offload_executor_t::turns_t turns;
+
+        bool run () override
+        {
+            started.wait ();
+            if (runs++ != 0)
+                return false;
+            turns.emplace_back ([this] {
+                first_saw_second.set_value (second.wait_for (2s) == std::future_status::ready);
+            });
+            turns.emplace_back ([this] { second_ran.set_value (); });
+            return true;
+        }
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+    };
+
+    rt::offload_executor_t executor (2, 2, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 2; }));
+    auto role = std::make_shared<transport_t> ();
+    auto first = role->first_saw_second.get_future ();
+    executor.start_transport (role);
+    role->started.count_down ();
+    ASSERT_EQ (std::future_status::ready, first.wait_for (3s));
+    EXPECT_TRUE (first.get ());
+    executor.drain ();
+}
+
+TEST (ReceiveRoleHandoff, I720SkipFallbackTransportCompletionRotationStaysWithRoleWhileLockHeld)
+{
+    rt::i720_mode = 2;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        explicit transport_t (rt::offload_executor_t &executor_) : executor (executor_) {}
+
+        rt::offload_executor_t &executor;
+        std::latch started{1};
+        std::promise<void> returned;
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+        std::atomic<bool> resumed{false};
+        bool first = true;
+
+        bool run () override
+        {
+            started.wait ();
+            if (!std::exchange (first, false)) {
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            for (int index = 0; index != 64; ++index)
+                turns.emplace_back ([this] { ++ran; });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override
+        {
+            fallback_count = turns.size ();
+            returned.set_value ();
+            EXPECT_TRUE (executor.try_submit_native_batch (turns));
+        }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    auto role = std::make_shared<transport_t> (executor);
+    auto returned = role->returned.get_future ();
+    executor.start_transport (role);
+    auto lock = std::unique_lock (access_t::mutex (executor));
+    role->started.count_down ();
+    const auto returned_before_release = returned.wait_for (2s);
+    lock.unlock ();
+    EXPECT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_TRUE (until ([&] { return role->ran.load () == 64; }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
+    executor.drain ();
+    EXPECT_EQ (std::future_status::ready, returned_before_release);
+    EXPECT_EQ (64u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+}
+
+TEST (ReceiveRoleHandoff, I720BlockingLockTransportCompletionRotationStaysWithRoleWhileLockHeld)
+{
+    rt::i720_mode = 3;
+    const zlink::framework::test::scope_exit_t reset ([] { rt::i720_mode = 0; });
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        explicit transport_t (rt::offload_executor_t &executor_) : executor (executor_) {}
+
+        rt::offload_executor_t &executor;
+        std::latch started{1};
+        std::promise<void> returned;
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+        std::atomic<bool> resumed{false};
+        bool first = true;
+
+        bool run () override
+        {
+            started.wait ();
+            if (!std::exchange (first, false)) {
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            for (int index = 0; index != 64; ++index)
+                turns.emplace_back ([this] { ++ran; });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override
+        {
+            fallback_count = turns.size ();
+            returned.set_value ();
+            EXPECT_TRUE (executor.try_submit_native_batch (turns));
+        }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    auto role = std::make_shared<transport_t> (executor);
+    auto returned = role->returned.get_future ();
+    executor.start_transport (role);
+    auto lock = std::unique_lock (access_t::mutex (executor));
+    role->started.count_down ();
+    const auto returned_before_release = returned.wait_for (2s);
+    lock.unlock ();
+    EXPECT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_TRUE (until ([&] { return role->ran.load () == 64; }))
+      << pending_state (executor, role->ran.load (), role->turns.size (), role->fallback_count);
+    executor.drain ();
+    EXPECT_EQ (std::future_status::ready, returned_before_release);
+    EXPECT_EQ (64u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+}
+
+TEST (ReceiveRoleHandoff, I720NaturalLockLoss)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::atomic<bool> resumed{false};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t returned = 0;
+        bool first = true;
+        bool run () override
+        {
+            if (!std::exchange (first, false)) {
+                resumed = true;
+                return false;
+            }
+            for (int index = 0; index != 64; ++index)
+                turns.emplace_back ([] {});
+            return true;
+        }
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override { returned = turns.size (); }
+    };
+    const auto end = std::chrono::steady_clock::now () + 4s;
+    std::size_t rounds = 0, lost = 0;
+    while (std::chrono::steady_clock::now () < end) {
+        rt::offload_executor_t executor (1, 1, 0ms);
+        ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+        auto role = std::make_shared<transport_t> ();
+        executor.start_transport (role);
+        ASSERT_TRUE (until ([&] { return role->resumed.load (); }));
+        lost += role->returned == 64;
+        ++rounds;
+        executor.drain ();
+    }
+    std::cerr << "i720 natural rounds=" << rounds << " lost=" << lost << std::endl;
 }
 
 TEST (ReceiveRoleHandoff, T02NonblockingFailuresPreserveAssignments)
