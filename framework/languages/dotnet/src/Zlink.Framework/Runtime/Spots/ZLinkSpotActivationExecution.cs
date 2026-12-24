@@ -593,8 +593,12 @@ internal abstract partial class ZLinkSpotActivation
     private ValueTask DrainFinalizingNativeRoutesAsync(CancellationToken generationShutdown) =>
         _serial.RunIngressAsync(() =>
         {
+            // A Spot that never opened leaves its routes to the pump, which ends them as for an
+            // absent Spot.
             if (!generationShutdown.IsCancellationRequested)
-                return AdmitPendingNativeRoutesOnLaneAsync();
+                return Volatile.Read(ref _nativeDispatchAttached) != 0
+                    ? AdmitPendingNativeRoutesOnLaneAsync()
+                    : ValueTask.CompletedTask;
 
             // After the generation stops, the peer observes the transport closing.
             while (NativeSpot.RecvRoute(RecvFlags.DontWait) is { } received)
@@ -885,32 +889,22 @@ internal abstract partial class ZLinkSpotActivation
                         acceptedJournalFactory,
                         false,
                         operationAdmission,
-                        admission =>
-                        {
-                            received.Dispose();
-                            completion.TrySetException(
-                                admission == ZLinkAcceptedWorkAdmission.Closing
-                                    // Close released this incarnation's authority: the
-                                    // owner fence refusal is made before admission.
-                                    ? new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.Unavailable,
-                                        "The Instance Spot incarnation released its authority."
-                                    )
-                                    {
-                                        FrameworkFailureCode = (int)
-                                            Pb.FrameworkErrorCode.SpotMoving,
-                                    }
-                                    : new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.ShuttingDown,
-                                        "The Instance Spot activation queue stopped before admission."
-                                    )
-                            );
-                        },
+                        Refuse,
                         state.ReleaseForRelocation,
                         state.ReleaseForRelocation
                     );
                 })
                 .ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (!admissionHandedOff)
+        {
+            // The executor of this incarnation ended before the turn began.
+            operationAdmission.Lease.Dispose();
+            Refuse(
+                HasCommittedClose
+                    ? ZLinkAcceptedWorkAdmission.Closing
+                    : ZLinkAcceptedWorkAdmission.Closed
+            );
         }
         catch
         {
@@ -922,6 +916,27 @@ internal abstract partial class ZLinkSpotActivation
         // queue record or prevents terminal publication. A refused admission
         // has already completed the terminal with its failure.
         return CompleteAsync();
+
+        void Refuse(ZLinkAcceptedWorkAdmission admission)
+        {
+            received.Dispose();
+            completion.TrySetException(
+                admission == ZLinkAcceptedWorkAdmission.Closing
+                    // Close released this incarnation's authority: the
+                    // owner fence refusal is made before admission.
+                    ? new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "The Instance Spot incarnation released its authority."
+                    )
+                    {
+                        FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
+                    }
+                    : new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.ShuttingDown,
+                        "The Instance Spot activation queue stopped before admission."
+                    )
+            );
+        }
 
         async Task<InstanceSpotActivationTerminal> CompleteAsync()
         {

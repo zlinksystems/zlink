@@ -9970,29 +9970,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     // The message was accepted while its Spot received, and the Spot is gone now. It ends as a
     // message that arrives for an absent Spot does.
-    internal void EndUnreceivedSpotMessage(
-        string targetSpotId,
-        MeshReceiveRecord record,
-        ZLinkBackendRouteReceived route
-    )
+    internal void EndUnreceivedSpotMessage(string targetSpotId, ZLinkBackendRouteReceived route)
     {
         using var received = route;
-        var request = record.Kind == MeshRecordKind.SpotRequest;
-        var readyRoute = record.MessageFollowHopCount == 0 ? record.ReadyInstanceRoute : null;
+        var request = route.CanReply;
+        var sourceRid = route.SourceNodeRid!.Value;
+        var readyRoute = route.MessageFollowHopCount == 0 ? route.ReadyInstanceRoute : null;
         if (
             readyRoute is not null
             && (request || readyRoute.InstanceIntent)
             && TryFollowInstanceSpotClose(
                 targetSpotId,
                 readyRoute.InstanceIntent,
-                record.SourceNodeRid,
-                record.SourceBindingGeneration,
-                record.SourceSpotId,
-                record.OperationId,
-                record.ReplyRouteId,
-                record.DeadlineUnixMs == 0 ? null : record.DeadlineUnixMs,
+                sourceRid,
+                route.SourceNodeGeneration,
+                route.SpotId!,
+                route.OperationId,
+                route.RequestSeq ?? 0,
+                route.DeadlineUnixMs == 0 ? null : route.DeadlineUnixMs,
                 request,
-                record.ApplicationMetadata,
+                route.WireMetadata,
                 () => route.Parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()),
                 Refuse,
                 Reply
@@ -10000,18 +9997,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         )
             return;
 
-        var notFound = readyRoute is null || IsLocalTarget(record.SourceNodeRid);
+        var notFound = readyRoute is null || IsLocalTarget(sourceRid);
         if (notFound && !(readyRoute is { InstanceIntent: true }))
         {
             if (request)
-                record.ReplyTerminal(
+                ReplyTerminal(
                     RequestResult.NotFound,
                     (uint)Pb.FrameworkErrorCode.SpotRouteNotFound
                 );
             else
                 ReportReadyInstanceSpotRejection(
                     targetSpotId,
-                    record.SourceNodeRid,
+                    sourceRid,
                     request,
                     Pb.FrameworkErrorCode.SpotRouteNotFound,
                     surface: readyRoute is null
@@ -10022,23 +10019,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         var refusal = Refuse();
         if (request)
-            record.ReplyTerminal(RequestResult.Conflict, (uint)refusal);
+            ReplyTerminal(RequestResult.Conflict, (uint)refusal);
 
         Pb.FrameworkErrorCode Refuse() =>
             RefuseReadyInstanceSpot(
                 targetSpotId,
                 readyRoute!.Authority.ObjectGeneration,
                 null,
-                record.SourceNodeRid,
+                sourceRid,
                 request
             );
 
+        SubmitResult ReplyTerminal(RequestResult result, uint code) =>
+            route.TerminalReply?.Invoke(result, code) ?? SubmitResult.Terminated;
+
         void Reply(InstanceSpotActivationTerminal terminal) =>
-            ReplyAndDispose(
-                terminal,
-                parts => record.Reply(parts),
-                (result, code) => record.ReplyTerminal(result, code)
-            );
+            ReplyAndDispose(terminal, route.Reply, ReplyTerminal);
     }
 
     private static void ReplyAndDispose(
@@ -10082,12 +10078,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Action<InstanceSpotActivationTerminal> reply
     )
     {
-        if (
-            Volatile.Read(ref _instanceSpotActivationTarget) is not { } target
-            || !target.IsClosing(targetSpotId)
-        )
+        if (Volatile.Read(ref _instanceSpotActivationTarget) is not { } target)
             return false;
-        var followed = target.FollowCloseAsync(
+        var following = target.FollowClose(
             new InstanceSpotActivationOperation(
                 new InstanceSpotActivationTarget(
                     _meshName,
@@ -10114,9 +10107,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ),
             instanceIntent,
             metadata,
-            copyPayload().ToArray(),
+            () => copyPayload().ToArray(),
             _stop?.Token ?? CancellationToken.None
         );
+        if (following is not { } followed)
+            return false;
         if (!RunInboundOperation(CompleteAsync))
             _ = CompleteAsync();
         return true;
