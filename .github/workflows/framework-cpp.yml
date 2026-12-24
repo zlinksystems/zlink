@@ -677,11 +677,6 @@ jobs:
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-
           save: 'false'
 
-      # build-windows.ps1 owns the Visual Studio configuration. Its generator
-      # ignores CMAKE_<LANG>_COMPILER_LAUNCHER, so use the MSBuild compiler hook.
-      - name: Enable MSVC compiler cache
-        uses: ./.github/actions/msvc-sccache
-
       - name: Ignore cached compiler outputs
         if: ${{ inputs.full }}
         shell: bash
@@ -690,6 +685,10 @@ jobs:
       - name: Configure and build Framework C++ tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
+        env:
+          # CMake reads these when it configures a new folder.
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-windows-build"
           # A self-hosted runner keeps RUNNER_TEMP between jobs; a cache from another
@@ -705,7 +704,7 @@ jobs:
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
           # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
-          $frameworkLib = Join-Path $buildDir "Release\zlink_framework.lib"
+          $frameworkLib = Join-Path $buildDir "zlink_framework.lib"
           "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
@@ -728,7 +727,6 @@ jobs:
         run: |
           $listing = @(& ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-            -C Release `
             -N `
             -L "^(unit|contract)$")
           $exitCode = $LASTEXITCODE
@@ -762,7 +760,7 @@ jobs:
             "test_cpp_framework_location_key_codec" = "zlink_cpp_framework_tests"
           }
           foreach ($target in $programs.Keys) {
-            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "Release/$($programs[$target]).exe"
+            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "$($programs[$target]).exe"
             if (-not (Test-Path $exe)) { throw "missing gtest binary: $exe" }
             # A case line is two spaces then the case name, so count any
             # non-space there. "^  S" counted only names starting with S,
@@ -795,7 +793,6 @@ jobs:
           foreach ($selection in $selections) {
             ctest `
               --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-              -C Release `
               --output-on-failure --no-tests=error `
               @selection
             if ($LASTEXITCODE -ne 0) { $failed = $true }

@@ -119,14 +119,15 @@ if ($IncludeTests -and $Install) {
 }
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
-$ImportedConfigurationMaps = @("Debug", "Release", "RelWithDebInfo", "MinSizeRel") |
-    Where-Object { $_ -ne $Configuration } |
-    ForEach-Object { "-DCMAKE_MAP_IMPORTED_CONFIG_$($_.ToUpperInvariant())=$Configuration" }
 
+Import-ZlinkMsvcEnvironment
 $ConfigureArguments = @(
-    "-S", $CppRoot, "-B", $BuildDir, "-G", "Visual Studio 17 2022", "-A", "x64",
+    "-S", $CppRoot, "-B", $BuildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=$Configuration",
+    # Without a name CMake takes the first compiler on PATH, which can be MinGW.
+    "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
     "-DCMAKE_TOOLCHAIN_FILE=$Toolchain",
     "-DVCPKG_INSTALLED_DIR=$VcpkgInstalledDir",
+    "-DVCPKG_TARGET_TRIPLET=x64-windows",
     "-DVCPKG_MANIFEST_MODE=OFF",
     "-DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON",
     "-Dzlink_DIR=$CoreCMakeDir",
@@ -143,7 +144,7 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
-) + $ImportedConfigurationMaps
+)
 if ($IncludeTests) {
     # Without /DEBUG the linker folds equal functions and drops unused ones by default. Nobody ships
     # the test programs, and that took half of every link.
@@ -153,28 +154,29 @@ Invoke-ZlinkCMake -FailureMessage "C++ Framework configure failed" -Arguments $C
 
 if ($Target.Count -gt 0) {
     $BuildArguments = @(
-        "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel", "--target"
+        "--build", $BuildDir, "--parallel", "$Parallel", "--target"
     ) + $Target
     Invoke-ZlinkCMake -FailureMessage "C++ Framework target build failed" -Arguments $BuildArguments
 } else {
-    # The default build includes every sample. Do not build them again by name: that starts MSBuild
-    # once per target, and each start compiles the whole framework again while the compiler cache
-    # hook keeps file tracking off. Only check that the default build leaves none out.
+    # The default build includes every sample. Check that it leaves none out.
     $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
-    $DefaultBuild = Get-Content -Raw -LiteralPath (Join-Path $BuildDir "ALL_BUILD.vcxproj")
-    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\$_.vcxproj") })
+    $DefaultBuild = @(& cmake --build $BuildDir -- -t commands all) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Listing the default build failed with exit code $LASTEXITCODE."
+    }
+    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("/out:$_.exe ") })
     if ($MissingSamples.Count -gt 0) {
         throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
     }
     Invoke-ZlinkCMake -FailureMessage "C++ Framework build failed" -Arguments @(
-        "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel"
+        "--build", $BuildDir, "--parallel", "$Parallel"
     )
 }
 
 if ($Install) {
     $InstallPrefix = Join-Path $LocalPackageRoot "install/zlink-framework-cpp/$FrameworkVersion"
     Invoke-ZlinkCMake -FailureMessage "C++ Framework install failed" -Arguments @(
-        "--install", $BuildDir, "--config", $Configuration, "--prefix", $InstallPrefix
+        "--install", $BuildDir, "--prefix", $InstallPrefix
     )
     Write-Host "C++ Framework install result=passed prefix=$InstallPrefix"
 }
