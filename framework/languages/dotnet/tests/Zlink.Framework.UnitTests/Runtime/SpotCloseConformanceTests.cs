@@ -3066,7 +3066,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         int actorLimit = 100,
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
-        bool relocateInstances = false
+        bool relocateInstances = false,
+        TimeSpan? instanceSpotIdleTimeout = null
     )
     {
         var store =
@@ -3105,6 +3106,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                 .SetRoutingIdPrefix("spot-close")
                 .SetActorLimit(actorLimit)
                 .SetSpotLimit(spotLimit)
+                .SetInstanceSpotIdleTimeout(instanceSpotIdleTimeout ?? TimeSpan.Zero)
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()

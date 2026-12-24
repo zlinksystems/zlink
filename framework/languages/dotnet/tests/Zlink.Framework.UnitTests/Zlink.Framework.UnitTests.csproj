@@ -179,6 +179,7 @@
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorReplyCodecTests.cs"/>
+        <Compile Include="Runtime/EmptyProtobufPayloadTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
@@ -301,6 +302,7 @@
         <Compile Include="Runtime/LocalCallbackCauseTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.RecoveryAdmission.cs"/>
+        <Compile Include="Runtime/LocationRuntimeTests.LateRenewal.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.DiscardedAuthority.cs"/>
         <Compile Include="Runtime/LocationStoreOperationMetricsTests.cs"/>
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
@@ -445,6 +447,8 @@
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Closing.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.IdleEviction.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.IdleEviction.Probe.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.JoinFailures.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Shutdown.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.SuccessorAdmission.cs"/>
