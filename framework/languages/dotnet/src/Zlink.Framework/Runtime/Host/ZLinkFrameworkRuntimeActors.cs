@@ -1102,15 +1102,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                                     ZLinkFrameworkErrorKind.NotFound,
                                     $"Actor '{request.ActorId}' has no current reference for Join completion."
                                 );
-                            var reply =
-                                recovery.Reply.Length != 0
-                                && recovery.ReplyContentType is { } contentType
-                                    ? ZLinkMessage.FromCanonicalActorJoinReply(
-                                        contentType,
-                                        recovery.Reply,
-                                        Registration.Codecs
-                                    )
-                                    : null;
+                            var reply = ZLinkMessage.FromCanonicalActorJoinReply(
+                                recovery.ReplyContentType,
+                                recovery.Reply,
+                                Registration.Codecs
+                            );
                             await actorState
                                 .ExecuteRelocationCompletionAsync(
                                     currentRef.Generation,
@@ -1583,15 +1579,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                                     ZLinkFrameworkErrorKind.NotFound,
                                     $"Actor '{request.ActorId}' has no current reference for Join completion."
                                 );
-                            var reply =
-                                request.Reply is { Length: > 0 } payload
-                                && request.ReplyContentType is { } contentType
-                                    ? ZLinkMessage.FromCanonicalActorJoinReply(
-                                        contentType,
-                                        payload,
-                                        Registration.Codecs
-                                    )
-                                    : null;
+                            var reply = ZLinkMessage.FromCanonicalActorJoinReply(
+                                request.ReplyContentType,
+                                request.Reply ?? [],
+                                Registration.Codecs
+                            );
                             await actorState
                                 .ExecuteRelocationCompletionAsync(
                                     currentRef.Generation,

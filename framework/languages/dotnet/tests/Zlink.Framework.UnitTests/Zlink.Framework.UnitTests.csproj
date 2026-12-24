@@ -132,6 +132,7 @@
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
@@ -188,6 +189,7 @@
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorReplyCodecTests.cs"/>
+        <Compile Include="Runtime/EmptyProtobufPayloadTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
@@ -286,6 +288,8 @@
         <Compile Include="Runtime/TypedJsonPayloadStorageTests.cs"/>
         <Compile Include="Runtime/TypedJsonPayloadContractTests.cs"/>
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
+        <Compile Include="Runtime/ProtobufInJsonTests.cs"/>
+        <Compile Include="Runtime/ClientServerChannelRuntimeTests.ProtobufInJson.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>

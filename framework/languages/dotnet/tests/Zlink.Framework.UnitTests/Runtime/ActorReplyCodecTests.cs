@@ -223,6 +223,20 @@ public sealed class ActorReplyCodecTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ActorMessages_KeepEmptyProtobuf(bool remote)
+    {
+        await using var hosts = await ActorHosts.StartAsync(remote);
+
+        await hosts.Client.SendToActor(hosts.ActorId, new Struct()).Async();
+        Assert.Equal(new Struct(), await hosts.Probe.ReadAsync<Struct>());
+
+        await hosts.Client.RequestToActor(hosts.ActorId, new Struct()).Async<JsonEchoReply>();
+        Assert.Equal(new Struct(), await hosts.Probe.ReadAsync<Struct>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ActorMessages_SelectCodecByDeclaredType(bool request)
     {
         await using var hosts = await ActorHosts.StartAsync(remote: false);
