@@ -2172,6 +2172,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_application_signaled_relocation
+    COMMAND test_cpp_framework_host_lifecycle application-signaled-relocation
+    LABELS "framework-contract;relocation"
+    TIMEOUT 30)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocation_missing_source
     COMMAND test_cpp_framework_host_lifecycle relocation-missing-source
     LABELS "framework-contract;relocation"
@@ -3396,6 +3402,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_route_channel_request
     COMMAND test_cpp_framework_route_channel_request
     LABELS "framework-unit;framework-contract;framework-regression;execution"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_behind_close
+    COMMAND test_cpp_framework_execution --readiness-behind-close
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_retired_source
+    COMMAND test_cpp_framework_execution --readiness-retired-source
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
     TIER unit
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
