@@ -26,7 +26,6 @@ commands, private connection IDs, Store records, and internal relocation queues 
 | Role | Count | Purpose and reason for separation |
 |---|---:|---|
 | Location Store | 1 | Provides automatic provider discovery and object location. |
-| Relocation Store | 1 | Preserves the Instance Spot cold-activation record and the post-relocation pending-request terminal record. The state-handoff payload is transferred directly from source to target. |
 | Channel provider | 2–3 | Provides a weighted Channel handler and runtime status. Can start a replacement with a different version and endpoint. |
 | Object Server | 2–3 | Provides an Actor, Entry/User/Instance Spot factory, and relocation adapter. |
 | Session gateway | 1 | Provides Stream Session and Actor binding. |

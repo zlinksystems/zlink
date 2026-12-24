@@ -11,6 +11,7 @@ readonly ZLINK_RUNNER_LOCATION_READY_TIMEOUT_SECONDS=60
 
 # The image name and version live in this one file per language, for example
 # ghcr.io/zlinksystems/zlink-location:<version>. The sample and e2e runners read the same file.
+# Kotlin runners read the file of Java.
 ZLINK_LOCATION_IMAGE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/location-server-image.txt"
 
 zlink_location_port_is_available() {
@@ -116,7 +117,7 @@ zlink_location_start_scoped() {
     if create_output="$(timeout -k 2s "${docker_timeout_seconds}s" docker create \
       --name "${name}" \
       -p "127.0.0.1:${port}:2379" \
-      "${image}" --config /config.json 2>&1)"; then
+      "${image}" 2>&1)"; then
       create_status=0
     else
       create_status=$?
@@ -133,13 +134,14 @@ zlink_location_start_scoped() {
       return 1
     fi
 
+    # Replaces the default configuration of the image, which its health check reads too.
     # The port is published on 127.0.0.1 only, so the server may listen without TLS.
     server_config="$(mktemp)" || return 1
     printf '{"data":"/data/store","namespace":"%s","listen":"0.0.0.0:2379","allowPlaintext":true}\n' \
       "${namespace}" >"${server_config}"
     chmod 644 "${server_config}"
     if ! timeout -k 2s "${docker_timeout_seconds}s" docker cp \
-      "${server_config}" "${container_id}:/config.json" >/dev/null; then
+      "${server_config}" "${container_id}:/etc/zlink-location/location.json" >/dev/null; then
       rm -f "${server_config}"
       zlink_location_remove_attempt "${container_id}" "${name}"
       printf 'Failed to configure Location server container %s\n' "${name}" >&2

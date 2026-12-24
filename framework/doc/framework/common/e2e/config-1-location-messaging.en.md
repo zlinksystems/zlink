@@ -45,7 +45,7 @@ the process count.
 
 | Role | Count | What it does and why it's separate |
 |---|---:|---|
-| Redis Location Store | 1 | Shares the provider's MeshNode descriptor and owner lease. Uses a different key prefix per run. |
+| Location Store | 1 | Shares the provider's MeshNode descriptor and owner lease. Uses a new Location server container and a different namespace per run. |
 | provider A/B | 2 | Processes the `profile` Channel's request and send. Each process leaves payload, RID, and handler count as evidence. Verifies discovery and target selection across different processes. |
 | consumer | 1 | Executes an application request received via HTTP through the public Channel or Node direct API. Also provides public RouteMesh status via HTTP response. |
 | Object Client pair | 2 | Verifies only the condition where a peer connection is needed between two Object Clients, in RM-A3. Doesn't share a process with other scenarios. |
@@ -75,7 +75,7 @@ typed JSON path, with no separate codec registration.
 
 ## 3. Common Run And Judgment Method
 
-The runner creates a fresh port, RID prefix, Redis key prefix, and log
+The runner creates a fresh port, RID prefix, Location Store namespace, and log
 directory per run. It doesn't reuse a previous run's process,
 connection, or Store record in the next run.
 
@@ -125,7 +125,7 @@ endpoint, does it find both providers via the Location Store and
 receive the first request's reply?
 
 - Start condition: Providers A and B have started in different
-  processes and use the same run's Location Store key prefix. The
+  processes and use the same run's Location Store namespace. The
   consumer's configuration has no provider endpoint.
 - Procedure: The runner waits until both providers are `ready` in
   consumer status, and the `profile` Channel's ready-target count is
@@ -249,8 +249,8 @@ in a different area.
 by that Mesh's provider?
 
 - Start condition: The providers of the two MeshNames and a consumer
-  using both Channels are registered under the same Location Store key
-  prefix.
+  using both Channels are registered under the same Location Store
+  namespace.
 - Procedure: The runner waits until both RouteMeshes are ready each.
   The client calls the profile and workflow business endpoints once
   each. Then it gracefully stops only the profile provider and calls
@@ -586,9 +586,8 @@ what arrived before and the waiting request processed after handler start?
 - Every wait ends based on public readiness, public status sequence, a
   role server's public application marker, or a bounded evidence wait.
   A fixed sleep to line up scenario order isn't used.
-- Redis key and evidence marker are isolated per run, and after the
-  run ends, its dedicated key is cleaned up or the disposable Redis
-  instance is discarded.
+- Location Store and evidence marker are isolated per run, and after the
+  run ends, the Location server container that run created is removed.
 - On failure, client result, consumer public status, and provider
   application evidence are preserved. Structured log is preserved
   only as diagnostic material investigating which process and stage

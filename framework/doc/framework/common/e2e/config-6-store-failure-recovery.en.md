@@ -2,12 +2,11 @@
 [E2E Index](README.en.md) | [Previous: Resilience](config-5-resilience-lifecycle.en.md) | [Next: Monitoring](config-7-monitoring.en.md)
 <!-- framework-adapter-nav:end -->
 
-# Config 6 — Location Store And Relocation Store Failure
+# Config 6 — Location Store Failure
 
-The Location Store provides the current location of services and stateful objects, and the
-Relocation Store preserves the Instance Spot cold-activation record and the terminal record of a
-pending request that completes after relocation. An Actor/Spot state-handoff payload is transferred
-directly from source to target and does not pass through the Relocation Store. If the Store stops
+The Location Store keeps the current location of services and stateful objects, and the completion
+result of a request that finished after relocation. An Actor/Spot state-handoff payload and an
+Instance Spot's first message are not stored; they are sent directly between nodes. If the Store stops
 responding briefly, an already-ready transport connection is not immediately dropped. Actors and
 Spots that are already running do not stop just because the Store stops either. An owner stops running
 them when it confirms that it has lost the execution right, or when it has been cut off on its own.
@@ -23,21 +22,20 @@ directly read or interpret descriptors, owner leases, authority rows, or relocat
 - Excluding a stale provider and replacing it after the owner lease expires
 - Continued execution of running Actors and Spots during a Store outage, and recovery
 - Isolation of application processing that has nothing to do with a slow Store response
-- The Relocation Store's remaining responsibilities and failure boundary, long-running relocation, and owner replacement
+- The relocation result during a Store outage, long-running relocation, and owner replacement
 - Public operational query pagination and capacity results
 
 ## 2. Deployment Configuration
 
 | Role | Count | Purpose and reason for separation |
 |---|---:|---|
-| Location Store | 1 | Provides automatic topology, object location, and owner leases. The harness can stop or delay only this Store. |
-| Relocation Store | 1 | Provides the Instance Spot cold-activation record and the post-relocation pending-request terminal record. It does not store the state-handoff payload. Its failures are controlled from a separate instance/namespace from the Location Store. |
+| Location Store | 1 | Provides automatic topology, object location, and owner leases. It is one Location server container, and the harness can stop or delay only this container. |
 | Provider | 2 | Provides Channel handlers, Actor/User Spot/Instance Spot factories, and the relocation adapter. |
 | Consumer | 1 | Is the Object Client and Channel caller. Provides the public RouteMesh/Host status and object operation endpoints. |
 | E2E client | 1 | Calls only the role servers' public application endpoints. |
 
-The owner lease renew interval, TTL, polling interval, and Store failure grace are specified in the
-runner configuration. Time boundaries are computed from these values plus tolerance, with no
+The owner lease renew interval, TTL, owner isolation timeout, polling interval, and Store failure grace
+are specified in the runner configuration. Time boundaries are computed from these values plus tolerance, with no
 arbitrary settle sleep added. The runner stops and restarts the Store process and provider process
 from the outside.
 
@@ -47,6 +45,10 @@ Each scenario uses a fresh Store namespace and object IDs. Store failure is conf
 status and operation result, and after recovery, both status-ready and actual request success are
 confirmed. The status observer is not assumed to deliver every intermediate state — the final
 `GetStatus` is cross-checked instead.
+
+To restart the Store, start the stopped container again as it is. Replacing it with a new container
+makes a different Store without records, and every running host then discards all of its objects
+([Deciding The Execution Right And Rejoining](../spec/server/05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)).
 
 When confirming that an application handler processes a request unrelated to the Store, the Store
 proxy's response gate is controlled by an application signal. Small differences in latency
@@ -384,32 +386,33 @@ succeed after a failed variant?
   location and state, and only the new operation ID's call completes at the target.
 - Detailed behavior: verifies [The Complete Actor And Spot Relocation Flow](../spec/server/05-location-relocation/04-relocation-flow.en.md).
 
-#### SF-F3 Distinguish What A Relocation Store Failure Blocks And Does Not Block
+#### SF-F3 No New Relocation Starts During A Store Outage, And The Source Keeps Processing
 
 Priority: `P1`
 
-The state-handoff payload is transferred directly from source to target, so a Relocation Store
-failure does not block the Actor/Spot move itself. What the Store still blocks are its remaining
-responsibilities — the terminal record of a pending request that completes after relocation and the
-Instance Spot cold-activation record require the store, so results that depend on those records
-cannot be reconstructed during the outage.
+The state-handoff payload is transferred directly from source to target, but changing the owner
+requires a write to the Location Store. While the Store cannot be reached, the Framework does not
+start a new relocation, and the object that was to be moved keeps running on the source. The reply of
+a request that finishes after relocation is sent only after its result is recorded in the Location
+Store.
 
-**Verification question:** Does Relocate still succeed through direct transfer during a Store
-outage, with only results that need the store's remaining responsibilities — like the
-pending-request terminal record — reconstructed after recovery?
+**Verification question:** Does Relocate during a Store outage end in `Blocked/StoreUnavailable` while
+the source keeps processing, and does a new Relocate after recovery move the same state?
 
-- Starting condition: A stateful object is ready on the source, and the Location Store is normal. A
-  pending request that completes after relocation can be produced with an application gate.
-- Procedure: Only the Relocation Store is stopped, and public Relocate is called. After the terminal,
-  a target request is sent. In a separate variant, a pending request that completes across the
-  relocation is produced, and the caller results before and after the Store outage/recovery are
-  collected.
-- Verification: Relocate succeeds regardless of the Store outage, state is restored at the target
-  through direct transfer, and the target request succeeds. The pending-request variant's caller
-  receives exactly one terminal, and result reconstruction that depends on the store record holds
-  only after Store recovery. Neither variant auto-resumes an operation or produces a duplicate
-  terminal.
-- Detailed behavior: verifies [Relocation Store Cancellation, Errors, And Result Reconstruction](../spec/server/05-location-relocation/03-relocation-store-redis.en.md#5-cancellation-errors-and-result-reconstruction).
+- Starting condition: A stateful object is ready on the source, and the consumer has already sent a
+  request to this object successfully. In a separate variant, an application gate can hold the handler
+  of a request that entered the queue before relocation and runs on the target.
+- Procedure: The Location Store is stopped, and public Relocate is called. After the terminal, a source
+  request is sent. The Store is started again, a new Relocate is called, and a target request is sent.
+  In the separate variant, relocation finishes while the request is held, the Store is stopped, and the
+  gate is released. The Store is then started again.
+- Verification: Relocate during the outage ends once in `Blocked/StoreUnavailable`, and the source
+  request succeeds. Recovery alone does not resume the earlier relocation, and the target request after
+  the new Relocate succeeds with the same state. The separate variant's caller receives no reply while
+  the Store is stopped, and receives exactly one terminal across the whole run.
+- Detailed behavior: verifies [Host Relocation Flow](../spec/server/05-location-relocation/05-host-relocation-flow.en.md),
+  [The Execution Right During A Store Outage](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage),
+  and [A Request That Finished After The Source Changed](../spec/server/05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed).
 
 #### SF-F4 Distinguish ObjectGeneration And Owner Replacement Through The Public Ref
 
@@ -430,25 +433,24 @@ new, higher value?
   ref's lifecycle call does not change the current object.
 - Detailed behavior: verifies [Failover Policy §4.1](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#41-logical-id-messaging-and-objectgeneration).
 
-#### SF-F5 A Public Request Gets A Bounded Recovery Result After The Creating Owner Crashes
+#### SF-F5 The Next Request Starts A New Activation After The Creating Owner Crashes
 
 Priority: `P0`
 
-Even if the owner crashes during Instance Spot cold activation, a stale owner must not accept new
-work. Before creation becomes `Ready`, the creation record of the same generation can either keep
-being used or be exactly canceled.
+An Instance Spot's first message lives only in the target's memory. If the owner crashes during cold
+activation, that creation does not continue; the next request starts a new creation after the
+remaining reservation is released.
 
-**Verification question:** After the creating owner crashes, does each of the pending request and the
-follow-up request end in exactly one terminal?
+**Verification question:** After the creating owner crashes, does the pending request end in one
+failure, and is the follow-up request processed in a new activation?
 
 - Starting condition: Instance factory initialization is held on an application gate.
 - Procedure: A cold request is confirmed factory-held, and the owner process is force-terminated.
-  Pending terminals are collected, and once recovery conditions are met, a new request is sent.
-- Verification: The pending request ends exactly once, in either success or a formal failure. If
-  recovery continues the same generation, the follow-up request joins that result; if it is canceled
-  and public resolve does not return a Ready object, the next call starts a new activation. In either
-  case, old-owner evidence does not increase.
-- Detailed behavior: verifies [Location Runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message)
+  Pending terminals are collected, and a new request is sent once the terminated owner's reservation
+  can be released.
+- Verification: The pending request ends in one formal failure, and its handler does not run. The
+  follow-up request is processed once in a new activation. Old-owner evidence does not increase.
+- Detailed behavior: verifies [First-Creating An Instance Spot On The Node That Received The Message](../spec/server/05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message)
   and [Failure And Failover §4.4](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#44-distinguishing-instance-spot-cold-activation-from-owner-failure).
 
 #### SF-F6 Reflect Concurrent Changes During An Operational Query On The Next Page Cycle

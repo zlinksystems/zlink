@@ -466,12 +466,13 @@ namespace를 사용하므로 지원하지 않는다.
   자동 전환해서 성공 처리하면 안 된다.
 - Image는 `ghcr.io/zlinksystems/zlink-location:<버전>`이다. 이름과 버전은 언어마다 파일 하나
   (`framework/languages/<언어>/location-server-image.txt`)에만 적고, 그 언어의 sample과 e2e runner가 함께
-  읽는다. 게시되지 않은 버전은 저장소의 `scripts/location-server/Dockerfile`로 같은 이름의 image를 만든다.
+  읽는다. Kotlin은 Java의 파일을 함께 읽는다. 게시되지 않은 버전은 저장소의 `scripts/location-server/Dockerfile`로 같은 이름의 image를 만든다.
 - Location 서버 container 시작은 모든 언어에서 같은 순서를 사용한다.
   언어별 Location 서버 구간에서 OS bind가 가능한 `<location-port>`를 고른 뒤
-  `docker create --name <scoped-name> -p 127.0.0.1:<location-port>:2379 <image> --config /config.json`으로
-  container를 만든다. 실행별 namespace를 담은 서버 설정 파일을 `docker cp`로 넣고
-  `docker start <container-id>`로 시작한 뒤 `docker inspect`로 실행 상태와
+  `docker create --name <scoped-name> -p 127.0.0.1:<location-port>:2379 <image>`로
+  container를 만든다. 실행별 namespace를 담은 서버 설정 파일을 `docker cp`로 image의 기본 설정 파일
+  `/etc/zlink-location/location.json` 자리에 넣고
+  `docker start <container-id>`로 시작한다. 서버가 준비된 뒤 `docker inspect`로 실행 상태와
   publish된 host port가 선택값과 같은지 확인한다. `docker run -d` 출력에 의존해 container id와
   port를 동시에 처리하는 방식은 사용하지 않는다.
 - E2E의 위치 기록은 container 안의 `/data`에 두고 Docker volume이나 tmpfs를 연결하지 않는다. Container를
