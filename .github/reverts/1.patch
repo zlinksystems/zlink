@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
+@@ -273,7 +273,7 @@
+                 auto finished =
+                   detail::observe_task_result_for (_loop_finished->task (), remaining, {});
+                 if (!finished) {
+-                    if (!_shutdown_deadline)
++                    if (true)
+                         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                                      "Location coordinator stop timed out");
+                     // Host relocation §14: an expired Shutdown deadline forces the stop and is
