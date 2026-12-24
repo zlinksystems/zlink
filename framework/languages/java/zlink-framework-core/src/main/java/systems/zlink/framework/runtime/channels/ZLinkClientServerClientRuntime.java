@@ -136,7 +136,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private final CompletableFuture<Void> submitsDrained = new CompletableFuture<>();
     private final AtomicBoolean closeClaimed = new AtomicBoolean(false);
-    private boolean closing;
     private volatile boolean receiveStopped;
     private volatile Thread receiveOwner;
     private final Object backoffMonitor = new Object();
@@ -238,7 +237,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         boolean changed =
                 stateLane.awaitResult(
                         () -> {
-                            if (closing) {
+                            if (receiveStopped) {
                                 return false;
                             }
                             boolean added = manualEndpoints.add(normalized);
@@ -264,7 +263,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         boolean changed =
                 stateLane.awaitResult(
                         () -> {
-                            if (closing) {
+                            if (receiveStopped) {
                                 return false;
                             }
                             manualEndpoints.remove(normalized);
@@ -284,7 +283,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         boolean changed =
                 stateLane.awaitResult(
                         () -> {
-                            if (closing) {
+                            if (receiveStopped) {
                                 return false;
                             }
                             localServer =
@@ -317,7 +316,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         boolean changed =
                 stateLane.awaitResult(
                         () -> {
-                            if (closing) {
+                            if (receiveStopped) {
                                 return false;
                             }
                             boolean metadataChanged = !automaticByEndpoint.equals(next);
@@ -1052,6 +1051,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             }
         } finally {
             spare.close();
+            closeSubmitGate();
+            // A lane turn that began before the stop can still be connecting this DEALER.
+            stateLane.awaitResult(() -> null);
             closeDealerOnce();
         }
     }
@@ -1354,6 +1356,19 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Ends every pending send and request with {@code ShuttingDown}: the poller thread stops and
+     * closes the DEALER that owns them. The forced stop calls this, so it does not wait for that
+     * thread, for a lane turn or for a submission in progress.
+     */
+    void releaseWaits() {
+        receiveStopped = true;
+        synchronized (backoffMonitor) {
+            backoffMonitor.notifyAll();
+        }
+        dealer.signalClientServerPoller();
+    }
+
     @Override
     public void close() {
         if (!closeClaimed.compareAndSet(false, true)) {
@@ -1362,15 +1377,11 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         closeSubmitGate();
         stateLane.awaitResult(
                 () -> {
-                    closing = true;
+                    receiveStopped = true;
                     return null;
                 });
-        receiveStopped = true;
-        synchronized (backoffMonitor) {
-            backoffMonitor.notifyAll();
-        }
+        releaseWaits();
         Thread owner = receiveOwner;
-        dealer.signalClientServerPoller();
         if (owner == null) {
             closeDealerOnce();
         } else if (owner != Thread.currentThread()) {
