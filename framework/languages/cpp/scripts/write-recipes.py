@@ -4,14 +4,15 @@
 Usage: write-recipes.py <archive-dir> <output-dir>
 
 <archive-dir> holds zlink-framework-cpp-<version>-<platform>.tar.gz for every platform of
-packaging/prebuilt-platforms.json, as package-prebuilt.sh makes them. <output-dir> receives
+packaging/prebuilt-platforms.json, as package-prebuilt.sh makes them. <version> is the one in
+VERSION; archives of another version are refused. <output-dir> receives
 
   vcpkg/<package>/   an overlay port each
   conan/<package>/   a recipe each
   conanfile.txt      what an application of the quickstart's shape requires
 
-Version, hashes and the packages an application has to provide all come from the archives, so
-nothing in the repository has to follow a release. The archives cannot be rebuilt to the same
+Hashes and the packages an application has to provide come from the archives, so nothing in the
+repository but VERSION has to follow a release. The archives cannot be rebuilt to the same
 bytes, which is why the release writes the recipes and no commit holds them.
 """
 
@@ -81,17 +82,21 @@ def fail(message):
     sys.exit(1)
 
 
-def read_archive(path):
+def read_archive(path, root):
     """The paths in the archive below its one directory, and the text of our CMake files and headers."""
-    names, texts = set(), {}
+    roots, names, texts = set(), set(), {}
     with tarfile.open(path) as archive:
         for member in archive:
-            name = member.name.partition("/")[2]
+            top, _, name = member.name.partition("/")
+            roots.add(top)
             if member.isdir() or not name:
                 continue
             names.add(name)
             if member.isfile() and re.match(r"include/zlink|lib/cmake/zlink", name):
                 texts[name] = archive.extractfile(member).read().decode("utf-8", "replace")
+    # The vcpkg port looks for the files below this folder.
+    if roots != {root}:
+        fail(f"{path.name} has to hold the one folder {root}, found {', '.join(sorted(roots)) or 'nothing'}")
     return names, texts
 
 
@@ -142,18 +147,21 @@ def main():
     archives, output = Path(sys.argv[1]), Path(sys.argv[2])
     manifest = json.loads((CPP_DIR / "packaging" / "prebuilt-platforms.json").read_text(encoding="utf-8"))
     platforms = [entry["platform"] for entry in manifest["include"]]
+    version = re.search(r"^ZLINK_FRAMEWORK_VERSION=(\S+)$",
+                        (CPP_DIR / "VERSION").read_text(encoding="utf-8"), re.MULTILINE).group(1)
 
-    versions, values, needs, conan_versions = set(), {}, {}, {}
+    values, needs, conan_versions = {"VERSION": version}, {}, {}
     for platform in platforms:
-        found = sorted(archives.glob(f"zlink-framework-cpp-*-{platform}.tar.gz"))
-        if len(found) != 1:
-            fail(f"expected one archive for {platform} in {archives}, found {len(found)}")
-        versions.add(found[0].name[len("zlink-framework-cpp-"):-len(f"-{platform}.tar.gz")])
-        content = found[0].read_bytes()
+        root = f"zlink-framework-cpp-{version}-{platform}"
+        archive = archives / f"{root}.tar.gz"
+        found = sorted(path.name for path in archives.glob(f"zlink-framework-cpp-*-{platform}.tar.gz"))
+        if found != [archive.name]:
+            fail(f"expected {archive.name} alone for {platform} in {archives}, found {', '.join(found) or 'nothing'}")
+        content = archive.read_bytes()
         key = platform.upper().replace("-", "_")
         values[f"SHA512_{key}"] = hashlib.sha512(content).hexdigest()
         values[f"SHA256_{key}"] = hashlib.sha256(content).hexdigest()
-        names, texts = read_archive(found[0])
+        names, texts = read_archive(archive, root)
         for name in names:
             deployed = CONAN_VERSION.match(name)
             if deployed:
@@ -165,9 +173,6 @@ def main():
             files = {file for file in names if re.match(package["files"], file)}
             needs.setdefault(name, []).append(
                 third_party(package_dependencies(platform, name, files, texts)))
-    if len(versions) != 1:
-        fail(f"the archives are of different versions: {', '.join(sorted(versions))}")
-    values["VERSION"] = versions.pop()
 
     for name, package in PACKAGES.items():
         if any(need != needs[name][0] for need in needs[name]):
@@ -192,7 +197,7 @@ def main():
         write(port / "portfile.cmake", render("portfile.cmake.in", package_values))
         write(port / "vcpkg.json", json.dumps({
             "name": name,
-            "version": values["VERSION"],
+            "version": version,
             "description": package["description"],
             "homepage": "https://github.com/zlinksystems/zlink",
             "license": package["license"],
@@ -200,9 +205,9 @@ def main():
             "dependencies": package["ports"] + [port_name for port_name, _ in needs[name][0]],
         }, indent=2) + "\n")
         write(recipe / "conanfile.py", render("conanfile.py.in", package_values))
-        print(f"{name} {values['VERSION']}: {', '.join(requires)}")
+        print(f"{name} {version}: {', '.join(requires)}")
     write(output / "conanfile.txt",
-          f"[requires]\nzlink-framework/{values['VERSION']}\n\n[generators]\nCMakeDeps\nCMakeToolchain\n")
+          f"[requires]\nzlink-framework/{version}\n\n[generators]\nCMakeDeps\nCMakeToolchain\n")
 
 
 if __name__ == "__main__":

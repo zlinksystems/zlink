@@ -77,7 +77,6 @@ jobs:
           python3 framework/languages/cpp/scripts/test_write_recipes.py
           python3 framework/languages/cpp/scripts/write-recipes.py archives recipes
           version="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/cpp/VERSION)"
-          grep -Fq "zlink-framework/${version}" recipes/conanfile.txt || { echo "::error::the archives are not of version ${version}" >&2; exit 1; }
           mkdir cpp-recipes
           recipes="cpp-recipes/zlink-framework-cpp-${version}-recipes.tar.gz"
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "${recipes}" -C recipes .

@@ -8,6 +8,8 @@ import io
 import json
 import os
 import pathlib
+import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -20,8 +22,28 @@ SPEC = importlib.util.spec_from_file_location("write_recipes", MODULE_PATH)
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 
-PLATFORMS = ("linux-x64", "linux-arm64", "macos-arm64", "windows-x64")
-VERSION = "1.2.3"
+# platform -> what vcpkg says of the target, and Conan's os and arch.
+PLATFORMS = {
+    "linux-x64": ("LINUX", "x64", "Linux", "x86_64"),
+    "linux-arm64": ("LINUX", "arm64", "Linux", "armv8"),
+    "macos-arm64": ("OSX", "arm64", "Macos", "armv8"),
+    "windows-x64": ("WINDOWS", "x64", "Windows", "x86_64"),
+}
+PACKAGES = ("zlink-framework", "zlink-stream-connector")
+VERSION = re.search(r"^ZLINK_FRAMEWORK_VERSION=(\S+)$",
+                    MODULE_PATH.parents[1].joinpath("VERSION").read_text(encoding="utf-8"), re.MULTILINE).group(1)
+# What a port calls of vcpkg, enough to run it with `cmake -P`.
+VCPKG_STUBS = """
+function(vcpkg_check_linkage)
+endfunction()
+function(vcpkg_install_copyright)
+endfunction()
+function(vcpkg_download_distfile variable)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "FILENAME;SHA512" "URLS")
+    message(STATUS "download ${arg_URLS}")
+    set(${variable} "${TEST_ARCHIVE}" PARENT_SCOPE)
+endfunction()
+"""
 CONNECTOR_CONFIG = "lib/cmake/zlink_stream_connector_cpp/zlink_stream_connector_cppConfig.cmake"
 FRAMEWORK_CONFIG = "lib/cmake/zlink_framework_cpp/zlink_framework_cppConfig.cmake"
 
@@ -42,6 +64,7 @@ def archive_files():
         "lib/libzlink_framework.so.1": "framework",
         "lib/libzlink_stream_connector.so.1": "connector",
         "lib/libssl.a": "openssl",
+        "bin/zlink.dll": "core",
         "share/licenses/zlink-framework/LICENSE": "Elastic",
         "share/licenses/zlink/LICENSE": "MPL",
         "share/licenses/zlink-http-client/LICENSE": "Apache",
@@ -62,9 +85,9 @@ class WriteRecipesTests(unittest.TestCase):
         self.output = self.root / "output"
         self.archives.mkdir()
 
-    def pack(self, platform, files, version=VERSION, links=()):
-        root = f"zlink-framework-cpp-{version}-{platform}"
-        path = self.archives / f"{root}.tar.gz"
+    def pack(self, platform, files, version=VERSION, links=(), root=None, beside=()):
+        path = self.archives / f"zlink-framework-cpp-{version}-{platform}.tar.gz"
+        root = root or path.name.removesuffix(".tar.gz")
         with tarfile.open(path, "w:gz") as archive:
             for name, text in files.items():
                 member = tarfile.TarInfo(f"{root}/{name}")
@@ -75,6 +98,8 @@ class WriteRecipesTests(unittest.TestCase):
                 member = tarfile.TarInfo(f"{root}/{name}")
                 member.type, member.linkname = tarfile.SYMTYPE, target
                 archive.addfile(member)
+            for name in beside:
+                archive.addfile(tarfile.TarInfo(name))
         return path
 
     def pack_all(self, change=lambda platform, files: None, **options):
@@ -101,10 +126,60 @@ class WriteRecipesTests(unittest.TestCase):
     def recipe(self, package):
         return (self.output / "conan" / package / "conanfile.py").read_text(encoding="utf-8")
 
+    def run_port(self, package, platform, archive):
+        """Runs the vcpkg port for the platform and returns the address it downloads."""
+        system, architecture, _, _ = PLATFORMS[platform]
+        work = self.root / f"vcpkg-{package}-{platform}"
+        work.mkdir()
+        script = work / "run.cmake"
+        script.write_text(VCPKG_STUBS + f"""
+set(VCPKG_TARGET_IS_{system} ON)
+set(VCPKG_TARGET_ARCHITECTURE {architecture})
+set(PORT {package})
+set(TEST_ARCHIVE "{archive.as_posix()}")
+set(CURRENT_BUILDTREES_DIR "{work.as_posix()}/buildtrees")
+set(CURRENT_PACKAGES_DIR "{work.as_posix()}/packages")
+include("{self.output.as_posix()}/vcpkg/{package}/portfile.cmake")
+""", encoding="utf-8")
+        result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return re.search(r"^-- download (.*)$", result.stdout, re.MULTILINE).group(1)
+
+    def run_recipe(self, package, platform, archive):
+        """Runs build() of the Conan recipe and returns the address it downloads and the extracted files."""
+        urls = []
+
+        def download(conanfile, url, filename, sha256):
+            urls.append(url)
+            self.assertEqual(sha256, hashlib.sha256(archive.read_bytes()).hexdigest())
+            pathlib.Path(filename).write_bytes(archive.read_bytes())
+
+        stubs = {name: types.ModuleType(name) for name in ("conan", "conan.errors", "conan.tools", "conan.tools.files")}
+        stubs["conan"].ConanFile = object
+        stubs["conan.errors"].ConanInvalidConfiguration = ValueError
+        stubs["conan.tools.files"].copy = None
+        stubs["conan.tools.files"].download = download
+        _, _, system, architecture = PLATFORMS[platform]
+        build = self.root / f"conan-{package}-{platform}"
+        build.mkdir()
+        previous = os.getcwd()
+        os.chdir(build)
+        try:
+            with mock.patch.dict(sys.modules, stubs):
+                names = {}
+                exec(compile(self.recipe(package), package, "exec"), names)
+                conanfile = names["ZlinkPackage"]()
+                conanfile.settings = types.SimpleNamespace(os=system, arch=architecture)
+                conanfile.build()
+        finally:
+            os.chdir(previous)
+        self.assertEqual(len(urls), 1)
+        return urls[0], build / "files"
+
     def test_recipes_carry_the_version_and_hashes_of_the_archives(self):
         paths = self.pack_all(lambda platform, files: files.update({"lib/libzlink_extra.so": platform}))
         self.assertIsNone(self.run_script())
-        for package in ("zlink-framework", "zlink-stream-connector"):
+        for package in PACKAGES:
             self.assertEqual(self.manifest(package)["version"], VERSION)
             port = (self.output / "vcpkg" / package / "portfile.cmake").read_text(encoding="utf-8")
             recipe = self.recipe(package)
@@ -156,50 +231,52 @@ class WriteRecipesTests(unittest.TestCase):
             {FRAMEWORK_CONFIG: "find_dependency(OpenSSL)\n"} if platform == "windows-x64" else {}))
         self.assertIn("different packages on different platforms", self.run_script())
 
-    def test_refuses_a_missing_platform_and_mixed_versions(self):
+    def test_refuses_a_missing_platform(self):
+        self.pack_all()["macos-arm64"].unlink()
+        self.assertIn(f"-{VERSION}-macos-arm64.tar.gz", self.run_script())
+
+    def test_refuses_archives_of_another_version(self):
+        # One digit more: the declared version is the start of this one.
+        other = f"{VERSION}1"
+        paths = self.pack_all(version=other)
+        self.assertIn(f"found zlink-framework-cpp-{other}-linux-x64.tar.gz", self.run_script() or "accepted")
+        for path in paths.values():
+            path.unlink()
+        self.pack_all()["macos-arm64"].unlink()
+        self.pack("macos-arm64", archive_files(), version=other)
+        self.assertIn(f"found zlink-framework-cpp-{other}-macos-arm64.tar.gz", self.run_script() or "accepted")
+
+    def test_refuses_an_archive_with_another_top_folder(self):
+        self.pack_all()
+        other = f"zlink-framework-cpp-{VERSION}1-linux-arm64"
+        self.pack("linux-arm64", archive_files(), root=other)
+        self.assertIn(f"found {other}", self.run_script() or "accepted")
+        self.pack("linux-arm64", archive_files(), beside=["other/file"])
+        self.assertIn("found other, zlink-framework-cpp-", self.run_script() or "accepted")
+
+    def test_both_recipes_download_the_files_of_the_release(self):
         paths = self.pack_all()
-        paths["macos-arm64"].unlink()
-        self.assertIn("macos-arm64", self.run_script())
-        self.pack("macos-arm64", archive_files(), version="1.2.4")
-        self.assertIn("different versions: 1.2.3, 1.2.4", self.run_script())
+        self.assertIsNone(self.run_script())
+        for platform, archive in paths.items():
+            address = ("https://github.com/zlinksystems/zlink/releases/download/"
+                       f"framework-cpp/v{VERSION}/zlink-framework-cpp-{VERSION}-{platform}.tar.gz")
+            for package in PACKAGES:
+                with self.subTest(package=package, platform=platform):
+                    self.assertEqual(self.run_port(package, platform, archive), address)
+                    self.assertEqual(self.run_recipe(package, platform, archive)[0], address)
 
     def test_conan_recipe_extracts_only_its_files(self):
         links = [] if os.name == "nt" else [("lib/libzlink_stream_connector.so", "libzlink_stream_connector.so.1")]
         paths = self.pack_all(links=links)
         self.assertIsNone(self.run_script())
-
-        def download(conanfile, url, filename, sha256):
-            source = paths["linux-x64"]
-            self.assertTrue(url.endswith(f"/framework-cpp/v{VERSION}/{source.name}"))
-            self.assertEqual(sha256, hashlib.sha256(source.read_bytes()).hexdigest())
-            pathlib.Path(filename).write_bytes(source.read_bytes())
-
-        stubs = {name: types.ModuleType(name) for name in ("conan", "conan.errors", "conan.tools", "conan.tools.files")}
-        stubs["conan"].ConanFile = object
-        stubs["conan.errors"].ConanInvalidConfiguration = ValueError
-        stubs["conan.tools.files"].copy = None
-        stubs["conan.tools.files"].download = download
         extracted = {}
-        for package in ("zlink-stream-connector", "zlink-framework"):
-            build = self.root / f"build-{package}"
-            build.mkdir()
-            previous = os.getcwd()
-            os.chdir(build)
-            try:
-                with mock.patch.dict(sys.modules, stubs):
-                    names = {}
-                    exec(compile(self.recipe(package), package, "exec"), names)
-                    conanfile = names["ZlinkPackage"]()
-                    conanfile.settings = types.SimpleNamespace(os="Linux", arch="x86_64")
-                    conanfile.build()
-            finally:
-                os.chdir(previous)
-            files = build / "files"
+        for package in PACKAGES:
+            _, files = self.run_recipe(package, "linux-x64", paths["linux-x64"])
             extracted[package] = {path.relative_to(files).as_posix() for path in files.rglob("*") if not path.is_dir()}
             for link, target in links:
                 self.assertEqual(os.readlink(files / link), target)
         expected = {name for name in archive_files()
-                    if name.startswith(("include/zlink", "lib/cmake/", "lib/libzlink", "share/licenses/"))}
+                    if name.startswith(("include/zlink", "lib/cmake/", "lib/libzlink", "bin/", "share/licenses/"))}
         expected |= {link for link, _ in links}
         self.assertEqual(extracted["zlink-framework"], expected)
         self.assertEqual(extracted["zlink-stream-connector"],
