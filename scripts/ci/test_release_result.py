@@ -6,17 +6,26 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("release-result.py")
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
 
-NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examples-node"]
+
+def load(script):
+    spec = importlib.util.spec_from_file_location(script.stem.replace("-", "_"), script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release = load(SCRIPT)
+native = load(Path(__file__).with_name("framework-node-native-check.py"))
+
+NODE_BUILD = ["build-node-native", "test-node", "build-node", "check-node-native", "examples-node"]
 NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet",
                 "examples-dotnet"]
@@ -179,7 +188,8 @@ class WorkflowTest(unittest.TestCase):
                 ("framework-release", "publish-cpp",
                  ["check-mirror-access", "test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
                 ("framework-release", "publish-node",
-                 ["check-mirror-access", "test-node", "build-node", "examples-node"]),
+                 ["check-mirror-access", "test-node", "build-node", "check-node-native",
+                  "examples-node"]),
                 ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
                 # The binding has no examples repository to write to.
                 ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
@@ -258,7 +268,9 @@ class WorkflowTest(unittest.TestCase):
                     condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
                     value = {"framework-release": "needs.resolve.outputs.publish_registry",
                              "release-dotnet": "env.PUBLISH_REGISTRY"}[workflow]
-                    self.assertEqual(condition, f"{value} {'==' if published else '!='} 'true'")
+                    # The steps of one platform in a job of every platform name it first.
+                    self.assertEqual(condition.removeprefix("runner.os == 'Windows' && "),
+                                     f"{value} {'==' if published else '!='} 'true'")
 
     def test_a_given_ref_decides_which_examples_run(self):
         # The daily build calls this workflow with a commit, and the event is then "schedule" too.
@@ -266,6 +278,32 @@ class WorkflowTest(unittest.TestCase):
         conditions = re.findall(r"^ +if (.*EVENT_NAME.*); then$", text, re.M)
         self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
                                       '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
+
+
+class NodeNativeFilesTest(unittest.TestCase):
+    def test_the_package_holds_the_files_of_every_platform_exactly_once(self):
+        files = sorted(native.expected())
+        self.assertEqual(8, len(files))
+        self.assertEqual([], native.problems([*files, "package.json", "native/connect-token/connect_token.c"]))
+        for file in files:
+            with self.subTest(file):
+                self.assertEqual([f"{file}: found 0, expected 1"],
+                                 native.problems(name for name in files if name != file))
+                self.assertEqual([f"{file}: found 2, expected 1"], native.problems([*files, file]))
+        self.assertEqual(["native/lib/zlink_connect_token.node: found 1, expected 0"],
+                         native.problems([*files, "native/lib/zlink_connect_token.node"]))
+
+    def test_a_folder_and_a_tarball_are_read_alike(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "package"
+            for file in native.expected():
+                (package / file).parent.mkdir(parents=True, exist_ok=True)
+                (package / file).write_bytes(b"x")
+            tarball = Path(folder) / "package.tgz"
+            with tarfile.open(tarball, "w:gz") as archive:
+                archive.add(package, "package")
+            for source in (package, tarball):
+                self.assertEqual(sorted(native.expected()), sorted(native.listed(source)))
 
 
 if __name__ == "__main__":

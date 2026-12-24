@@ -15,7 +15,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine,
 | Core (Conan) | recipe | ConanCenter | none (PR) | PR to `conan-io/conan-center-index` `recipes/zlink/` | GitHub account |
 | Core (vcpkg) | port | microsoft/vcpkg | none (PR) | PR to `microsoft/vcpkg` `ports/zlink/` + `versions/` | GitHub account |
 | Binding C++ | source archive (all of `bindings/cpp` plus the root LICENSE; the vcpkg port and the Conan recipe build it against the installed Core package) | GitHub Release `cpp/vX.Y.Z` | `bindings-release.yml` | `cpp/v*` tag or `create_release=true` dispatch | `GITHUB_TOKEN` |
-| Binding Node | `@zlink-systems/zlink` (with linux-x64 and win32-x64 prebuilds) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
+| Binding Node | `@zlink-systems/zlink` (with prebuilds for the four supported platforms) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
 | Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` tag or `publish_registry=true` dispatch | nuget Trusted Publishing (`NuGet/login`, policy `zlink-dotnet-release`) |
 | Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish takes the dispatched commit and leaves the Release alone; [§4](#4-how-each-channel-works) lists the checks before a publication | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
@@ -122,6 +122,8 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
   For the framework, `publish-node` publishes the tarballs that `build-node` packed, unchanged.
+  For the binding, `verify-node-package` installs the tarball that `release-node` packed on the four platforms
+  and exchanges one request, and then `publish-node` publishes it unchanged. If one platform fails, nothing is published.
   Trusted Publishing works only for a package that npm already has. Before a release with a new package,
   publish its first version by hand with the npm account and add its Trusted Publisher. A new Trusted
   Publisher expires, and has to be added again, unless a publish that uses it succeeds within 2 days
@@ -178,14 +180,11 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | Platform | Core release | Framework C++ prebuilt | Node prebuild | .NET runtimes | Notes |
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
-| linux-arm64 | ✅ | ✅ | source build | ✅ | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | source build | ✅ | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13; needs glibc ≥ 2.38 |
+| macos-arm64 | ✅ | ✅ | ✅ | ✅ | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
 | windows-x64 | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |
-
-"Source build" means the addon is compiled at install time against the Core release archive named by
-`ZLINK_CORE_SOURCE=release` and `ZLINK_CORE_PACKAGE_PREFIX`.
 
 The macos-arm64 prebuilt requires Xcode 16.4 / Apple Clang. The installed `zlink::framework` CMake
 target propagates `-fexperimental-library` to both consumer compile and link lines because its public
