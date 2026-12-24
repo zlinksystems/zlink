@@ -1333,7 +1333,6 @@ public sealed partial class RelocationRuntimeTests
     public async Task ExpiryCleanupKeepsStageWhenAuthorityReadFails()
     {
         var stage = CreateTargetStageForHeldJournal();
-        var durableAbort = false;
         var removed = false;
         var aborted = false;
 
@@ -1342,11 +1341,7 @@ public sealed partial class RelocationRuntimeTests
                 .TryCleanupExpiredStageAsync(
                     stage,
                     _ => FailAuthorityRead(),
-                    _ =>
-                    {
-                        durableAbort = true;
-                        return ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted);
-                    },
+                    static _ => ValueTask.CompletedTask,
                     () => removed = true,
                     () =>
                     {
@@ -1358,7 +1353,6 @@ public sealed partial class RelocationRuntimeTests
                 .AsTask()
         );
 
-        Assert.False(durableAbort);
         Assert.False(removed);
         Assert.False(aborted);
 
@@ -1376,10 +1370,15 @@ public sealed partial class RelocationRuntimeTests
         var removed = false;
         var aborted = false;
         var reads = 0;
+        var released = false;
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
-            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
+            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) == 1 && released),
+            _ =>
+            {
+                released = true;
+                return ValueTask.CompletedTask;
+            },
             () => removed = true,
             () =>
             {
@@ -1392,7 +1391,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.False(cleaned);
         Assert.False(removed);
         Assert.False(aborted);
-        Assert.Equal(2, reads);
+        Assert.Equal(1, reads);
     }
 
     [Fact]
@@ -1495,7 +1494,7 @@ public sealed partial class RelocationRuntimeTests
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
             static _ => ValueTask.FromResult(false),
-            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+            static _ => ValueTask.CompletedTask,
             () => removed = true,
             () =>
             {
@@ -1521,7 +1520,7 @@ public sealed partial class RelocationRuntimeTests
                 .TryCleanupExpiredStageAsync(
                     stage,
                     static _ => ValueTask.FromResult(false),
-                    static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+                    static _ => ValueTask.CompletedTask,
                     () => removed = true,
                     static () => ValueTask.FromException(new IOException("child cleanup failed")),
                     static () => CancellationToken.None
