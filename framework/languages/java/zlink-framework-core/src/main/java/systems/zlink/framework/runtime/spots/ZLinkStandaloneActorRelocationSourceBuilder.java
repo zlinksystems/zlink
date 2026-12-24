@@ -1623,6 +1623,28 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             }
         }
 
+        /**
+         * Frees the retained copies of a unit whose authority stayed undecided (host relocation
+         * §14). The queue stays closed, no caller is answered and the Store is not called.
+         */
+        CompletionStage<Void> releaseUnsettled() {
+            return stateLane
+                    .runNowOrQueue(
+                            () -> {
+                                if (terminal || committed) {
+                                    throw new IllegalStateException(
+                                            "Actor relocation source is already settled");
+                                }
+                                terminal = true;
+                                return retainCommitOnLane();
+                            })
+                    .thenCompose(stage -> stage)
+                    .thenCompose(
+                            retained ->
+                                    finishCapture(retained)
+                                            .thenCompose(ignored -> retained.complete()));
+        }
+
         CompletionStage<Void> abort() {
             var source = owned.snapshot();
             var primary =

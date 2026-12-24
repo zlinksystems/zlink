@@ -156,6 +156,69 @@ final class ZLinkAggregateRelocationAttemptTest {
         }
     }
 
+    /** Relocation §4.4: only the owner's abort lets the source resume its retained work. */
+    @Test
+    void onlyTheOwnerAbortsItsRelocation() {
+        for (ZLinkLocationRepository store :
+                List.of(
+                        new ZLinkInMemoryLocationStore(),
+                        new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore()))) {
+            var fixture = new Fixture(store);
+            var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
+            fixture.coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> abortSource(fixture).join(),
+                            "a source that lost its ownership cannot abort");
+            assertInstanceOf(
+                    ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                    failure.getCause());
+            assertEquals(fixture.targetOwner.ownerId(), fixture.read(fixture.primary).ownerId());
+        }
+    }
+
+    @Test
+    void ownerAbortsItsRelocationAgainAndAfterItsRemoval() {
+        var fixture = new Fixture(new ZLinkInMemoryLocationStore());
+        abortSource(fixture).join();
+        abortSource(fixture).join();
+        assertTrue(fixture.read(fixture.primary).relocation().aborted());
+
+        fixture.coordinator
+                .clearStandaloneSourceProgress(
+                        primary(fixture),
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        abortSource(fixture).join();
+        assertEquals(null, fixture.read(fixture.primary).relocation());
+    }
+
+    private static ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary(
+            Fixture fixture) {
+        return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                fixture.primary,
+                fixture.captured.objectGeneration(),
+                fixture.captured.authorityOwnerGeneration());
+    }
+
+    private static CompletableFuture<Void> abortSource(Fixture fixture) {
+        return fixture.coordinator
+                .abortSourceProgress(
+                        primary(fixture),
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture();
+    }
+
     @RepeatedTest(20)
     void inventoryCleanupFailureLeavesSameFenceRecordsAfterProgressRemoval() {
         assertInventoryDeleteFailureLeavesRecords(new ZLinkInMemoryProviderLocationStore());

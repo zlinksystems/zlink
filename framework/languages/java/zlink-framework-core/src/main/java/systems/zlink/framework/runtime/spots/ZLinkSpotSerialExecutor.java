@@ -526,7 +526,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         resumeTimerQueues();
     }
 
-    private CompletionStage<Void> resumeTimerQueues() {
+    CompletionStage<Void> resumeTimerQueues() {
         return stateLane
                 .submitTurn(
                         () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
@@ -755,15 +755,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                 () -> {
                     LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes = new LinkedHashMap<>();
                     lanes.put(SPOT_LANE, spotQueue);
-                    if (sharedSpotGate) {
-                        timerQueues.entrySet().stream()
-                                .sorted(Map.Entry.comparingByKey())
-                                .forEach(
-                                        entry ->
-                                                lanes.put(
-                                                        TIMER_LANE_PREFIX + entry.getKey(),
-                                                        entry.getValue()));
-                    }
                     for (String actorId : participantActorIds) {
                         if (lanes.putIfAbsent(
                                         "actor:" + actorId,
@@ -775,6 +766,19 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                     }
                     return Collections.unmodifiableMap(lanes);
                 });
+    }
+
+    /**
+     * The turns accepted by the timer queues. A sealed Spot queue starts no further timer callback,
+     * so a completed result means that none is running.
+     */
+    CompletionStage<CompletableFuture<Void>> timerTurns() {
+        return stateLane.runNowOrQueue(
+                () ->
+                        CompletableFuture.allOf(
+                                timerQueues.values().stream()
+                                        .map(queue -> queue.awaitQuiescence().toCompletableFuture())
+                                        .toArray(CompletableFuture[]::new)));
     }
 
     private ZLinkSerialExecutionQueue timerQueue(String timerName) {

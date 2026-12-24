@@ -50,94 +50,23 @@ final class ZLinkRelocationHandOff {
     }
 
     /**
-     * Runs one unit. {@code timeout} bounds each control request; {@code restoreDeadline} is the
-     * unit's Restore absolute deadline, from which the source settles with its {@code Preserve}
-     * fence (spec 01 §10).
+     * Runs one host relocation unit. A failure before relay readiness aborts the target's attempt
+     * and then restores the source. Relay readiness gives the unit to the authority settlement:
+     * only {@code settle} may return the retained work. A settlement that ends without an authority
+     * runs {@code releaseSource}, which frees the retained copies behind the seal (spec 28 §4.4).
      */
-    static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
+    static CompletionStage<Void> relocate(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            Supplier<CompletionStage<Void>> relayCapturedIngress,
+            Function<CompletionStage<AuthoritySettlement>, CompletionStage<Void>>
+                    relayCapturedIngress,
             Duration timeout,
-            Instant restoreDeadline) {
+            Instant restoreDeadline,
+            ZLinkRelocationMetricOperation metrics,
+            Supplier<CompletionStage<Void>> abortSource,
+            Supplier<CompletionStage<Void>> releaseSource,
+            Function<AuthoritySettlement, CompletionStage<Void>> settle) {
         return run(
-                client, request, ignored -> relayCapturedIngress.get(), timeout, restoreDeadline);
-    }
-
-    static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Function<
-                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
-                            CompletionStage<Void>>
-                    relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline) {
-        return run(client, request, relayCapturedIngress, timeout, restoreDeadline, 0L);
-    }
-
-    static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Function<
-                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
-                            CompletionStage<Void>>
-                    relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline,
-            long sealedNanos) {
-        return run(
-                client,
-                request,
-                relayCapturedIngress,
-                timeout,
-                restoreDeadline,
-                new ZLinkRelocationMetricOperation(request, sealedNanos));
-    }
-
-    static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Function<
-                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
-                            CompletionStage<Void>>
-                    relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline,
-            ZLinkRelocationMetricOperation metrics) {
-        return runToReady(client, request, relayCapturedIngress, timeout, restoreDeadline, metrics)
-                .thenCompose(stage -> stage);
-    }
-
-    static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Function<
-                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
-                            CompletionStage<Void>>
-                    relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline) {
-        return runToReady(
-                client,
-                request,
-                relayCapturedIngress,
-                timeout,
-                restoreDeadline,
-                new ZLinkRelocationMetricOperation(request, 0L));
-    }
-
-    static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Function<
-                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
-                            CompletionStage<Void>>
-                    relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline,
-            ZLinkRelocationMetricOperation metrics) {
-        return runToReady(
                 client,
                 request,
                 relayCapturedIngress,
@@ -145,10 +74,40 @@ final class ZLinkRelocationHandOff {
                 restoreDeadline,
                 metrics,
                 null,
-                null);
+                null,
+                failure ->
+                        failAfter(
+                                client.abort(request.targetNodeRid(), request.fence(), timeout)
+                                        .thenCompose(ignored -> abortSource.get()),
+                                failure),
+                settlement ->
+                        settlement
+                                .handle(
+                                        (settled, failure) ->
+                                                failure == null
+                                                        ? settle.apply(settled)
+                                                        : failAfter(
+                                                                releaseSource.get(),
+                                                                unwrap(failure)))
+                                .thenCompose(outcome -> outcome));
     }
 
-    static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
+    private static CompletionStage<Void> failAfter(
+            CompletionStage<Void> cleanup, Throwable failure) {
+        return cleanup.handle(
+                (ignored, cleanupFailure) -> {
+                    if (cleanupFailure != null) failure.addSuppressed(unwrap(cleanupFailure));
+                    throw new CompletionException(failure);
+                });
+    }
+
+    /**
+     * Runs one unit and separates its two outcomes: {@code beforeReady} receives a failure before
+     * relay readiness, and {@code afterReady} receives the authority settlement. {@code timeout}
+     * bounds each control request; {@code restoreDeadline} is the unit's Restore absolute deadline,
+     * from which the source settles with its {@code Preserve} fence (spec 01 §10).
+     */
+    static <T> CompletionStage<T> run(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
             Function<CompletionStage<AuthoritySettlement>, CompletionStage<Void>>
@@ -157,7 +116,9 @@ final class ZLinkRelocationHandOff {
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
-            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+            Function<Throwable, CompletionStage<T>> beforeReady,
+            Function<CompletionStage<AuthoritySettlement>, CompletionStage<T>> afterReady) {
         return runToAuthorityReady(
                         client,
                         request,
@@ -167,26 +128,12 @@ final class ZLinkRelocationHandOff {
                         metrics,
                         onStopDeadline,
                         receipt)
-                .thenApply(ready -> ready.thenApply(AuthoritySettlement::outcome));
-    }
-
-    static CompletionStage<AuthoritySettlement> runWithAuthority(
-            ZLinkRelocationTransitionClient client,
-            ZLinkSpotRetireControl.StageRequest request,
-            Supplier<CompletionStage<Void>> relayCapturedIngress,
-            Duration timeout,
-            Instant restoreDeadline,
-            ZLinkRelocationMetricOperation metrics) {
-        return runToAuthorityReady(
-                        client,
-                        request,
-                        ignored -> relayCapturedIngress.get(),
-                        timeout,
-                        restoreDeadline,
-                        metrics,
-                        null,
-                        null)
-                .thenCompose(stage -> stage);
+                .handle(
+                        (settlement, failure) ->
+                                failure == null
+                                        ? afterReady.apply(settlement)
+                                        : beforeReady.apply(unwrap(failure)))
+                .thenCompose(outcome -> outcome);
     }
 
     private static CompletionStage<CompletionStage<AuthoritySettlement>> runToAuthorityReady(

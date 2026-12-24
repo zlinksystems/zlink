@@ -235,11 +235,17 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         //  Inside the Close turn every message not yet run is already behind the Close
         //  (Spot messaging §7 step 1); outside a turn the accepted turns drain first.
         if (dispatchQueue.isCurrent()) return runLifecycleExecution(operation);
+        Supplier<CompletionStage<Void>> closing = () -> host.runWithOutbound(outbound, operation);
+        // A seal holds closing until its unit ends. A relocated queue admits only cleanup.
         return awaitQuiescence()
-                .thenCompose(
-                        ignored ->
-                                dispatchQueue.enqueuePreviouslyAccepted(
-                                        () -> host.runWithOutbound(outbound, operation)));
+                .thenCompose(ignored -> dispatchQueue.enqueuePreviouslyAccepted(closing))
+                .exceptionallyCompose(
+                        failure ->
+                                SpotActivationBase.unwrapCompletion(failure)
+                                                instanceof
+                                                ZLinkSerialExecutionQueue.RelocatedOwnerException
+                                        ? dispatchQueue.enqueueLifecycleBarrier(closing)
+                                        : CompletableFuture.failedFuture(failure));
     }
 
     void sealTimerAdmission() {

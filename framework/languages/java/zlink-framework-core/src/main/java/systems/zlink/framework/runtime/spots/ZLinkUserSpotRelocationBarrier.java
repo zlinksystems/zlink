@@ -61,6 +61,15 @@ final class ZLinkUserSpotRelocationBarrier {
 
         void resumeTimers();
 
+        /** Timer turns outside the sealed lanes; a shared Spot gate has none. */
+        default CompletionStage<CompletableFuture<Void>> timerTurns() {
+            return CompletableFuture.completedFuture(CompletableFuture.completedFuture(null));
+        }
+
+        default CompletionStage<Void> resumeTimerQueues() {
+            return CompletableFuture.completedFuture(null);
+        }
+
         boolean relocatesActorMembers();
 
         List<String> participantActorIds();
@@ -99,6 +108,16 @@ final class ZLinkUserSpotRelocationBarrier {
         @Override
         public void resumeTimers() {
             context.resumeTimersAfterRelocationAbort();
+        }
+
+        @Override
+        public CompletionStage<CompletableFuture<Void>> timerTurns() {
+            return context.timerTurns();
+        }
+
+        @Override
+        public CompletionStage<Void> resumeTimerQueues() {
+            return context.resumeTimerQueues();
         }
 
         @Override
@@ -315,12 +334,42 @@ final class ZLinkUserSpotRelocationBarrier {
                                             lanes -> barrier.sealAtTurnBoundary(lanes, cancelled))
                                     .thenCompose(
                                             sealedResult ->
-                                                    finishTurnBoundarySeal(
-                                                            sealedResult,
-                                                            participantActorIds,
-                                                            admission,
-                                                            cancelled));
+                                                    sealedResult.isEmpty()
+                                                            ? CompletableFuture.completedFuture(
+                                                                    Optional.<Seal>empty())
+                                                            : finishTimerTurns(
+                                                                    sealedResult.orElseThrow(),
+                                                                    participantActorIds,
+                                                                    admission,
+                                                                    cancelled));
                         });
+    }
+
+    /**
+     * The seal covers no running timer callback (spec 28 §4.2). A callback may still need a turn of
+     * this Spot, so the lanes reopen until it ends and the seal is taken again.
+     */
+    private CompletionStage<Optional<Seal>> finishTimerTurns(
+            ZLinkCompositeRelocationBarrier.Seal composite,
+            List<String> participantActorIds,
+            Predicate<Preview> admission,
+            BooleanSupplier cancelled) {
+        return participant
+                .timerTurns()
+                .thenCompose(
+                        turns ->
+                                turns.isDone()
+                                        ? finishTurnBoundarySeal(
+                                                composite,
+                                                participantActorIds,
+                                                admission,
+                                                cancelled)
+                                        : rollback(composite)
+                                                .thenCompose(ignored -> turns)
+                                                .thenCompose(
+                                                        ignored ->
+                                                                sealAtTurnBoundary(
+                                                                        admission, cancelled)));
     }
 
     CompletionStage<Optional<Seal>> sealForRelocation(
@@ -347,14 +396,10 @@ final class ZLinkUserSpotRelocationBarrier {
     }
 
     private CompletionStage<Optional<Seal>> finishTurnBoundarySeal(
-            Optional<ZLinkCompositeRelocationBarrier.Seal> sealedResult,
+            ZLinkCompositeRelocationBarrier.Seal composite,
             List<String> participantActorIds,
             Predicate<Preview> admission,
             BooleanSupplier cancelled) {
-        if (sealedResult.isEmpty()) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
-        ZLinkCompositeRelocationBarrier.Seal composite = sealedResult.orElseThrow();
         return inStateLane(
                         () -> {
                             boolean allowed = active == null && !sealing && !committing;
@@ -612,7 +657,9 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                                             seal
                                                                                                     .participantActorIds(),
                                                                                             heldIngress),
-                                                                                    committed));
+                                                                                    committed,
+                                                                                    participant
+                                                                                            ::resumeTimers));
                                                                 });
                                             })
                                     .exceptionallyCompose(
@@ -665,13 +712,13 @@ final class ZLinkUserSpotRelocationBarrier {
 
     private CompletionStage<Void> rollback(ZLinkCompositeRelocationBarrier.Seal seal) {
         return barrier.abort(seal)
-                .thenApply(
+                .thenCompose(
                         restored -> {
                             if (!restored) {
                                 throw new IllegalStateException(
                                         "partial User Spot barrier rollback lost a lane");
                             }
-                            return null;
+                            return participant.resumeTimerQueues();
                         });
     }
 
@@ -844,11 +891,16 @@ final class ZLinkUserSpotRelocationBarrier {
     static final class RelocationCommit {
         private final Committed committed;
         private final ZLinkCompositeRelocationBarrier.RelocationCommit retained;
+        private final Runnable resumeTimers;
+        private CompletionStage<Cut> captured;
 
         private RelocationCommit(
-                Committed committed, ZLinkCompositeRelocationBarrier.RelocationCommit retained) {
+                Committed committed,
+                ZLinkCompositeRelocationBarrier.RelocationCommit retained,
+                Runnable resumeTimers) {
             this.committed = committed;
             this.retained = retained;
+            this.resumeTimers = resumeTimers;
         }
 
         Committed committed() {
@@ -859,8 +911,10 @@ final class ZLinkUserSpotRelocationBarrier {
             return retained.cut().thenApply(this::cutFromRetained);
         }
 
-        CompletionStage<Cut> capture() {
-            return retained.capture().thenApply(this::cutFromRetained);
+        /** Detaches the retained entries once; every caller receives that cut. */
+        synchronized CompletionStage<Cut> capture() {
+            if (captured == null) captured = retained.capture().thenApply(this::cutFromRetained);
+            return captured;
         }
 
         private Cut cutFromRetained(ZLinkCompositeRelocationBarrier.RelocationCommit.Cut cut) {
@@ -888,8 +942,14 @@ final class ZLinkUserSpotRelocationBarrier {
             return retained.tryEstablishAndFinishCapture(cut.retained);
         }
 
+        /** Returns the retained work to the source queues, then resumes the frozen timers. */
         CompletionStage<Boolean> abort() {
-            return retained.abort();
+            return retained.abort()
+                    .thenApply(
+                            restored -> {
+                                if (restored) resumeTimers.run();
+                                return restored;
+                            });
         }
 
         CompletionStage<Void> complete() {

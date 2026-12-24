@@ -1646,6 +1646,29 @@ final class ZLinkUserSpotRetireSourceBuilder {
             return inStateLane(() -> sourceCommitted);
         }
 
+        /**
+         * Frees the retained copies of a unit whose authority stayed undecided (host relocation
+         * §14). The queue stays closed, no caller is answered and the Store is not called.
+         */
+        CompletionStage<Void> releaseUnsettled() {
+            return stateLane
+                    .runNowOrQueue(
+                            () -> {
+                                if (terminal || sourceCommitted) {
+                                    throw new IllegalStateException(
+                                            "source relocation is already settled");
+                                }
+                                terminal = true;
+                                return relocationCommitClaim == null
+                                        ? CompletableFuture.completedFuture(relocationCommit)
+                                        : relocationCommitClaim;
+                            })
+                    .thenCompose(stage -> stage)
+                    .thenCompose(
+                            retained ->
+                                    retained.capture().thenCompose(ignored -> retained.complete()));
+        }
+
         CompletionStage<Void> abortPrecommit() {
             try {
                 inStateLane(

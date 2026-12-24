@@ -1,0 +1,639 @@
+package systems.zlink.framework.runtime.spots;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.spots.ZLinkRelocatedWorkFixture.*;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.ZLinkMessageContext;
+import systems.zlink.framework.actors.*;
+import systems.zlink.framework.channels.ZLinkRequestStage;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.configuration.ZLinkUserSpotFactoryBuilder;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkStatusAwait;
+
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+
+/**
+ * Relocation §4.4, §10: every accepted message and timer tick runs once, on the node that owns the
+ * object, and no node runs it while the owner is unknown.
+ */
+final class ZLinkRelocatedWorkOwnershipTest {
+    private static final String MESH = "relocated-work";
+    private static final String OBJECT = "moving-object";
+    private static final String SOURCE = "work-source";
+    private static final String TARGET = "work-target";
+
+    enum Moved {
+        ACTOR,
+        USER_SPOT,
+        INSTANCE_SPOT
+    }
+
+    enum Authority {
+        TARGET_COMMITTED,
+        SOURCE_PRESERVED,
+        UNREADABLE
+    }
+
+    private static final Map<String, List<String>> RUNS = new ConcurrentHashMap<>();
+    private static final Map<String, CompletableFuture<Void>> SIGNALS = new ConcurrentHashMap<>();
+    private static volatile CompletableFuture<Void> captured;
+    private static volatile CompletableFuture<Void> releaseCapture;
+
+    @BeforeEach
+    void reset() {
+        RUNS.clear();
+        SIGNALS.clear();
+        captured = new CompletableFuture<>();
+        releaseCapture = new CompletableFuture<>();
+    }
+
+    static Stream<Arguments> units() {
+        return Arrays.stream(Moved.values())
+                .flatMap(
+                        moved ->
+                                Arrays.stream(Authority.values())
+                                        .map(authority -> Arguments.of(moved, authority)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("units")
+    @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void acceptedWorkRunsOnceOnItsOwner(Moved moved, Authority authority) throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        var sourceStore = new SourceStore(locations, OBJECT);
+        var sourceDrains = new ZLinkMeshDrainCoordinator(List.of(MESH));
+        var sourceTimers = new HeldTimers();
+        var targetCommit = new TargetCommit(sourceStore::holdReads);
+        try (var source =
+                start(
+                        options(
+                                SOURCE,
+                                sourceStore,
+                                relocations,
+                                null,
+                                ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .meshDrains(() -> sourceDrains)
+                                .spotTimerExecutor(sourceTimers.executor()))) {
+            serve(source);
+            create(source, moved);
+            assertEquals(SOURCE, await(request(source, moved, "start")));
+            awaitRun(SOURCE, "tick");
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                    start(
+                            options(
+                                    TARGET,
+                                    locations,
+                                    relocations,
+                                    endpoint,
+                                    ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                            new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                    .aggregateRelocationAuthorityStoreDecorator(
+                                            targetCommit::hold))) {
+                try {
+                    serve(target);
+                    ZLinkStatusAwait.matching(
+                                    source.routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0)
+                            .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    var lane = lane(source, moved);
+                    sourceTimers.hold();
+                    await(request(source, moved, "before the seal"));
+                    var relocation =
+                            source.relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(1)));
+                    await(captured);
+                    var held = request(source, moved, "held");
+                    await(held.admitted());
+                    sourceTimers.release();
+                    releaseCapture.complete(null);
+                    await(targetCommit.reached);
+
+                    switch (authority) {
+                        case TARGET_COMMITTED -> {
+                            targetCommit.release.complete(null);
+                            awaitRun(TARGET, "held");
+                            awaitRun(TARGET, "tick");
+                            if (moved != Moved.ACTOR) await(targetCommit.progressRemoved);
+                            sourceStore.answerReads();
+                            await(settlements(source).closeSourceSettlements());
+                        }
+                        case SOURCE_PRESERVED -> {
+                            sourceDrains.sealAll();
+                            sourceStore.releaseReads();
+                        }
+                        case UNREADABLE -> {
+                            sourceStore.failReads();
+                            await(settlements(source).closeSourceSettlements());
+                        }
+                    }
+                    relocation
+                            .handle((result, failure) -> null)
+                            .toCompletableFuture()
+                            .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    if (authority == Authority.SOURCE_PRESERVED) {
+                        var resumed = nextTick(SOURCE);
+                        awaitRun(SOURCE, "held");
+                        assertDoesNotThrow(
+                                () -> await(resumed), "the owner keeps its timers running");
+                    } else if (lane.steady()) {
+                        // An open lane finishes before the runs are counted.
+                        await(lane.awaitQuiescence());
+                    }
+                    targetCommit.release.complete(null);
+                    await(targetCommit.settled);
+                    if (authority != Authority.SOURCE_PRESERVED) awaitRun(TARGET, "held");
+
+                    String owner = authority == Authority.SOURCE_PRESERVED ? SOURCE : TARGET;
+                    assertEquals(
+                            List.of(owner),
+                            nodesThatRan("held"),
+                            "each message runs once on its owner");
+                    RUNS.forEach(
+                            (item, nodes) ->
+                                    assertEquals(
+                                            1,
+                                            nodes.size(),
+                                            item + " runs once, but ran on " + nodes));
+                    assertEquals(
+                            authority == Authority.SOURCE_PRESERVED,
+                            lane.steady(),
+                            "only the owner keeps an open queue");
+                } finally {
+                    targetCommit.release.complete(null);
+                    sourceStore.releaseReads();
+                }
+            }
+        }
+    }
+
+    /**
+     * Relocation §4.2: the source ends its running timer callbacks before it seals. The callback
+     * needs a turn of its own Spot to end.
+     */
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void perActorSealFollowsTheRunningTimerCallback() throws Exception {
+        PerActorBeat.started = new CompletableFuture<>();
+        PerActorBeat.finish = new CompletableFuture<>();
+        PerActorBeat.finished = new CompletableFuture<>();
+        try (var host =
+                start(
+                        options(
+                                SOURCE,
+                                new ZLinkInMemoryLocationStore(),
+                                new InMemoryRelocationStore(),
+                                null,
+                                factory -> {
+                                    factory.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                                    factory.recreateOnRelocation();
+                                }),
+                        new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+            serve(host);
+            await(host.spotManager().getOrCreate(OBJECT, "room").submit());
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(host);
+            var context = spots.spotLifecycle().spotActivationFor(OBJECT).context;
+            await(context.addTimer("beat", PERIOD, PerActorBeat.class, null));
+            await(PerActorBeat.started);
+
+            var finishedAtSeal = new CompletableFuture<Boolean>();
+            var barrier = spots.spotLifecycle().relocationBarrier(OBJECT, spots.actorSessions());
+            var seal =
+                    barrier.sealAtTurnBoundary(
+                                    preview -> {
+                                        finishedAtSeal.complete(PerActorBeat.finished.isDone());
+                                        return true;
+                                    },
+                                    () -> false)
+                            .toCompletableFuture();
+            // The turn after the first seal attempt; a sealed queue refuses it.
+            var nextTurn =
+                    context.serials
+                            .spotQueue
+                            .enqueueLifecycleBarrier(() -> CompletableFuture.completedFuture(null))
+                            .handle((ignored, failure) -> null);
+            await(CompletableFuture.anyOf(seal, nextTurn.toCompletableFuture()));
+            PerActorBeat.finish.complete(
+                    () -> request(host, Moved.USER_SPOT, "needed by the timer callback"));
+
+            assertTrue(await(barrier.abortAsync(await(seal).orElseThrow())));
+            assertTrue(await(finishedAtSeal), "the seal follows the running timer callback");
+            assertEquals(List.of(SOURCE), nodesThatRan("needed by the timer callback"));
+        }
+    }
+
+    /** Host relocation §14: a source that keeps its Spot runs OnClosing once when it closes. */
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void closingFollowsTheEndOfTheSeal() throws Exception {
+        try (var host =
+                start(
+                        options(
+                                SOURCE,
+                                new ZLinkInMemoryLocationStore(),
+                                new InMemoryRelocationStore(),
+                                null,
+                                ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                        new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+            serve(host);
+            await(request(host, Moved.INSTANCE_SPOT, "before the seal"));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(host);
+            var activation = spots.instanceSpotActivations.get(OBJECT);
+            var barrier = activation.context.relocationBarrier();
+            var seal =
+                    await(barrier.sealAtTurnBoundary(preview -> true, () -> false)).orElseThrow();
+
+            var closing =
+                    activation.closingStage(
+                            ZLinkSpotCloseReason.HOST_SHUTDOWN, Instant.now().plus(WAIT));
+            assertEquals(List.of(), nodesThatRan("closing"), "a sealed queue runs no callback");
+            assertTrue(await(barrier.abortAsync(seal)));
+            assertDoesNotThrow(() -> await(closing), "closing follows the end of the seal");
+            assertEquals(List.of(SOURCE), nodesThatRan("closing"));
+        }
+    }
+
+    /** Keeps due timer tasks out of the queue while the seal is taken. */
+    private static final class HeldTimers {
+        private final ScheduledExecutorService delegate =
+                Executors.newSingleThreadScheduledExecutor();
+        private final List<Runnable> due = new ArrayList<>();
+        private boolean holding;
+
+        synchronized void hold() {
+            holding = true;
+        }
+
+        void release() {
+            List<Runnable> tasks;
+            synchronized (this) {
+                holding = false;
+                tasks = List.copyOf(due);
+                due.clear();
+            }
+            tasks.forEach(delegate::execute);
+        }
+
+        private synchronized void run(Runnable task) {
+            if (holding) due.add(task);
+            else task.run();
+        }
+
+        ScheduledExecutorService executor() {
+            return (ScheduledExecutorService)
+                    Proxy.newProxyInstance(
+                            ScheduledExecutorService.class.getClassLoader(),
+                            new Class<?>[] {ScheduledExecutorService.class},
+                            (proxy, method, arguments) -> {
+                                if (method.getName().equals("schedule")
+                                        && arguments[0] instanceof Runnable task)
+                                    arguments[0] = (Runnable) () -> run(task);
+                                return ZLinkRelocatedWorkFixture.invoke(
+                                        delegate, method, arguments);
+                            });
+        }
+    }
+
+    private static List<String> nodesThatRan(String item) {
+        return RUNS.getOrDefault(item, List.of());
+    }
+
+    private static String name(RoutingId node) {
+        return node.toString().startsWith(SOURCE) ? SOURCE : TARGET;
+    }
+
+    private static void ran(RoutingId rid, String item) {
+        String node = name(rid);
+        RUNS.compute(
+                item,
+                (ignored, nodes) ->
+                        nodes == null
+                                ? List.of(node)
+                                : Stream.concat(nodes.stream(), Stream.of(node)).toList());
+        signal(node, item).complete(null);
+    }
+
+    private static CompletionStage<Void> ticked(RoutingId node, ZLinkTimerTick tick) {
+        ran(node, "tick " + tick.deliveryIndex());
+        signal(name(node), "tick").complete(null);
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private static CompletableFuture<Void> signal(String node, String item) {
+        return SIGNALS.computeIfAbsent(node + " " + item, ignored -> new CompletableFuture<>());
+    }
+
+    private static void awaitRun(String owner, String item) {
+        assertDoesNotThrow(
+                () -> await(signal(owner, item)),
+                () -> owner + " owns the object and runs: " + item);
+    }
+
+    private static CompletableFuture<Void> nextTick(String node) {
+        var next = new CompletableFuture<Void>();
+        SIGNALS.put(node + " tick", next);
+        return next;
+    }
+
+    private static CompletionStage<byte[]> captureWhenReleased() {
+        captured.complete(null);
+        return releaseCapture.thenApply(ignored -> new byte[0]);
+    }
+
+    private static ZLinkSerialExecutionQueue lane(ZLinkFrameworkRuntime host, Moved moved)
+            throws Exception {
+        var spots = ZLinkFrameworkRuntimeTestAccess.spots(host);
+        return switch (moved) {
+            case ACTOR -> await(spots.actorSessions().actorRelocationLaneAsync(OBJECT));
+            case USER_SPOT ->
+                    spots.spotLifecycle().spotActivationFor(OBJECT).context.serials.spotQueue;
+            case INSTANCE_SPOT -> spots.instanceSpotActivations.get(OBJECT).context.ownerQueue();
+        };
+    }
+
+    private static void create(ZLinkFrameworkRuntime host, Moved moved) throws Exception {
+        switch (moved) {
+            case ACTOR -> await(host.actorManager().create(OBJECT, "player").submit());
+            case USER_SPOT -> await(host.spotManager().getOrCreate(OBJECT, "room").submit());
+            case INSTANCE_SPOT -> {}
+        }
+    }
+
+    private static ZLinkRequestStage<String> request(
+            ZLinkFrameworkRuntime host, Moved moved, String item) {
+        return switch (moved) {
+            case ACTOR ->
+                    host.actorClient()
+                            .requestToActor(OBJECT, new Work(item))
+                            .timeout(WAIT)
+                            .submit(String.class);
+            case USER_SPOT ->
+                    host.route()
+                            .requestToSpot(OBJECT, new Work(item))
+                            .inMesh(MESH)
+                            .timeout(WAIT)
+                            .submit(String.class);
+            case INSTANCE_SPOT ->
+                    host.route()
+                            .requestToSpot(OBJECT, new Work(item))
+                            .instanceSpot("instance")
+                            .inMesh(MESH)
+                            .timeout(WAIT)
+                            .submit(String.class);
+        };
+    }
+
+    private static DefaultZLinkFrameworkOptions options(
+            String rid,
+            ZLinkLocationStore locations,
+            InMemoryRelocationStore relocations,
+            String peer,
+            Consumer<ZLinkUserSpotFactoryBuilder<Room>> room) {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(locations);
+        options.addRelocationStore(relocations);
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingIdPrefix(rid);
+        if (peer != null) node.peerConnections().connect(peer);
+        var objects = node.objects().server();
+        objects.addEntrySpot(Lobby.class);
+        objects.addActorFactory(
+                "player",
+                Player.class,
+                PlayerFactory.class,
+                factory -> factory.preserveStateWith(PlayerState.class));
+        objects.addSpotFactory("room", Room.class, room::accept);
+        objects.addInstanceSpotFactory(
+                "instance",
+                Instance.class,
+                factory -> factory.preserveStateWith(InstanceState.class));
+        return options;
+    }
+
+    private static void movesWithItsState(ZLinkUserSpotFactoryBuilder<Room> room) {
+        room.preserveStateWith(RoomState.class);
+    }
+
+    public record Work(String item) {}
+
+    public record Player(ZLinkActorContext context) implements ZLinkActor {}
+
+    public static final class PlayerFactory implements ZLinkActorFactory {
+        @Override
+        public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
+            return CompletableFuture.completedFuture(new Player(context));
+        }
+    }
+
+    public static final class PlayerState implements ZLinkActorRelocationAdapter<Player> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                Player actor, ZLinkRelocationCancellation cancellation) {
+            return captureWhenReleased();
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                Player actor, byte[] state, ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class RoomState implements ZLinkSpotRelocationAdapter<Room> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                Room spot, ZLinkRelocationCancellation cancellation) {
+            return captureWhenReleased();
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                Room spot, byte[] state, ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class InstanceState implements ZLinkSpotRelocationAdapter<Instance> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                Instance spot, ZLinkRelocationCancellation cancellation) {
+            return captureWhenReleased();
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                Instance spot, byte[] state, ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public record Lobby(ZLinkEntrySpotContext context) implements ZLinkEntrySpot<Player> {
+        @Override
+        public void configure() {
+            context.handlers().addHandler(ActorWork.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinedActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public record Room(ZLinkSpotContext context) implements ZLinkSpot<Player> {
+        @Override
+        public void configure() {
+            context.handlers().addHandler(RoomWork.class);
+        }
+
+        @Override
+        public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
+                String actorId, ZLinkMessage request) {
+            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinedActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public record Instance(ZLinkInstanceSpotContext context) implements ZLinkInstanceSpot {
+        @Override
+        public void configure() {
+            context.handlers().addPacket(InstanceWork.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
+            ran(context.nodeRid(), "closing");
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static CompletionStage<String> handle(
+            RoutingId node, Work request, Supplier<CompletionStage<ZLinkTimer>> addTimer) {
+        ran(node, request.item());
+        return request.item().equals("start")
+                ? addTimer.get().thenApply(ignored -> name(node))
+                : CompletableFuture.completedFuture(name(node));
+    }
+
+    private static final Duration PERIOD = Duration.ofMillis(5);
+
+    public static final class ActorWork
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, Work, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, Work request) {
+            return ZLinkRelocatedWorkOwnershipTest.handle(
+                    spot.context().nodeRid(),
+                    request,
+                    () -> spot.context().addTimer("beat", PERIOD, ActorBeat.class, null));
+        }
+    }
+
+    public static final class RoomWork implements ZLinkSpotRequestHandler<Room, Work, String> {
+        @Override
+        public CompletionStage<String> handle(Room spot, Work request) {
+            return ZLinkRelocatedWorkOwnershipTest.handle(
+                    spot.context().nodeRid(),
+                    request,
+                    () -> spot.context().addTimer("beat", PERIOD, RoomBeat.class, null));
+        }
+    }
+
+    public static final class InstanceWork
+            implements ZLinkSpotRequestHandler<Instance, Work, String> {
+        @Override
+        public CompletionStage<String> handle(Instance spot, Work request) {
+            return ZLinkRelocatedWorkOwnershipTest.handle(
+                    spot.context().nodeRid(),
+                    request,
+                    () -> spot.context().addTimer("beat", PERIOD, InstanceBeat.class, null));
+        }
+    }
+
+    public static final class ActorBeat implements ZLinkSpotTimerHandler<ZLinkSpot<?>> {
+        @Override
+        public CompletionStage<Void> handle(ZLinkSpot<?> spot, ZLinkTimerTick tick) {
+            return ticked(spot.context().nodeRid(), tick);
+        }
+    }
+
+    public static final class RoomBeat implements ZLinkSpotTimerHandler<Room> {
+        @Override
+        public CompletionStage<Void> handle(Room spot, ZLinkTimerTick tick) {
+            return ticked(spot.context().nodeRid(), tick);
+        }
+    }
+
+    public static final class PerActorBeat implements ZLinkSpotTimerHandler<Room> {
+        private static volatile CompletableFuture<Void> started;
+        private static volatile CompletableFuture<Supplier<CompletionStage<String>>> finish;
+        private static volatile CompletableFuture<Void> finished;
+
+        @Override
+        public CompletionStage<Void> handle(Room spot, ZLinkTimerTick tick) {
+            if (!started.complete(null)) return CompletableFuture.completedFuture(null);
+            return finish.thenCompose(Supplier::get).thenAccept(ignored -> finished.complete(null));
+        }
+    }
+
+    public static final class InstanceBeat {
+        public CompletionStage<Void> handle(Instance spot, ZLinkTimerTick tick) {
+            return ticked(spot.context().nodeRid(), tick);
+        }
+    }
+}

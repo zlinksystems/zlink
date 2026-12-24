@@ -1050,6 +1050,14 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.relocationLanesAsync(participantActorIds);
     }
 
+    CompletionStage<CompletableFuture<Void>> timerTurns() {
+        return serials.timerTurns();
+    }
+
+    CompletionStage<Void> resumeTimerQueues() {
+        return serials.resumeTimerQueues();
+    }
+
     Optional<ZLinkSerialExecutionQueue.ActiveTurnSealHandle> captureSpotActiveTurnSealHandle() {
         return serials.captureSpotActiveTurnSealHandle();
     }

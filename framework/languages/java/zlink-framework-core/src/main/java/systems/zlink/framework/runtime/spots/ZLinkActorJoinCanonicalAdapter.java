@@ -216,46 +216,40 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                                     "canonical Actor Join source is already"
                                                             + " active")));
         }
-        return ZLinkRelocationHandOff.runToReady(
-                        lane.client(),
-                        prepared.stageRequest(),
-                        settlement ->
-                                prepared.relayCapturedIngress(lane.client(), timeout, settlement),
-                        timeout,
-                        restoreDeadline,
-                        prepared.metrics,
-                        failure -> reportStopDeadline(goal, request, failure),
-                        receipt)
-                .handle(
-                        (settlement, failure) -> {
-                            if (failure != null) {
-                                return this.<Submission>abortSource(attempt, unwrap(failure), null)
-                                        .exceptionallyCompose(
-                                                cause ->
-                                                        releaseFailedSettlement(
-                                                                attempt, unwrap(cause)));
-                            }
-                            CompletionStage<Void> cleanup =
-                                    settlement
-                                            .thenCompose(
-                                                    outcome ->
-                                                            settleSource(
-                                                                    attempt,
-                                                                    outcome,
-                                                                    lane.sourceClock()))
-                                            .exceptionallyCompose(
-                                                    cause ->
-                                                            releaseFailedSettlement(
-                                                                    attempt, unwrap(cause)));
-                            return CompletableFuture.completedFuture(
-                                    new Submission(
-                                            new ZLinkBackendActorRef(
-                                                    goal.targetNodeRid(),
-                                                    goal.sourceActor().actorId(),
-                                                    goal.sourceActor().generation()),
-                                            cleanup));
-                        })
-                .thenCompose(outcome -> outcome);
+        return ZLinkRelocationHandOff.run(
+                lane.client(),
+                request,
+                settlement -> prepared.relayCapturedIngress(lane.client(), timeout, settlement),
+                timeout,
+                restoreDeadline,
+                prepared.metrics,
+                failure -> reportStopDeadline(goal, request, failure),
+                receipt,
+                failure ->
+                        this.<Submission>abortSource(attempt, failure, null)
+                                .exceptionallyCompose(
+                                        cause -> releaseFailedSettlement(attempt, unwrap(cause))),
+                settlement -> {
+                    CompletionStage<Void> cleanup =
+                            settlement
+                                    .thenCompose(
+                                            settled ->
+                                                    settleSource(
+                                                            attempt,
+                                                            settled.outcome(),
+                                                            lane.sourceClock()))
+                                    .exceptionallyCompose(
+                                            cause ->
+                                                    releaseFailedSettlement(
+                                                            attempt, unwrap(cause)));
+                    return CompletableFuture.completedFuture(
+                            new Submission(
+                                    new ZLinkBackendActorRef(
+                                            goal.targetNodeRid(),
+                                            goal.sourceActor().actorId(),
+                                            goal.sourceActor().generation()),
+                                    cleanup));
+                });
     }
 
     private void reportStopDeadline(

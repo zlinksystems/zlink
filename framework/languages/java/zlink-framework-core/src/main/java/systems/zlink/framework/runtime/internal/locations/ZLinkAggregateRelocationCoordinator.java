@@ -977,13 +977,19 @@ public final class ZLinkAggregateRelocationCoordinator {
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || snapshot.relocation() == null
-                                    || !snapshot.relocation().relocationId().equals(relocationId)
                                     || snapshot.objectGeneration() != primary.objectGeneration()
                                     || snapshot.authorityOwnerGeneration()
                                             != primary.sourceAuthorityOwnerGeneration()
                                     || !snapshot.ownerId().equals(ownerId)
                                     || snapshot.ownerLeaseGeneration() != ownerLeaseGeneration) {
+                                // Only the owner may abort: success lets the caller resume its
+                                // retained work (relocation §4.4). Removal has nothing left to do.
+                                return phase == null
+                                        ? CompletableFuture.completedFuture(null)
+                                        : failed(new AuthorityConflictException(read));
+                            }
+                            if (snapshot.relocation() == null
+                                    || !snapshot.relocation().relocationId().equals(relocationId)) {
                                 return CompletableFuture.completedFuture(null);
                             }
                             if (phase != null && snapshot.relocation().aborted())
