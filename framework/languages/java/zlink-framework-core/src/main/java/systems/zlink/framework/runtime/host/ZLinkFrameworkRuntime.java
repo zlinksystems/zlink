@@ -218,7 +218,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         @Override
                         public void releaseWaits() {
                             try {
-                                if (channels() != null) channels().disableClientServerReplyWait();
+                                if (channels() != null) channels().releaseClientServerWaits();
                             } finally {
                                 meshNodes
                                         .nodesByName()
