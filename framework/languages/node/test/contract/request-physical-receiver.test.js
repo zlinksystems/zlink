@@ -6,6 +6,7 @@ const { sessionBindingControlPorts } = require('./fixtures/session-binding-contr
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: barrier } = require('node:timers/promises');
+const { ZLinkEncodedPayload } = require('../../packages/framework/dist');
 const zlink = require('@zlink-systems/zlink');
 const {
   encodeChannelHeader,
@@ -870,6 +871,7 @@ for (const boundary of ['source', 'router', 'bridge']) {
             [
               CONTENT_TYPE,
               {
+                serialize: () => ZLinkEncodedPayload.from(Buffer.from('request')),
                 deserialize() {
                   codecs++;
                   return { answer: 42 };
