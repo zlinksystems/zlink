@@ -1,0 +1,36 @@
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SessionDisconnectDuringStopTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SessionDisconnectDuringStopTests.cs
+@@ -101,6 +101,11 @@ public sealed class SessionDisconnectDuringStopTests
+             Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+             Assert.Equal(1, probe.CallbackCount);
+             MessageFlowDeliveryTests.WaitForDelivery();
++            lock (typeof(StopProbe))
++                File.AppendAllText(
++                    Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!, "dist.txt"),
++                    $"{mode} room={probe.CallbackCount} entry=[{string.Join(",", probe.EntryCallbacks)}] records=[{string.Join(" ; ", probe.DispatchErrors.Select(e => $"{e.Level} {string.Join(" ", e.Text.Split(' ').Where(w => w.StartsWith("actor=") || w.StartsWith("reason=")))} {e.Text[(e.Text.IndexOf("error_message=") + 14)..].Trim()}"))}]\n"
++                );
+             // A SpotWide room that has already closed no longer refuses, and then nothing is recorded.
+             if (mode == ZLinkUserSpotExecutionMode.PerActor)
+                 Assert.Single(probe.DispatchErrors);
+@@ -253,6 +258,7 @@ public sealed class StopProbe : ILoggerProvider, ILogger
+     public TaskCompletionSource ReleaseCallback { get; } = Signal();
+     public TaskCompletionSource ReleaseStop { get; } = Signal();
+     public int CallbackCount;
++    public ConcurrentQueue<string> EntryCallbacks { get; } = new();
+     internal ZLinkSerialExecutionQueue? CallbackGate { get; set; }
+ 
+     private static TaskCompletionSource Signal() =>
+@@ -348,8 +354,11 @@ public sealed class TEntry(IZLinkEntrySpotContext context, StopProbe probe)
+     public ValueTask OnJoinedActorAsync(TActor actor, CancellationToken ct) =>
+         ValueTask.CompletedTask;
+ 
+-    public ValueTask OnDisconnectActorAsync(TActor actor, CancellationToken ct) =>
+-        ValueTask.CompletedTask;
++    public ValueTask OnDisconnectActorAsync(TActor actor, CancellationToken ct)
++    {
++        probe.EntryCallbacks.Enqueue(actor.Context.ActorId);
++        return ValueTask.CompletedTask;
++    }
+ 
+     // Closes after every room, while the host can still answer the session host.
+     public async ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken ct) =>

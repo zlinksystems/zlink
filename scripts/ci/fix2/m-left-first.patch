@@ -1,0 +1,18 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
+@@ -383,6 +383,7 @@
+             await previousActivation
+                 .CommitActorLeaveAsync(actor, cancellationToken)
+                 .ConfigureAwait(false);
++        previousActivation?.SubmitActorLeft(actor);
+ 
+         await spots
+             .EntrySpotActors.NotifyJoinedAsync(
+@@ -392,7 +393,6 @@
+                 ZLinkDispatchErrorSurface.SpotActor
+             )
+             .ConfigureAwait(false);
+-        previousActivation?.SubmitActorLeft(actor);
+     }
+ 
+     private ZLinkMessage DecodeEntrySpotJoinReply(

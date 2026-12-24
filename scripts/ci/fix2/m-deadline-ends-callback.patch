@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
+@@ -105,7 +105,7 @@
+                     )
+                     .ConfigureAwait(false);
+             }
+-            catch (OperationCanceledException) when (state.CommitStarted)
++            catch (OperationCanceledException) when (state.Actor is null)
+             {
+                 // The deadline bounds the wait for the commit, not what follows it: the Store
+                 // decides the result, and OnJoinedActor ends before the Join completes.

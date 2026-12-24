@@ -1,0 +1,27 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
+index d95bb58a48..bcc890ec63 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
+@@ -820,8 +820,20 @@ internal sealed class ZLinkActorInboundPipeline(
+             }
+             catch (Exception exception) when (frame.Header.Kind == ZlinkStreamMessageKind.Request)
+             {
+-                runtime.ErrorSink.ReportHandlerException(exception);
+-                failure = exception;
++                // While this host stops, its Spots refuse or cancel the notification. That is the
++                // stop, not a handler failure.
++                if (
++                    runtime.DrainAdmission.IsSealedForShutdown
++                    && exception
++                        is OperationCanceledException
++                            or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Rejected }
++                )
++                    failure = CreateShuttingDownError();
++                else
++                {
++                    runtime.ErrorSink.ReportHandlerException(exception);
++                    failure = exception;
++                }
+             }
+             finally
+             {

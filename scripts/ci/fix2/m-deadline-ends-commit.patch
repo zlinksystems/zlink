@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
+@@ -627,7 +627,7 @@
+                         ZLinkSpotActivation? PreviousActivation,
+                         ExceptionDispatchInfo? CallerFailure
+                     )>(publication),
+-                    CancellationToken.None
++                    cancellationToken
+                 )
+                 .ConfigureAwait(false)
+             : await publication.ConfigureAwait(false);
