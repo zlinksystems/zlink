@@ -1534,11 +1534,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         )
                         {
                             Interlocked.Increment(ref _receivedLivenessProbeCount);
-                            var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
-                            if (received.ReplyToken is not null)
-                                ReplyOwned(received, ack);
-                            else
-                                StartControlAck(ack);
+                            // A DEALER receives no reply token, so every ACK is a send that
+                            // leaves the wait for send room to the binding.
+                            StartControlAck(
+                                ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId)
+                            );
                             continue;
                         }
                         if (
@@ -1907,21 +1907,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     .Async(cancellationToken)
                     .EnsureAcceptedAsync()
                     .ConfigureAwait(false);
-            }
-            finally
-            {
-                message.Dispose();
-            }
-        }
-
-        internal static void ReplyOwned(Received received, Message message)
-        {
-            try
-            {
-                // A request envelope needs the correlated raw reply terminal.
-                // Binding admission owns DEALER reply backpressure. This loop
-                // observes a refused submission through its failure path.
-                received.Reply().Message(message).Submit();
             }
             finally
             {

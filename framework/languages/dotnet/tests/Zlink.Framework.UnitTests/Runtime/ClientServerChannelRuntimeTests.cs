@@ -427,7 +427,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await identity.AttachRouterAsync((IRouterSocket)bundle.Socket);
             // Preserve an admitted peer after its physical route has gone away.
             // A mandatory send fails synchronously before returning SendSubmission.
-            await identity.AdmitPeerAsync(RoutingId.From("departed-client"), 1024, 1);
+            var peer = RoutingId.From("departed-client");
+            var admission = await identity.BeginAdmissionAsync(peer, 1024, 1);
+            await identity.ReadAdmissionAsync(admission);
+            await identity.AdmitPeerAsync(peer, admission);
             await identity.SetWeightAsync(50);
             await reported.Task;
             Assert.IsType<ZlinkSubmitException>(Assert.Single(failures));

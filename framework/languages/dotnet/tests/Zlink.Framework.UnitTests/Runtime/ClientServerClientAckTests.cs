@@ -337,39 +337,6 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         fixture.AssertControlFailure(expected, disposed: true);
     }
 
-    [Fact]
-    public async Task Probe_with_a_reply_token_keeps_the_raw_reply_terminal()
-    {
-        await using var fixture = new AckFixture();
-        using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(43);
-        // Core typed requests target ROUTER, so exercise the unchanged raw reply
-        // helper with a public DEALER -> ROUTER request envelope.
-        var request = fixture.Dealer.Request().Message(probe).Async();
-        using var received = Received.Create();
-        Assert.True(fixture.Router.Recv(received));
-        Assert.NotNull(received.ReplyToken);
-        ZLinkClientServerClientRuntime.Connection.ReplyOwned(
-            received,
-            ZLinkClientServerControlProtocol.EncodeLivenessAck(43)
-        );
-        while (!request.Reply.IsCompleted)
-            fixture.DrainCompletion();
-        var reply = await request.Reply;
-        try
-        {
-            Assert.True(ZLinkClientServerControlProtocol.TryDecodeLivenessAck(reply, out var id));
-            Assert.Equal(43UL, id);
-            Assert.Equal(0, fixture.Dealer.Submissions);
-            Assert.Empty(fixture.Requests);
-            Assert.Empty(fixture.Failures.Failures);
-        }
-        finally
-        {
-            foreach (var part in reply)
-                part.Dispose();
-        }
-    }
-
     private sealed class GatedReporter(AuditRuntimeFailureReporter inner, Action beforeReport)
         : Zlink.Framework.Runtime.Diagnostics.IZLinkRuntimeFailureReporter
     {
@@ -539,9 +506,6 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
                 _completions.Modify(_controlSocket, PollEventFlags.PollCompletion);
             }
         }
-
-        internal void DrainCompletion() =>
-            _completions.Wait(new PollEvent[1], Timeout.InfiniteTimeSpan);
 
         internal Task RegisterObserver(Task send)
         {
