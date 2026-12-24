@@ -3,6 +3,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/operation-registry');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { RequestResult } = require('@zlink-systems/zlink');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
@@ -38,7 +39,7 @@ function ingressOwner() {
   };
   return ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, {
     close() {}
-  });
+  }, 0);
 }
 
 // Core Request supplies the inbound request sequence and opaque reply capability.
@@ -79,6 +80,7 @@ function pair() {
         ingress = handler;
       },
       reserveLocalIngress: async () => ingressOwner(),
+      takeResidentIngress: () => ingressOwner(),
       mailbox: {
         tryEnqueue(record) {
           queued.push(record);
@@ -186,16 +188,17 @@ function pair() {
       hidePeer() {
         connected = false;
       },
-      async occupyAllApplicationPermits() {
-        const permits = [];
+      /** Leaves no permit for any source, and as many waiting jobs as the maximum. */
+      occupyAllApplicationPermits() {
+        const jobs = [holdJobMemory(applicationJobQueue)];
         const limit = applicationJobQueue.snapshot().effectiveMaxQueuedApplicationJobs;
-        while (BigInt(permits.length) < limit)
-          permits.push(await applicationJobQueue.acquire(undefined, 'remote'));
-        let released = false;
+        while (BigInt(jobs.length) < limit) {
+          const job = applicationJobQueue.takeResident('remote');
+          job.markApplicationQueued(0);
+          jobs.push(job);
+        }
         return () => {
-          if (released) return;
-          released = true;
-          for (const permit of permits) permit.releaseAfterInternalProcessing();
+          for (const job of jobs) job.releaseAfterInternalProcessing();
         };
       }
     };
@@ -348,7 +351,7 @@ test('cold Core reply completes while source application permits are full', asyn
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(p.source.requests.length, 1);
   assert.equal(p.target.queued.length, 1);
-  releasePermits = await p.source.occupyAllApplicationPermits();
+  releasePermits = p.source.occupyAllApplicationPermits();
   const full = p.source.applicationJobQueue.snapshot();
   assert.equal(full.permitsInUse, full.effectiveMaxQueuedApplicationJobs);
 

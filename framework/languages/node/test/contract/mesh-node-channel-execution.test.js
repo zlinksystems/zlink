@@ -43,7 +43,7 @@ for (const ownerKind of ['Node', 'Channel']) {
           const records = [];
           for (const [index, kind] of [firstKind, secondKind].entries()) {
             const permit = await queue.acquire(undefined, 'remote');
-            permit.markApplicationQueued();
+            permit.markApplicationQueued(0);
             const record = {
               id: index + 1,
               kind: ReceiveKind[ownerKind + kind],
@@ -194,7 +194,7 @@ test('mesh synchronous dispatch leaves async terminal cleanup owned until dispos
   const records = [];
   for (const id of [1, 2]) {
     const permit = await queue.acquire(undefined, 'remote');
-    permit.markApplicationQueued();
+    permit.markApplicationQueued(0);
     records.push({
       id,
       kind: ReceiveKind.NodeSend,

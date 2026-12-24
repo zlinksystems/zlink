@@ -216,9 +216,12 @@ async function targetFixture(queuedMessages, seen, sendReply) {
       ])
     },
     spotManager: () => spotManager,
-    acquireSpotReplayPermit(signal) {
+    acquireSpotReplayPermit(payloadBytes) {
       permitsAcquired += 1;
-      return jobs.acquire(signal, 'remote');
+      assert.ok(payloadBytes > 0);
+      const permit = jobs.takeResident('remote');
+      permit.markApplicationQueued(payloadBytes);
+      return permit;
     },
     currentOwner: () => ({ ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration }),
     locationStore: () => ({
@@ -541,7 +544,8 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
       const applicationJobOwner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
-        { close() {} }
+        { close() {} },
+        0
       );
       try {
         await runtime.handleIngress(
