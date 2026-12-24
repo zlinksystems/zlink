@@ -7172,28 +7172,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         });
     }
 
-    CompletionStage<Optional<ZLinkUserSpotRelocationBarrier.Seal>> trySealUserSpotRelocation(
-            String spotId) {
-        return spotLifecycle.relocationBarrier(spotId, actorSessions).trySeal();
-    }
-
-    <T> CompletionStage<T> runUserSpotCapture(
-            String spotId,
-            ZLinkUserSpotRelocationBarrier.Seal seal,
-            Supplier<CompletionStage<T>> capture) {
-        return spotLifecycle.relocationBarrier(spotId, actorSessions).runCapture(seal, capture);
-    }
-
-    CompletionStage<Boolean> abortUserSpotRelocation(
-            String spotId, ZLinkUserSpotRelocationBarrier.Seal seal) {
-        return spotLifecycle.relocationBarrier(spotId, actorSessions).abort(seal);
-    }
-
-    CompletionStage<Optional<ZLinkUserSpotRelocationBarrier.Committed>> commitUserSpotRelocation(
-            String spotId, ZLinkUserSpotRelocationBarrier.Seal seal) {
-        return spotLifecycle.relocationBarrier(spotId, actorSessions).commit(seal);
-    }
-
     @Override
     boolean isActorMember(String spotId, String actorId) {
         return actorSessions.isActorMember(spotId, actorId);
