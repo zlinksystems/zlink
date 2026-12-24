@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class ZLinkActorLocationCoordinator {
     private final Function<String, String> actorTypeResolver;
@@ -301,11 +302,15 @@ final class ZLinkActorLocationCoordinator {
                                         if (ownNode) {
                                             return CompletableFuture.completedFuture(false);
                                         }
-                                        return node.sendActorDestroy(target)
-                                                .thenCompose(
-                                                        sent ->
-                                                                observeDestroy(
-                                                                        requested, cancellation));
+                                        return beforeDeadline(
+                                                cancellation,
+                                                () ->
+                                                        node.sendActorDestroy(target)
+                                                                .thenCompose(
+                                                                        sent ->
+                                                                                observeDestroy(
+                                                                                        requested,
+                                                                                        cancellation)));
                                     });
                 });
     }
@@ -345,11 +350,11 @@ final class ZLinkActorLocationCoordinator {
     /** Observes the owner's Closing CAS. The rest of the destroy is not awaited. */
     private CompletionStage<Boolean> observeDestroy(
             ActorRef requested, ZLinkStoreCancellation cancellation) {
-        if (cancellation.isCancellationRequested()) {
-            return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
-        }
-        return lifecycle
-                .readActorDestroyAuthority(requested.actorId(), cancellation)
+        return beforeDeadline(
+                        cancellation,
+                        () ->
+                                lifecycle.readActorDestroyAuthority(
+                                        requested.actorId(), cancellation))
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
@@ -361,6 +366,14 @@ final class ZLinkActorLocationCoordinator {
                                     .thenCompose(
                                             ignored -> observeDestroy(requested, cancellation));
                         });
+    }
+
+    /** Starts the next step of a destroy call, or ends the call when its deadline has passed. */
+    private static <T> CompletionStage<T> beforeDeadline(
+            ZLinkStoreCancellation cancellation, Supplier<CompletionStage<T>> step) {
+        return cancellation.isCancellationRequested()
+                ? CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null))
+                : step.get();
     }
 
     private static ZLinkActorAuthorityPayloadCodec.ActorAuthority destroyAuthority(

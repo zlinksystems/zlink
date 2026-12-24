@@ -136,11 +136,11 @@ final class ZLinkActorSpotJoinCallTest {
             var turn = await(completedIn);
             assertTrue(turn.isPresent(), "the callback runs in a live turn");
             assertTrue(turn.orElseThrow().belongsTo(actorQueue), "the turn of this Actor");
-            assertInstanceOf(
+            Class<? extends ZLinkActorJoinCompletion> result =
                     accepted
                             ? ZLinkActorJoinCompletion.Accepted.class
-                            : ZLinkActorJoinCompletion.Failed.class,
-                    await(completed));
+                            : ZLinkActorJoinCompletion.Failed.class;
+            assertInstanceOf(result, await(completed));
             assertTrue(await(destroyed));
             await(actors.dispatches.awaitTeardown("actor-1"));
             assertTrue(actors.localActor("actor-1").isEmpty());

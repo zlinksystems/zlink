@@ -44,6 +44,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -139,6 +140,27 @@ final class ZLinkActorRemoteDestroyContractTest {
             hosts.send = () -> CompletableFuture.completedFuture(null);
             assertFailure(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, hosts.destroy());
             assertEquals(1, hosts.sends.get());
+            assertTrue(hosts.record().steadyReady());
+        }
+    }
+
+    @Test
+    void deadlineThatPassesDuringTheLeaseReadSendsNoCommand() throws Exception {
+        var timeout = Duration.ofSeconds(1);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.setDefaultRequestTimeout(timeout);
+        try (var hosts = new Hosts(options)) {
+            var leaseRead = new CompletableFuture<Void>();
+            hosts.callerView.leaseHeldOf = hosts.record().ownerId();
+            hosts.callerView.leaseRead = leaseRead;
+            var destroy = hosts.destroy();
+            // The call took its deadline before it returned.
+            long deadline = System.currentTimeMillis() + timeout.toMillis();
+            while (System.currentTimeMillis() < deadline) LockSupport.parkUntil(deadline);
+            leaseRead.complete(null);
+
+            assertFailure(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, destroy);
+            assertEquals(0, hosts.sends.get());
             assertTrue(hosts.record().steadyReady());
         }
     }
@@ -301,6 +323,7 @@ final class ZLinkActorRemoteDestroyContractTest {
         @Override
         public void close() {
             delete.complete(null);
+            callerView.leaseRead.complete(null);
             try (owner;
                     caller) {
                 // The caller closes before the owner.
@@ -313,6 +336,9 @@ final class ZLinkActorRemoteDestroyContractTest {
         final AtomicInteger releases = new AtomicInteger();
         volatile UnaryOperator<ZLinkAuthorityReadResult> authority = read -> read;
         volatile String leaseMissingOf;
+        // Reads of this owner's lease end after leaseRead.
+        volatile String leaseHeldOf;
+        volatile CompletableFuture<Void> leaseRead = CompletableFuture.completedFuture(null);
         private final ZLinkLocationRepository repository;
 
         View(ZLinkLocationRepository store) {
@@ -329,11 +355,16 @@ final class ZLinkActorRemoteDestroyContractTest {
                     intercept(
                             reads,
                             "readOwnerLease",
-                            args ->
-                                    args[0].equals(leaseMissingOf)
-                                            ? CompletableFuture.completedFuture(
-                                                    new ZLinkOwnerLeaseMissing())
-                                            : null);
+                            args -> {
+                                if (args[0].equals(leaseMissingOf)) {
+                                    return CompletableFuture.completedFuture(
+                                            new ZLinkOwnerLeaseMissing());
+                                }
+                                return args[0].equals(leaseHeldOf)
+                                        ? leaseRead.thenCompose(
+                                                ignored -> store.readOwnerLease((String) args[0]))
+                                        : null;
+                            });
             repository =
                     intercept(
                             leases,

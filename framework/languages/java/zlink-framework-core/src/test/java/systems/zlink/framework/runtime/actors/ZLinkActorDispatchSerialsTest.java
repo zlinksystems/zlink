@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 
 final class ZLinkActorDispatchSerialsTest {
     private enum ForwardResult {
@@ -1326,21 +1327,9 @@ final class ZLinkActorDispatchSerialsTest {
         var closing = new CompletableFuture<Void>();
         var failure = new IllegalStateException("injected Actor Closing CAS failure");
         var cleanups = new AtomicInteger();
-        var destroy =
-                dispatches.destroy(
-                        "actor-1",
-                        "actor-1",
-                        null,
-                        ZLinkActorDispatchSerials.Caller.current(),
-                        () -> closing,
-                        java.util.function.BooleanSupplier::getAsBoolean,
-                        () -> CompletableFuture.completedFuture(null),
-                        () -> {
-                            throw new AssertionError("refused destroy");
-                        },
-                        refused -> {
-                            throw new AssertionError("the caller received this failure", refused);
-                        });
+        var destroyCleanups = new AtomicInteger();
+        var reports = new AtomicInteger();
+        var destroy = destroy(dispatches, closing, destroyCleanups, reports);
         var stop =
                 dispatches.beginTeardown(
                         "actor-1",
@@ -1355,8 +1344,108 @@ final class ZLinkActorDispatchSerialsTest {
 
         stop.toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(1, cleanups.get());
+        assertRefused(failure, destroy);
+        assertEquals(0, destroyCleanups.get(), "a refused destroy cleans nothing up");
+        assertEquals(0, reports.get(), "the caller received this failure");
+    }
+
+    @Test
+    void stopRunsItsOwnCleanupAfterEachDestroyThatItJoinedIsRefused() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var firstClosing = new AwaitedClosing();
+        var secondClosing = new CompletableFuture<Void>();
+        var firstFailure = new IllegalStateException("first Actor Closing CAS failure");
+        var secondFailure = new IllegalStateException("second Actor Closing CAS failure");
+        var cleanups = new AtomicInteger();
+        var destroyCleanups = new AtomicInteger();
+        var reports = new AtomicInteger();
+        var first = destroy(dispatches, firstClosing, destroyCleanups, reports);
+        firstClosing.awaited.get(3, TimeUnit.SECONDS);
+        var stop =
+                dispatches
+                        .beginTeardown(
+                                "actor-1",
+                                "actor-1",
+                                () -> {
+                                    cleanups.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture();
+        var firstEnded = dispatches.awaitTeardown("actor-1").toCompletableFuture();
+
+        // The registry lane runs the rollback of the first destroy and then the registration of the
+        // second one. The stop learns of the refusal after the rollback, so it comes third.
+        var laneHeld = new CompletableFuture<Void>();
+        var releaseLane = new CompletableFuture<Void>();
+        CompletionStage<Void> second;
+        assertTrue(
+                dispatches.stateLane.tryPost(
+                        () -> {
+                            laneHeld.complete(null);
+                            return releaseLane;
+                        }));
+        try {
+            laneHeld.get(3, TimeUnit.SECONDS);
+            firstClosing.completeExceptionally(firstFailure);
+            second = destroy(dispatches, secondClosing, destroyCleanups, reports);
+        } finally {
+            releaseLane.complete(null);
+        }
+        // The refusal reaches the stop before the terminal, and the lane then runs its call.
+        assertThrows(ExecutionException.class, () -> firstEnded.get(3, TimeUnit.SECONDS));
+        dispatches.stateLane.runAsync(() -> null).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertFalse(stop.isDone(), "the stop joined the second destroy");
+        assertEquals(0, cleanups.get(), "the stop joined the second destroy");
+
+        secondClosing.completeExceptionally(secondFailure);
+
+        stop.get(3, TimeUnit.SECONDS);
+        assertEquals(1, cleanups.get());
+        assertRefused(firstFailure, first);
+        assertRefused(secondFailure, second);
+        assertEquals(0, destroyCleanups.get(), "a refused destroy cleans nothing up");
+        assertEquals(0, reports.get(), "the caller received this failure");
+    }
+
+    /** A Closing CAS that tells when the destroy waits for its result. */
+    private static final class AwaitedClosing extends CompletableFuture<Void> {
+        private final CompletableFuture<Void> awaited = new CompletableFuture<>();
+
+        @Override
+        public <U> CompletableFuture<U> handle(
+                BiFunction<? super Void, Throwable, ? extends U> result) {
+            var handled = super.handle(result);
+            awaited.complete(null);
+            return handled;
+        }
+    }
+
+    private static CompletionStage<Void> destroy(
+            ZLinkActorDispatchSerials dispatches,
+            CompletionStage<Void> closing,
+            AtomicInteger cleanups,
+            AtomicInteger reports) {
+        return dispatches.destroy(
+                "actor-1",
+                "actor-1",
+                null,
+                ZLinkActorDispatchSerials.Caller.current(),
+                () -> closing,
+                java.util.function.BooleanSupplier::getAsBoolean,
+                () -> CompletableFuture.completedFuture(null),
+                () -> {
+                    cleanups.incrementAndGet();
+                    return CompletableFuture.completedFuture(null);
+                },
+                failure -> reports.incrementAndGet());
+    }
+
+    private static void assertRefused(Throwable failure, CompletionStage<Void> destroy) {
         var refused =
-                assertThrows(CompletionException.class, () -> destroy.toCompletableFuture().join());
+                assertThrows(
+                        ExecutionException.class,
+                        () -> destroy.toCompletableFuture().get(3, TimeUnit.SECONDS));
         assertSame(failure, refused.getCause());
     }
 

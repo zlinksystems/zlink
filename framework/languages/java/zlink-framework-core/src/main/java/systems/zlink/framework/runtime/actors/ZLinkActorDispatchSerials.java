@@ -537,19 +537,23 @@ final class ZLinkActorDispatchSerials {
     CompletionStage<Void> beginTeardown(
             String actorId, Object incarnation, Supplier<CompletionStage<Void>> cleanup) {
         ZLinkHandlerTurn ownTurn = turnToFollow(actorId, null, Caller.current());
-        Supplier<CompletionStage<TeardownSetup>> register =
-                () ->
-                        registerTeardown(
-                                actorId,
-                                incarnation,
-                                () -> COMPLETED,
-                                cleanup,
-                                null,
-                                null,
-                                ownTurn);
-        return register.get()
-                // A joined destroy whose Closing CAS failed left the Actor as it was and is no
-                // longer registered, so this teardown takes its place.
+        return registerAcceptedTeardown(actorId, incarnation, cleanup, ownTurn)
+                // Stop and ownership loss wait for the terminal. A call in the Actor's own turn
+                // would wait for itself.
+                .thenCompose(setup -> ownTurn == null ? setup.teardown() : acceptance(setup));
+    }
+
+    /**
+     * Registers this teardown or joins one that is accepted. A joined destroy whose Closing CAS
+     * failed left the Actor as it was and is no longer registered, so the registration is made
+     * again; each repetition follows a different refused destroy.
+     */
+    private CompletionStage<TeardownSetup> registerAcceptedTeardown(
+            String actorId,
+            Object incarnation,
+            Supplier<CompletionStage<Void>> cleanup,
+            ZLinkHandlerTurn ownTurn) {
+        return registerTeardown(actorId, incarnation, () -> COMPLETED, cleanup, null, null, ownTurn)
                 .thenCompose(
                         setup ->
                                 acceptance(setup)
@@ -558,11 +562,12 @@ final class ZLinkActorDispatchSerials {
                                                         refused == null
                                                                 ? CompletableFuture.completedFuture(
                                                                         setup)
-                                                                : register.get())
-                                        .thenCompose(registered -> registered))
-                // Stop and ownership loss wait for the terminal. A call in the Actor's own turn
-                // would wait for itself.
-                .thenCompose(setup -> ownTurn == null ? setup.teardown() : acceptance(setup));
+                                                                : registerAcceptedTeardown(
+                                                                        actorId,
+                                                                        incarnation,
+                                                                        cleanup,
+                                                                        ownTurn))
+                                        .thenCompose(registered -> registered));
     }
 
     CompletionStage<CompletionStage<Void>> registerTeardown(

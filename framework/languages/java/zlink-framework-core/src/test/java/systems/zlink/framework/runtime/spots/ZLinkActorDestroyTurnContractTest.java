@@ -60,9 +60,11 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -183,6 +185,7 @@ final class ZLinkActorDestroyTurnContractTest {
             var started = host.manager.destroy(host.targetRef).toCompletableFuture();
             try {
                 await(host.store.closingReached);
+                host.store.holdTargetReads();
                 Turn.SPOT_HANDLER.run(
                         host,
                         () -> {
@@ -191,6 +194,7 @@ final class ZLinkActorDestroyTurnContractTest {
                             return destroy.thenCompose(value -> endTurn);
                         });
                 await(joined);
+                host.deliverTargetReads();
                 assertFalse(returned.isDone(), "the Closing CAS has not completed");
                 closing.complete(null);
                 await(returned);
@@ -220,6 +224,7 @@ final class ZLinkActorDestroyTurnContractTest {
             var started = host.manager.destroy(host.targetRef).toCompletableFuture();
             try {
                 await(host.store.closingReached);
+                host.store.holdTargetReads();
                 Turn.SPOT_HANDLER.run(
                         host,
                         () -> {
@@ -228,6 +233,7 @@ final class ZLinkActorDestroyTurnContractTest {
                             return destroy.handle((value, refused) -> null);
                         });
                 await(joined);
+                host.deliverTargetReads();
             } finally {
                 closing.completeExceptionally(failure);
             }
@@ -839,6 +845,18 @@ final class ZLinkActorDestroyTurnContractTest {
                     .toCompletableFuture();
         }
 
+        /**
+         * Delivers the held reads of the target's record. A destroy call that waited for one has
+         * joined the running destroy, or started its own, when this returns.
+         */
+        void deliverTargetReads() throws Exception {
+            for (var read : store.heldReads) await(read);
+            store.targetReads.complete(null);
+            await(
+                    ZLinkActorRuntimeTestAccess.dispatchLane(spots.actorSessions().runtime())
+                            .runAsync(() -> null));
+        }
+
         void disconnect(Player actor) {
             spots.actorSessions()
                     .runtime()
@@ -853,6 +871,7 @@ final class ZLinkActorDestroyTurnContractTest {
 
         @Override
         public void close() {
+            store.targetReads.complete(null);
             runtime.close();
         }
     }
@@ -902,6 +921,9 @@ final class ZLinkActorDestroyTurnContractTest {
         private volatile CompletableFuture<Void> closing = CompletableFuture.completedFuture(null);
         private volatile CompletableFuture<Void> delete = CompletableFuture.completedFuture(null);
         private volatile CompletableFuture<Void> results = CompletableFuture.completedFuture(null);
+        private final Queue<CompletionStage<?>> heldReads = new ConcurrentLinkedQueue<>();
+        private volatile CompletableFuture<Void> targetReads =
+                CompletableFuture.completedFuture(null);
 
         CompletableFuture<Void> holdClosing() {
             return closing = new CompletableFuture<>();
@@ -909,6 +931,11 @@ final class ZLinkActorDestroyTurnContractTest {
 
         CompletableFuture<Void> holdDelete() {
             return delete = new CompletableFuture<>();
+        }
+
+        /** Holds the result of each read of the target's record. */
+        void holdTargetReads() {
+            targetReads = new CompletableFuture<>();
         }
 
         /** Holds the result of every store operation. */
@@ -965,9 +992,12 @@ final class ZLinkActorDestroyTurnContractTest {
                                 } catch (InvocationTargetException failure) {
                                     throw failure.getCause();
                                 }
-                                return result instanceof CompletionStage<?> stage
-                                        ? after(results, stage)
-                                        : result;
+                                if (!(result instanceof CompletionStage<?> stage)) return result;
+                                if (method.getName().equals("read") && targetKey.equals(args[0])) {
+                                    if (!targetReads.isDone()) heldReads.add(stage);
+                                    stage = after(targetReads, stage);
+                                }
+                                return after(results, stage);
                             }));
         }
 
