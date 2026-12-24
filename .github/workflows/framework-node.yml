@@ -52,6 +52,11 @@ on:
         required: false
         type: boolean
         default: false
+      queue_checks_only:
+        description: Run the checks used to admit a pull request (Linux only).
+        required: false
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       skip_tests:

@@ -627,6 +627,24 @@ test('actor request uses the original packet JSON reply contract', async () => {
   assert.equal(reply.generation, 18446744073709551615n);
 });
 
+test('a followed Actor reply is decoded with the reply class of the caller', async () => {
+  const { ZLinkEncodedActorReply } = require('../../packages/framework/dist/runtime/messaging/encoded-actor-reply');
+  const Reply = require('protobufjs').parse('syntax = "proto3"; message Reply { int32 value = 1; }').root.lookupType('Reply').ctor;
+  let reply = new ZLinkEncodedActorReply(framework.ZLinkStreamCodec.Protobuf, Uint8Array.of(0x08, 0x07));
+  const client = createActorClient({
+    nodeProvider: () => assert.fail('A followed request is not submitted again'),
+    locationResolver: () => createResolver(),
+    handoffCapture: async () => reply
+  });
+  const typed = await client.requestToActor('actor-1', new ActorAsk('ping')).submit(Reply);
+  assert.ok(typed instanceof Reply);
+  assert.equal(typed.value, 7);
+  await assert.rejects(client.requestToActor('actor-1', new ActorAsk('ping')).submit(),
+    { kind: framework.ZLinkFrameworkErrorKind.TypeMismatch });
+  reply = new ZLinkEncodedActorReply(framework.ZLinkStreamCodec.Json, Buffer.from('{"value":8}'));
+  assert.deepEqual(await client.requestToActor('actor-1', new ActorAsk('ping')).submit(), { value: 8 });
+});
+
 test('actor client invalidates a stale resolved route without retrying the operation', async () => {
   const first = actorRef('actor-1', 1n);
   const sends = [];
