@@ -907,7 +907,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         return batch.RetainMessage(index);
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => DisposeAsync(CancellationToken.None);
+
+    internal async ValueTask DisposeAsync(CancellationToken altStop)
     {
         var stopped = await _lane.RunAsync(StopOnLane).ConfigureAwait(false);
         if (stopped is null)
@@ -920,7 +922,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         if (applicationSource is not null)
             try
             {
-                await applicationSource.DisposeAsync().ConfigureAwait(false);
+                await applicationSource.DisposeAsync().AsTask().WaitAsync(altStop).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception exception)
