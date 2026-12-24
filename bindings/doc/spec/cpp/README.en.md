@@ -356,7 +356,10 @@ artifact. The finished binding therefore keeps the following build rules.
 - The request timeout is Core-owned (`ZLINK_REQUEST_TIMED_OUT`); the builder's
   `timeout(...)` sets that Core-owned reply deadline. A submit failure is thrown as
   `submit_error_t`; after admission, Core's reply lifecycle owns completion. Dropping the awaitable
-  detaches only the waiter; runtime drain cleans up the late completion.
+  after the submission was accepted detaches only the waiter; runtime drain cleans up the late completion. **In C++, dropping the result object is the
+  cancellation.** A request is cancelled when both `admitted` and `reply` are dropped; dropping only one lets the request
+  continue, and the remaining result reports how it ends. A send is cancelled when `admitted` is dropped. Cancelling an operation that waits for resubmission also withdraws its transmission
+  ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)).
 - `publish_operation_t` (PUB/XPUB) has only synchronous `submit() -> bool`.
   PUB/XPUB publish is lossy, so the publish builder has no `async()` terminal;
   `ZLINK_PUB_OPT_NODROP` backpressure is surfaced only by synchronous submit.

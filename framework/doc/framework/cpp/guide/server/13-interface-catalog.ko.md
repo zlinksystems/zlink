@@ -90,7 +90,7 @@ application이 상속해 만드는 타입과 framework가 주는 context가 나�
 | `spot_create_response_t` | 생성 callback의 accept · reject |
 | `spot_actor_join_result_t` | join admission의 accept · reject |
 | `spot_closing_context_t` | 닫히는 중에 주어지는 deadline 정보 |
-| `spot_handler_registry_t` · `instance_spot_handler_registry_t` | `configure ()`에서 handler를 등록 |
+| `spot_handler_registry_t` | `configure ()`에서 handler를 등록 |
 | `spot_relocation_adapter_t<TSpot>` | 상태를 담고 푸는 adapter |
 | `spot_relocation_ready_call_t` · `spot_relocation_ready_completion_t` | 이전 가능 시점 신호와 결과 |
 | `user_spot_factory_builder_t` · `instance_spot_factory_builder_t` | 등록 시 정책 지정 |
