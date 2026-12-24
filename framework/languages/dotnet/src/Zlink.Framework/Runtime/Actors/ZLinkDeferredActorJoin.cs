@@ -121,6 +121,12 @@ internal sealed class ZLinkDeferredActorJoin(
     internal ZLinkActorSerialExecutor.BarrierReservation? _barrier;
     private Task? _targetCompletion;
 
+    // Entry Spot's raw reply path also uses an empty part for an omitted reply.
+    private ZLinkMessage? OptionalReply(ZLinkMessage reply) =>
+        (targetSpotId is null ? reply.IsEmpty : ReferenceEquals(reply, ZLinkMessage.Empty))
+            ? null
+            : reply;
+
     public void ReserveBarrier()
     {
         if (runtime.ShutdownToken.IsCancellationRequested)
@@ -270,7 +276,7 @@ internal sealed class ZLinkDeferredActorJoin(
                             completion = new ZLinkActorJoinCompletion.Accepted(
                                 _operationId,
                                 accepted.Actor,
-                                accepted.Reply.IsEmpty ? null : accepted.Reply
+                                OptionalReply(accepted.Reply)
                             );
                             break;
                         case ZLinkActorJoinResult.Accepted:
@@ -279,7 +285,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         case ZLinkActorJoinResult.Rejected rejected:
                             completion = new ZLinkActorJoinCompletion.Rejected(
                                 _operationId,
-                                rejected.Reply.IsEmpty ? null : rejected.Reply
+                                OptionalReply(rejected.Reply)
                             );
                             break;
                     }
