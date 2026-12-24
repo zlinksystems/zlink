@@ -335,7 +335,7 @@ Instance Spot closes when its handler or timer calls its own context's
 `close(...)`. A regular message doesn't create a new intent or directly
 start a factory for a missing RID.
 
-[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope of stored creation intent resumption and the distinction
+[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope in which a cold activation continues and the distinction
 from steady `Ready` owner failure.
 
 In the following example, `spotClient` is a `ZLinkSpotOutbound`, and

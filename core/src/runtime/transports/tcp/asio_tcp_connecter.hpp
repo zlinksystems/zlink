@@ -64,11 +64,6 @@ class asio_tcp_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     //  Internal function to add a reconnect timer
     void add_reconnect_timer ();
 
-    //  Internal function to return a reconnect backoff delay.
-    //  Will modify the current_reconnect_ivl used for next call
-    //  Returns the currently used interval
-    int get_new_reconnect_ivl ();
-
     //  Create engine for connected socket
     void create_engine (fd_t fd_, const std::string &local_address_);
 
@@ -108,9 +103,6 @@ class asio_tcp_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     //  True from async_connect until its completion callback runs, even after
     //  the socket is closed
     bool _connecting;
-
-    //  Current reconnect ivl, updated for backoff strategy
-    int _current_reconnect_ivl;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_tcp_connecter_t)
 };
