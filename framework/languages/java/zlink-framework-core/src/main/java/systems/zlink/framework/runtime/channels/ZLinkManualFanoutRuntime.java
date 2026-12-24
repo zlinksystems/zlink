@@ -60,6 +60,8 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
     private final Executor infrastructureExecutor;
     private final Map<String, List<String>> applicationTopics;
     private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final Duration livenessBeaconInterval;
+    private final Duration livenessPublisherTimeout;
     private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
             pendingPermitAcquire = new AtomicReference<>();
     private final AtomicReference<ZLinkApplicationJobQueue.Permit> grantedPermit =
@@ -101,6 +103,32 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
             Map<String, List<String>> applicationTopics,
             Runnable topologySignal,
             ZLinkApplicationJobQueue applicationJobQueue) {
+        this(
+                backend,
+                monitoring,
+                context,
+                scheduler,
+                infrastructureExecutor,
+                dispatch,
+                applicationTopics,
+                topologySignal,
+                applicationJobQueue,
+                ZLinkClassicFanoutLiveness.DEFAULT_BEACON_INTERVAL,
+                ZLinkClassicFanoutLiveness.DEFAULT_PUBLISHER_TIMEOUT);
+    }
+
+    ZLinkManualFanoutRuntime(
+            ZLinkChannelBackendAdapter backend,
+            ZLinkMonitoringBackendAdapter monitoring,
+            ZLinkBackendContext context,
+            ScheduledExecutorService scheduler,
+            Executor infrastructureExecutor,
+            BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
+            Map<String, List<String>> applicationTopics,
+            Runnable topologySignal,
+            ZLinkApplicationJobQueue applicationJobQueue,
+            Duration livenessBeaconInterval,
+            Duration livenessPublisherTimeout) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.monitoring = monitoring;
         this.context = Objects.requireNonNull(context, "context");
@@ -111,6 +139,10 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         this.applicationTopics = Map.copyOf(applicationTopics);
         this.topologySignal = Objects.requireNonNull(topologySignal, "topologySignal");
         this.applicationJobQueue = applicationJobQueue;
+        this.livenessBeaconInterval =
+                Objects.requireNonNull(livenessBeaconInterval, "livenessBeaconInterval");
+        this.livenessPublisherTimeout =
+                Objects.requireNonNull(livenessPublisherTimeout, "livenessPublisherTimeout");
     }
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -270,7 +302,17 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
             }
             monitor = monitoring == null ? null : monitoring.openSocketMonitor(subscriber);
             connection =
-                    new Connection(channelName, endpoint, publisherId, id, subscriber, monitor);
+                    new Connection(
+                            channelName,
+                            endpoint,
+                            publisherId,
+                            id,
+                            subscriber,
+                            monitor,
+                            ZLinkClassicFanoutLiveness.withIntervals(
+                                    livenessBeaconInterval,
+                                    livenessPublisherTimeout,
+                                    System.nanoTime()));
             Connection candidate = connection;
             boolean accepted =
                     inStateLane(
@@ -483,6 +525,11 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                     }
                 }
                 if (applicationJobQueue != null && permit == null) {
+                    if (pendingPermitAcquire.get() != null) {
+                        Connection waiting = ordered.get(cursor);
+                        waiting.liveness.pause(
+                                waiting.publisherId, waiting.connectionId, System.nanoTime());
+                    }
                     break;
                 }
                 Connection connection = ordered.get(cursor);
@@ -502,6 +549,8 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                     received = connection.subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
                 }
                 if (received == null) {
+                    connection.liveness.resumeIfPaused(
+                            connection.publisherId, connection.connectionId, System::nanoTime);
                     idle++;
                     continue;
                 }
@@ -847,7 +896,7 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         private final String connectionId;
         private final ZLinkBackendSubscriberSocket subscriber;
         private final ZLinkBackendSocketMonitor monitor;
-        private final ZLinkClassicFanoutLiveness liveness = new ZLinkClassicFanoutLiveness();
+        private final ZLinkClassicFanoutLiveness liveness;
         private final CompletableFuture<Void> openingSettlement = new CompletableFuture<>();
         private final CompletableFuture<Void> closeSettlement = new CompletableFuture<>();
         private ConnectionPhase phase = ConnectionPhase.OPENING;
@@ -859,13 +908,15 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                 RoutingId publisherId,
                 String connectionId,
                 ZLinkBackendSubscriberSocket subscriber,
-                ZLinkBackendSocketMonitor monitor) {
+                ZLinkBackendSocketMonitor monitor,
+                ZLinkClassicFanoutLiveness liveness) {
             this.channelName = channelName;
             this.endpoint = endpoint;
             this.publisherId = publisherId;
             this.connectionId = connectionId;
             this.subscriber = subscriber;
             this.monitor = monitor;
+            this.liveness = liveness;
         }
     }
 }

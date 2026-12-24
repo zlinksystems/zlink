@@ -5945,7 +5945,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (!waitingForPermit && (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0) {
                 drainIngressBatch(pumpSocket, null);
             } else {
-                runPumpManagement(port.inStateLane(() -> managePump(pumpManagement)));
+                runPumpManagement(
+                        port.inStateLane(
+                                () -> {
+                                    if (!waitingForPermit && liveness.isReceivePaused()) {
+                                        liveness.resumeAllEmpty(nanoTime.getAsLong());
+                                    }
+                                    return managePump(pumpManagement);
+                                }));
             }
         } while (pendingReceiveAcquire.get() == null);
         if (logicalClose.get() == null) {
@@ -5994,6 +6001,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkApplicationJobQueue.Permit nextPermit;
             long receivedBytes;
             int count;
+            boolean drained;
 
             boolean exhausted() {
                 return count >= MAX_INGRESS_BATCH
@@ -6023,6 +6031,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
             @Override
             public Runnable get() {
+                if (pendingReceiveAcquire.get() != null) {
+                    if (logicalClose.get() == null) {
+                        liveness.pauseAll(nanoTime.getAsLong());
+                    }
+                    return grant == null ? managePump(pumpManagement) : null;
+                }
                 Runnable afterManagement = grant == null ? managePump(pumpManagement) : null;
                 try {
                     while (!exhausted()) {
@@ -6035,7 +6049,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             }
                         }
                         var record = pumpClaim.get();
-                        if (record == null) break;
+                        if (record == null) {
+                            drained = true;
+                            break;
+                        }
                         long recordBytes = retainedBytes(record.inbound.received().parts());
                         if (nextPermit != null) {
                             nextPermit.setPayloadBytes(recordBytes);
@@ -6112,6 +6129,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             Runnable afterManagement = port.inStateLane(rotation);
             runPumpManagement(afterManagement);
             rotation.dispatchClaimed();
+            if (rotation.drained && liveness.isReceivePaused() && logicalClose.get() == null) {
+                liveness.resumeAllEmpty(nanoTime.getAsLong());
+            }
         }
     }
 

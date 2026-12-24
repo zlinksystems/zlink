@@ -353,11 +353,15 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                                 origin,
                                 nextWaiterSequence++);
                 enqueueWaiterUnderLock(waiter);
-                capacityWaitCount = saturatingIncrement(capacityWaitCount);
-                warning = updateLocalWaitersUnderLock(origin, 1);
+                waiter.durationRecorded = true;
                 slowReleaseRequired = true;
                 VarHandle.fullFence();
                 GrantPair granted = grantEligibleUnderLock();
+                if (waiter.state == WaiterState.WAITING) {
+                    waiter.durationRecorded = false;
+                    capacityWaitCount = saturatingIncrement(capacityWaitCount);
+                    warning = updateLocalWaitersUnderLock(origin, 1);
+                }
                 firstGrant = granted.first();
                 extraGrants = granted.extra();
                 updateSlowReleaseFlagUnderLock();
@@ -497,20 +501,17 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 waiter.future.cancelFromQueue();
                 return result;
             }
-            boolean waiting =
-                    closed
-                            || !canSatisfyNowUnderLock(origin)
-                            || peekOldestEligibleWaiterUnderLock() != null;
             enqueueWaiterUnderLock(waiter);
-            if (waiting) {
+            // Set slowReleaseRequired and fence before grantEligibleUnderLock on every enqueue path
+            // so a concurrent release cannot observe false and miss a waiter that stays queued.
+            waiter.durationRecorded = true;
+            slowReleaseRequired = true;
+            VarHandle.fullFence();
+            granted = grantEligibleUnderLock();
+            if (waiter.state == WaiterState.WAITING) {
+                waiter.durationRecorded = false;
                 capacityWaitCount = saturatingIncrement(capacityWaitCount);
                 warning = updateLocalWaitersUnderLock(origin, 1);
-                slowReleaseRequired = true;
-                VarHandle.fullFence();
-                granted = grantEligibleUnderLock();
-            } else {
-                waiter.durationRecorded = true;
-                granted = grantEligibleUnderLock();
             }
             updateSlowReleaseFlagUnderLock();
         }
@@ -949,17 +950,6 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     private static long floorPercent(long value, int percent) {
         return Math.multiplyExact(value, percent) / PERCENT_SCALE;
-    }
-
-    private boolean canSatisfyNowUnderLock(Origin origin) {
-        if (jobMemoryBytes(queuedState.get()) >= jobMemoryLimitBytes) {
-            return false;
-        }
-        if (origin == Origin.UNPAUSABLE
-                && unpausableInUse(unpausableSplit.get()) >= effectiveLimit) {
-            return false;
-        }
-        return true;
     }
 
     /**

@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -33,6 +34,7 @@ public final class ZLinkClassicFanoutLiveness {
     // Publisher records and the beacon deadline are one C2 state group.
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final Map<RoutingId, PublisherState> publishers = new HashMap<>();
+    private volatile boolean anyPaused;
     private long nextBeaconNanos;
 
     public ZLinkClassicFanoutLiveness() {
@@ -41,6 +43,11 @@ public final class ZLinkClassicFanoutLiveness {
 
     public ZLinkClassicFanoutLiveness(long nowNanos) {
         this(DEFAULT_BEACON_INTERVAL, DEFAULT_PUBLISHER_TIMEOUT, nowNanos);
+    }
+
+    public static ZLinkClassicFanoutLiveness withIntervals(
+            Duration beaconInterval, Duration publisherTimeout, long nowNanos) {
+        return new ZLinkClassicFanoutLiveness(beaconInterval, publisherTimeout, nowNanos);
     }
 
     ZLinkClassicFanoutLiveness(Duration beaconInterval, Duration publisherTimeout, long nowNanos) {
@@ -134,12 +141,48 @@ public final class ZLinkClassicFanoutLiveness {
                 });
     }
 
+    public boolean pause(RoutingId publisherRoutingId, String connectionId, long nowNanos) {
+        return inStateLane(() -> pauseCore(publisherRoutingId, connectionId, nowNanos));
+    }
+
+    public boolean resumeEmpty(RoutingId publisherRoutingId, String connectionId, long nowNanos) {
+        if (!anyPaused) {
+            return false;
+        }
+        return inStateLane(() -> resumeEmptyCore(publisherRoutingId, connectionId, nowNanos));
+    }
+
+    /**
+     * Ends a publisher's receive-wait pause on an empty first poll after regaining a permit. Checks
+     * {@code anyPaused} before reading the clock or entering the lane so unpaused polls stay free.
+     */
+    public void resumeIfPaused(
+            RoutingId publisherRoutingId, String connectionId, LongSupplier nowNanos) {
+        if (!anyPaused) {
+            return;
+        }
+        resumeEmpty(publisherRoutingId, connectionId, nowNanos.getAsLong());
+    }
+
+    public boolean isPaused(RoutingId publisherRoutingId) {
+        return inStateLane(
+                () -> {
+                    PublisherState current = publishers.get(publisherRoutingId);
+                    return current != null && current.receivePaused;
+                });
+    }
+
+    public boolean isAnyPaused() {
+        return anyPaused;
+    }
+
     public List<RoutingId> expire(long nowNanos) {
         return inStateLane(
                 () -> {
                     List<RoutingId> expired = new ArrayList<>();
                     for (Map.Entry<RoutingId, PublisherState> entry : publishers.entrySet()) {
-                        if (nowNanos >= entry.getValue().deadlineNanos) {
+                        PublisherState state = entry.getValue();
+                        if (!state.receivePaused && nowNanos >= state.deadlineNanos) {
                             expired.add(entry.getKey());
                         }
                     }
@@ -173,8 +216,46 @@ public final class ZLinkClassicFanoutLiveness {
         }
 
         current.ready = true;
+        if (current.receivePaused) {
+            current.receivePaused = false;
+            current.remainingNanos = 0;
+            recomputeAnyPaused();
+        }
         current.deadlineNanos = addExact(nowNanos, publisherTimeoutNanos);
         return reserved ? ReceiveKind.BEACON : ReceiveKind.APPLICATION;
+    }
+
+    private boolean pauseCore(RoutingId publisherRoutingId, String connectionId, long nowNanos) {
+        PublisherState current = publishers.get(publisherRoutingId);
+        if (current == null || !current.connectionId.equals(connectionId)) {
+            return false;
+        }
+        if (current.receivePaused) {
+            return false;
+        }
+        long remaining = current.deadlineNanos - nowNanos;
+        if (remaining <= 0) {
+            return false;
+        }
+        current.remainingNanos = remaining;
+        current.receivePaused = true;
+        anyPaused = true;
+        return true;
+    }
+
+    private boolean resumeEmptyCore(
+            RoutingId publisherRoutingId, String connectionId, long nowNanos) {
+        PublisherState current = publishers.get(publisherRoutingId);
+        if (current == null
+                || !current.connectionId.equals(connectionId)
+                || !current.receivePaused) {
+            return false;
+        }
+        current.deadlineNanos = addExact(nowNanos, current.remainingNanos);
+        current.remainingNanos = 0;
+        current.receivePaused = false;
+        recomputeAnyPaused();
+        return true;
     }
 
     private boolean disconnectCore(RoutingId publisherRoutingId, String connectionId) {
@@ -183,7 +264,21 @@ public final class ZLinkClassicFanoutLiveness {
             return false;
         }
         publishers.remove(publisherRoutingId);
+        if (current.receivePaused) {
+            recomputeAnyPaused();
+        }
         return true;
+    }
+
+    private void recomputeAnyPaused() {
+        boolean paused = false;
+        for (PublisherState state : publishers.values()) {
+            if (state.receivePaused) {
+                paused = true;
+                break;
+            }
+        }
+        anyPaused = paused;
     }
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -211,6 +306,8 @@ public final class ZLinkClassicFanoutLiveness {
         private final String connectionId;
         private boolean ready;
         private long deadlineNanos;
+        private boolean receivePaused;
+        private long remainingNanos;
 
         private PublisherState(String connectionId, boolean ready, long deadlineNanos) {
             this.connectionId = connectionId;

@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.service;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
+import java.lang.invoke.VarHandle;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ public final class ZLinkServiceLivenessRegistry {
     // only moves a peer's deadline later, so the value stays an early bound.
     private volatile long nextDueNanos = NO_DEADLINE;
     private volatile boolean nextDueKnown = true;
+    private volatile boolean receivePaused;
     private volatile Long admissionActivityNanos;
 
     public ZLinkServiceLivenessRegistry() {
@@ -69,6 +71,9 @@ public final class ZLinkServiceLivenessRegistry {
         }
         PeerState admitted =
                 new PeerState(connectionId, nowNanos, probeIntervalNanos, peerTimeoutNanos);
+        if (receivePaused) {
+            admitted.pause(nowNanos);
+        }
         peers.put(nodeRoutingId, admitted);
         // A new peer is due for its first probe at once.
         nextDueKnown = false;
@@ -171,6 +176,56 @@ public final class ZLinkServiceLivenessRegistry {
                         timedOut == null ? List.of() : List.copyOf(timedOut));
     }
 
+    public boolean isReceivePaused() {
+        return receivePaused;
+    }
+
+    /**
+     * Pauses receive deadlines for all admitted peers while the shared receive socket cannot read
+     * due to permit wait (spec 05 §3). Already-paused peers keep their saved remaining time.
+     */
+    public void pauseAll(long nowNanos) {
+        inStateLane(() -> pauseAllCore(nowNanos));
+    }
+
+    private Void pauseAllCore(long nowNanos) {
+        receivePaused = true;
+        long nextDue = NO_DEADLINE;
+        for (PeerState state : peers.values()) {
+            state.pause(nowNanos);
+            nextDue = earlier(nextDue, state.nextDueNanos());
+        }
+        nextDueNanos = nextDue;
+        nextDueKnown = true;
+        return null;
+    }
+
+    /**
+     * Resumes receive deadlines for peers that did not receive a record before the shared receive
+     * socket drained to empty (spec 05 §3). Fast-paths without entering the lane when not paused.
+     */
+    public void resumeAllEmpty(long nowNanos) {
+        if (!receivePaused) {
+            return;
+        }
+        inStateLane(() -> resumeAllEmptyCore(nowNanos));
+    }
+
+    private Void resumeAllEmptyCore(long nowNanos) {
+        if (!receivePaused) {
+            return null;
+        }
+        receivePaused = false;
+        long nextDue = NO_DEADLINE;
+        for (PeerState state : peers.values()) {
+            state.resumeEmpty(nowNanos);
+            nextDue = earlier(nextDue, state.nextDueNanos());
+        }
+        nextDueNanos = nextDue;
+        nextDueKnown = true;
+        return null;
+    }
+
     /** MeshNode §7.1: admission reuses the liveness management deadline. */
     public void setAdmissionPending(boolean pending, long nowNanos) {
         if (pending == (admissionActivityNanos != null)) return;
@@ -239,10 +294,12 @@ public final class ZLinkServiceLivenessRegistry {
     }
 
     public static final class PeerState implements Runnable {
+        private static final long NOT_PAUSED = Long.MIN_VALUE;
         private final String connectionId;
         private final AtomicLong deadlineNanos;
         private final long probeIntervalNanos;
         private final long peerTimeoutNanos;
+        private volatile long pausedRemainingNanos = NOT_PAUSED;
         private long nextProbeNanos;
         private long outstandingProbe;
 
@@ -268,6 +325,51 @@ public final class ZLinkServiceLivenessRegistry {
 
         public void recordReceived(long nowNanos) {
             deadlineNanos.accumulateAndGet(addExact(nowNanos, peerTimeoutNanos), Math::max);
+            if (pausedRemainingNanos != NOT_PAUSED) {
+                clearPauseOnReceive(nowNanos);
+            }
+        }
+
+        private synchronized void clearPauseOnReceive(long nowNanos) {
+            if (pausedRemainingNanos == NOT_PAUSED) {
+                return;
+            }
+            deadlineNanos.accumulateAndGet(addExact(nowNanos, peerTimeoutNanos), Math::max);
+            pausedRemainingNanos = NOT_PAUSED;
+        }
+
+        synchronized boolean pause(long nowNanos) {
+            if (pausedRemainingNanos != NOT_PAUSED) {
+                return false;
+            }
+            long deadline = deadlineNanos.get();
+            long remaining = deadline - nowNanos;
+            if (remaining <= 0) {
+                return false;
+            }
+            pausedRemainingNanos = remaining;
+            // Dekker fence against concurrent recordReceived on completion lane: if deadline
+            // moved while publishing pausedRemainingNanos, recordReceived won and we unpause.
+            VarHandle.fullFence();
+            if (deadlineNanos.get() != deadline) {
+                pausedRemainingNanos = NOT_PAUSED;
+                return false;
+            }
+            return true;
+        }
+
+        synchronized boolean resumeEmpty(long nowNanos) {
+            long remaining = pausedRemainingNanos;
+            if (remaining == NOT_PAUSED) {
+                return false;
+            }
+            deadlineNanos.set(addExact(nowNanos, remaining));
+            pausedRemainingNanos = NOT_PAUSED;
+            return true;
+        }
+
+        boolean isReceivePaused() {
+            return pausedRemainingNanos != NOT_PAUSED;
         }
 
         @Override
@@ -276,10 +378,13 @@ public final class ZLinkServiceLivenessRegistry {
         }
 
         public boolean isExpired(long nowNanos) {
-            return nowNanos >= deadlineNanos.get();
+            return pausedRemainingNanos == NOT_PAUSED && nowNanos >= deadlineNanos.get();
         }
 
         long nextDueNanos() {
+            if (pausedRemainingNanos != NOT_PAUSED) {
+                return nextProbeNanos;
+            }
             long deadline = deadlineNanos.get();
             return nextProbeNanos - deadline < 0 ? nextProbeNanos : deadline;
         }
