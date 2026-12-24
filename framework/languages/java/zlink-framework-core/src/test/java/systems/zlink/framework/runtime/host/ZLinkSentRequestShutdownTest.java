@@ -286,7 +286,7 @@ class ZLinkSentRequestShutdownTest {
             var reply = kind.submit(hosts.source, TARGET, new Ask("held")).toCompletableFuture();
             await(gate.entered());
 
-            await(CompletableFuture.runAsync(hosts.source::close));
+            closeWithoutWaiting(hosts.source);
 
             assertShuttingDown(reply);
         }
@@ -300,7 +300,7 @@ class ZLinkSentRequestShutdownTest {
             var reply = operation.submit(hosts.source);
             await(gate.entered());
 
-            await(CompletableFuture.runAsync(hosts.source::close));
+            closeWithoutWaiting(hosts.source);
 
             assertShuttingDown(reply);
         }
@@ -322,10 +322,13 @@ class ZLinkSentRequestShutdownTest {
                             .toCompletableFuture();
             await(gate.entered());
 
-            await(CompletableFuture.runAsync(source::close));
+            try {
+                closeWithoutWaiting(source);
 
-            assertShuttingDown(reply);
-            gate.answer().complete(null);
+                assertShuttingDown(reply);
+            } finally {
+                gate.answer().complete(null);
+            }
         }
     }
 
@@ -641,6 +644,12 @@ class ZLinkSentRequestShutdownTest {
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(LONG.toSeconds() + 5, TimeUnit.SECONDS);
+    }
+
+    /** Closes the host while a reply is still held, and checks that it never began the wait. */
+    private void closeWithoutWaiting(ZLinkFrameworkRuntime host) throws Exception {
+        await(CompletableFuture.runAsync(host::close));
+        assertFalse(sentRequestWait.isDone(), "close waited for a reply");
     }
 
     private static CompletableFuture<Void> settled(CompletableFuture<?> stage) {
