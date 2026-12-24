@@ -101,10 +101,27 @@ export async function runSample(ctx) {
   const checkpointGeneration = requireString(checkpoint.objectGeneration, 'Relocation checkpoint ObjectGeneration');
   const relocationSource = await findRelocationSource(ctx, checkpointOrderId);
   const relocationEndpoint = relocationSource === 'workflow-a' ? sample.workflowAHttpUrl : sample.workflowBHttpUrl;
+  const batchOrders = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+    const started = await postJson(sample.apiAHttpUrl, '/orders/start', request(
+      'cart-inventory-fail', 'addr-home', 'pm-ok', `runner-batch-${process.pid}-${index}`
+    ));
+    const orderId = requireString(started.state?.orderId, 'Batch order ID');
+    await waitForOrder(sample.apiAHttpUrl, orderId, 'Failed');
+    await postJson(sample.apiAHttpUrl, `/self-check/projection/${encodeURIComponent(orderId)}/delete`, {});
+    return orderId;
+  }));
   const relocation = await postJson(relocationEndpoint, '/self-check/relocate', {});
   if (relocation.outcome !== 'relocated') {
     throw new Error(`Planned relocation was not completed (outcome=${String(relocation.outcome)}).`);
   }
+  const batchResults = await Promise.allSettled(batchOrders.map(async (orderId) => {
+    const result = await postJson(sample.apiBHttpUrl, `/self-check/projection/${encodeURIComponent(orderId)}/rebuild`, {});
+    if (result.state?.status !== 'Failed') throw new Error(`Unexpected rebuilt state for ${orderId}: ${result.state?.status}`);
+  }));
+  const batchFailures = batchResults.filter((result) => result.status === 'rejected');
+  console.log(`comparison rebuilt=${8 - batchFailures.length}/8`);
+  for (const failure of batchFailures) console.error(failure.reason.message);
+  if (batchFailures.length !== 0) throw new Error('Comparison projection batch failed.');
   await continueAfterRelocation(sample.apiAHttpUrl, checkpointOrderId);
 
   await waitLogAtLeast(ctx, 'workflow-a', 'shoppingmall-order started order=', 1);
