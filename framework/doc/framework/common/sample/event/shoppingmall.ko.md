@@ -437,11 +437,12 @@ projection을 갱신한다. 이후 external module 결과에 따라 다음 event
 끝날 수 있다. Framework는 이 request를 다른 node에 다시 보내지 않으며, 다시 보낼지는 application이 정한다.
 
 - 대상은 `StartOrderWorkflowReq`, `ContinueOrderWorkflowReq`, `RebuildOrderProjectionReq`다. 첫 요청이 실제로는 실행됐더라도
-  결과가 같다. Workflow는 같은 `SourceCommandId`와 이미 끝난 단계를 다시 기록하지 않고, projection은 event stream만으로 다시
-  계산한다.
+  주문은 하나다. Workflow는 같은 `SourceCommandId`와 이미 끝난 단계를 다시 기록하지 않고 그때의 상태를 반환하며, projection은
+  event stream만으로 다시 계산한다.
 - 1.5초 기다렸다가 같은 `OrderId`와 같은 내용으로 한 번만 더 요청한다. Host가 node 목록을 새로 읽는 간격(기본 1초)보다 길어야
   비운 node를 다시 고르지 않는다. 두 번째도 실패하면 그 오류로 응답한다.
-- 다른 오류에는 다시 요청하지 않는다. 기존 owner process의 장애(§7.5)는 두 번째 요청도 `Unavailable`로 끝난다.
+- 다른 오류에는 다시 요청하지 않는다. 기존 owner process가 장애이면(§7.5) 이전 authority가 해제되기 전까지는 두 번째
+  요청도 `Unavailable`로 끝난다.
 
 ### 7.2 재고 실패와 결제 실패 보상
 

@@ -455,13 +455,13 @@ same order at once and one of them loses. The Framework doesn't send this reques
 decides whether to.
 
 - It applies to `StartOrderWorkflowReq`, `ContinueOrderWorkflowReq`, and `RebuildOrderProjectionReq`. Even if the first
-  request did run, the result is the same: the Workflow doesn't record the same `SourceCommandId` or a finished step again,
-  and the projection is recomputed from the event stream alone.
+  request did run, there is one order: the Workflow doesn't record the same `SourceCommandId` or a finished step again and
+  returns the state at that time, and the projection is recomputed from the event stream alone.
 - It waits 1.5 seconds and requests once more with the same `OrderId` and the same content. The wait must be longer than
   the interval at which a host rereads the node list (1 second by default), so that it doesn't choose the drained node again.
   If the second request fails too, it responds with that error.
 - It doesn't repeat a request for any other error. When an existing owner process has failed (§7.5), the second request
-  ends in `Unavailable` as well.
+  also ends in `Unavailable` until the old authority is released.
 
 ### 7.2 Inventory Failure And Payment Failure Compensation
 
