@@ -396,6 +396,11 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             pair,
                             () -> {
                                 pair.source.removePeerConnection(intent);
+                                // Core can lose a connection made before the removed one ended.
+                                await(
+                                        () ->
+                                                !pair.target.isPeerTransportConnected(
+                                                        pair.source.routingId()));
                                 pair.source.connectPeer(
                                         pair.target.status().localEndpoint(),
                                         pair.target.routingId());
@@ -991,7 +996,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                 java.util.concurrent.CompletableFuture<Void>
                                                         requestAdmission) {
                                             assertTrue(received.isRequest());
-                                            requestAdmission.complete(null);
+                                            if (requestAdmission != null)
+                                                requestAdmission.complete(null);
                                             handled.incrementAndGet();
                                             try (Message reply = Message.from("recovered")) {
                                                 received.reply().accept(List.of(reply));
@@ -1004,31 +1010,60 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
     }
 
     /**
-     * Removes the connection and starts a request before the removal reports the end of the peer:
-     * the retirement turn runs, but the turn that reports it stays queued until the request waits.
+     * Removes the connection and starts a request before the removal reports the end of the peer.
+     * One descriptor turn queues the retirement turn and then the request on the transport lane,
+     * and stays until the request waits, so the turn that reports the end follows it. The observer
+     * that waited at the removal is notified last: its notice proves that a notice for the request,
+     * if there was one, already entered the transport lane.
      */
     private static CompletableFuture<List<Message>> requestBeforeRemovalIsReported(
             Pair pair, Runnable removal, Supplier<CompletionStage<List<Message>>> request)
             throws Exception {
-        var releaseTransport = holdLane(pair.port().stateLane());
-        CompletableFuture<Void> releaseDescriptors = null;
-        try {
-            removal.run();
-            releaseDescriptors = holdLane(pair.source.descriptorStateLaneForTest());
-            int observers = pair.source.stateListeners.size();
-            releaseTransport.complete(null);
-            var result = request.get().toCompletableFuture();
-            await(() -> pair.source.stateListeners.size() > observers || result.isDone());
+        var transport = pair.port().stateLane();
+        var observers = pair.source.stateListeners;
+        var started = new CompletableFuture<CompletionStage<List<Message>>>();
+        var reported = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        try (var waiting =
+                pair.source.onPeerStateChanged(
+                        pair.target.routingId(), () -> {}, () -> reported.complete(null))) {
+            int registered = observers.size();
+            pair.source
+                    .descriptorStateLaneForTest()
+                    .submitTurn(
+                            () -> {
+                                // The node also enters the transport lane from a descriptor turn.
+                                var releaseTransport = holdLane(transport);
+                                try {
+                                    removal.run();
+                                    transport
+                                            .runNowOrQueue(request::get)
+                                            .thenAccept(started::complete);
+                                } finally {
+                                    releaseTransport.complete(null);
+                                }
+                                return release;
+                            },
+                            false)
+                    .exceptionally(
+                            failure -> {
+                                started.completeExceptionally(failure);
+                                return null;
+                            });
+            var result = started.get(5, TimeUnit.SECONDS).toCompletableFuture();
+            assertFalse(result.isDone(), "the request must wait for the peer");
+            assertEquals(registered + 1, observers.size());
+            java.util.Collections.swap(observers, registered - 1, registered);
+            release.complete(null);
+            reported.get(5, TimeUnit.SECONDS);
             return result;
         } finally {
-            releaseTransport.complete(null);
-            if (releaseDescriptors != null) releaseDescriptors.complete(null);
+            release.complete(null);
         }
     }
 
     private static CompletableFuture<Void> holdLane(
-            systems.zlink.framework.runtime.internal.execution.ZLinkStateLane lane)
-            throws Exception {
+            systems.zlink.framework.runtime.internal.execution.ZLinkStateLane lane) {
         var held = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
         assertTrue(
@@ -1037,7 +1072,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             held.complete(null);
                             return release;
                         }));
-        held.get(3, TimeUnit.SECONDS);
+        held.orTimeout(5, TimeUnit.SECONDS).join();
         return release;
     }
 

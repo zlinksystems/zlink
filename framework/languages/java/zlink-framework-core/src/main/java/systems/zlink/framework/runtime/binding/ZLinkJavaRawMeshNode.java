@@ -9381,6 +9381,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         Map<RoutingId, Long> previous = selectedRoutes;
         if (previous.equals(observed)) return List.of();
         selectedRoutes = Map.copyOf(observed);
+        // A record claim can observe the route after its turn's management already ran.
+        liveness.routesChanged();
         List<RoutingId> changes = new ArrayList<>();
         previous.forEach(
                 (peerRid, generation) -> {
