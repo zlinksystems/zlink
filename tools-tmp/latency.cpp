@@ -25,6 +25,8 @@ int main (int argc, char **argv)
 {
     const int seconds = atoi (argv[1]); const size_t big_bytes = size_t (atoi (argv[2])) * 1024;
     const int bigs = atoi (argv[3]), smalls = atoi (argv[4]);
+    const size_t parts_n = argc > 5 ? size_t (atoi (argv[5])) : 1; const int make_us = argc > 6 ? atoi (argv[6]) : 0, take_us = argc > 7 ? atoi (argv[7]) : 0;
+    const auto spin = [] (int us) { const clk::time_point e = clk::now () + std::chrono::microseconds (us); while (clk::now () < e) {} };
     void *ctx = zlink_ctx_new ();
     void *server = zlink_socket (ctx, ZLINK_SOCKET_ROUTER), *client = zlink_socket (ctx, ZLINK_SOCKET_DEALER);
     int rcv = 200, zero = 0;
@@ -45,18 +47,18 @@ int main (int argc, char **argv)
     struct live_t { std::atomic<double> since{0}; }; std::vector<live_t> live (64); std::atomic<int> ids{0};
     const auto answer = [&] (job_t j) {
         static thread_local const int me = ids++ % 64;
-        zlink_msg_t part; const size_t size = j.big ? big_bytes : 1024; zlink_msg_init_size (&part, size); memset (zlink_msg_data (&part), 'x', size);
-        const clk::time_point a = clk::now (); live[me].since = ms (t0, a); const int r = zlink_reply (server, &j.source, j.token, &part, 1); const int e = zlink_errno (); live[me].since = 0;
+        zlink_msg_t frames[2]; zlink_msg_init_size (&frames[0], 220); memset (zlink_msg_data (&frames[0]), 'h', 220); zlink_msg_t &part = frames[parts_n - 1]; const size_t size = j.big ? big_bytes : 1024; if (parts_n == 1) zlink_msg_close (&frames[0]); zlink_msg_init_size (&part, size); memset (zlink_msg_data (&part), 'x', size); if (j.big) spin (make_us);
+        const clk::time_point a = clk::now (); live[me].since = ms (t0, a); const int r = zlink_reply (server, &j.source, j.token, frames, parts_n); const int e = zlink_errno (); live[me].since = 0;
         const double took = ms (a, clk::now ()); const int k = j.big; ++done[k]; const double edges[] = {5, 20, 100, 500, 900}; int b = 0; while (b < 5 && took >= edges[b]) ++b; ++bucket[k][b];
         if (r != ZLINK_SUBMIT_OK) ++failed[k];
         { std::lock_guard<std::mutex> l (sm); if (took > longest[k]) longest[k] = took; if ((took >= 100 || r) && slow.size () < 4000) slow.push_back ({ms (t0, a), took, j.big, r, e}); }
-        zlink_msg_close (&part);
+        for (size_t i = 0; i < parts_n; ++i) zlink_msg_close (&frames[i]);
         if (r != ZLINK_SUBMIT_OK) { zlink_msg_init_size (&part, 64); memset (zlink_msg_data (&part), 'e', 64); const int r2 = zlink_reply (server, &j.source, j.token, &part, 1); printf ("  error reply after a refusal: %d errno %d\n", r2, zlink_errno ()); zlink_msg_close (&part); }
     };
     const auto ask = [&] (bool big) {
-        zlink_msg_t part; zlink_msg_init_size (&part, 16); memset (zlink_msg_data (&part), big ? 'B' : 's', 16); zlink_completion_id_t id = 0;
-        const int r = zlink_request (client, NULL, &part, 1, ZLINK_SEND_FLAGS_NONE, 60000, reinterpret_cast<void *> (big ? 2 : 1), &id);
-        if (r != ZLINK_SUBMIT_OK) printf ("request refused %d errno %d\n", r, zlink_errno ()); zlink_msg_close (&part);
+        zlink_msg_t frames[2]; for (zlink_msg_t &f : frames) { zlink_msg_init_size (&f, 220); memset (zlink_msg_data (&f), big ? 'B' : 's', 220); } zlink_completion_id_t id = 0;
+        const int r = zlink_request (client, NULL, frames, parts_n, ZLINK_SEND_FLAGS_NONE, 60000, reinterpret_cast<void *> (big ? 2 : 1), &id);
+        if (r != ZLINK_SUBMIT_OK) printf ("request refused %d errno %d\n", r, zlink_errno ()); for (zlink_msg_t &f : frames) zlink_msg_close (&f);
     };
     std::vector<std::thread> workers;
     for (int i = 0; i < 24; ++i) workers.emplace_back ([&] { for (;;) { std::function<void ()> f; { std::unique_lock<std::mutex> l (m); cv.wait (l, [&] { return stop || !work.empty (); }); if (stop) return; f = std::move (work.front ()); work.pop_front (); } f (); } });
@@ -67,14 +69,14 @@ int main (int argc, char **argv)
             zlink_poller_event_t events[4]; zlink_config_result_t error; const int n = zlink_poller_wait (poller, events, 4, 200, &error);
             for (int i = 0; i < n; ++i) for (int k = 0; k < 64; ++k) {
                 if (events[i].socket == server) {
-                    const zlink_routing_id_t *source = NULL; zlink_reply_token_t token = 0; size_t count = 1; zlink_msg_t part; zlink_msg_init (&part);
-                    const bool ok = zlink_router_recv (server, &source, &token, &part, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT) == ZLINK_RECV_OK;
+                    const zlink_routing_id_t *source = NULL; zlink_reply_token_t token = 0; size_t count = 2; zlink_msg_t got[2]; zlink_msg_init (&got[0]); zlink_msg_init (&got[1]); zlink_msg_t &part = got[0];
+                    const bool ok = zlink_router_recv (server, &source, &token, got, 2, &count, ZLINK_RECV_FLAGS_DONTWAIT) == ZLINK_RECV_OK;
                     if (ok && token) { job_t j; j.source = *source; j.token = token; j.big = *static_cast<char *> (zlink_msg_data (&part)) == 'B'; post ([&answer, j] { answer (j); }); }
-                    zlink_msg_close (&part); if (!ok) break;
+                    zlink_msg_close (&got[0]); zlink_msg_close (&got[1]); if (!ok) break;
                 } else {
                     zlink_completion_t c; memset (&c, 0, sizeof c); c.struct_size = sizeof c;
                     if (zlink_completion_recv (client, &c, ZLINK_RECV_FLAGS_DONTWAIT) != ZLINK_RECV_OK) break;
-                    const bool big = c.user_context == reinterpret_cast<void *> (2), request = c.kind == ZLINK_COMPLETION_REQUEST; zlink_completion_close (&c);
+                    const bool big = c.user_context == reinterpret_cast<void *> (2), request = c.kind == ZLINK_COMPLETION_REQUEST; if (big && request) spin (take_us); zlink_completion_close (&c);
                     if (!request) continue;
                     const double now = ms (t0, clk::now ()); if (now - last > gap) gap = now - last; last = now; last_answer = now; ++answers; post ([&ask, big] { ask (big); });
                 }
@@ -97,7 +99,7 @@ int main (int argc, char **argv)
         if (now - last_answer.load () > 12000) { puts ("HANG: nothing for 12 s"); break; }
     }
     stop = true; cv.notify_all (); std::string head; int major, minor, patch; zlink_version (&major, &minor, &patch);
-    printf ("%d.%d.%d %zuKiB x%d + 1KiB x%d, %d s: answers %ld, longest gap between answers %.0f ms\n", major, minor, patch, big_bytes / 1024, bigs, smalls, seconds, answers, gap);
+    printf ("%d.%d.%d %zu part make %d take %d %zuKiB x%d + 1KiB x%d, %d s: answers %ld, longest gap between answers %.0f ms\n", major, minor, patch, parts_n, make_us, take_us, big_bytes / 1024, bigs, smalls, seconds, answers, gap);
     for (int k = 1; k >= 0; --k) printf ("  %s: %ld, refused %ld, longest %.0f ms | <5 %ld, <20 %ld, <100 %ld, <500 %ld, <900 %ld, >=900 %ld\n", k ? "big  " : "small", done[k].load (), failed[k].load (), longest[k],
         bucket[k][0].load (), bucket[k][1].load (), bucket[k][2].load (), bucket[k][3].load (), bucket[k][4].load (), bucket[k][5].load ());
     { std::lock_guard<std::mutex> l (sm); int n = 0; for (const slow_t &s : slow) if (n++ < 40) printf ("  slow at %.0f took %.1f %s result %d errno %d\n", s.at, s.took, s.big ? "big" : "small", s.result, s.error); }
