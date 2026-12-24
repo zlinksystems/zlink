@@ -81,18 +81,22 @@ final class ZLinkJavaRawMeshNodeInfrastructureProgressTest {
     @Test
     void exhaustedOrdinaryPermitEndsReceiveTurnBeforeNextInfrastructureTurn() throws Exception {
         var queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
-                        100,
-                        0);
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                4096L);
         var held =
                 queue.acquire(
                                 systems.zlink.framework.runtime.internal.dispatch
                                         .ZLinkApplicationJobQueue.Origin.REMOTE)
                         .toCompletableFuture()
                         .join();
+        held.queued();
         var executor = Executors.newSingleThreadExecutor();
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "infra-progress")) {

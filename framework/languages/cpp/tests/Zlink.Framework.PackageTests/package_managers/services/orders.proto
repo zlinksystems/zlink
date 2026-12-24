@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package zlink.package_test;
+
+message PriceOrderReq {
+  string order_id = 1;
+  repeated int64 item_prices = 2;
+}
+
+message PriceOrderRes {
+  string order_id = 1;
+  int64 total = 2;
+  map<string, int64> lines = 3;
+}

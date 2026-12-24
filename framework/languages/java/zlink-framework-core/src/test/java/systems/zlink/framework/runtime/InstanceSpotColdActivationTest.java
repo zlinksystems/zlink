@@ -688,6 +688,9 @@ final class InstanceSpotColdActivationTest {
                                                 .ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS)) {
+                    // One queued job at the job memory limit stops the source from receiving.
+                    permit.setPayloadBytes(applicationJobQueue.jobMemoryLimitBytes());
+                    permit.queued();
                     assertEquals(
                             1, applicationJobQueue.snapshot().effectiveMaxQueuedApplicationJobs());
                     assertEquals(1, applicationJobQueue.snapshot().permitsInUse());

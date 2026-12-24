@@ -12,9 +12,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
@@ -31,6 +33,8 @@ import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
@@ -40,6 +44,7 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationSt
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
+import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -56,6 +61,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -272,6 +279,8 @@ final class ZLinkLocationRuntimeHostStartupTest {
             assertTrue(locationRuntime.isOwnerAdmissionOpen());
             monotonicNanos.addAndGet(
                     ZLinkTimerAdmissionTestRuntime.stallOf(renewInterval, renewTimeout).toNanos());
+            assertFalse(locationRuntime.isOwnerAdmissionOpen());
+            assertRemoteMessageIsRefused(runtime);
             ZLinkTimerAdmissionTestRuntime.latch(locationRuntime);
             assertFalse(locationRuntime.isOwnerAdmissionOpen());
 
@@ -364,6 +373,37 @@ final class ZLinkLocationRuntimeHostStartupTest {
     private static ZLinkFrameworkErrorKind failureKind(CompletableFuture<?> operation) {
         var failure = assertThrows(CompletionException.class, operation::join);
         return assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind();
+    }
+
+    /** A received message holds its job permit already and must not enter the closed Spot queue. */
+    private static void assertRemoteMessageIsRefused(ZLinkFrameworkRuntime runtime)
+            throws Exception {
+        var ingress =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, 1, 1, 1));
+        var payload = Message.from("remote");
+        var refused =
+                ZLinkSpotRuntimeTesting.admitRemoteSpotRoute(
+                                runtime,
+                                "probe",
+                                new ZLinkBackendReceived(
+                                        Optional.of(RoutingId.from("remote-node")),
+                                        Optional.of("probe"),
+                                        Optional.empty(),
+                                        List.of(payload),
+                                        null),
+                                ingress.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE))
+                        .toCompletableFuture();
+        var failure =
+                assertThrows(ExecutionException.class, () -> refused.get(1, TimeUnit.SECONDS));
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind(),
+                () -> failure.getCause().toString());
+        assertEquals(0, ingress.snapshot().permitsInUse());
+        assertTrue(payload.empty(), "the refused message must release its payload");
     }
 
     private static String request(String value) throws Exception {

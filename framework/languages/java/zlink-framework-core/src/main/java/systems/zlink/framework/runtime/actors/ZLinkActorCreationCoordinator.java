@@ -127,7 +127,7 @@ public final class ZLinkActorCreationCoordinator
                                         getOrCreate,
                                         deadline,
                                         Set.of(),
-                                        caller.completion()),
+                                        caller),
                                 deadline),
                 ignored -> {});
     }
@@ -151,7 +151,7 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            CompletableFuture<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return locations
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
@@ -240,7 +240,7 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            CompletableFuture<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return selectTarget(actorType, excludedTargets, terminal)
                 .thenCompose(
                         target ->
@@ -268,7 +268,7 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMeshNodeDescriptor target,
             EntrySpot entry,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            CompletableFuture<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         String key = ZLinkAuthorityKeyCodec.actor(actorId);
         byte[] creating =
                 authorities.encode(
@@ -375,7 +375,10 @@ public final class ZLinkActorCreationCoordinator
                                             operation.operationIdLow(),
                                             deadline);
                             return node.requestActorCreate(
-                                            target.rid(), intent, remainingTimeout(deadline))
+                                            target.rid(),
+                                            intent,
+                                            remainingTimeout(deadline),
+                                            terminal)
                                     .thenCompose(
                                             response ->
                                                     completedOrExcluded(
@@ -395,8 +398,10 @@ public final class ZLinkActorCreationCoordinator
                                                                             terminal)))
                                     .exceptionallyCompose(
                                             failure -> {
-                                                return locations
-                                                        .readCreationTerminal(operation, OPEN)
+                                                return ZLinkStoreLifetime.afterFailure(
+                                                                unwrap(failure),
+                                                                locations.readCreationTerminal(
+                                                                        operation, OPEN))
                                                         .thenCompose(
                                                                 read ->
                                                                         read

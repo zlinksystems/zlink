@@ -93,7 +93,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
@@ -371,8 +370,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         pumpClaim = (Supplier<ClaimedRecord>) value;
     }
 
-    // The pump executor alone reads and writes it; close reads it after the pump terminates.
-    private RawMulticastFanout pendingRawMulticast;
+    // Pump-confined: mirrors the poller's POLLIN registration so unchanged turns skip state lane.
+    private boolean receiveReadableEnabled = true;
     // Pump-confined: the source connection whose receive this rotation already recorded.
     private ZLinkServiceTopologyRegistry.Peer rotationReceivePeer;
     private long rotationReceiveGeneration;
@@ -2568,7 +2567,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return requestDurable(
                 request.targetNodeRid(),
                 () -> canRequestCanonicalActorJoin(request) ? record : null,
-                (prepared, remaining, admission, terminal, progress) ->
+                (prepared, remaining, admission, terminal) ->
                         port.requestMessagesTo(
                                 requireStarted(),
                                 request.targetNodeRid(),
@@ -2583,7 +2582,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 terminal,
                                 null,
                                 admission,
-                                progress),
+                                caller),
                 timeout,
                 null,
                 request.targetNodeGeneration(),
@@ -3162,7 +3161,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         terminal,
                                         frames,
                                         requestAdmission,
-                                        (admittedTimeout, progress) ->
+                                        admittedTimeout ->
                                                 port.requestMessagesTo(
                                                         requireStarted(),
                                                         targetNodeRid,
@@ -3184,7 +3183,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                         List.of()),
                                                         terminal,
                                                         null,
-                                                        requestAdmission),
+                                                        requestAdmission,
+                                                        operation),
                                         targetNodeGeneration);
                             })
                     .whenComplete(
@@ -3806,7 +3806,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             },
                             List.of(),
                             requestAdmission,
-                            (admittedTimeout, progress) -> {
+                            admittedTimeout -> {
                                 BiConsumer<List<byte[]>, Throwable> finished =
                                         (replyFrames, failure) ->
                                                 finishInstanceSpotRequest(
@@ -3840,7 +3840,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                     admittedTimeout,
                                                     requestAdmission,
                                                     finished,
-                                                    progress);
+                                                    operation);
                                 } catch (RuntimeException | Error failure) {
                                     finished.accept(null, failure);
                                     submitted = CompletableFuture.completedStage(null);
@@ -4281,7 +4281,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                             receiver,
                                                             frames,
                                                             requestAdmission,
-                                                            (admittedTimeout, progress) ->
+                                                            admittedTimeout ->
                                                                     port.requestMessagesTo(
                                                                             current,
                                                                             actor.nodeRid(),
@@ -4297,7 +4297,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                             receiver,
                                                                             null,
                                                                             requestAdmission,
-                                                                            progress),
+                                                                            completion),
                                                             target.targetNodeGeneration());
                                                 },
                                                 discardReply)
@@ -4996,19 +4996,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     public CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> requestActorCreate(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.ActorCreateIntent intent,
-            Duration timeout) {
-        return requestActorCreate(
-                targetNodeRid, intent, timeout, intent.operationHigh(), intent.operationLow());
-    }
-
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> requestActorCreate(
-            RoutingId targetNodeRid,
-            ZLinkInternalMeshNode.ActorCreateIntent intent,
             Duration timeout,
-            long operationHigh,
-            long operationLow) {
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
+        long operationHigh = intent.operationHigh();
+        long operationLow = intent.operationLow();
         if (targetNodeRid.equals(routingId)) {
             long localGeneration = lifecycleGeneration();
             if (intent.reservation().targetNodeGeneration() != localGeneration
@@ -5023,6 +5016,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             routingId, localGeneration, operationHigh, operationLow, intent));
         }
         long correlation = allocateCorrelation();
+        var request =
+                ZLinkServiceOperationRegistry
+                        .<ZLinkInternalMeshNode.ActorCreateResponse>prepareOperation(
+                                ZLinkServiceOperationIds.next());
+        request.sentFor(application);
         return requestDurable(
                 targetNodeRid,
                 () -> {
@@ -5050,15 +5048,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 targetNodeRid,
                                 frames.stream().map(Message::toByteArray).toList()),
                 null,
-                intent.reservation().targetNodeGeneration());
+                intent.reservation().targetNodeGeneration(),
+                request);
     }
 
     @Override
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> requestUserSpotCreate(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.UserSpotCreateIntent intent,
-            Duration timeout) {
-        return requestUserSpotCreate(targetNodeRid, intent, timeout, 0, allocateCorrelation());
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
+        return requestUserSpotCreate(
+                targetNodeRid, intent, timeout, 0, allocateCorrelation(), application);
     }
 
     CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> requestUserSpotCreate(
@@ -5066,7 +5067,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             ZLinkInternalMeshNode.UserSpotCreateIntent intent,
             Duration timeout,
             long operationHigh,
-            long operationLow) {
+            long operationLow,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
         if (targetNodeRid.equals(routingId)) {
@@ -5114,6 +5116,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     ZLinkServiceOperationRegistry.Operation<
                                     ZLinkInternalMeshNode.UserSpotCreateResponse>
                             operation = operations.registerOnOwner(remainingTimeout);
+                    operation.sentFor(application);
                     long attemptCorrelation = allocateCorrelation();
                     ZLinkServiceM6BWireCodec.UserSpotCreate command =
                             new ZLinkServiceM6BWireCodec.UserSpotCreate(
@@ -5137,7 +5140,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             },
                             List.of(),
                             null,
-                            (admittedTimeout, progress) ->
+                            admittedTimeout ->
                                     port.requestTo(
                                             requireStarted(),
                                             targetNodeRid,
@@ -5160,7 +5163,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                         replyFrames == null
                                                                 ? List.of()
                                                                 : replyFrames);
-                                            }),
+                                            },
+                                            operation),
                             intent.reservation().targetNodeGeneration());
                     return operation.completion();
                 });
@@ -5243,7 +5247,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCloseResponse> requestUserSpotClose(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.UserSpotCloseIntent intent,
-            Duration timeout) {
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
         if (targetNodeRid.equals(routingId)) {
@@ -5288,6 +5293,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     ZLinkServiceOperationRegistry.Operation<
                                     ZLinkInternalMeshNode.UserSpotCloseResponse>
                             operation = operations.registerOnOwner(remainingTimeout);
+                    operation.sentFor(application);
                     ZLinkServiceM6BWireCodec.UserSpotClose command =
                             new ZLinkServiceM6BWireCodec.UserSpotClose(
                                     correlation,
@@ -5308,7 +5314,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             },
                             List.of(),
                             null,
-                            (admittedTimeout, progress) ->
+                            admittedTimeout ->
                                     port.requestTo(
                                             requireStarted(),
                                             targetNodeRid,
@@ -5331,7 +5337,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                         replyFrames == null
                                                                 ? List.of()
                                                                 : replyFrames);
-                                            }),
+                                            },
+                                            operation),
                             intent.target().targetNodeGeneration());
                     return operation.completion();
                 });
@@ -5740,7 +5747,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         terminal,
                                         frames,
                                         requestAdmission,
-                                        (admittedTimeout, progress) ->
+                                        admittedTimeout ->
                                                 port.requestMessagesTo(
                                                         router,
                                                         target,
@@ -5760,7 +5767,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                         List.of()),
                                                         terminal,
                                                         admission,
-                                                        requestAdmission)),
+                                                        requestAdmission,
+                                                        completion)),
                         ZLinkBackendReceived::close,
                         completion)
                 .whenComplete(
@@ -5866,6 +5874,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public CompletionStage<Void> awaitSentRequests() {
+        return port.sentRequests.awaitAnswered();
+    }
+
+    @Override
     public void close() {
         var operation = new LogicalCloseOperation();
         if (logicalClose.compareAndSet(null, operation)) {
@@ -5877,12 +5890,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 if (currentPump != null) {
                     currentPump.shutdownNow();
                     currentPump.close();
-                }
-                // The pump has stopped, so the children of its unfinished fanout end here.
-                RawMulticastFanout fanout = pendingRawMulticast;
-                pendingRawMulticast = null;
-                if (fanout != null) {
-                    fanout.close();
                 }
                 pendingReplyRelays
                         .values()
@@ -5961,6 +5968,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         pumpTurn(pumpSocket);
     }
 
+    void signalReceiveOwnerForTest() {
+        port.signalReceiveOwner(router);
+    }
+
     private void startPump() {
         RouterSocket pumpSocket = requireStarted();
         // 수신 pump는 platform thread다. 가상 thread로 두면 blocking 수신에서 지연이 쌓인다.
@@ -5974,6 +5985,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         Thread.ofPlatform().name("zlink-jvm-raw-mesh-" + meshName).factory());
         pumpRotation = () -> pumpTurn(pumpSocket);
         pumpClaim = () -> claimRecord(pumpSocket);
+        receiveReadableEnabled = true;
         pump.execute(pumpRotation);
     }
 
@@ -5988,14 +6000,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         // on receive turns even when ordinary capacity is exhausted.
         do {
             if (logicalClose.get() != null) return;
+            boolean waitingForPermit = pendingReceiveAcquire.get() != null;
+            boolean desiredReadable = !waitingForPermit;
+            if (receiveReadableEnabled != desiredReadable) {
+                // Suppress POLLIN while waiting for a host permit so queued readable frames do not
+                // spin the pump thread. Completions, outbound retries, route/connection events, and
+                // management wake timers remain active.
+                port.setReceiveReadableEnabled(pumpSocket, desiredReadable);
+                receiveReadableEnabled = desiredReadable;
+            }
+            // Spec 05 §3: a receive pause ends only by reading, so the ROUTER is read until empty
+            // even when nothing signals that it is readable.
+            boolean endingPause = !waitingForPermit && liveness.isReceivePaused();
             long waitStartedAt = nanoTime.getAsLong();
             int ready =
-                    pendingRawMulticast != null && pendingReceiveAcquire.get() == null
-                            ? port.waitForReady(pumpSocket, Duration.ZERO)
-                            : port.waitForManagementReady(
-                                    pumpSocket,
-                                    managementDeadlineNanos(waitStartedAt),
-                                    waitStartedAt);
+                    port.waitForManagementReady(
+                            pumpSocket,
+                            endingPause ? waitStartedAt : managementDeadlineNanos(waitStartedAt),
+                            waitStartedAt);
             // The existing pump observes both snapshots before waking logical admission.
             if ((ready
                             & (ZLinkJavaSocketReceivePoller.ROUTE_CHANGED
@@ -6004,8 +6026,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 observeTransportState(ready);
             }
             drainPeerCloseRequests();
-            if ((ready & ZLinkJavaSocketReceivePoller.READABLE) != 0
-                    || pendingRawMulticast != null) {
+            if (endingPause
+                    || (!waitingForPermit
+                            && (ready & ZLinkJavaSocketReceivePoller.READABLE) != 0)) {
                 drainIngressBatch(pumpSocket, null);
             } else {
                 runPumpManagement(port.inStateLane(() -> managePump(pumpManagement)));
@@ -6057,8 +6080,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             ZLinkApplicationJobQueue.Permit nextPermit;
             long receivedBytes;
             int count;
-            int budget;
-            boolean budgetReserved;
+            boolean drained;
 
             boolean exhausted() {
                 return count >= MAX_INGRESS_BATCH
@@ -6071,20 +6093,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
             boolean acquirePermit() {
                 var queue = applicationJobQueue;
-                if (queue != null && queue == budgetQueue) {
-                    if (!budgetReserved) {
-                        budgetReserved = true;
-                        budget =
-                                queue.reserveRotationBudget(
-                                        MAX_INGRESS_BATCH - count - (nextPermit == null ? 0 : 1));
-                    }
-                    if (nextPermit != null) return true;
-                    if (budget > 0) {
-                        nextPermit = queue.takeRotationPermit();
-                        budget--;
-                        return true;
-                    }
-                }
                 if (nextPermit != null) return true;
                 if (queue == null) return true;
                 nextPermit =
@@ -6100,42 +6108,35 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 return nextPermit != null;
             }
 
-            void dispatchFanout() {
-                while (pendingRawMulticast != null
-                        && pendingReceiveAcquire.get() == null
-                        && !exhausted()
-                        && acquirePermit()) {
-                    var permit = nextPermit;
-                    nextPermit = null;
-                    try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
-                        continueRawMulticast(pendingRawMulticast);
-                    } finally {
-                        if (permit != null) permit.abandonReservation();
-                    }
-                    count++;
-                }
-            }
-
             @Override
             public Runnable get() {
+                boolean waitingForPermit = pendingReceiveAcquire.get() != null;
+                if (waitingForPermit) liveness.pauseAll(nanoTime.getAsLong());
                 Runnable afterManagement = grant == null ? managePump(pumpManagement) : null;
+                if (waitingForPermit) return afterManagement;
                 try {
-                    while (pendingRawMulticast == null
-                            && !exhausted()
-                            && (nextPermit != null || budget > 0 || applicationJobQueue == null)) {
-                        if (nextPermit == null && budget > 0) {
-                            nextPermit = budgetQueue.takeRotationPermit();
-                            budget--;
+                    while (!exhausted()) {
+                        if (budgetQueue != null && nextPermit == null) {
+                            nextPermit =
+                                    budgetQueue.reserveAvailable(
+                                            ZLinkApplicationJobQueue.Origin.REMOTE);
+                            if (nextPermit == null) {
+                                break;
+                            }
                         }
                         var record = pumpClaim.get();
-                        if (record == null) break;
+                        if (record == null) {
+                            drained = true;
+                            break;
+                        }
+                        long recordBytes = retainedBytes(record.inbound.received().parts());
+                        if (nextPermit != null) {
+                            nextPermit.setPayloadBytes(recordBytes);
+                        }
                         records.add(record);
                         record.permit = nextPermit;
                         nextPermit = null;
-                        receivedBytes =
-                                Math.addExact(
-                                        receivedBytes,
-                                        retainedBytes(record.inbound.received().parts()));
+                        receivedBytes = Math.addExact(receivedBytes, recordBytes);
                         count++;
                         // Dispatch creates fanout outside the lane, before the next native record.
                         if (record.command != CommandCase.COMMAND_NOT_SET
@@ -6193,20 +6194,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     }
                 }
                 if (nextPermit != null) nextPermit.abandonReservation();
-                if (budget > 0) budgetQueue.abandonRotationBudget(budget);
                 records.clear();
             }
         }
         rotationReceivePeer = null;
         try (var rotation = new Rotation()) {
             rotation.nextPermit = grant;
-            if (pendingReceiveAcquire.get() == null
-                    && logicalClose.get() == null
-                    && pendingRawMulticast == null) rotation.acquirePermit();
+            if (pendingReceiveAcquire.get() == null && logicalClose.get() == null)
+                rotation.acquirePermit();
             Runnable afterManagement = port.inStateLane(rotation);
             runPumpManagement(afterManagement);
-            rotation.dispatchFanout();
             rotation.dispatchClaimed();
+            if (rotation.drained) liveness.resumeAllEmpty(nanoTime.getAsLong());
         }
     }
 
@@ -7563,26 +7562,39 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         continueRawMulticast(fanout);
     }
 
-    // Spec 04 application job queue: a 1:N fanout posts no more children than the permits it
-    // holds. With an application job queue, each permit of this source posts one child. The rest
-    // stay here while the source's single waiter obtains its next permit, and the source receives
-    // nothing else until the last child is posted.
+    // Spec 04 §3: the first child of a 1:N Logical Multicast reuses the record's receive permit;
+    // the 2nd..Nth children are already in memory, so they acquire immediately without waiting
+    // while still accounting in queued jobs and job memory.
     private void continueRawMulticast(RawMulticastFanout fanout) {
-        pendingRawMulticast = null;
         try {
-            while (fanout.hasNext()) {
+            if (fanout.hasNext()) {
                 fanout.postNext();
-                if (applicationJobQueue != null) break;
+            }
+            var queue = applicationJobQueue;
+            while (fanout.hasNext()) {
+                if (queue == null) {
+                    fanout.postNext();
+                    continue;
+                }
+                ZLinkApplicationJobQueue.Permit childPermit;
+                try {
+                    childPermit = queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.REMOTE);
+                } catch (java.util.concurrent.CancellationException closed) {
+                    // Normal shutdown: close remaining children quietly instead of logging error.
+                    break;
+                }
+                childPermit.setPayloadBytes(retainedBytes(fanout.parts));
+                try (var ignored = ZLinkApplicationJobContext.enter(childPermit)) {
+                    fanout.postNext();
+                } finally {
+                    childPermit.abandonReservation();
+                }
             }
         } catch (RuntimeException | Error failed) {
             fanout.close();
             throw failed;
         }
-        if (fanout.hasNext()) {
-            pendingRawMulticast = fanout;
-        } else {
-            fanout.close();
-        }
+        fanout.close();
     }
 
     // A received Logical Multicast whose children are not all posted yet. It owns the decoded
@@ -9265,8 +9277,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             var ack = record.getLivenessAck();
             long confirmation =
                     liveness.confirmationOf(inbound.source(), connection, ack.getProbeId());
-            liveness.acknowledge(
-                    inbound.source(), connection, ack.getProbeId(), System.nanoTime());
+            liveness.acknowledge(inbound.source(), connection, ack.getProbeId(), System.nanoTime());
             storeContacts.acknowledged(inbound.source(), connection, confirmation, ack);
         }
     }
@@ -9764,7 +9775,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return requestDurable(
                 target,
                 prepare,
-                (frames, remaining, bindingAdmission, terminal, progress) ->
+                (frames, remaining, bindingAdmission, terminal) ->
                         port.requestTo(
                                 requireStarted(),
                                 target,
@@ -9773,7 +9784,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 decodeReply,
                                 bindingAdmission,
                                 terminal,
-                                progress),
+                                caller),
                 timeout,
                 admission,
                 targetLifecycleGeneration,
@@ -9783,7 +9794,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private <P, T> CompletionStage<T> requestDurable(
             RoutingId target,
             Supplier<P> prepare,
-            ZLinkJavaDurableRequest.ProgressSubmit<P, T> submit,
+            ZLinkJavaDurableRequest.PreparedSubmit<P, T> submit,
             Duration timeout,
             CompletableFuture<Void> admission,
             long targetLifecycleGeneration,
@@ -9800,7 +9811,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 },
                 submit,
                 () -> observePeerRoute(target, targetLifecycleGeneration),
-                (changed, ended) -> onPeerStateChanged(target, changed, ended),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 timeout,
                 operations,
@@ -9865,7 +9876,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             BiConsumer<T, Throwable> terminal,
             List<Message> frames,
             CompletableFuture<Void> requestAdmission,
-            BiFunction<Duration, ZLinkServiceRequestProgress, CompletionStage<?>> submit) {
+            Function<Duration, CompletionStage<?>> submit) {
         return admitRequest(
                 target, registry, caller, terminal, frames, requestAdmission, submit, 0);
     }
@@ -9877,7 +9888,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             BiConsumer<T, Throwable> terminal,
             List<Message> frames,
             CompletableFuture<Void> requestAdmission,
-            BiFunction<Duration, ZLinkServiceRequestProgress, CompletionStage<?>> submit,
+            Function<Duration, CompletionStage<?>> submit,
             long targetLifecycleGeneration) {
         if (requestAdmission != null)
             caller.whenComplete(
@@ -9886,11 +9897,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     });
         return ZLinkJavaDurableRequest.attempt(
                 List::of,
-                (ignored, remaining, admission, completed, progress) ->
-                        submit.apply(remaining, progress),
+                (ignored, remaining, admission, completed) -> submit.apply(remaining),
                 () -> observePeerRoute(target, targetLifecycleGeneration),
                 () -> connectionAttemptsFor(target),
-                (changed, ended) -> onPeerStateChanged(target, changed, ended),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 registry,
                 caller,
@@ -9898,6 +9908,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 requestAdmission,
                 () -> Message.closeAll(frames),
                 telemetryHost);
+    }
+
+    /** A request that waits for its connection is not out, even when an earlier attempt was. */
+    private AutoCloseable waitForPeer(
+            RoutingId target,
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            Runnable changed,
+            Runnable ended) {
+        caller.retractSent(port.sentRequests);
+        return onPeerStateChanged(target, changed, ended);
     }
 
     private record PeerCloseRequest(long connectionIntentId, String endpoint) {}

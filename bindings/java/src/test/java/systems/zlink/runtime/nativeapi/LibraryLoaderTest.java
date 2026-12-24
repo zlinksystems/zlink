@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -60,6 +61,22 @@ class LibraryLoaderTest {
 
         assertEquals(extracted, repaired);
         assertArrayEquals(resourceBytes(), Files.readAllBytes(repaired));
+    }
+
+    @Test
+    void extractsListedDependenciesNextToTheMacLibraryUnchanged() throws IOException {
+        // Fake resources in src/test/resources/native/darwin-test.
+        List<String> dependencies = LibraryLoader.dependencyNames("darwin", "test");
+        Path library = LibraryLoader.extractCachedBundle(
+                "darwin", "test", dependencies, temporaryDirectory.resolve("cache"));
+
+        assertEquals(List.of("libcrypto.3.dylib", "libssl.3.dylib"), dependencies);
+        assertEquals("libzlink.dylib", library.getFileName().toString());
+        for (String name : List.of("libzlink.dylib", "libcrypto.3.dylib", "libssl.3.dylib")) {
+            assertArrayEquals(resourceBytes("/native/darwin-test/" + name),
+                    Files.readAllBytes(library.resolveSibling(name)));
+        }
+        assertEquals(List.of(), LibraryLoader.dependencyNames("linux", "test"));
     }
 
     @Test
@@ -132,9 +149,13 @@ class LibraryLoaderTest {
     private record ProcessResult(int exitCode, String output) {}
 
     private byte[] resourceBytes() throws IOException {
-        try (var in = LibraryLoaderTest.class.getResourceAsStream(RESOURCE)) {
+        return resourceBytes(RESOURCE);
+    }
+
+    private byte[] resourceBytes(String resource) throws IOException {
+        try (var in = LibraryLoaderTest.class.getResourceAsStream(resource)) {
             if (in == null)
-                throw new IOException("missing test resource: " + RESOURCE);
+                throw new IOException("missing test resource: " + resource);
             return in.readAllBytes();
         }
     }

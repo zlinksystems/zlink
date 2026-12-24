@@ -110,6 +110,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -598,6 +599,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public void setMessageFlowTracer(ZLinkMessageFlowTracer flow) {
         this.flow = flow;
+    }
+
+    void reportSessionPushEncodeFailure(ZLinkActor actor, Object message, Throwable failure) {
+        if (flow != null) {
+            flow.reportEncodeFailure(
+                    ZLinkDispatchErrorSurface.STREAM_SESSION,
+                    ZLinkDispatchMessageKind.SEND,
+                    ZLinkPayloadEncoding.resolvePacketName(message),
+                    null,
+                    null,
+                    actor.context().actorId(),
+                    failure);
+        }
     }
 
     ZLinkFlowContext.Scope enterApplicationFlow() {
@@ -4579,8 +4593,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     /** Compares the notification identity in the Actor turn (Session-Actor binding §7). */
     public CompletionStage<Void> notifyDisconnected(
             ZLinkActor actor, ZLinkSessionDisconnected identity) {
+        var started = new AtomicBoolean();
+        Supplier<CompletionStage<Void>> notification =
+                () -> {
+                    started.set(true);
+                    return notifyDisconnectedOnLane(actor, identity);
+                };
         return submitActorDispatch(
-                actor.context().actorId(), () -> notifyDisconnectedOnLane(actor, identity));
+                        null,
+                        actor.context().actorId(),
+                        notification,
+                        null,
+                        turn -> dispatches.enqueueDisconnect(turn, notification))
+                // The closing runtime ends the Actor of a notification that it did not start.
+                .exceptionallyCompose(
+                        failure ->
+                                closing() && !started.get()
+                                        ? CompletableFuture.completedFuture(null)
+                                        : CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<Void> notifyDisconnectedOnLane(
@@ -4700,6 +4730,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 actor,
                                 ZLinkActorDispatchSerials.Caller.current())
                         .thenApply(ignored -> null));
+    }
+
+    /** Whether this runtime ends its Actors because the host stops. */
+    public boolean closing() {
+        return closeStage.get() != null;
     }
 
     public void close() {

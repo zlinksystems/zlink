@@ -337,7 +337,7 @@ for (const discovery of ['absent', 'newer'] as const) {
     test(`creation ingress uses received sender G ${senderGeneration} with ${discovery} discovery`, async () => {
       const f = await fixture(discovery);
       try {
-        const owner = await f.raw.reserveLocalIngress();
+        const owner = await f.raw.reserveLocalIngress(0);
         const record = {
           kind: 'actorCreate',
           sourceNodeRid: 'target',
@@ -495,7 +495,7 @@ for (const senderGeneration of [7n, 8n]) {
           sessionOwnerLeaseGeneration: 1n
         })
       });
-      const owner = await f.raw.reserveLocalIngress();
+      const owner = await f.raw.reserveLocalIngress(0);
       Object.defineProperty(f.raw.mailbox, 'tryEnqueue', {
         value: (record: ServiceMailboxRecord) => {
           accepted = true;

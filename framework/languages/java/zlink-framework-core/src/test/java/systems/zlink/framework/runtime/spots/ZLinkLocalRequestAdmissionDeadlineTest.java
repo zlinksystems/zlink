@@ -105,12 +105,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             var node = host.primaryNode();
             var target = host.spotLifecycle().spotActivationFor("room-a").backendSpot;
             var executor = Executors.newSingleThreadExecutor();
-            try (var held =
-                    queue.acquire(
-                                    systems.zlink.framework.runtime.internal.dispatch
-                                            .ZLinkApplicationJobQueue.Origin.REMOTE)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS)) {
+            try (var held = holdMemoryLimit(queue)) {
                 var submitted =
                         executor.submit(
                                 () ->
@@ -189,10 +184,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             createLocalTargets(runtime);
             var queue = options.registration().applicationJobQueue();
             ZLinkRequestStage<String> result;
-            try (var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS)) {
+            try (var held = holdMemoryLimit(queue)) {
                 result = submitLocal(runtime, actor, Duration.ofSeconds(1), true);
                 awaitCapacityWaiter(queue);
                 assertFalse(result.admitted().toCompletableFuture().isDone());
@@ -217,10 +209,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         options, new ZLinkJavaBackendAdapterFactory())) {
             createLocalTargets(runtime);
             var queue = options.registration().applicationJobQueue();
-            try (var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS)) {
+            try (var held = holdMemoryLimit(queue)) {
                 var result = submitLocal(runtime, actor, Duration.ofMillis(100), false);
                 var replyFailure =
                         assertThrows(
@@ -252,10 +241,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         options, new ZLinkJavaBackendAdapterFactory())) {
             createLocalTargets(runtime);
             var queue = options.registration().applicationJobQueue();
-            try (var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS)) {
+            try (var held = holdMemoryLimit(queue)) {
                 var result = submitLocal(runtime, actor, Duration.ofSeconds(1), false);
                 awaitCapacityWaiter(queue);
                 assertTrue(result.toCompletableFuture().cancel(false));
@@ -314,10 +300,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                             .orElseThrow();
             var queue = options.registration().applicationJobQueue();
             ZLinkRequestStage<String> result;
-            try (var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                            .toCompletableFuture()
-                            .get()) {
+            try (var held = holdMemoryLimit(queue)) {
                 // One local waiter primes the queue's backlog event at its capacity of one.
                 var sentinel =
                         queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL).toCompletableFuture();
@@ -403,10 +386,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 var queue = options.registration().applicationJobQueue();
                 ZLinkRequestStage<String> result;
                 CompletionStage<String> continuation;
-                try (var held =
-                        queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                                .toCompletableFuture()
-                                .get(2, TimeUnit.SECONDS)) {
+                try (var held = holdMemoryLimit(queue)) {
                     result = submitLocal(runtime, true, Duration.ofSeconds(1), true);
                     awaitCapacityWaiter(queue);
                     continuation =
@@ -459,10 +439,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 var dispatcherTurn = new AtomicReference<Boolean>();
                 ZLinkRequestStage<String> result;
                 CompletionStage<?> continuation;
-                try (var held =
-                        queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                                .toCompletableFuture()
-                                .join()) {
+                try (var held = holdMemoryLimit(queue)) {
                     result = submitLocal(runtime, actor, Duration.ofSeconds(1), true);
                     ZLinkRequestStages.ownerAdmission(result)
                             .whenComplete(
@@ -723,6 +700,15 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         .requestToSpot("room-a", probe)
                         .timeout(timeout)
                         .submit(String.class);
+    }
+
+    private static ZLinkApplicationJobQueue.Permit holdMemoryLimit(ZLinkApplicationJobQueue queue) {
+        // Spec §3: LOCAL/REMOTE sources wait only when job memory >= limit.
+        var held =
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.setPayloadBytes(queue.jobMemoryLimitBytes());
+        held.queued();
+        return held;
     }
 
     private void awaitCapacityWaiter(ZLinkApplicationJobQueue queue) {
