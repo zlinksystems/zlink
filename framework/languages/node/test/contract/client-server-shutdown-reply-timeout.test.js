@@ -131,115 +131,23 @@ function submitRawReply(router, received, payload) {
   return router.reply(received.routingId, received.replyToken).message(msg).submit();
 }
 
-test('ClientServer reply drain lowers sendTimeout monotonically and disables wait on 0/close', async () => {
+test('A ClientServer ROUTER never waits for room to send, before or during shutdown', async () => {
   const { router, writes } = createFakeRouter(1000);
-  const registration = createServerOnlyRegistration('work');
-  const registry = new ZLinkChannelSocketRegistry(registration, createFakeAdapter(router), {});
-
-  assert.equal(registry.channelRouter('work'), router);
-  assert.equal(router.sendTimeout, 1000);
-
-  // Drain lowers current 1000 -> 250.
-  registry.beginClientServerReplyDrain(250);
-  assert.equal(router.sendTimeout, 250);
-
-  // Higher remaining deadline must NOT raise current 250 -> 500.
-  registry.beginClientServerReplyDrain(500);
-  assert.equal(router.sendTimeout, 250);
-
-  // Lower remaining deadline lowers 250 -> 120.
-  registry.beginClientServerReplyDrain(120);
-  assert.equal(router.sendTimeout, 120);
-
-  // Negative/infinite (-1) is lowered to remaining deadline.
-  router.sendTimeout = -1;
-  registry.beginClientServerReplyDrain(80);
-  assert.equal(router.sendTimeout, 80);
-
-  // Non-finite or non-positive remaining sets 0.
-  registry.beginClientServerReplyDrain(Number.NaN);
-  assert.equal(router.sendTimeout, 0);
-
-  // Explicit disable sets 0.
-  router.sendTimeout = 1000;
-  registry.disableClientServerReplyWait();
-  assert.equal(router.sendTimeout, 0);
-
-  // Already 0 stays 0.
-  registry.beginClientServerReplyDrain(100);
-  assert.equal(router.sendTimeout, 0);
-
-  // refreshClientServerReplyDrain keeps it at 0 once disabled.
-  registry.refreshClientServerReplyDrain();
-  assert.equal(router.sendTimeout, 0);
-
-  assert.ok(writes.length >= 6);
-  await registry.dispose();
-});
-
-test('ZLinkChannelRuntimeManager.dispose disables ClientServer reply wait (queue-closed/close path)', async () => {
-  const { router } = createFakeRouter(1000);
-  const registration = createServerOnlyRegistration('work');
-  const manager = new ZLinkChannelRuntimeManager(registration, createFakeAdapter(router), {});
-
-  assert.equal(manager.clientServerServerSocket('work'), router);
-  assert.equal(router.sendTimeout, 1000);
-
-  await manager.dispose();
-  assert.equal(router.sendTimeout, 0);
-});
-
-test('ClientServer ROUTER draining with positive sendTimeout still delivers live client reply', async () => {
-  const context = zlink.createContext();
-  const rawRouter = zlink.createRouterSocket(context);
-  const wrappedRouter = wrapSocket(rawRouter);
-  const dealer = zlink.createDealerSocket(context);
-  const wrappedDealer = wrapSocket(dealer);
-  const completionPoller = ownCompletions(context, dealer);
-  const registration = createServerOnlyRegistration('work');
-  const registry = new ZLinkChannelSocketRegistry(
-    registration,
-    createFakeAdapter(wrappedRouter),
+  const manager = new ZLinkChannelRuntimeManager(
+    createServerOnlyRegistration('work'),
+    createFakeAdapter(router),
     {}
   );
 
-  try {
-    rawRouter.bind('tcp://127.0.0.1:0');
-    const endpoint = rawRouter.options.lastEndpoint;
-    dealer.connect(endpoint);
-    assert.equal(registry.channelRouter('work'), wrappedRouter);
-    assert.equal(rawRouter.options.sendTimeout, 1000);
+  assert.equal(manager.clientServerServerSocket('work'), router);
+  assert.equal(router.sendTimeout, 0);
 
-    const reqMsg = zlink.Message.from(Buffer.from('live-req'));
-    const replyPromise = wrappedDealer.request(reqMsg, 2000);
-
-    const received = await receiveRaw(rawRouter);
-    try {
-      // Enter drain with a positive remaining deadline (500ms).
-      registry.beginClientServerReplyDrain(500);
-      assert.ok(rawRouter.options.sendTimeout > 0 && rawRouter.options.sendTimeout <= 500);
-      assert.notEqual(submitRawReply(rawRouter, received, 'live-ok'), false);
-    } finally {
-      received.close();
-    }
-
-    const parts = await replyPromise;
-    try {
-      assert.equal(Buffer.from(parts[0].data()).toString(), 'live-ok');
-    } finally {
-      for (const p of parts) p.close();
-    }
-  } finally {
-    await registry.dispose().catch(() => {});
-    completionPoller.close();
-    dealer.close();
-    context.close();
-  }
+  await manager.dispose();
+  assert.deepEqual(writes, [0]);
 });
 
 test('ClientServer server shutdown completes within deadline when disconnected client leaves 12 held requests', async () => {
   const REQUEST_COUNT = 12;
-  const DRAIN_DEADLINE_MS = 200;
   const MAX_EXPECTED_MS = 2200;
 
   const context = zlink.createContext();
@@ -291,31 +199,17 @@ test('ClientServer server shutdown completes within deadline when disconnected c
     dealer.close();
     clientContext.close();
     await new Promise((resolve) => setTimeout(resolve, 100));
-    fs.writeSync(2, '[shutdown-reply-test] client closed, starting drain\n');
+    fs.writeSync(2, '[shutdown-reply-test] client closed, replying\n');
 
     const startedAt = performance.now();
-    if (typeof registry.beginClientServerReplyDrain === 'function') {
-      registry.beginClientServerReplyDrain(DRAIN_DEADLINE_MS);
-    }
-    fs.writeSync(
-      2,
-      `[shutdown-reply-test] drain sendTimeout=${rawRouter.options.sendTimeout}\n`
-    );
-
     let failedCount = 0;
     for (const received of held) {
-      if (typeof registry.refreshClientServerReplyDrain === 'function') {
-        registry.refreshClientServerReplyDrain();
-      }
       try {
         const ok = submitRawReply(rawRouter, received, 'late-reply');
         if (!ok) failedCount += 1;
       } catch {
         failedCount += 1;
       }
-    }
-    if (typeof registry.disableClientServerReplyWait === 'function') {
-      registry.disableClientServerReplyWait();
     }
     const elapsedMs = performance.now() - startedAt;
     fs.writeSync(
@@ -325,7 +219,7 @@ test('ClientServer server shutdown completes within deadline when disconnected c
 
     assert.ok(
       elapsedMs < MAX_EXPECTED_MS,
-      `Expected drain replies within ${MAX_EXPECTED_MS}ms (deadline=${DRAIN_DEADLINE_MS}ms, requests=${REQUEST_COUNT}), got ${Math.round(elapsedMs)}ms`
+      `Expected drain replies within ${MAX_EXPECTED_MS}ms (requests=${REQUEST_COUNT}), got ${Math.round(elapsedMs)}ms`
     );
   } finally {
     for (const received of held) received.close();
