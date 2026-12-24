@@ -1783,13 +1783,10 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         )
         {
             listenEndpoint ??= $"inproc://route-runtime-{Guid.NewGuid():N}";
-            var fixedRid = routingId is not null;
             var services = new ServiceCollection();
             services.AddZLinkFramework(options =>
             {
                 options.UseTestLocationStore();
-                if (fixedRid)
-                    options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromTicks(1);
                 if (pollingInterval is { } interval)
                     options.ConfigureLocations().PollingInterval = interval;
                 var node = options

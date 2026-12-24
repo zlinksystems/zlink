@@ -762,12 +762,15 @@ internal sealed partial class ZLinkProviderLocationRepository
                 pending
             );
             var metaKey = AuthorityMetaKey(request.Key);
+            var writerLease = WriterLeaseCondition();
             var conditions = new List<ZLinkStoreCondition>
             {
                 new ZLinkStoreCondition.Missing(metaKey),
                 target.DescriptorCondition,
                 target.OwnerCondition,
             };
+            if (writerLease.Key != OwnerKey(request.TargetOwner.OwnerId))
+                conditions.Add(writerLease);
             conditions.AddRange(capacityConditions);
             var mutations = new List<ZLinkStoreMutation>
             {
@@ -804,6 +807,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                         .ConfigureAwait(false)
                 )
                     return new ZLinkObjectReserveResult.PlacementCapacityExhausted();
+                await RequireLiveWriterLeaseAsync(_provider, writerLease, cancellationToken)
+                    .ConfigureAwait(false);
                 continue;
             }
             var applied = (ZLinkStoreWriteResult.Applied)result;
@@ -937,7 +942,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             : null;
         var requiresReleaseWait = active && !ownerLive && !actorClosing;
         if (requiresReleaseWait)
-            _ownerLeaseReleaseWait.Observe(currentOwner);
+            _ownerLeaseReleaseWait.Observe(
+                currentOwner,
+                StoreNowOf(owners[currentOwner.OwnerId])
+            );
         if (endedUserSpotId is not null && !discarded)
             members = await ReadEndedUserSpotMembersAsync(
                     endedUserSpotId,
@@ -994,7 +1002,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     ZLinkRetryAdvice.RetryAfterStateChange
                 );
             }
-            _ownerLeaseReleaseWait.Observe(memberOwnerToken);
+            _ownerLeaseReleaseWait.Observe(memberOwnerToken, StoreNowOf(memberOwner));
             conditions.Add(
                 new ZLinkStoreCondition.Version(AuthorityMetaKey(member.Key), member.Version)
             );
@@ -1010,7 +1018,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             releaseWaitElapsed = _ownerLeaseReleaseWait.HasElapsed(
                 currentOwner,
-                _ownerLeaseFencingMargin
+                StoreNowOf(owners[currentOwner.OwnerId])
             );
         }
         foreach (var member in members)
@@ -1019,7 +1027,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     member.Snapshot.OwnerId,
                     member.Snapshot.OwnerLeaseGeneration
                 ),
-                _ownerLeaseFencingMargin
+                StoreNowOf(owners[member.Snapshot.OwnerId])
             );
         if (!releaseWaitElapsed)
             throw new ZLinkFrameworkException(
@@ -1427,6 +1435,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             _provider,
             Prefix,
             fence,
+            WriterLeaseCondition(),
             participants,
             cancellationToken
         );
@@ -2560,10 +2569,11 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var key = AggregateKey(Prefix, fence);
+        var writerLease = WriterLeaseCondition();
         try
         {
             await inventory
-                .SealAsync(_provider, Prefix, fence, cancellationToken)
+                .SealAsync(_provider, Prefix, fence, writerLease, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ZLinkAggregateInventory.SealConflictException)
@@ -2578,6 +2588,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     new(
                         [
                             new ZLinkStoreCondition.Missing(key),
+                            writerLease,
                             await AggregateIsolationConditionAsync(participants, cancellationToken)
                                 .ConfigureAwait(false),
                         ],
@@ -3934,13 +3945,13 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     )
     {
-        await EnsureStoreFormatAsync(cancellationToken).ConfigureAwait(false);
+        var store = await RequirePreparedStoreAsync(cancellationToken).ConfigureAwait(false);
         var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
         return read switch
         {
             ZLinkStoreReadResult.Missing => new GenerationCounter(
                 key,
-                Volatile.Read(ref _generationFloor),
+                store.GenerationFloor,
                 new ZLinkStoreCondition.Missing(key)
             ),
             ZLinkStoreReadResult.Found found => new GenerationCounter(
@@ -3957,13 +3968,16 @@ internal sealed partial class ZLinkProviderLocationRepository
         var read = await _provider
             .ReadAsync(Key(Prefix + "clock"), cancellationToken)
             .ConfigureAwait(false);
-        return read switch
+        return StoreNowOf(read);
+    }
+
+    private static DateTimeOffset StoreNowOf(ZLinkStoreReadResult read) =>
+        read switch
         {
             ZLinkStoreReadResult.Missing missing => missing.StoreNow,
             ZLinkStoreReadResult.Found found => found.Value.StoreNow,
             _ => throw new InvalidOperationException(),
         };
-    }
 
     private static bool MatchesReservation(
         StoredAuthority? current,

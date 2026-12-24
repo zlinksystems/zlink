@@ -14020,13 +14020,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var locationStore = new ZLinkProviderLocationRepository(
             locationProvider,
             locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationOptions.OwnerLeaseFencingMargin * 3
         );
         locationStoreCapture?.Invoke(locationStore);
         var runtimeLocationStore = new ZLinkProviderLocationRepository(
             runtimeLocationProvider,
             locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationOptions.OwnerLeaseFencingMargin * 3
         );
         await locationStore.ClaimLiveOwnerAsync(locationOwnerId, TimeSpan.FromMinutes(5));
         var leaseTracker = new ZLinkOwnerLeaseTracker(
@@ -14266,15 +14266,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var preparingDescriptor = (
             await locationStore.ListMeshNodesAsync("entry", default)
         ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        if (preparingDescriptor is null)
-        {
-            locationTime.Advance(locationOptions.OwnerLeaseFencingMargin * 3);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            Assert.True(await runtime.GetMeshNodeRuntime("entry").StartOwnerBoundAsync());
-            preparingDescriptor = (
-                await locationStore.ListMeshNodesAsync("entry", default)
-            ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        }
         Assert.NotNull(preparingDescriptor);
         if (preparingDescriptor is not null)
         {

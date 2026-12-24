@@ -106,10 +106,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 release = batch;
             return Task.CompletedTask;
         };
-        var floor = options.OwnerLeaseTtl + options.OwnerLeaseRenewInterval;
+        // The first renewal scans the leases, and every one of them has confirmed.
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
         for (
             var elapsed = TimeSpan.Zero;
-            elapsed < floor;
+            elapsed < releaseAt;
             elapsed += options.OwnerLeaseRenewInterval
         )
         {
@@ -184,24 +185,26 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IsolationWaitsOnlyForUnconfirmedLeaseSeenAfterTheFloor(bool seenAtFloor)
+    [InlineData(4, 40)]
+    [InlineData(39, 75)]
+    [InlineData(40, 75)]
+    public async Task IsolationWaitsFromTheLastUnconfirmedLeaseExpiry(
+        int leaseSeconds,
+        int releaseSeconds
+    )
     {
         var time = new ControllableTimeProvider();
         var store = new ZLinkInMemoryProviderLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var options = new ZLinkLocationOptions();
         var interval = options.OwnerLeaseRenewInterval;
-        var floor = options.OwnerLeaseTtl + interval;
-        var margin = interval;
-        var repository = new ZLinkProviderLocationRepository(observed, time, margin);
+        var repository = new ZLinkProviderLocationRepository(observed, time);
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var old = await ClaimAsync(
             repository,
             "previous-owner",
-            seenAtFloor ? floor + interval : floor - interval
+            TimeSpan.FromSeconds(leaseSeconds)
         );
         var node = Descriptor("previous-node", old);
         await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim);
@@ -236,8 +239,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 release = batch;
             return Task.CompletedTask;
         };
-        var earliest = seenAtFloor ? floor + interval + 3 * margin : floor;
-        for (var elapsed = TimeSpan.Zero; elapsed < earliest; elapsed += interval)
+        var releaseAt = TimeSpan.FromSeconds(releaseSeconds);
+        for (var elapsed = TimeSpan.Zero; elapsed < releaseAt; elapsed += interval)
         {
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(raw));
             Assert.Null(release);
@@ -247,13 +250,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));
         Assert.NotNull(release);
-        if (seenAtFloor)
-            Assert.Contains(
-                new ZLinkStoreCondition.Missing(
-                    ZLinkProviderLocationRepository.OwnerKey(old.OwnerId)
-                ),
-                release.Conditions
-            );
+        // A claim that the last scan did not see advances this counter.
+        Assert.Contains(
+            release.Conditions,
+            condition =>
+                condition is ZLinkStoreCondition.Version version
+                && version.Key == ZLinkProviderLocationRepository.OwnerCounterKey
+        );
     }
 
     [Fact]
@@ -564,8 +567,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     new HashSet<ZLinkAuthorityKey>
                     {
                         ZLinkAuthorityKeyCodec.EncodeActor("pending"),
-                    },
-                    time.GetUtcNow()
+                    }
                 ),
                 TimeSpan.Zero,
                 CancellationToken.None
@@ -717,6 +719,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             },
         };
         var writer = new ZLinkProviderLocationRepository(observed);
+        await ClaimAsync(writer, "aggregate-writer");
         try
         {
             if (transition == "commit")
@@ -874,10 +877,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             repository.ReadTypedAuthorityAsync(actor).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
-        var floor = options.OwnerLeaseRenewInterval + options.OwnerLeaseTtl;
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
         for (
             var elapsed = TimeSpan.Zero;
-            elapsed <= floor;
+            elapsed <= releaseAt;
             elapsed += options.OwnerLeaseRenewInterval
         )
         {
@@ -1029,8 +1032,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await ClaimAsync(claimant, other.OwnerId, options.OwnerLeaseTtl);
             }
         };
-        var floor = options.OwnerLeaseRenewInterval + options.OwnerLeaseTtl;
-        for (var elapsed = TimeSpan.Zero; elapsed < floor; )
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
+        for (var elapsed = TimeSpan.Zero; elapsed < releaseAt; )
         {
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(marker));
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(authority));
