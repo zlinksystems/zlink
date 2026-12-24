@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
@@ -44,7 +45,7 @@ final class ZLinkAutoConnectPlannerTest {
                         ZLinkLocationRole.ROUTER,
                         "tcp://host-b:80",
                         100,
-                        false,
+                        ZLinkFrameworkRuntimeState.SERVING,
                         1,
                         Map.of(),
                         List.of(),
@@ -75,7 +76,7 @@ final class ZLinkAutoConnectPlannerTest {
                         ZLinkLocationRole.ROUTER,
                         ZLinkEndpointNotation.normalize("TCP://HOST-B:0080"),
                         100,
-                        false,
+                        ZLinkFrameworkRuntimeState.SERVING,
                         1,
                         Map.of(),
                         List.of(),
@@ -247,7 +248,7 @@ final class ZLinkAutoConnectPlannerTest {
                         first.role(),
                         first.endpoint(),
                         first.weight(),
-                        first.draining(),
+                        first.hostState(),
                         2,
                         first.metadata(),
                         first.capabilities(),
@@ -278,7 +279,7 @@ final class ZLinkAutoConnectPlannerTest {
                         ZLinkLocationRole.ROUTER,
                         "inproc://server",
                         100,
-                        false,
+                        ZLinkFrameworkRuntimeState.SERVING,
                         73,
                         Map.of(),
                         List.of(),
@@ -392,7 +393,7 @@ final class ZLinkAutoConnectPlannerTest {
                 role,
                 endpoint,
                 100,
-                false,
+                ZLinkFrameworkRuntimeState.SERVING,
                 1,
                 Map.of(),
                 List.of(),
@@ -410,7 +411,7 @@ final class ZLinkAutoConnectPlannerTest {
                 ZLinkLocationRole.ROUTER,
                 "inproc://" + rid,
                 100,
-                false,
+                ZLinkFrameworkRuntimeState.SERVING,
                 1,
                 Map.of(),
                 List.of(),

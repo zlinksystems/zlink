@@ -378,6 +378,7 @@ async function standaloneActorFixture({
         return { handoffBacklog: [] };
       }
     },
+    spotManager: () => ({ executeActorTurn: (_mesh, _spotId, _actorId, operation) => operation() }),
     locationStore: () => repository,
     liveDescriptors: async () => [target]
   });
