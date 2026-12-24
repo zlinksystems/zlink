@@ -303,6 +303,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
         await CaptureAsync(() => TaskRunner.StopAsync(forceStopToken)).ConfigureAwait(false);
 
+        // A forced stop returns the publishes that wait in Core; each bundle waits for its own.
+        if (forceStopToken.CanBeCanceled)
+            Capture(Context.Shutdown);
         foreach (var bundle in resources.PublisherBundles)
             await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
 
