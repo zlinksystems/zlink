@@ -80,19 +80,30 @@ struct spot_publish_terminal_t final : spot_handler_terminal_t, runtime::relocat
     {
     }
 
-    std::shared_ptr<runtime::serial_application_record_t> leave () override
+    std::shared_ptr<runtime::serial_application_record_t> leave () const override
     {
-        auto &metadata = carrier->second;
+        const auto &metadata = carrier->second;
         auto record = std::make_shared<runtime::serial_application_record_t> ();
         record->payload () = runtime::stateful::accepted_publish_turn (
-          std::move (metadata.channel_name).value_or (std::string{}), std::move (publish.topic),
-          metadata.values,
-          runtime::protocol::application_payload_t::from_parts (std::move (publish.parts)));
-        if (auto enter = std::exchange (before_application_handler, {}))
-            enter ();
+          metadata.channel_name.value_or (std::string{}), publish.topic, metadata.values,
+          runtime::protocol::application_payload_t::from_parts (publish.parts));
+        return record;
+    }
+
+    void finish_leave () override
+    {
+        std::exception_ptr failure;
+        try {
+            if (auto enter = std::exchange (before_application_handler, {}))
+                enter ();
+        }
+        catch (...) {
+            failure = std::current_exception ();
+        }
         settle_handler_admission_once (*this);
         complete (result_t<zlink::message_t>::success (zlink::message_t{}));
-        return record;
+        if (failure)
+            std::rethrow_exception (failure);
     }
 
     detail::spot_publish_t publish;

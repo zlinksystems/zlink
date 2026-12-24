@@ -749,7 +749,8 @@ class maintenance_runtime_t
     static void release (shutdown_tracking_state_t &state) noexcept;
     relocation_result_t finish (relocation_result_t result);
     std::optional<std::vector<protocol::relocation_data_t>>
-    build_boundary_records (const std::vector<frozen_object_state_t> &participants,
+    build_boundary_records (const object_ref_t &source,
+                            const std::vector<frozen_object_state_t> &participants,
                             const eligible_relocation_unit_t::canonical_wire_context_t &context,
                             const relocation_ingress_batch_t &batch,
                             relocation_reason_t &failure_reason) const;

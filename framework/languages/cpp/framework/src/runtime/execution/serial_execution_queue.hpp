@@ -135,8 +135,10 @@ class relocatable_work_t
 {
   public:
     virtual ~relocatable_work_t () = default;
-    // Ends the work on this node and returns it as the record that leaves.
-    virtual std::shared_ptr<serial_application_record_t> leave () = 0;
+    // Prepare a record under the producer boundary without changing the original or calling out.
+    virtual std::shared_ptr<serial_application_record_t> leave () const = 0;
+    // End the original after the cut removes it and releases its producer boundary.
+    virtual void finish_leave () {}
 };
 
 struct serial_work_options_t
@@ -400,14 +402,16 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     bool publish_locked (std::unique_ptr<publication_node_t> node,
                          std::function<void ()> *continuation,
                          work_item_t *rejected,
-                         const std::function<void ()> &on_wake_rejected);
+                         const std::function<void ()> &on_wake_rejected,
+                         std::unique_lock<std::mutex> gate_producer = {});
     void import_publications ();
     void import_publications_until (publication_node_t *cut);
     void run_shared_gate ();
     void release_shared_gate ();
     bool submit_control (std::function<void ()> control,
                          std::function<void ()> *continuation,
-                         const std::function<void ()> &on_wake_rejected);
+                         const std::function<void ()> &on_wake_rejected,
+                         std::unique_lock<std::mutex> gate_producer = {});
     template <typename T, typename TControl> task_t<T> control_async (TControl control)
     {
         auto completion = std::make_shared<task_completion_source_t<T>> ();

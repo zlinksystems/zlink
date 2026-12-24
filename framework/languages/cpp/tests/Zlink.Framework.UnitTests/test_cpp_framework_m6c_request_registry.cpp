@@ -94,7 +94,7 @@ void test_relocation_request_source_registration (test_context_t &test,
       .application_version = 1,
       .augment_frozen =
         [&] (std::vector<frozen_object_state_t> &frozen) {
-            if (aggregate)
+            if (aggregate && !boundary)
                 for (auto &participant : frozen)
                     if (participant.owner == actor)
                         participant.pending_application.push_back ({1, {}, 0, request});
@@ -117,9 +117,18 @@ void test_relocation_request_source_registration (test_context_t &test,
       .send_state_chunk = [] (const auto &) -> framework::task_t<bool> { co_return true; },
       .send_relocation_data = [&] (const std::vector<protocol::relocation_data_t> &records,
                                    const auto &) -> framework::task_t<bool> {
-          for (const auto &data : records)
+          const auto &unit = aggregate ? participants.front () : actor;
+          for (const auto &data : records) {
+              const auto expected_kind = aggregate ? protocol::relocation_object_kind_t::user_spot
+                                                   : protocol::relocation_object_kind_t::actor;
+              test.require (data.object.kind == expected_kind && data.object.object_id == unit.key
+                              && data.object.object_generation == unit.object_generation
+                              && data.object.expected_authority_owner_generation
+                                   == unit.authority_owner_generation,
+                            "command 31 object must identify the relocation unit");
               accepted.push_back (
                 protocol::project_saved_record_header (data.record.record).operation);
+          }
           co_return true;
       },
       .send_cutover = [&] (const protocol::relocation_cutover_t &) -> framework::task_t<bool> {

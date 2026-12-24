@@ -165,8 +165,8 @@ TEST (FrameworkRelocationSealContract, relocation_seal_returns_due_fires_to_thei
 TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_leave)
 {
     using namespace zlink::framework::runtime;
-    for (const bool on_actor : {false, true}) {
-        SCOPED_TRACE (on_actor);
+    for (const int placement : {0, 1, 2}) {
+        SCOPED_TRACE (placement);
         zlink::framework::test::manual_internal_scheduler_t worker;
         auto gate = std::make_shared<serial_execution_queue_t> (
           worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
@@ -185,7 +185,7 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
         };
         gate->set_application_start_policy ([] (const auto &) { return false; });
         ASSERT_TRUE (post (*gate, 1, true));
-        if (on_actor)
+        if (placement == 1)
             ASSERT_TRUE (post (*actor, 2, false));
         ASSERT_TRUE (post (*gate, 3, true));
         worker.run_all ();
@@ -196,8 +196,12 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
           [&] (const std::function<bool ()> &step) {
               cut_ran = true;
               // Work accepted until the step runs is part of its decision.
-              if (!on_actor)
+              if (placement == 0)
                   EXPECT_TRUE (post (*gate, 2, false));
+              if (placement == 2)
+                  EXPECT_TRUE (std::async (std::launch::async, [&] {
+                                   return post (*actor, 2, false);
+                               }).get ());
               return step ();
           },
           binding);
@@ -208,52 +212,60 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
         EXPECT_FALSE (gate->relocation_sealed ());
         gate->set_application_start_policy ({});
         worker.run_all ();
-        EXPECT_EQ (ran, on_actor ? (std::vector<int>{1, 2, 3}) : (std::vector<int>{1, 3, 2}));
+        EXPECT_EQ (ran, placement == 1 ? (std::vector<int>{1, 2, 3}) : (std::vector<int>{1, 3, 2}));
         gate->drain ();
         actor.reset ();
         worker.run_all ();
     }
 }
 
-// Relocation flow §4.2: a member Actor behind its Spot's seal gives up all of its work or none.
-TEST (FrameworkRelocationSealContract, relocation_member_keeps_work_it_cannot_give_up_whole)
+// The same seal admission applies to Actors inside and outside the cut inventory.
+TEST (FrameworkRelocationSealContract, sealed_gate_rejects_recordless_actor_work_until_reopen)
 {
     using namespace zlink::framework::runtime;
     zlink::framework::test::manual_internal_scheduler_t worker;
     auto gate = std::make_shared<serial_execution_queue_t> (
       worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
       serial_lane_policy_t::spot_wide ());
-    auto actor = std::make_shared<serial_execution_queue_t> (worker);
-    actor->attach_spot_gate (gate);
+    auto member = std::make_shared<serial_execution_queue_t> (worker);
+    auto other = std::make_shared<serial_execution_queue_t> (worker);
+    member->attach_spot_gate (gate);
+    other->attach_spot_gate (gate);
     auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
     auto sealing = gate->take_application_suffix (
       [&] { binding->bound.store (true, std::memory_order_release); }, {}, binding);
     worker.run_until (sealing);
     ASSERT_TRUE (gate->relocation_sealed ());
-
-    std::vector<int> ran;
-    for (const int item : {1, 2, 3}) {
-        serial_work_options_t options;
-        if (item != 2) {
-            options.application_record = std::make_shared<serial_application_record_t> ();
-            options.application_record->payload ().emplace ();
-        }
-        ASSERT_TRUE (
-          actor->try_post ("item", [&ran, item] { ran.push_back (item); }, std::move (options)));
-    }
-    bool complete = true;
-    auto cut = actor->take_application_suffix (
-      {}, [&] (const std::function<bool ()> &step) { return complete = step (); }, binding);
+    auto cut = member->take_application_suffix ({}, {}, binding);
     worker.run_until (cut);
-    EXPECT_FALSE (complete);
-    EXPECT_TRUE (cut.result ().value ().empty ());
+    ASSERT_TRUE (cut.result ().value ().empty ());
+
+    int application = 0, lifecycle = 0;
+    for (const auto &actor : {member, other}) {
+        EXPECT_TRUE (actor->relocation_sealed ());
+        EXPECT_FALSE (actor->try_post ("recordless", [&] { ++application; }));
+        serial_work_options_t returned;
+        returned.application_record = std::make_shared<serial_application_record_t> ();
+        returned.application_record->payload ().emplace ();
+        EXPECT_TRUE (actor->try_post ("returned", [&] { ++application; }, std::move (returned)));
+        serial_work_options_t control;
+        control.lane = serial_work_lane_t::lifecycle;
+        EXPECT_TRUE (actor->try_post ("lifecycle", [&] { ++lifecycle; }, std::move (control)));
+    }
+    worker.run_all ();
+    EXPECT_EQ (application, 0);
+    EXPECT_EQ (lifecycle, 2);
+
     auto released = gate->release_relocation_seal (binding);
     worker.run_until (released);
     ASSERT_TRUE (released.result ().value ());
+    for (const auto &actor : {member, other})
+        EXPECT_TRUE (actor->try_post ("recordless", [&] { ++application; }));
     worker.run_all ();
-    EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ (application, 4);
     gate->drain ();
-    actor.reset ();
+    member.reset ();
+    other.reset ();
     worker.run_all ();
 }
 
@@ -285,57 +297,108 @@ TEST (FrameworkRelocationSealContract, queue_starts_the_item_it_selected)
         }
 }
 
+TEST (FrameworkRelocationSealContract, shared_actor_relinks_lifecycle_when_take_is_empty)
+{
+    using namespace zlink::framework::runtime;
+    for (int allowed = 0; allowed != 16; ++allowed) {
+        SCOPED_TRACE (allowed);
+        zlink::framework::test::manual_internal_scheduler_t worker;
+        auto gate = std::make_shared<serial_execution_queue_t> (
+          worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+          serial_lane_policy_t::spot_wide ());
+        auto actor = std::make_shared<serial_execution_queue_t> (
+          worker, serial_execution_queue_options_t{.lifecycle_burst_limit = 1});
+        actor->attach_spot_gate (gate);
+        int asked = 0, lifecycle = 0;
+        actor->set_application_start_policy (
+          [&] (const auto &) { return lifecycle == 0 || ++asked <= allowed; });
+        serial_work_options_t control;
+        control.lane = serial_work_lane_t::lifecycle;
+        ASSERT_TRUE (actor->try_post ("first lifecycle", [&] { ++lifecycle; }, control));
+        ASSERT_TRUE (actor->try_post ("application", [] {}));
+        ASSERT_TRUE (
+          actor->try_post ("second lifecycle", [&] { ++lifecycle; }, std::move (control)));
+        worker.run_all ();
+        EXPECT_EQ (lifecycle, 2);
+
+        actor->set_application_start_policy ({});
+        worker.run_all ();
+        gate->drain ();
+        actor.reset ();
+        worker.run_all ();
+    }
+}
+
 // Relocation flow §4.4: a publish that waits in the Spot's queue leaves in its place, and a sealed
 // queue gives a later one back to the relocation.
 TEST (FrameworkRelocationSealContract, relocation_cut_takes_a_queued_publish_in_its_place)
 {
-    using namespace zlink::framework::runtime;
-    struct publish_t final : relocatable_work_t
-    {
-        std::shared_ptr<serial_application_record_t> leave () override { return record; }
-        std::shared_ptr<serial_application_record_t> record =
-          std::make_shared<serial_application_record_t> ();
-    };
-    zlink::framework::test::manual_internal_scheduler_t worker;
-    auto gate = std::make_shared<serial_execution_queue_t> (
-      worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
-      serial_lane_policy_t::spot_wide ());
-    gate->set_application_start_policy ([] (const auto &) { return false; });
-    int ran = 0;
-    const auto post = [&] (std::shared_ptr<serial_application_record_t> record,
-                           std::shared_ptr<relocatable_work_t> publish) {
-        serial_work_options_t options;
-        options.application_record = std::move (record);
-        options.relocatable = std::move (publish);
-        return gate->try_post ("item", [&ran] { ++ran; }, std::move (options));
-    };
-    const auto first = std::make_shared<serial_application_record_t> ();
-    const auto last = std::make_shared<serial_application_record_t> ();
-    const auto publish = std::make_shared<publish_t> ();
-    ASSERT_TRUE (post (first, nullptr));
-    ASSERT_TRUE (post (nullptr, publish));
-    ASSERT_TRUE (post (last, nullptr));
-    worker.run_all ();
-    auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
-    auto cut = gate->take_application_suffix (
-      [&] { binding->bound.store (true, std::memory_order_release); },
-      [] (const std::function<void ()> &step) {
-          step ();
-          return true;
-      },
-      binding);
-    worker.run_until (cut);
-    EXPECT_EQ (cut.result ().value (), (std::vector<std::shared_ptr<serial_application_record_t>>{
-                                         first, publish->record, last}));
-    EXPECT_FALSE (post (nullptr, std::make_shared<publish_t> ()));
-    gate->set_application_start_policy ({});
-    auto released = gate->release_relocation_seal (binding);
-    worker.run_until (released);
-    ASSERT_TRUE (released.result ().value ());
-    EXPECT_TRUE (post (nullptr, std::make_shared<publish_t> ()));
-    worker.run_all ();
-    EXPECT_EQ (ran, 1);
-    gate->drain ();
+    for (const bool fails : {false, true}) {
+        SCOPED_TRACE (fails);
+        using namespace zlink::framework::runtime;
+        struct publish_t final : relocatable_work_t
+        {
+            std::shared_ptr<serial_application_record_t> leave () const override
+            {
+                if (fails)
+                    throw std::runtime_error ("publish cannot leave");
+                return record;
+            }
+            bool fails = false;
+            std::shared_ptr<serial_application_record_t> record =
+              std::make_shared<serial_application_record_t> ();
+        };
+        zlink::framework::test::manual_internal_scheduler_t worker;
+        auto gate = std::make_shared<serial_execution_queue_t> (
+          worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+          serial_lane_policy_t::spot_wide ());
+        gate->set_application_start_policy ([] (const auto &) { return false; });
+        std::vector<int> ran;
+        int next = 0;
+        const auto post = [&] (std::shared_ptr<serial_application_record_t> record,
+                               std::shared_ptr<relocatable_work_t> publish) {
+            serial_work_options_t options;
+            options.application_record = std::move (record);
+            options.relocatable = std::move (publish);
+            return gate->try_post (
+              "item", [&ran, item = ++next] { ran.push_back (item); }, std::move (options));
+        };
+        const auto first = std::make_shared<serial_application_record_t> ();
+        const auto last = std::make_shared<serial_application_record_t> ();
+        const auto publish = std::make_shared<publish_t> ();
+        publish->fails = fails;
+        ASSERT_TRUE (post (first, nullptr));
+        ASSERT_TRUE (post (nullptr, publish));
+        ASSERT_TRUE (post (last, nullptr));
+        worker.run_all ();
+        auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+        auto cut = gate->take_application_suffix (
+          [&] { binding->bound.store (true, std::memory_order_release); },
+          [] (const std::function<bool ()> &step) { return step (); }, binding);
+        worker.run_until (cut);
+        if (fails) {
+            EXPECT_TRUE (cut.result ().value ().empty ());
+            EXPECT_FALSE (binding->bound.load (std::memory_order_acquire));
+            EXPECT_FALSE (gate->relocation_sealed ());
+            gate->set_application_start_policy ({});
+            worker.run_all ();
+            EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
+            gate->drain ();
+            continue;
+        }
+        EXPECT_EQ (cut.result ().value (),
+                   (std::vector<std::shared_ptr<serial_application_record_t>>{
+                     first, publish->record, last}));
+        EXPECT_FALSE (post (nullptr, std::make_shared<publish_t> ()));
+        gate->set_application_start_policy ({});
+        auto released = gate->release_relocation_seal (binding);
+        worker.run_until (released);
+        ASSERT_TRUE (released.result ().value ());
+        EXPECT_TRUE (post (nullptr, std::make_shared<publish_t> ()));
+        worker.run_all ();
+        EXPECT_EQ (ran, (std::vector<int>{5}));
+        gate->drain ();
+    }
 }
 
 // Relocation flow §4.2, §4.4: the cut takes the publishes and messages that the Spot's mailbox
@@ -417,6 +480,14 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
       host::host_options_t{mesh::raw_mesh_node_options_t{
         .descriptor = test_descriptor ("\x01"),
         .runtime_failures = std::make_shared<runtime_failure_collector_t> ()}});
+    zlink::framework::test::manual_internal_scheduler_t worker;
+    auto gate = std::make_shared<serial_execution_queue_t> (
+      worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+      serial_lane_policy_t::spot_wide ());
+    host->configure_relocation_gate (
+      [gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
+          co_return gate;
+      });
     const auto lease = std::make_shared<const location_owner_token_t> (
       location_owner_token_t{"relocating-owner", 3});
     host->configure_stateful_dispatch ([lease] { return lease; });
@@ -458,12 +529,23 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
         return access_t::dispatch_claim (*host, claim, carry).result ().value ();
     });
     carrying.wait ();
+    const std::vector<std::string> owners{
+      mesh::service_mailbox_t::application_owner (host::owner_kind_t::spot, spot.key)};
+    std::vector<task_t<void>> first_waiters, next_waiters;
+    const auto refuse = [] { return false; };
+    auto &mailbox = host->transport ().mailbox ();
+    EXPECT_FALSE (mailbox.cut_owners (owners, {}, refuse, &first_waiters));
+    EXPECT_FALSE (mailbox.cut_owners (owners, {}, refuse, &next_waiters));
+    EXPECT_EQ (first_waiters.size (), 1u);
+    EXPECT_EQ (next_waiters.size (), 1u);
+
     auto sealing = host->objects ().try_seal_relocation_aggregate (participants);
-    EXPECT_TRUE (eventually ([&] { return claim->cut_awaits_handover (); }));
+    worker.run_until ([&] { return gate->relocation_sealed (); });
     EXPECT_FALSE (sealing.await_ready ());
     release.set_value ();
     EXPECT_EQ (dispatching.get (), 1u);
 
+    worker.run_until (sealing);
     const auto sealed = sealing.result ().value ();
     ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
     std::vector<std::string> saved;
@@ -473,9 +555,11 @@ TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its
     }
     EXPECT_EQ (saved, (std::vector<std::string>{"first", "last"}));
     EXPECT_EQ (claim->outstanding (), 0u) << "the mailbox gets every credit back";
-    ASSERT_EQ (
-      host->objects ().abort_relocation_before_cutover (sealed.seal.token).result ().value (),
-      stateful::stateful_error_t::none);
+    auto reopened = host->objects ().abort_relocation_before_cutover (sealed.seal.token);
+    worker.run_until (reopened);
+    ASSERT_EQ (reopened.result ().value (), stateful::stateful_error_t::none);
+    worker.run_all ();
+    gate->drain ();
     host->close ();
 }
 

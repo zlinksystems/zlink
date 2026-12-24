@@ -1662,8 +1662,15 @@ task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t 
           framework_error_kind_t::internal_failure);
     }
     // A rejected original is answered once from the record this ingress still owns.
-    if (taken && failure && !taken->source_routing_id.empty () && taken->correlation)
-        (void) _transport->reply_failure (*taken, failure->terminal_result, failure->failure_code);
+    if (taken && failure && !taken->source_routing_id.empty () && taken->correlation) {
+        try {
+            (void) _transport->reply_failure (*taken, failure->terminal_result,
+                                              failure->failure_code);
+        }
+        catch (...) {
+            _options.mesh.runtime_failures->report (std::current_exception ());
+        }
+    }
     if (credit)
         (void) credit ();
 }

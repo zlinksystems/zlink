@@ -570,16 +570,23 @@ service_mailbox_t::cut_owners (const std::vector<std::string> &owners,
             if (has_original (slot) && admits && !admits (slot))
                 return std::nullopt;
     }
-    // Marked before the cut, so a consumer that meets its seal finds the mark.
+    // Mark before the cut so a consumer that meets its seal finds the mark.
     if (handovers)
         for (const auto &owner : owners) {
             const auto found = source.owners.find (owner);
             if (found == source.owners.end ())
                 continue;
-            for (const auto &slot : found->second.records)
-                if (!has_original (slot) && slot.transferred)
-                    if (auto ended = await_handover (*slot.transferred._claim))
-                        handovers->push_back (std::move (*ended));
+            service_mailbox_claim_t *previous = nullptr;
+            for (const auto &slot : found->second.records) {
+                if (has_original (slot) || !slot.transferred)
+                    continue;
+                auto *claim = slot.transferred._claim.get ();
+                if (claim == previous)
+                    continue;
+                previous = claim;
+                if (auto ended = await_handover (*claim))
+                    handovers->push_back (std::move (*ended));
+            }
         }
     if (cut && !cut ())
         return std::nullopt;
@@ -617,7 +624,12 @@ void service_mailbox_t::begin_handover (service_mailbox_claim_t &claim) noexcept
 std::optional<task_t<void>> service_mailbox_t::await_handover (service_mailbox_claim_t &claim)
 {
     using handover_t = service_mailbox_claim_t::handover_t;
-    if (claim._handover.load (std::memory_order_acquire) != handover_t::running)
+    // Cuts serialize under the mailbox mutex. A refused cut can leave a handover
+    // marked, so another cut can wait on the same completion.
+    const auto state = claim._handover.load (std::memory_order_acquire);
+    if (state == handover_t::awaited)
+        return claim._handover_ended->task ();
+    if (state != handover_t::running)
         return std::nullopt;
     auto ended = claim._handover_ended.emplace ().task ();
     auto expected = handover_t::running;

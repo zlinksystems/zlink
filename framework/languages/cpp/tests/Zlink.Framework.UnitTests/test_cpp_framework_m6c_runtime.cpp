@@ -57,7 +57,8 @@ int main (int argc, char **argv)
         test_relocation_request_source_registration (test, false);
         test_relocation_request_source_registration (test, true);
         test_relocation_request_source_registration (test, false, true);
-        std::cerr << "request-registry cases=3 failures=" << test.failures << '\n';
+        test_relocation_request_source_registration (test, true, true);
+        std::cerr << "request-registry cases=4 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--precutover-metric-terminal") {
@@ -236,6 +237,7 @@ int main (int argc, char **argv)
     test_relocation_request_source_registration (test, false);
     test_relocation_request_source_registration (test, true);
     test_relocation_request_source_registration (test, false, true);
+    test_relocation_request_source_registration (test, true, true);
     test_boundary_preserve_restores_acceptance_order (test);
     test_cutover_replays_over_selected_network_route (test);
     test_source_relocation_settles_by_authority (test);
