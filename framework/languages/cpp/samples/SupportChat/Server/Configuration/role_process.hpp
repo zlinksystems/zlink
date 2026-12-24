@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <syncstream>
 #include <thread>
 
 namespace zlink::samples::supportchat
@@ -26,11 +27,11 @@ inline int run_role_process (const std::string &role_name)
     std::signal (SIGTERM, stop_role);
     std::signal (SIGINT, stop_role);
 
-    std::cout << "supportchat " << role_name << " role=ready" << std::endl;
+    std::osyncstream (std::cout) << "supportchat " << role_name << " role=ready" << std::endl;
     while (keep_running != 0) {
         std::this_thread::sleep_for (std::chrono::milliseconds (100));
     }
-    std::cout << "supportchat " << role_name << " role=stopped" << std::endl;
+    std::osyncstream (std::cout) << "supportchat " << role_name << " role=stopped" << std::endl;
     return 0;
 }
 
