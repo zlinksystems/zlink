@@ -52,7 +52,7 @@ TEST_F (InstanceSpotHostRelocation, ConnectedSourceRemainsReadyToOtherNodes)
 
     const auto moving = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
-    const fw::test::scope_exit_t release ([continue_restore] {
+    fw::test::scope_exit_t release ([continue_restore] {
         if (!continue_restore->task ().await_ready ())
             continue_restore->complete (fw::result_t<void>::success ());
     });
@@ -549,7 +549,7 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
     auto held = std::make_shared<stale_instance_route_t> (authority, stale);
     held->hold_refresh = true;
     channel.bind_spot_address_resolver (held);
-    const fw::test::scope_exit_t release (
+    fw::test::scope_exit_t release (
       [held] { held->release_refresh.complete (fw::result_t<void>::success ()); });
     auto expiring = client.request_to_spot (spot_id, request_t{})
                       .instance_spot (stable_type)
