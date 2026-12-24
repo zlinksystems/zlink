@@ -503,6 +503,18 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
     co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);
 }
 
+task_t<void> spot_node_runtime_t::join_actor_destroy (actor_ref_t actor)
+{
+    const auto state = _state;
+    const auto turn = detail::capture_current_serial_turn ();
+    co_await state->lane.run_task ([state, key = actor_key (actor),
+                                    generation = actor.object_generation (), turn] {
+        const auto pending = state->destroying_actors.find (key);
+        if (pending != state->destroying_actors.end () && pending->second->generation == generation)
+            pending->second->join (turn);
+    });
+}
+
 task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
                                                            std::optional<std::string> entry_spot,
                                                            std::string expected_store_version)

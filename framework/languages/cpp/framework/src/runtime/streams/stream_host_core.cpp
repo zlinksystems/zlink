@@ -6,6 +6,7 @@
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
@@ -512,7 +513,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
     }
 }
 
-void stream_host_service_t::listener_t::close_core_resources ()
+void stream_host_service_t::listener_t::close_core_resources (
+  std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     drain_pending_core_work ();
     close_core_sessions ();
@@ -527,6 +529,8 @@ void stream_host_service_t::listener_t::close_core_resources ()
     {
         std::lock_guard lock (_core_socket_mutex);
         if (_core_socket) {
+            (void) _runtime_failures->capture (
+              [&] { apply_shutdown_linger (*_core_socket, deadline); });
             (void) _core_socket->close ();
             _core_socket.reset ();
         }

@@ -41,10 +41,8 @@ function(zlink_udp_add_client target output_type udp_dir)
             set(exports "${CMAKE_CURRENT_BINARY_DIR}/${target}.exp")
             string(JOIN "\n_" entries ${symbols})
             file(GENERATE OUTPUT "${exports}" CONTENT "_${entries}\n")
+            # The install name stays CMake's own, @rpath/<name>, as for libzlink.
             target_link_options(${target} PRIVATE "LINKER:-exported_symbols_list,${exports}")
-            set_target_properties(${target} PROPERTIES
-                INSTALL_NAME_DIR "@loader_path"
-                BUILD_WITH_INSTALL_NAME_DIR TRUE)
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
             set(exports "${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
             string(JOIN ";\n    " entries ${symbols})

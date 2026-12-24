@@ -16,7 +16,10 @@ spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
-NODE = ["build-node-udp-issuer-windows", "build-node", "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examples-node"]
+NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet",
+                "examples-dotnet"]
 CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -54,10 +57,11 @@ class RulesTest(unittest.TestCase):
                          problems("framework-release", run, "all"))
 
     def test_a_run_that_does_not_publish_may_skip_only_what_follows_a_publication(self):
-        run = ["resolve", *NODE[:2]]
+        run = ["resolve", *NODE_BUILD]
         self.assertEqual([], problems("framework-release", run, "node", publishing=False, tag_push=False))
+        run.remove("build-node")
         self.assertEqual(["build-node: skipped, but this release needs it (node, every run)"],
-                         problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
+                         problems("framework-release", run, "node", publishing=False, tag_push=False))
 
     def test_each_language_is_published_only_by_a_publishing_run(self):
         for language in release.targets("framework-release"):
@@ -78,14 +82,18 @@ class RulesTest(unittest.TestCase):
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
 
-    def test_the_cpp_tests_and_examples_are_needed_even_without_a_publication(self):
-        for job in ("test-cpp", "examples-cpp"):
-            with self.subTest(job):
-                run = ["resolve", *CPP_BUILD]
-                run.remove(job)
-                found = problems("framework-release", run, "cpp", publishing=False, tag_push=False)
-                self.assertEqual(1, len(found))
-                self.assertTrue(found[0].startswith(f"{job}: skipped, but this release needs it"))
+    def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
+        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
+                                        ("framework-release", "node", ["resolve", *NODE_BUILD]),
+                                        ("release-dotnet", "framework", DOTNET_BUILD)):
+            for job in (job for job in build if job.startswith(("test-", "examples-"))):
+                with self.subTest(job):
+                    run = [other for other in build if other != job]
+                    found = problems(workflow, run, target, publishing=False, tag_push=False)
+                    self.assertEqual(1, len(found))
+                    self.assertTrue(found[0].startswith(f"{job}: skipped, but this release needs it"))
+                    self.assertEqual([f"{job}: failure"], problems(
+                        workflow, run, target, publishing=False, tag_push=False, **{job: "failure"}))
 
     def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
         run = ["resolve", *CPP_BUILD[:-1]]
@@ -105,7 +113,7 @@ class RulesTest(unittest.TestCase):
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
 
     def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
-        self.assertEqual([], problems("release-dotnet", ["build-framework-dotnet"], "framework",
+        self.assertEqual([], problems("release-dotnet", DOTNET_BUILD, "framework",
                                       publishing=False, tag_push=False))
         run = release.JOBS["release-dotnet"].keys() - {"publish-framework-dotnet"}
         self.assertEqual(
@@ -149,16 +157,99 @@ class CommandTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    def job_bodies(self, workflow):
+        text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
+        jobs = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+        return dict(zip(jobs[1::2], jobs[2::2]))
+
+    def test_a_publication_waits_for_the_build_the_tests_the_examples_and_the_mirror_check(self):
+        for workflow, publish, gates in (
+                ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
+                ("framework-release", "publish-node", ["test-node", "build-node", "examples-node"]),
+                ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
+            with self.subTest(publish):
+                body = self.job_bodies(workflow)[publish]
+                needs = re.search(r"^    needs: \[(.+)\]$", body, re.M).group(1).split(", ")
+                self.assertLessEqual({"check-mirror-access", *gates}, set(needs))
+                # A status function would replace the implicit success() that reads those needs.
+                condition = re.search(r"^    if:(.*(?:\n      .*)*)", body, re.M).group(1)
+                self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")
+
+    def test_the_dotnet_tests_run_in_every_run_that_builds_the_framework(self):
+        # The daily build is also judged as a framework release, so skipped tests would fail it every day.
+        bodies = self.job_bodies("release-dotnet")
+        tests, binding, build = (re.search(r"^    if: (.+)$", bodies[job], re.M).group(1) for job in
+                                 ("test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet"))
+        self.assertEqual(build, tests)
+        # A binding job that a publishing run skips would skip the publication too.
+        self.assertEqual(build, binding)
+
+    def test_the_sample_readmes_run_every_sample_on_both_platforms(self):
+        # The examples jobs run what these blocks list, so a missing line is a sample that never ran.
+        languages = WORKFLOWS.parents[1] / "framework" / "languages"
+        for language in ("cpp", "java", "dotnet", "node"):
+            samples = {path.parent.relative_to(languages / language / "samples").as_posix()
+                       for path in (languages / language / "samples").glob("**/run_sample.sh")}
+            for readme in ("README.ko.md", "README.md"):
+                text = (languages / language / "samples" / readme).read_text(encoding="utf-8")
+                for script in ("sh", "ps1"):
+                    with self.subTest(language=language, readme=readme, script=script):
+                        listed = re.findall(rf"^(?:pwsh .+ )?\.[/\\](.+)[/\\]run_sample\.{script}$", text, re.M)
+                        self.assertEqual(samples, {name.replace("\\", "/") for name in listed})
+
     def test_the_table_and_the_result_job_name_every_job_of_each_workflow(self):
         for workflow, table in release.JOBS.items():
             with self.subTest(workflow):
-                text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
-                jobs = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
-                bodies = dict(zip(jobs[1::2], jobs[2::2]))
+                bodies = self.job_bodies(workflow)
                 result_job = bodies.pop("release-result")
                 self.assertEqual(sorted(table), sorted(bodies))
                 needs = re.search(r"^    needs:\n((?:      - [\w-]+\n)+)", result_job, re.M).group(1)
                 self.assertEqual(sorted(table), sorted(re.findall(r"- ([\w-]+)", needs)))
+
+    def test_a_run_that_publishes_uses_the_published_binding(self):
+        steps = {
+            "framework-release": {
+                "Wait for the binding package on npm": True,
+                "Prepare the Core release runtime for the binding of this commit": False,
+                "Build the Node binding of this commit": False,
+                "Pin the workspace to the Node binding of this commit": False,
+                "Prepare the Core runtime for the Windows Node binding": False,
+                "Build the Windows Node binding of this commit": False,
+                "Upload the Windows Node binding of this commit": False,
+                "Download the Windows Node binding of this commit": False,
+                "Add the Node binding of this commit to the examples packages": False,
+                "Materialize the published Java binding": True,
+                "Build the Java binding of this commit": False,
+            },
+            "release-dotnet": {
+                "Download the published .NET binding": True,
+                "Build the .NET binding of this commit": False,
+                "Check out the Windows .NET binding sources": False,
+                "Set up .NET for the Windows binding": False,
+                "Set up Python for the Windows .NET package script": False,
+                "Pack the Windows .NET binding of this commit": False,
+                "Upload the Windows .NET binding of this commit": False,
+                "Download the Windows .NET binding of this commit": False,
+                "Add the .NET binding of this commit to the examples packages": False,
+            },
+        }
+        for workflow, expected in steps.items():
+            text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
+            for name, published in expected.items():
+                with self.subTest(workflow=workflow, step=name):
+                    step = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  \S|\Z)",
+                                     text, re.M | re.S).group(1)
+                    condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
+                    value = {"framework-release": "needs.resolve.outputs.publish_registry",
+                             "release-dotnet": "env.PUBLISH_REGISTRY"}[workflow]
+                    self.assertEqual(condition, f"{value} {'==' if published else '!='} 'true'")
+
+    def test_a_given_ref_decides_which_examples_run(self):
+        # The daily build calls this workflow with a commit, and the event is then "schedule" too.
+        text = (WORKFLOWS / "examples-smoke.yml").read_text(encoding="utf-8")
+        conditions = re.findall(r"^ +if (.*EVENT_NAME.*); then$", text, re.M)
+        self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
+                                      '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
 
 
 if __name__ == "__main__":

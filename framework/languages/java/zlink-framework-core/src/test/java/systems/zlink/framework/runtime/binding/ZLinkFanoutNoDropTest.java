@@ -335,12 +335,14 @@ final class ZLinkFanoutNoDropTest {
         }
     }
 
-    private static final class LowHwmBackendProvider implements ZLinkBackendAdapterProvider {
+    static final int SOCKET_BUFFER_BYTES = 64 * 1024;
+
+    static final class LowHwmBackendProvider implements ZLinkBackendAdapterProvider {
         private final ZLinkJavaBackendAdapterFactory delegate =
                 new ZLinkJavaBackendAdapterFactory();
         private final LowHwmChannelAdapter channels;
 
-        private LowHwmBackendProvider() {
+        LowHwmBackendProvider() {
             channels = new LowHwmChannelAdapter();
         }
 
@@ -374,7 +376,7 @@ final class ZLinkFanoutNoDropTest {
             return channels.publisher();
         }
 
-        private boolean tryPublishNoWait(String payload) {
+        boolean tryPublishNoWait(String payload) {
             return channels.tryPublishNoWait(payload);
         }
 
@@ -413,6 +415,8 @@ final class ZLinkFanoutNoDropTest {
             publisher = (PubSocket) ((ZLinkJavaSocketBacked) configured).nativeSocket();
             publishers.add(publisher);
             publisher.options().sendHwm(HWM_BYTES);
+            // Windows enlarges the buffers of a full connection unless their size is fixed.
+            publisher.options().sendBuffer(SOCKET_BUFFER_BYTES);
             return configured;
         }
 

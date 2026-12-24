@@ -196,12 +196,11 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
         }
         const auto &target = snapshot->allocation.target;
         const auto node = co_await find_local_actor_node_async (target.node_rid);
-        const auto destroy_local = [&] {
-            return node->destroy_application_actor (
-              detail::actor_ref_access_t::make (target.node_rid, snapshot->allocation.stable_type,
-                                                std::string (actor.actor_id ().value ()),
-                                                actor.object_generation (), target.mesh_name),
-              snapshot->store_version);
+        const auto local_actor = [&] {
+            return detail::actor_ref_access_t::make (target.node_rid,
+                                                     snapshot->allocation.stable_type,
+                                                     std::string (actor.actor_id ().value ()),
+                                                     actor.object_generation (), target.mesh_name);
         };
         if (payload.state == actor_authority_state_t::closing) {
             // Releases only a record whose owner lease ended (Location runtime §6.1). The
@@ -212,11 +211,13 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
                 _runtime_failures->report_diagnostic (released.exception ());
             // The owner node joins its own operation only to record the calling turn.
             if (node && !(released && released.value ()))
-                (void) co_await await_result (destroy_local ());
+                (void) co_await await_result (
+                  node->join_application_actor_destroy (local_actor ()));
             co_return true;
         }
         if (node)
-            co_return co_await destroy_local ();
+            co_return co_await node->destroy_application_actor (local_actor (),
+                                                                snapshot->store_version);
         if (!co_await live_location_reader_t (*_location_store).owner_available (snapshot->owner))
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor owner lease is not valid");

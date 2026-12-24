@@ -171,9 +171,10 @@ class entry_t final : public fw::entry_spot_t<member_t>
     }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
     {
-        co_await _timer.cancel ();
+        co_await stop_timer ();
     }
     fw::task_t<void> handle (const probe_t &) { co_await _shared->handler.run (); }
+    fw::task_t<void> stop_timer () { return _timer.cancel (); }
     fw::task_t<void> tick () { co_await _shared->timer.run (); }
     probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
@@ -240,6 +241,7 @@ struct authority_t
     signal_t removal_release;
     signal_t removed;
     std::atomic<const char *> expected_failure{removal_failure};
+    std::atomic<unsigned> failure_reports{0};
     signal_t failure_reported;
 };
 
@@ -355,8 +357,10 @@ class ActorDestroyAcceptance : public testing::Test
           [authority = authority] (const fw::message_dispatch_error_event_t &event) {
               if (event.actor_id == member_id && event.error_message
                   && event.error_message->find (authority->expected_failure.load ())
-                       != std::string::npos)
+                       != std::string::npos) {
+                  ++authority->failure_reports;
                   authority->failure_reported.set ();
+              }
           });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
@@ -954,6 +958,65 @@ TEST_P (ActorDestroyWithoutSteps, FailedStartIsDiagnosedAndKeepsTheCallResult)
     EXPECT_TRUE (authority->failure_reported.reached ())
       << "The owner did not report the original failure";
     EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
+    EXPECT_FALSE (authority->removal_reached.is_set ());
+}
+
+TEST_P (ActorDestroyWithoutSteps, FailedEntryGateSubmissionEndsTheSteps)
+{
+    const auto entry = [&] {
+        std::lock_guard lock (shared->mutex);
+        return shared->entry.lock ();
+    }();
+    ASSERT_TRUE (entry);
+    const auto stopped = entry->stop_timer ().result_for (signal_limit);
+    ASSERT_TRUE (stopped && *stopped);
+
+    // Keep the Actor mailbox on its own worker so the Entry Spot can refuse the next submission.
+    refusing = std::make_shared<refusing_executor_t> ();
+    const auto gate = std::make_shared<rt::serial_execution_queue_t> (refusing);
+    member_queue = std::make_shared<rt::serial_execution_queue_t> (node->worker_executor);
+    node->lane.run_sync ([&] {
+        auto executor = std::make_shared<fw::detail::spot_serial_executor_t> (
+          node->worker_executor, node->lane, rt::serial_lane_policy_t::spot_wide (), gate);
+        executor->replace_actor_queue (member_key, member_queue);
+        entry_spot->serial_queue = gate;
+        entry_spot->spot_serial_executor = std::move (executor);
+    });
+    const rt::serial_work_options_t lifecycle{rt::serial_work_lane_t::lifecycle};
+    ASSERT_TRUE (member_queue->try_post_async (
+      "holder",
+      [this] (auto complete) {
+          complete_holder = std::move (complete);
+          entered.set ();
+      },
+      lifecycle));
+    ASSERT_TRUE (entered.reached ());
+    const auto holding = member_queue->pending_count (rt::serial_work_lane_t::lifecycle);
+
+    authority->expected_failure = start_failure;
+    run_in (GetParam (), [this] () -> fw::task_t<void> {
+        destroyed = co_await rt::await_result (destroy (api_t::manager));
+        returned.set ();
+    });
+    ASSERT_TRUE (returned.reached ());
+    ASSERT_TRUE (destroyed && *destroyed);
+    // For the handler case, this also waits for the turn that defers the destroy's steps.
+    gate->drain ();
+    ASSERT_EQ (holding + 1, member_queue->pending_count (rt::serial_work_lane_t::lifecycle));
+    refusing->refuse = true;
+    std::exchange (complete_holder, {}) ([] {});
+
+    const auto operation =
+      node->lane.run_sync ([&] { return node->destroying_actors.at (member_key); });
+    const auto ended = operation->terminal.task ().result_for (signal_limit);
+    ASSERT_TRUE (ended.has_value ()) << "The failed gate submission did not end the destroy";
+    ASSERT_FALSE (*ended);
+    EXPECT_THROW (ended->value (), std::runtime_error);
+    ASSERT_TRUE (authority->failure_reported.reached ());
+
+    ASSERT_TRUE (member_queue->try_post ("after-failure", [this] { passed.set (); }, lifecycle));
+    ASSERT_TRUE (passed.reached ()) << "The Actor's queue did not get its turn back";
+    EXPECT_EQ (1u, authority->failure_reports.load ());
     EXPECT_FALSE (authority->removal_reached.is_set ());
 }
 

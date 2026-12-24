@@ -1403,7 +1403,8 @@ export class ServiceStatefulRuntime {
    */
   private acceptRequestSource(
     ingress: RawServiceIngressRecord,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reportRequestFailure = true
   ): Promise<void> | undefined {
     if (ingress.requestSource !== undefined) return undefined;
     const acceptance = this.requestSourceAcceptance;
@@ -1428,6 +1429,7 @@ export class ServiceStatefulRuntime {
         (read) => this.recordRequestSource(ingress, read),
         (error: unknown) => {
           if (
+            reportRequestFailure &&
             error instanceof ZLinkFrameworkException &&
             error.kind === ZLinkFrameworkErrorKind.Unavailable &&
             this.dispatchErrors?.captureEnabled() === true
@@ -1566,7 +1568,14 @@ export class ServiceStatefulRuntime {
       );
     }
     if (target === null) {
-      this.failExpiredSpotMessageFollow(state);
+      // A target can hold a copy of this work, so the requester must not resubmit it.
+      this.failExpiredSpotMessageFollow(
+        state,
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          `Spot '${state.source.spot.spotId}' relocation ended without a Message Follow route.`
+        )
+      );
       return true;
     }
     for (let index = 0; index < state.frozenCount; index++) {
@@ -4646,16 +4655,34 @@ export class ServiceStatefulRuntime {
     stateful: ServiceStatefulMailboxData,
     signal: AbortSignal
   ): boolean | Promise<boolean> {
+    const spotSend = stateful.receiveKind === ReceiveKind.SpotSend;
     const reject = (error: unknown): false => {
       if (signal.aborted) return false;
       if (!(error instanceof ZLinkFrameworkException)) throw error;
-      const result = failure(error);
-      stateful.reply?.(result.terminalResult, result.failureCode);
+      if (spotSend) {
+        const reporter = this.dispatchErrors;
+        if (reporter?.captureEnabled() === true) {
+          reporter.report({
+            surface: ZLinkDispatchErrorSurface.SpotRoute,
+            messageKind: ZLinkDispatchMessageKind.Send,
+            reason: ZLinkDispatchErrorReason.StaleTarget,
+            action: ZLinkDispatchErrorAction.Drop,
+            meshName: this.dispatchErrorMeshName,
+            sourceRid: ingress.sourceRoutingId,
+            spotId: stateful.targetSpot?.spotId,
+            packetName: stateful.payloadDescriptor?.packetName,
+            error
+          });
+        }
+      } else if (stateful.reply !== undefined) {
+        const result = failure(error);
+        stateful.reply(result.terminalResult, result.failureCode);
+      }
       return false;
     };
     if (signal.aborted) return false;
     try {
-      const pending = this.acceptRequestSource(ingress, signal);
+      const pending = this.acceptRequestSource(ingress, signal, !spotSend);
       return pending === undefined
         ? true
         : awaitWithAbort(pending, signal).then(() => true, reject);
@@ -6216,7 +6243,10 @@ export class ServiceStatefulRuntime {
       return undefined;
     }
     if (state.expiresAtMs !== undefined && state.expiresAtMs <= performance.now()) {
-      this.failExpiredSpotMessageFollow(state);
+      this.failExpiredSpotMessageFollow(
+        state,
+        new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+      );
       return null;
     }
     return state;
@@ -6426,7 +6456,7 @@ export class ServiceStatefulRuntime {
     }
   }
 
-  private failExpiredSpotMessageFollow(state: ServiceSpotMessageFollowState): void {
+  private failExpiredSpotMessageFollow(state: ServiceSpotMessageFollowState, error: Error): void {
     this.removeSpotMessageFollow(state);
     while (state.queuedCount > 0) {
       const current = this.peekSpotMessageFollow(state)!;
@@ -6435,7 +6465,7 @@ export class ServiceStatefulRuntime {
         const spotId = state.source.spot.spotId;
         this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
       } else if (correlation !== undefined) {
-        const result = failure(new ServiceStaleGenerationError('spot', state.source.spot.spotId));
+        const result = failure(error);
         (current.localReply ?? this.replyPort(current.ingress, correlation))(
           result.terminalResult,
           result.failureCode

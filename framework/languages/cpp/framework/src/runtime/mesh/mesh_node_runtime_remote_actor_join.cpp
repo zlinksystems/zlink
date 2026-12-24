@@ -819,17 +819,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               });
             if (actor == participants.end ())
                 return false;
-            const auto sequence = actor->pending_application.empty ()
-                                    ? 1
-                                    : actor->pending_application.back ().sequence + 1;
-            if (sequence == 0)
-                return false;
             actor->pending_application.push_back (runtime::stateful::turn_record_t{
-              sequence,
-              {},
-              std::nullopt,
-              std::nullopt,
-              runtime::protocol::freeze_saved_record (recovery_frozen)});
+              .frozen_record = runtime::protocol::freeze_saved_record (recovery_frozen)});
             return true;
         },
       .abort_session_routes = [this, s] () -> task_t<void> {

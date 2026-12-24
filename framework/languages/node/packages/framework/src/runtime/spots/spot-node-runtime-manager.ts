@@ -101,6 +101,7 @@ import {
 } from '../messaging/submission-result';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
+import { reportActorJoinCallbackFailure } from './spot-actor-membership';
 import { ZLinkEntrySpotActivation } from './spot-entry-activation';
 import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
 import {
@@ -908,7 +909,16 @@ export class ZLinkSpotNodeRuntimeManager {
 
   notifyPrimaryEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
     const activation = this.primaryEntryActivation();
-    return activation?.notifyJoinActor(actor, signal) ?? Promise.resolve();
+    if (activation === undefined) return Promise.resolve();
+    return activation.notifyJoinActor(actor, signal, (error) =>
+      reportActorJoinCallbackFailure(
+        { closeErrorSink: this.options.errorSink, dispatchErrors: this.options.dispatchErrors },
+        actor.context.meshName,
+        actor.context.actorId,
+        'OnJoinedActor',
+        error
+      )
+    );
   }
 
   discardActorActivation(actor: ZLinkActor, error: unknown): void {
@@ -925,6 +935,10 @@ export class ZLinkSpotNodeRuntimeManager {
       return activation.terminateActor(actor.context.actorId, publishClosing, terminal);
     }
     return startActorTeardown(publishClosing, terminal);
+  }
+
+  currentEntrySpotTurn(actor: ZLinkActor): object | undefined {
+    return this.entryActivations.get(actor.context.meshName)?.spotSerialExecutor.currentSpotTurn;
   }
 
   notifyPrimaryEntrySpotActorLeft(

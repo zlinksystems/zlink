@@ -945,6 +945,9 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     // Runs the completion that the caller owns (phase completing), outside the lane.
     void run_relocation_ready_completion (std::shared_ptr<deferred_barrier_t> barrier,
                                           spot_relocation_ready_outcome_t outcome);
+    /* Ends readiness on a Spot that relocation retires or a Close ends. A registered
+     * lifecycle item finishes without a completion callback (Spot model §5.1). */
+    void end_relocation_ready ();
     void drain_serial ();
     void cancel_timers () noexcept;
 
@@ -1132,6 +1135,10 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
 
     void clear_close_reservation_core (std::uint64_t token) noexcept;
 
+    // Closes the relocation boundary and takes the registered barrier, which the caller
+    // cancels outside the lane. A completion that already has an owner keeps its phase.
+    std::shared_ptr<deferred_barrier_t> take_relocation_ready_core ();
+
     bool idle_age_allows_close_core (const spot_node_builder_state_t &owner) const;
 
     void
@@ -1312,6 +1319,7 @@ class spot_node_runtime_t
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
                     std::stop_token cancellation = {});
+    task_t<void> join_actor_destroy (actor_ref_t actor);
     task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
                                           std::optional<std::string> entry_spot = std::nullopt,
                                           std::string expected_store_version = {});

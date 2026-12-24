@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/cpp_source_root.hpp"
+#include "../support/locked_value.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -50,6 +51,14 @@ fw::store_key_t owner_lease_key (const std::string &owner_id)
 
 const auto mesh_descriptor_prefix = std::string ("mesh-node") + '\0' + mesh_name + '\0';
 
+enum class authority_put_hold_t
+{
+    none,
+    before_write,
+    after_write,
+    fail_after_write
+};
+
 class actor_destroy_store_t final : public fw::location_store_t
 {
   public:
@@ -89,14 +98,17 @@ class actor_destroy_store_t final : public fw::location_store_t
               const auto *put = std::get_if<fw::store_put_t> (&mutation);
               return put && put->key.value == authority->value;
           });
-        if (authority_put && hold_next_authority_put
-            && std::ranges::any_of (request.conditions,
-                                    [&] (const auto &condition) {
-                                        const auto *version =
-                                          std::get_if<fw::store_version_condition_t> (&condition);
-                                        return version && version->key.value == authority->value;
-                                    })
-            && hold_next_authority_put.exchange (false))
+        const auto hold =
+          authority_put
+              && std::ranges::any_of (request.conditions,
+                                      [&] (const auto &condition) {
+                                          const auto *version =
+                                            std::get_if<fw::store_version_condition_t> (&condition);
+                                          return version && version->key.value == authority->value;
+                                      })
+            ? hold_next_authority_put.exchange (authority_put_hold_t::none)
+            : authority_put_hold_t::none;
+        if (hold == authority_put_hold_t::before_write)
             co_await authority_put_gate.hold ();
         if (authority_put && reject_next_authority_put.exchange (false))
             co_return fw::store_write_corrupt_t{};
@@ -130,7 +142,12 @@ class actor_destroy_store_t final : public fw::location_store_t
                     owner_renewing.complete (fw::result_t<void>::success ());
             }
         }
-        co_return co_await inner->write (std::move (request));
+        auto written = co_await inner->write (std::move (request));
+        if (hold == authority_put_hold_t::after_write)
+            co_await authority_put_gate.hold ();
+        if (hold == authority_put_hold_t::fail_after_write)
+            co_return fw::store_write_corrupt_t{};
+        co_return written;
     }
 
     fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
@@ -142,17 +159,17 @@ class actor_destroy_store_t final : public fw::location_store_t
 
     std::shared_ptr<fw::location_store_t> inner =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    std::atomic<std::shared_ptr<const fw::store_key_t>> authority_key;
+    locked_value_t<std::shared_ptr<const fw::store_key_t>> authority_key;
     std::atomic<int> authority_reads{-1};
     std::atomic<bool> hold_authority_reread{false};
     const std::shared_ptr<fw::task_completion_source_t<bool>> reread_before_create_terminal =
       fw::detail::make_task_completion_source<bool> ();
     std::atomic<bool> hide_mesh_descriptors{false};
-    std::atomic<bool> hold_next_authority_put{false};
+    std::atomic<authority_put_hold_t> hold_next_authority_put{authority_put_hold_t::none};
     std::atomic<bool> reject_next_authority_put{false};
     std::atomic<bool> pass_authority_deletes{false};
     std::atomic<bool> reject_delete{false};
-    std::atomic<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
+    locked_value_t<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
     write_gate_t authority_put_gate;
     write_gate_t authority_delete_gate;
     write_gate_t authority_reread_gate;
@@ -217,7 +234,7 @@ class ActorDestroyContract : public testing::Test
     // with a new lease until the two gates open.
     void end_owner_lease_for_good ()
     {
-        store->hold_next_authority_put = true;
+        store->hold_next_authority_put = authority_put_hold_t::before_write;
         store->republishing_owner.store (
           std::make_shared<const fw::location_owner_token_t> (before_destroy.owner));
         const auto ended = end_owner_lease ().result_for (wait_budget);
@@ -443,7 +460,7 @@ TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
 
     release_gate_t release{store->authority_put_gate.released};
     // Hold the CAS that publishes Ready. The first Create's reservation is already visible.
-    store->hold_next_authority_put = true;
+    store->hold_next_authority_put = authority_put_hold_t::before_write;
     const auto winner = manager.create (actor ().actor_id (), actor_type).async ();
     ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
     const auto contender = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
@@ -528,7 +545,7 @@ TEST_F (ActorDestroyContract, RequestDuringClosingCasIsUnavailableAndServedAfter
     release_gate_t release{store->authority_delete_gate.released};
     release_gate_t release_put{store->authority_put_gate.released};
     // After Entry handoff, the first Put on this authority is the Closing CAS.
-    store->hold_next_authority_put = true;
+    store->hold_next_authority_put = authority_put_hold_t::before_write;
     store->reject_next_authority_put = true;
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
@@ -561,6 +578,59 @@ TEST_F (ActorDestroyContract, OwnerDestroyJoinsAcceptance)
     store->authority_delete_gate.release ();
     EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
     expect_authority_missing_in_store ();
+}
+
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingReturnsBeforeTheFirstCasReply)
+{
+    release_gate_t release_delete{store->authority_delete_gate.released};
+    release_gate_t release_put{store->authority_put_gate.released};
+    release_gate_t release_read{store->authority_reread_gate.released};
+    store->hold_next_authority_put = authority_put_hold_t::after_write;
+    const auto first = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+
+    store->hold_authority_reread = true;
+    store->authority_reads = 0;
+    const auto second = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_reread_gate.reached.task ().result_for (wait_budget));
+    store->authority_reread_gate.release ();
+    const auto accepted = second.result_for (wait_budget);
+    ASSERT_TRUE (accepted.has_value ()) << "The second destroy waited for the first CAS reply";
+    ASSERT_TRUE (*accepted);
+    EXPECT_TRUE (accepted->value ());
+    EXPECT_FALSE (first.await_ready ());
+
+    store->authority_put_gate.release ();
+    const auto first_result = first.result_for (wait_budget);
+    ASSERT_TRUE (first_result && *first_result && first_result->value ());
+    store->authority_delete_gate.release ();
+    EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+}
+
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingDoesNotStartAnotherDestroy)
+{
+    const auto node = owner_node ();
+    ASSERT_TRUE (node);
+    store->hold_next_authority_put = authority_put_hold_t::fail_after_write;
+    const auto first = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (first && !*first);
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+    ASSERT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
+
+    // Retain any unexpected new destroy until the second call has returned.
+    release_gate_t release{store->authority_put_gate.released};
+    node->lane.run_sync ([&] {
+        node->close_actor_authority = [store = store] (fw::actor_ref_t,
+                                                       std::string) -> fw::task_t<void> {
+            co_await store->authority_put_gate.hold ();
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "Actor authority is already Closing");
+        };
+    });
+    const auto second = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (second && *second && second->value ());
+    EXPECT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
 }
 
 TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingIsAcceptedWhenTheDestroyEnds)
@@ -671,7 +741,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyEndsAtItsDeadlineWhileTheAuthoritySta
     ASSERT_NO_FATAL_FAILURE (start_caller (caller, 3s));
     release_gate_t release_put{store->authority_put_gate.released};
     // After Entry handoff, the first Put on this authority is the owner's Closing CAS.
-    store->hold_next_authority_put = true;
+    store->hold_next_authority_put = authority_put_hold_t::before_write;
     store->reject_next_authority_put = true;
     const auto destroying = caller.manager ().destroy (actor ());
     ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));

@@ -192,6 +192,7 @@ class mesh_node_runtime_t
                                 const mesh_node_descriptor_t &target,
                                 const authority_snapshot_t &authority,
                                 std::chrono::steady_clock::time_point restore_deadline);
+    task_t<void> join_application_actor_destroy (actor_ref_t actor);
     task_t<result_t<bool>> destroy_application_actor (actor_ref_t actor,
                                                       std::string expected_store_version = {});
     task_t<runtime::stateful::aggregate_relocation_result_t>

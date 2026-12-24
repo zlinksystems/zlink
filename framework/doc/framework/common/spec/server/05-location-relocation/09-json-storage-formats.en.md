@@ -6,7 +6,7 @@ title: "JSON Storage Formats"
 
 [Location·Relocation Topic Table of Contents](README.en.md) · [Spec Table of Contents](../README.en.md) · [Previous: 08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md)
 
-> **What this chapter answers** — which of the long-lived values in the Location Store and the Relocation Store
+> **What this chapter answers** — which of the long-lived values in the Location Store
 > were not moved to protobuf, and which section owns each format: the Location Store authority key format, an index
 > of the sections that own the stored JSON formats, and the bytes values whose format did not change.
 >
@@ -18,7 +18,6 @@ title: "JSON Storage Formats"
 >
 > **Related contracts** — [01. Location Runtime](01-location-runtime.en.md) ·
 > [02. Location Store (Redis)](02-location-store-redis.en.md) ·
-> [03. Relocation Store (Redis)](03-relocation-store-redis.en.md) ·
 > [06. Service Wire Protocol](../02-channel-transport/06-wire-protocol.en.md)
 
 | Section | Covers |
@@ -61,8 +60,6 @@ the check or by review.
 | `authorityStoreGenerationProfile` | [Location runtime §3.1–§3.3](01-location-runtime.en.md#3-values-distinguishing-re-creation-of-the-same-id-from-an-owner-change) |
 | `authorityStoreDurabilityProfile` | [Location runtime §3.3](01-location-runtime.en.md#33-values-stored-in-the-current-location-record) · [§11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down) |
 | `ownerLeaseAuthorityProfile` | [Location runtime §4.1](01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease) · [§5](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage) |
-| `relocationRetentionPolicy` | [Redis Relocation Store §4](03-relocation-store-redis.en.md#4-result-per-operation) · [§5](03-relocation-store-redis.en.md#5-cancellation-errors-and-result-reconstruction) · [§6](03-relocation-store-redis.en.md#6-payload-publication-and-cleanup) |
-| `relocationStorageProfile` | [Redis Relocation Store §2](03-relocation-store-redis.en.md#2-public-spi-and-responsibility-boundary)–[§6](03-relocation-store-redis.en.md#6-payload-publication-and-cleanup) · [06 §9](../02-channel-transport/06-wire-protocol.en.md#9-maintenance-capture-and-relocation-envelope) |
 | `maintenanceAdmissionProfile` | [Host relocation flow §4](05-host-relocation-flow.en.md#4-conditions-checked-before-selecting-a-target) · [§5](05-host-relocation-flow.en.md#5-selecting-a-target-matching-the-mode) |
 
 The service wire norms (the multipart payload, the relocation transfer checksum, the termination result, liveness) are owned
@@ -80,7 +77,6 @@ PostgreSQL) outlive a deployment, so a same-version deployment alone cannot chan
 - **The stored relocation phase.** JSON.
 - **`framework-json-v1`.** It is the public codec of the application payload, not a storage serialization
   ([Message model §5](../00-foundation/05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile)).
-- **`relocation-root-pointer`.** The format does not change.
 - **`aggregate-participant-mutation-bytes`.** The body bytes stored by a participant's membership-change record. The length is at least 1 byte and at most 1 MiB. The
   length prefix is not stored in the record, and on the service wire the length of the protobuf `bytes` field takes its place. The size limit and the SHA-256 apply to the
   body bytes ([Location runtime §8.3](01-location-runtime.en.md#83-storage-format-of-aggregate-records-and-the-participant-inventory)).

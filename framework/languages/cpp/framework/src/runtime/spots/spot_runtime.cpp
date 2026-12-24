@@ -1091,20 +1091,29 @@ void spot_serial_executor_t::execute_actor_lifecycle (
                   actor_complete ([] {});
               }
           };
-          const auto posted = gate->try_post_async (
-            std::move (name),
-            [work = std::move (work), actor_complete] (auto spot_complete) mutable {
-                work ([spot_complete, actor_complete] (std::function<void ()> finish) {
-                    spot_complete ([finish = std::move (finish), actor_complete] {
-                        if (finish)
-                            finish ();
-                        actor_complete ([] {});
-                    });
-                });
-            },
-            std::move (callback_options));
-          if (!posted) {
-              refuse (gate);
+          const auto submitted = [&] () -> result_t<void> {
+              try {
+                  if (gate->try_post_async (
+                        std::move (name),
+                        [work = std::move (work), actor_complete] (auto spot_complete) mutable {
+                            work ([spot_complete, actor_complete] (std::function<void ()> finish) {
+                                spot_complete ([finish = std::move (finish), actor_complete] {
+                                    if (finish)
+                                        finish ();
+                                    actor_complete ([] {});
+                                });
+                            });
+                        },
+                        std::move (callback_options)))
+                      return result_t<void>::success ();
+              }
+              catch (...) {
+                  return detail::current_exception_result<void> ();
+              }
+              return gate->refusal ();
+          }();
+          if (!submitted) {
+              rejected (submitted);
               actor_complete ([] {});
           }
       },

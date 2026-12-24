@@ -288,7 +288,11 @@ for (const path of ['coordinator', 'shell', 'wide']) {
             };
           },
           async compareExchangeAuthority(_key, expected, mutation, storeSignal) {
-            if (sourceStops && mutation.relocation === undefined) {
+            // The Preserve writes Aborted when the row holds this relocation.
+            if (
+              sourceStops &&
+              (mutation.relocation === undefined || mutation.relocation?.phase === 'aborted')
+            ) {
               storeSignals.push([
                 'compareExchangeAuthority',
                 storeSignal,
