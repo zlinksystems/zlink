@@ -535,7 +535,13 @@ final class ZLinkJavaInstanceSpotRegistry {
 
     boolean close(String spotId, long generation) {
         CompletableFuture<Activation> current = activations.get(spotId);
-        if (current == null || !current.isDone()) {
+        if (current == null) {
+            return false;
+        }
+        if (!current.isDone()) {
+            // The Spot can be lost while its activation is still ending. A closed Spot must not
+            // stay as the result that later operations join.
+            current.whenComplete((ignored, failure) -> close(spotId, generation));
             return false;
         }
         Activation activation;
