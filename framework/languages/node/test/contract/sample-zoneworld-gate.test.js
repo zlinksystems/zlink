@@ -82,7 +82,6 @@ test('ZoneWorld runner proves the canonical scenario with generated routing iden
   assert.ok(botTransferProof >= 0, 'ZW-F2 must wait for an Ops-discovered cross-owner bot transition.');
   assert.ok(botTransferProof < botClientStart, 'ZW-F2 must be proven before the F scenario client connects.');
   assert.match(runner, /assertGeneratedRoutingIds\(layout\.pair\.sourceOwnerNodeRid, layout\.pair\.targetOwnerNodeRid\)/);
-  assert.match(runner, /await ctx\.start\('target-after-failure'/);
   assert.doesNotMatch(runner, /WaitingForSlot|listRoutingIdSlots|slot=|routing allocation/);
   assert.match(
     zoneSpot,
@@ -135,17 +134,31 @@ test('ZoneWorld replacements start empty and prove on-demand creation after the 
 
   assert.match(
     runner,
-    /target-after-failure'[\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?waitForExactLogLine\([\s\S]*?'target-after-failure',[\s\S]*?topology=ready node=\$\{targetNode\.nodeId\} zones=/
+    /async function startReplacement\([\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?await ctx\.start\(name,[\s\S]*?waitForExactLogLine\(ctx, name, `topology=ready node=\$\{nodeId\} zones=`\)/
+  );
+  assert.equal((runner.match(/allowEmptyZoneSet/g) ?? []).length, 1);
+  assert.match(runner, /specialClientConfig\([\s\S]*?'G4',[\s\S]*?targetNode\.nodeId/);
+  assert.match(runner, /specialClientConfig\([\s\S]*?'G3',[\s\S]*?targetNode\.nodeId/);
+  // The stop signals are fixed by the ZoneWorld README: abrupt for G4 and E5, graceful for G3.
+  assert.match(
+    runner,
+    /ctx\.stop\(targetNode\.nodeId, 'SIGKILL'\);[\s\S]*?const crashReplacementRid = await startReplacement\([^)]*'target-after-failure'\);[\s\S]*?'G4'\),\s*targetNode\.nodeId,\s*crashReplacementRid/
   );
   assert.match(
     runner,
-    /target-after-maintenance'[\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?waitForExactLogLine\([\s\S]*?'target-after-maintenance',[\s\S]*?topology=ready node=\$\{targetNode\.nodeId\} zones=/
+    /scenario ZW-E5 restore armed'\);\s*await ctx\.stop\('target-after-failure', 'SIGKILL'\);\s*await maintenanceRestore\.waitFor\('scenario ZW-E5 replacement waiting'\);\s*await startReplacement\([^)]*'target-after-maintenance'\);/
   );
-  assert.match(runner, /specialClientConfig\([\s\S]*?'G4',[\s\S]*?targetNode\.nodeId/);
-  assert.match(runner, /specialClientConfig\([\s\S]*?'G3',[\s\S]*?targetNode\.nodeId/);
-  assert.match(runner, /assertFreshReplacementProof\([\s\S]*?layout\.pair\.targetOwnerNodeRid/);
-  assert.match(runner, /assertFreshReplacementProof\([\s\S]*?crashProof\.nodeRid/);
-  assert.match(runner, /stopAndWaitForLocationLease\([\s\S]*?'target-after-failure',[\s\S]*?'SIGTERM'/);
+  assert.match(
+    runner,
+    /await ctx\.stop\('target-after-maintenance', 'SIGTERM'\);\s*const normalReplacementRid = await startReplacement\([^)]*'target-after-stop'\);[\s\S]*?'G3'\),\s*targetNode\.nodeId,\s*normalReplacementRid/
+  );
+  // The mesh is degraded while a crashed node's owner lease lasts (Runtime monitoring 5), and create
+  // waits for a placement target itself (MeshNode 5.2), so no node start waits for the whole mesh.
+  assert.match(
+    zoneNodeMain,
+    /if \(node\.allowEmptyZoneSet === true\) \{\s*await waitForEmptyZoneSet\(state, node\.nodeId\);\s*\} else \{\s*await ensureZones\(/
+  );
+  assert.doesNotMatch(zoneNodeMain, /ZLINK_ROUTE_MESH_RUNTIME\b|ZLinkRouteMeshRuntime\b/);
   assert.doesNotMatch(runner, /runRoutingProbes|recordVerdict\(verdicts, 'ZW-G[34]'\);\s*ctx\.signal/);
 
   assert.match(
