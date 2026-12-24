@@ -213,6 +213,7 @@ import { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import {
   ApplicationJobQueue,
   nodeEffectiveProcessorCount,
+  jobMemoryLimit,
   resolveApplicationJobQueueConfiguration
 } from './application-job-queue';
 import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bound-session-relay';
@@ -457,7 +458,8 @@ export class ZLinkFrameworkRuntimeHost
         (this.errorSink ?? this.preStartErrorSink).reportRuntimeTaskException(
           'logger-provider',
           error
-        )
+        ),
+      jobMemoryLimit(options.registration.coreHwm?.memoryLimitBytes)
     );
     this.capacityStatus = new HostCapacityStatusProjection(
       options.registration.coreHwm,

@@ -441,7 +441,7 @@ export class ZLinkChannelReceiveLoop {
                 received.close();
                 break;
               } else {
-                applicationJobPermit.markApplicationQueued();
+                applicationJobPermit.markApplicationQueued(receivedBytes);
                 queued = true;
                 this.pending.enter();
                 this.applicationDispatchQueue.enqueue(
@@ -642,7 +642,7 @@ export class ZLinkSubscriberReceiveLoop {
         closeMessages(topicMessage.parts as readonly Message[]);
         break;
       }
-      applicationJobPermit.markApplicationQueued();
+      applicationJobPermit.markApplicationQueued(receivedBytes);
       this.pending.enter();
       this.applicationDispatchQueue.enqueue(
         new SubscriberInboundDispatchItem(
@@ -854,7 +854,7 @@ export class ZLinkRouteReceiveLoop {
         received.close();
         break;
       }
-      applicationJobPermit.markApplicationQueued();
+      applicationJobPermit.markApplicationQueued(receivedBytes);
       this.pending.enter();
       this.applicationDispatchQueue.enqueue(
         new RouteInboundDispatchItem(

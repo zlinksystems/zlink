@@ -7,7 +7,7 @@ export interface ApplicationJobPermitPort {
   reacquire?(signal: AbortSignal): Promise<ApplicationJobPermitPort>;
   readonly origin: ApplicationJobOrigin;
   readonly detachedForHandlerTurn: boolean;
-  markApplicationQueued(): void;
+  markApplicationQueued(payloadBytes?: number): void;
   /** Transfers ingress-record cleanup to a detached exact-target handler turn. */
   detachForHandlerTurn(): void;
   releaseBeforeHandler(): void;
