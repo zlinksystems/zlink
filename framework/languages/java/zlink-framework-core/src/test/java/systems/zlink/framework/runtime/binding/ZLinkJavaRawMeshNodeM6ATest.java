@@ -2184,11 +2184,18 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         String endpoint = "inproc://jvm-permit-before-receive-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-permit-source");
         RoutingId targetRid = RoutingId.from("jvm-permit-target");
+        // One queued job reaches the job memory limit without pausing the sender, so the second
+        // message always arrives and waits for a permit.
         var queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(2),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                ZLinkApplicationJobQueue.JOB_OVERHEAD_BYTES);
         CountDownLatch firstEntered = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         CountDownLatch secondEntered = new CountDownLatch(1);
@@ -2223,12 +2230,13 @@ final class ZLinkJavaRawMeshNodeM6ATest {
 
             sendNodeMarker(source, targetRid, (byte) 1).get(2, TimeUnit.SECONDS);
             assertTrue(firstEntered.await(2, TimeUnit.SECONDS));
-            sendNodeMarker(source, targetRid, (byte) 2);
-            Thread.sleep(100);
+            sendNodeMarker(source, targetRid, (byte) 2).get(2, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+            while (queue.snapshot().capacityWaitCount() == 0) {
+                assertTrue(System.nanoTime() < deadline, "the receiver did not wait for a permit");
+                Thread.sleep(1);
+            }
             assertEquals(1, queue.snapshot().permitsInUse());
-            assertEquals(
-                    systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState.PAUSED,
-                    queue.snapshot().pressureState());
             assertEquals(1, received.get());
             assertEquals(64, ZLinkJavaRawMeshNode.ingressBatchLimit());
 
