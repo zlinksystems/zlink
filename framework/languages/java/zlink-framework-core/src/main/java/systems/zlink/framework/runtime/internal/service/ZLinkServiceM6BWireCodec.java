@@ -1343,6 +1343,13 @@ public final class ZLinkServiceM6BWireCodec {
             long operationLow,
             Long replyRouteId,
             boolean followed) {
+        public boolean sameOperation(InstanceSpotMessage other) {
+            return sourceNodeRid.equals(other.sourceNodeRid)
+                    && sourceNodeGeneration == other.sourceNodeGeneration
+                    && operationHigh == other.operationHigh
+                    && operationLow == other.operationLow;
+        }
+
         public InstanceSpotMessage(
                 InstanceRoute route,
                 boolean instanceIntent,
