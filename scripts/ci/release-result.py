@@ -45,6 +45,7 @@ JOBS = {
         "source-cpp": ("cpp", EVERY_RUN),
         "prebuilt-cpp": ("cpp", EVERY_RUN),
         "examples-cpp": ("cpp", ALL_PLATFORMS_RUN),
+        "packages-cpp": ("cpp", ALL_PLATFORMS_RUN),
         "publish-cpp": ("cpp", PUBLISHING_RUN),
         "wait-tutorial-cpp": ("cpp", TAG_PUSH),
         "tutorial-cpp": ("cpp", TAG_PUSH),

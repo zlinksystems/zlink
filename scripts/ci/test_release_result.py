@@ -20,7 +20,8 @@ NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examp
 NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet",
                 "examples-dotnet"]
-CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
+CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp"]
+CPP_ALL_PLATFORMS = ["examples-cpp", "packages-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
@@ -77,16 +78,16 @@ class RulesTest(unittest.TestCase):
                     problems("framework-release", jobs - {f"publish-{language}"}, language, tag_push=False))
 
     def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
-        run = ["resolve", "check-mirror-access", *CPP_BUILD, "publish-cpp"]
+        run = ["resolve", "check-mirror-access", *CPP_BUILD, *CPP_ALL_PLATFORMS, "publish-cpp"]
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
 
     def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
-        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
+        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD, *CPP_ALL_PLATFORMS]),
                                         ("framework-release", "node", ["resolve", *NODE_BUILD]),
                                         ("release-dotnet", "framework", DOTNET_BUILD)):
-            for job in (job for job in build if job.startswith(("test-", "examples-"))):
+            for job in (job for job in build if job.startswith(("test-", "examples-", "packages-"))):
                 with self.subTest(job):
                     run = [other for other in build if other != job]
                     found = problems(workflow, run, target, publishing=False, tag_push=False)
@@ -95,8 +96,8 @@ class RulesTest(unittest.TestCase):
                     self.assertEqual([f"{job}: failure"], problems(
                         workflow, run, target, publishing=False, tag_push=False, **{job: "failure"}))
 
-    def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
-        run = ["resolve", *CPP_BUILD[:-1]]
+    def test_only_what_needs_every_platform_may_be_skipped_when_one_cpp_platform_is_built(self):
+        run = ["resolve", *CPP_BUILD]
         self.assertEqual([], problems("framework-release", run, "cpp", publishing=False, tag_push=False,
                                       cpp_single_platform=True))
         self.assertEqual(["test-cpp: skipped, but this release needs it (cpp, every run)"],
