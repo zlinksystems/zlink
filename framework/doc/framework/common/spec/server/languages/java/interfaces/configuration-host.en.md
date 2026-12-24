@@ -49,7 +49,6 @@ public interface ZLinkFrameworkOptions {
  void addHandlersFromPackageOf(Class<?> markerType);
  ZLinkMetadataPolicyBuilder configureMetadata();
  void addLocationStore(ZLinkLocationStore store);
- void addRelocationStore(ZLinkRelocationStore store);
  void setApplicationVersion(long version);
  void setMaintenanceWave(String waveId);
  ZLinkLocationOptions configureLocations();
@@ -378,10 +377,9 @@ User/Instance Spot ID matches this reserved format, it's rejected with
 The Location provider provides, through `ZLinkLocationStore`, read of
 the framework's opaque record, version-conditional atomic batch, and
 bounded snapshot scan. A separate per-domain Store instance isn't
-registered on the host. No factory needs a `ZLinkRelocationStore` registration
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+registered on the host.
 A missing or duplicate Location Store registration is a startup configuration error before socket bind.
-A Redis-specific registration helper isn't provided.
+A registration helper for one provider isn't provided.
 
 `ApplicationVersion` is a deployment sequence number in range
 `0..Long.MAX_VALUE`. A negative value is rejected in startup validation.
@@ -657,7 +655,6 @@ public interface systems.zlink.framework.configuration.ZLinkFrameworkOptions {
  public abstract systems.zlink.framework.configuration.ZLinkCodecRegistryBuilder codecs();
  public abstract void addHandlersFromPackageOf(java.lang.Class<?>);
  public abstract systems.zlink.framework.configuration.ZLinkMetadataPolicyBuilder configureMetadata();
- public abstract void addRelocationStore(systems.zlink.framework.locations.ZLinkRelocationStore);
  public abstract void setApplicationVersion(long);
  public abstract void setMaintenanceWave(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkMeshNodeBuilder addRouteMesh(java.lang.String);

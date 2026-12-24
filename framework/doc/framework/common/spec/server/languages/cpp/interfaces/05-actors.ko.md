@@ -143,7 +143,7 @@ relocation에서는 adapter를 호출하지 않으며 `DisableRelocation` cross-
 `spot_relocation_adapter_t<TSpot>`를 사용하고 각 Actor participant에는 이 Actor adapter를 사용한다.
 
 `capture(...)` 결과에는 relocation adapter 전용 size 상한이 없으며 빈 vector는 유효하다.
-Framework는 payload를 Relocation Store에 기록하지 않고, source memory에서
+Framework는 payload를 저장소에 기록하지 않고, source memory에서
 `relocation_payload_chunk_limit_bytes` 이하의 chunk로 나눠 source–target ordered mesh 연결로 직접
 전송한다. 반환한 byte vector의 소유권은 Framework로 이동하고, `restore(...)`에 전달한 byte
 vector는 해당 비동기 호출이 소유한다. Capture가 throw하거나 failed task로 끝나면
