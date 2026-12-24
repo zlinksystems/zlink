@@ -309,6 +309,10 @@ internal sealed class ZLinkSpotRetireScheduler(
             timeProvider
         );
         var deadlineToken = deadlineSource.Token;
+        // The Restore deadline ends the attempt. Giving the unit back to the source starts there
+        // and only a stop ends it (location runtime §10).
+        using var sourceStop = runtime.CreateSourceStopDeadline();
+        var sourceStopToken = Environment.GetEnvironmentVariable("PUB_REVERT") == "token" ? deadlineToken : sourceStop.Token;
 
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
@@ -758,7 +762,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                 actorId.Value,
                                 route,
                                 sessionRelocationContext,
-                                deadlineToken
+                                sourceStopToken
                             )
                         )
                         .ConfigureAwait(false);
@@ -776,7 +780,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                             if (seal is not null)
                             {
                                 await activation
-                                    .CompleteRelocationReadyBeforeAbortAsync(seal, deadlineToken)
+                                    .CompleteRelocationReadyBeforeAbortAsync(seal, sourceStopToken)
                                     .ConfigureAwait(false);
                                 if (
                                     !await activation
@@ -799,7 +803,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
+                var token = sourceStopToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.ObjectGeneration != sourceAuthority.ObjectGeneration
@@ -844,7 +848,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
+                var token = sourceStopToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.Relocation is { } progress
@@ -906,9 +910,8 @@ internal sealed class ZLinkSpotRetireScheduler(
                     );
                 if (!targetPublished)
                 {
-                    using var sourceStop = runtime.CreateSourceStopDeadline();
                     targetAuthorityOwnerGeneration = await target
-                        .PublishAsync(reservation, committedPublication, deadline, sourceStop.Token)
+                        .PublishAsync(reservation, committedPublication, deadline, sourceStopToken)
                         .ConfigureAwait(false);
                     targetPublished = true;
                     metric.CompleteSource(ZLinkSourceSettlement.TargetCommitted);
