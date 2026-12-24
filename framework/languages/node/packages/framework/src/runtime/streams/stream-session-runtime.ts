@@ -1902,7 +1902,7 @@ export class ZLinkStreamSessionNodeRuntime {
           decodedHeader.kind === ZLinkStreamMessageKind.Unreliable ||
           decodedHeader.kind === ZLinkStreamMessageKind.Request
         ) {
-          permit.markApplicationQueued();
+          permit.markApplicationQueued(bytes);
         }
       }
       const owner: ZLinkRetainedStreamOwner = {

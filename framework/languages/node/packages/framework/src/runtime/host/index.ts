@@ -213,6 +213,7 @@ import { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import {
   ApplicationJobQueue,
   nodeEffectiveProcessorCount,
+  jobMemoryLimit,
   resolveApplicationJobQueueConfiguration
 } from './application-job-queue';
 import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bound-session-relay';
@@ -457,7 +458,8 @@ export class ZLinkFrameworkRuntimeHost
         (this.errorSink ?? this.preStartErrorSink).reportRuntimeTaskException(
           'logger-provider',
           error
-        )
+        ),
+      jobMemoryLimit(options.registration.coreHwm?.memoryLimitBytes)
     );
     this.capacityStatus = new HostCapacityStatusProjection(
       options.registration.coreHwm,
@@ -934,7 +936,7 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       spotManager: () => this.spotManager,
-      acquireSpotReplayPermit: (signal) => this.applicationJobQueue.acquire(signal, 'remote'),
+      acquireSpotReplayPermit: (signal) => this.applicationJobQueue.acquire(signal, 'remote', false),
       actorManager: () => this.actorManager,
       actorTransfer: this.actorTransferRuntime,
       boundSessionRelocation: {
@@ -3851,7 +3853,8 @@ export class ZLinkFrameworkRuntimeHost
         try {
           const permit = await this.applicationJobQueue.acquire(
             state.abortController.signal,
-            'local'
+            'local',
+            false
           );
           permit.markApplicationQueued();
           await runWithApplicationJobPermit(permit, () =>
