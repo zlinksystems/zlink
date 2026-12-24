@@ -85,7 +85,6 @@ Object Client는 MeshName과 prefix를 각각 유지하며, API request server�
 | Session | 2 | STREAM 연결, 인증 전 packet 처리, Actor binding과 relay | Connection과 binding 수명을 game logic에서 분리한다. Session owner가 binding route를 보관한다. |
 | Play | 2 | Player Actor, room state, timer, push와 reward publish | `BingoRoom`이 player, card, draw와 winner 상태를 소유한다. |
 | Location Store | 1 logical store | Peer discovery, Actor·Spot authority와 generation | Application이 physical node를 선택하거나 현재 owner를 추측하지 않게 한다. |
-| Relocation Store | 1 logical store | Instance activation envelope와 relocation 뒤 pending request recovery record | Location Store와 provider·key prefix를 분리한다. 같은 Redis deployment를 사용해도 keyspace를 공유하지 않는다. |
 | Reservation Redis | 1 isolated instance | Waiting room과 reserved Actor ID | Matchmaker process가 바뀌어도 matching 결정을 공유한다. Object owner 정보는 저장하지 않는다. |
 
 Session은 game rule을 해석하지 않는다. Matchmaking은 Play node를 선택하지 않는다. Play는 access
@@ -603,16 +602,17 @@ inbox 검사나 sleep으로 대기를 숨기지 않는다. Structured log는 진
 sample README에 기록한다.
 
 1. Server와 client package를 build한다.
-2. 실행별 고유 이름과 port를 사용하는 pinned Redis container를 시작한다.
-3. Location Store, Relocation Store와 reservation에 서로 다른 provider 설정과 key prefix를 적용한다.
+2. 실행별 고유 이름과 port를 사용하는 Location 서버 container와 reservation용 Redis container를 각각 시작한다.
+3. Framework의 Location Store에는 Location 서버의 endpoint와 namespace를, Matchmaking에는 reservation Redis의
+   endpoint를 설정한다.
 4. Matchmaking과 Play process를 시작하고 Framework readiness를 확인한다.
 5. API와 Session process를 시작하고 STREAM endpoint readiness를 확인한다.
 6. Client scenario를 실행해 response, push, state와 marker를 검증한다.
 7. Server-side evidence로 result report, player Actor destroy와 observer leave를 확인한다.
-8. 성공과 실패 모두에서 runner가 시작한 process와 Redis container만 정리한다.
+8. 성공과 실패 모두에서 runner가 시작한 process와 두 container만 정리한다.
 
-Docker를 사용할 수 없거나 Redis가 ready가 아니면 명확한 오류로 중단한다. 이미 실행 중인 host Redis를
-대신 사용하지 않는다. Readiness 전 client 실행이나 고정 sleep 후 실행은 허용하지 않는다.
+Docker를 사용할 수 없거나 두 container 중 하나라도 ready가 아니면 명확한 오류로 중단한다. Host에서 이미
+실행 중인 Location 서버나 Redis를 대신 사용하지 않는다. Readiness 전 client 실행이나 고정 sleep 후 실행은 허용하지 않는다.
 
 ### 10.1 Runner가 확인하는 server-side evidence
 
@@ -675,7 +675,7 @@ Log 대기는 `100 ms` 간격으로 최대 `300`회 확인한다. 이 예산은 
 - Disconnect는 binding cleanup만 시작하며 Actor destroy나 room leave를 직접 실행하지 않는다.
 - Game 종료 뒤 result report, Entry Spot 복귀와 Actor destroy의 확정이 정해진 순서로 일어난다.
 - Client self-check의 모든 payload와 ordering assertion이 통과한다.
-- Runner가 readiness, Redis lifecycle과 두 완료 marker를 확인하고, §10.1 표의 모든 행을
+- Runner가 readiness, 두 container의 lifecycle과 두 완료 marker를 확인하고, §10.1 표의 모든 행을
   문자열과 횟수까지 통과시킨다.
 - Domain에는 Framework와 Redis type이 없고, sample 전용 route·codec·polling helper가 없다.
 - .NET, Java, Kotlin, Node와 C++ 구현은 같은 message schema, 업무 순서와 최종 결과를 유지한다.

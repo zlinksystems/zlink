@@ -17,7 +17,7 @@ Application이 관찰하는 동작을 정의하고, **구현 스펙** 층은 모
 
 같은 계약을 구현한 여러 언어의 sample과 E2E를 한 host에서 동시에 검증하는 runner 격리
 규칙은 이 스펙이 아니라 검증 환경이 소유한다 —
-[sample runner 격리 기준](../../sample/README.ko.md#샘플-실행-스크립트와-redis-격리-기준),
+[sample runner 격리 기준](../../sample/README.ko.md#샘플-실행-스크립트와-location-서버-격리-기준),
 [E2E runner 실행 계약](../../e2e/README.ko.md#27-run_e2e-실행-계약) 참고.
 
 ## 이 스펙이 답하는 것
