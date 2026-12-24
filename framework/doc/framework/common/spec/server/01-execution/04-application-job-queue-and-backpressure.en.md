@@ -170,11 +170,12 @@ drops the message when the Core queue has filled for that reason is defined by t
 
 **A permit needed for something already in memory does not wait.** The conditions above are checked only once, before a record is
 received or before a call on the same host creates its job. Withholding a permit that is needed after that frees no memory, so it is
-given at once. There are three cases.
+given at once. There are four cases.
 
 - The second and later 1:N jobs that one record or one publish creates
 - A job created when a Session relays a received packet to an Actor on the same host
 - A durable record that was held and can run again (later in this section)
+- The job that runs the first request of an Instance Spot, the one that made the Spot be created, after the Spot opens
 
 These jobs are also added to the number of waiting jobs and to job memory, and to the combined number when the source that first
 received them is STREAM, PUB/SUB, or Classic fanout. These values can therefore exceed their limits. Whether a new permit is given is

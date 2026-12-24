@@ -1746,8 +1746,10 @@ public final class ZLinkSerialExecutionQueue {
                             for (int index = 0; index < records.size(); index++) {
                                 var record = records.get(index);
                                 EnqueueResult accepted;
-                                try (var scope = ZLinkApplicationJobContext.enterDurable(jobs)) {
-                                    WireRecord payload = record.payload();
+                                WireRecord payload = record.payload();
+                                try (var scope =
+                                        ZLinkApplicationJobContext.enterDurable(
+                                                jobs, false, payload.payload().length)) {
                                     accepted =
                                             enqueueAccepted(
                                                     payload,
