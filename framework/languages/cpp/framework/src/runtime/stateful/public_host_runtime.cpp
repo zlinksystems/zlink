@@ -1330,6 +1330,7 @@ using native_spot_admission_t = std::pair<std::shared_ptr<runtime::serial_execut
 task_t<native_spot_admission_t>
 prepare_native_spot_application (const stateful::object_ref_t &object,
                                  const protocol::spot_route_fence_t &route,
+                                 const protocol::request_source_fence_t &sender,
                                  const public_host_runtime_t::native_spot_target_t &prepare,
                                  const public_host_runtime_t::relocation_gate_t &locate)
 {
@@ -1337,7 +1338,7 @@ prepare_native_spot_application (const stateful::object_ref_t &object,
     std::shared_ptr<runtime::serial_application_target_t> target;
     if (prepare) {
         try {
-            target = co_await prepare (object.key, route);
+            target = co_await prepare (object.key, route, &sender);
             if (target)
                 gate = target->queue;
         }
@@ -1391,9 +1392,24 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
         co_return false; // Existing ingress owns protocol rejection and its reply.
     }
     auto [gate, target] = co_await prepare_native_spot_application (
-      object, header.target, _native_spot_target, _relocation_gate);
+      object, header.target, authority->source, _native_spot_target, _relocation_gate);
     if (!gate && !target)
         co_return false;
+    if (target && std::holds_alternative<framework_exception_t> (target->context)) {
+        // A sender that read the commit first can reach this Spot before the commit does.
+        // Once the Spot's gate admits, the commit is in place and the same exact fence check
+        // decides a route that carries the committed generation.
+        bool open = false;
+        co_await admit_spot_application (object, gate, dispatch, [&open] { open = true; });
+        if (!open)
+            co_return false; // The restoring Spot holds its ingress in the existing queue.
+        auto committed = object;
+        committed.object_generation = header.target.object_generation;
+        committed.authority_owner_generation = header.target.authority_owner_generation;
+        if (co_await _objects.has_relocated_source_async (std::move (committed)))
+            std::tie (gate, target) = co_await prepare_native_spot_application (
+              object, header.target, authority->source, _native_spot_target, _relocation_gate);
+    }
     bool native = false;
     const auto publish = [&] {
         native = true;
@@ -1586,7 +1602,7 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
         co_return validation;
     spot.target.owner_lease_generation = authority->target_owner_lease_generation;
     auto [gate, target] = co_await prepare_native_spot_application (
-      *object, spot.target, _native_spot_target, _relocation_gate);
+      *object, spot.target, authority->source, _native_spot_target, _relocation_gate);
     if (!gate)
         co_return error_t::not_found;
 

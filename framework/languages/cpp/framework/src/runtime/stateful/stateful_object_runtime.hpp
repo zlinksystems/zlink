@@ -289,6 +289,33 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
                                                  std::uint64_t lease_generation,
                                                  std::string_view owner_id = {});
 
+// The source this target took an object over from. The state lane turn that applies the
+// committed owner generation writes it, so a message the source accepted before the commit is
+// still recognized by the source's own fence (relocation flow §4.4). It ends with the Message
+// Follow period (Location §7.3), the next move or the object itself.
+struct relocated_source_t
+{
+    retained_relocation_source_t source;
+    std::chrono::steady_clock::time_point follow_until;
+};
+
+// Whether sender is that source and routed the message with the source's own generations.
+bool accepts_relocated_source (const relocated_source_t &relocated,
+                               std::uint64_t object_generation,
+                               std::uint64_t authority_generation,
+                               const protocol::request_source_fence_t &sender);
+
+// The route one accepted original was sent with. The owner reference its admission read can
+// be older than the state lane turn that places it.
+struct ingress_route_t
+{
+    std::uint64_t object_generation = 0;
+    std::uint64_t authority_owner_generation = 0;
+    const protocol::request_source_fence_t *sender = nullptr;
+    // Written on the state lane when the object's current reference accepted the original.
+    std::optional<object_ref_t> accepted_owner;
+};
+
 // Relocation flow §4.2: the existing seal attempt as the actual execution owner binds it.
 // Preparing the attempt does not activate it; the owner sets bound in the producer cut that
 // takes the participants' accepted, unstarted originals. Abort clears it on the state lane.
@@ -407,10 +434,18 @@ class stateful_object_runtime_t
     // Actor keeps the same owner node while its membership authority advances.
     task_t<stateful_error_t> advance_local_actor_authority (object_ref_t committed,
                                                             std::string stable_type);
-    stateful_error_t
-    reconcile_relocation_restore_authority (const object_ref_t &staged,
-                                            const object_ref_t &committed,
-                                            const relocation_restore_identity_t &identity);
+    stateful_error_t reconcile_relocation_restore_authority (
+      const object_ref_t &staged,
+      const object_ref_t &committed,
+      const relocation_restore_identity_t &identity,
+      std::optional<relocated_source_t> source = std::nullopt);
+    // The source evidence, within its period, of an object this node owns under exactly this
+    // reference.
+    std::optional<relocated_source_t> relocated_source (const object_ref_t &owner) const;
+    task_t<bool> has_relocated_source_async (object_ref_t owner) const;
+    task_t<bool> accepts_relocated_source_async (object_ref_t owner,
+                                                 std::uint64_t authority_generation,
+                                                 protocol::request_source_fence_t sender) const;
     stateful_error_t commit_create (std::uint64_t attempt);
     task_t<stateful_error_t> commit_create_async (std::uint64_t attempt);
     stateful_error_t abort_create (std::uint64_t attempt);
@@ -499,12 +534,13 @@ class stateful_object_runtime_t
                       Admit admit,
                       bool restored,
                       const committed_target_ingress_t *committed = nullptr,
-                      const relocation_restore_identity_t *temporary = nullptr)
+                      const relocation_restore_identity_t *temporary = nullptr,
+                      ingress_route_t *route = nullptr)
     {
-        return _lane.run_task (
-          [this, &owner, admit = std::move (admit), restored, committed, temporary] () mutable {
-              return admit_on_lane (owner, admit, restored, committed, temporary);
-          });
+        return _lane.run_task ([this, &owner, admit = std::move (admit), restored, committed,
+                                temporary, route] () mutable {
+            return admit_on_lane (owner, admit, restored, committed, temporary, route);
+        });
     }
     template <class Admit>
     posted_enqueue_t post_admitted (const object_ref_t &owner, Admit admit, bool restored)
@@ -632,6 +668,7 @@ class stateful_object_runtime_t
         std::uint64_t attempt = 0;
         std::string membership;
         std::optional<relocation_restore_identity_t> restore_identity;
+        std::optional<relocated_source_t> relocated_source;
         queue_t queue;
         std::map<std::uint64_t, logical_timer_t> timers;
         std::set<std::pair<std::string, std::string>> subscriptions;
@@ -670,21 +707,25 @@ class stateful_object_runtime_t
     claim_on_lane (const object_ref_t &owner, turn_domain_t domain, std::string *stable_type);
     stateful_error_t complete_claim_on_lane (const object_ref_t &owner, turn_domain_t domain);
     object_state_t state_on_lane (const object_record_t &object) const;
+    const relocated_source_t *relocated_source_on_lane (const object_ref_t &owner) const;
     bool sealed_by_on_lane (const object_record_t &object, std::uint64_t token) const;
     const relocation_seal_binding_t *seal_binding_on_lane (const object_record_t &object) const;
     object_record_t *find_application_owner_on_lane (const object_ref_t &owner,
                                                      const committed_target_ingress_t *committed,
                                                      const relocation_restore_identity_t *temporary,
+                                                     ingress_route_t *route,
                                                      stateful_error_t &error);
     template <class Admit>
     enqueue_outcome_t admit_on_lane (const object_ref_t &owner,
                                      Admit &admit,
                                      bool restored,
                                      const committed_target_ingress_t *committed = nullptr,
-                                     const relocation_restore_identity_t *temporary = nullptr)
+                                     const relocation_restore_identity_t *temporary = nullptr,
+                                     ingress_route_t *route = nullptr)
     {
         enqueue_outcome_t outcome;
-        auto *object = find_application_owner_on_lane (owner, committed, temporary, outcome.error);
+        auto *object =
+          find_application_owner_on_lane (owner, committed, temporary, route, outcome.error);
         if (object == nullptr)
             return outcome;
         auto admitted = admit (seal_binding_on_lane (*object));

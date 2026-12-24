@@ -243,8 +243,23 @@ public_host_runtime_t::accepted_record_authority (
                 && query.requested_authority_owner_generation
                      > query.target.authority_owner_generation)
                 return accept_committed_actor_message (std::move (query), *sources);
-            throw detail_make_boundary_exception (detail::boundary_error_t::stale_generation,
-                                                  "accepted target fence is stale");
+            // The committed generation reaches the object before the attempt that carries it.
+            // The object's own evidence of this move decides what its source still relays.
+            auto relayed = _objects.accepts_relocated_source_async (
+              query.target, query.requested_authority_owner_generation,
+              {{}, 0, query.source_node_routing_id, query.source_node_generation});
+            return continue_task<authority_t> (
+              std::move (relayed), [self = shared_from_this (), query = std::move (query),
+                                    owner = std::move (owner), sources] (bool accepted) mutable {
+                  if (!accepted)
+                      throw detail_make_boundary_exception (
+                        detail::boundary_error_t::stale_generation,
+                        "accepted target fence is stale");
+                  query.requested_authority_owner_generation =
+                    query.target.authority_owner_generation;
+                  return self->accepted_record_authority (std::move (query), std::move (owner),
+                                                          sources);
+              });
         }
         // Admission has ended: only the exact mailbox's retained execution owner may accept.
         // Healthy admission continues without this state-lane lookup.

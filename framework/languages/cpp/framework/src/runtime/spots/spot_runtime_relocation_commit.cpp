@@ -115,10 +115,12 @@ bool spot_node_runtime_t::commit_relocation_materialization (
     };
     std::vector<actor_join_completion_record_t> actor_join_completions;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority_store;
+    std::shared_ptr<service::mesh_node_t> native_node;
     const auto prepared =
       _state->lane
         .run ([&] {
             authority_store = _state->relocation_authority;
+            native_node = _state->native_node.lock ();
             for (const auto &target : targets) {
                 if (target.kind == runtime::stateful::object_kind_t::actor) {
                     const auto type = _state->actor_types_by_id.find (target.key);
@@ -183,6 +185,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             || authority->target_owner.owner_id.empty ()
             || authority->target_owner.lease_generation <= 0)
             return false;
+        const auto relocated_source =
+          native_node && target.kind != runtime::stateful::object_kind_t::actor
+            ? native_node->objects ().relocated_source (authority->target)
+            : std::nullopt;
         const auto updated =
           _state->lane
             .run ([&] {
@@ -198,6 +204,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     }
                     context->second._state->authority_owner_generation =
                       authority->target.authority_owner_generation;
+                    context->second._state->relocated_source = relocated_source;
                     return true;
                 }
                 const auto fence = _state->actor_authority_fences.find (key);

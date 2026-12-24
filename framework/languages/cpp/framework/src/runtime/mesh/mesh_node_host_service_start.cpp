@@ -592,9 +592,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                   return detail::spot_node_runtime_t (registration->spot_state)
                     .spot_execution_queue (participant.key);
               },
-              [registration] (std::string key, std::optional<protocol::spot_route_fence_t> route) {
+              [registration] (std::string key, std::optional<protocol::spot_route_fence_t> route,
+                              const protocol::request_source_fence_t *sender) {
                   return detail::spot_node_runtime_t (registration->spot_state)
-                    .prepare_spot_dispatch (std::move (key), std::move (route));
+                    .prepare_spot_dispatch (std::move (key), std::move (route), sender);
               },
               [weak = std::weak_ptr (node), registration, services = _services,
                serializers = _serializers, filters = _filters, options = _dispatch_options,

@@ -350,7 +350,8 @@ stateful_object_runtime_t::advance_local_actor_authority (object_ref_t committed
 stateful_error_t stateful_object_runtime_t::reconcile_relocation_restore_authority (
   const object_ref_t &staged,
   const object_ref_t &committed,
-  const relocation_restore_identity_t &identity)
+  const relocation_restore_identity_t &identity,
+  std::optional<relocated_source_t> source)
 {
     return _lane
       .run ([&, this] () -> stateful_error_t {
@@ -374,9 +375,50 @@ stateful_error_t stateful_object_runtime_t::reconcile_relocation_restore_authori
           if (!same_exact_ref (record.reference, staged))
               return stateful_error_t::generation_stale;
           record.reference = committed;
+          record.relocated_source = std::move (source);
           return stateful_error_t::none;
       })
       .get ();
+}
+
+const relocated_source_t *
+stateful_object_runtime_t::relocated_source_on_lane (const object_ref_t &owner) const
+{
+    stateful_error_t error = stateful_error_t::none;
+    const auto *record = find_record_locked (owner, error);
+    return record && record->relocated_source
+               && std::chrono::steady_clock::now () < record->relocated_source->follow_until
+             ? &*record->relocated_source
+             : nullptr;
+}
+
+std::optional<relocated_source_t>
+stateful_object_runtime_t::relocated_source (const object_ref_t &owner) const
+{
+    return _lane.run_sync ([&, this] () -> std::optional<relocated_source_t> {
+        const auto *source = relocated_source_on_lane (owner);
+        return source ? std::optional{*source} : std::nullopt;
+    });
+}
+
+task_t<bool> stateful_object_runtime_t::has_relocated_source_async (object_ref_t owner) const
+{
+    return _lane.run_task (
+      [this, owner = std::move (owner)] { return relocated_source_on_lane (owner) != nullptr; });
+}
+
+task_t<bool> stateful_object_runtime_t::accepts_relocated_source_async (
+  object_ref_t owner,
+  std::uint64_t authority_generation,
+  protocol::request_source_fence_t sender) const
+{
+    return _lane.run_task (
+      [this, owner = std::move (owner), authority_generation, sender = std::move (sender)] {
+          const auto *source = relocated_source_on_lane (owner);
+          return source
+                 && accepts_relocated_source (*source, owner.object_generation,
+                                              authority_generation, sender);
+      });
 }
 
 stateful_error_t stateful_object_runtime_t::commit_create (std::uint64_t attempt)
@@ -679,6 +721,18 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
         || (!owner_id.empty () && fence.owner_id != owner_id))
         return stateful_error_t::conflict;
     return stateful_error_t::none;
+}
+
+bool accepts_relocated_source (const relocated_source_t &relocated,
+                               std::uint64_t object_generation,
+                               std::uint64_t authority_generation,
+                               const protocol::request_source_fence_t &sender)
+{
+    return std::chrono::steady_clock::now () < relocated.follow_until
+           && match_relocation_follow_source (relocated.source.owner, relocated.source.fence,
+                                              object_generation, authority_generation,
+                                              sender.node_routing_id, sender.node_generation, 0)
+                == stateful_error_t::none;
 }
 
 task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
@@ -1229,6 +1283,7 @@ stateful_object_runtime_t::find_application_owner_on_lane (
   const object_ref_t &owner,
   const committed_target_ingress_t *committed,
   const relocation_restore_identity_t *temporary,
+  ingress_route_t *route,
   stateful_error_t &error)
 {
     if (temporary) {
@@ -1241,8 +1296,25 @@ stateful_object_runtime_t::find_application_owner_on_lane (
         error = stateful_error_t::generation_stale;
         return nullptr;
     }
-    if (!committed)
-        return find_record_locked (owner, error);
+    if (!committed) {
+        auto *exact = find_record_locked (owner, error);
+        if (exact || !route || error != stateful_error_t::generation_stale)
+            return exact;
+        // The commit replaced the generation after this ingress read its owner. The route the
+        // message was sent with decides: the current generation, or this move's exact source.
+        auto &record = _objects.find (key_for (owner))->second;
+        const bool current =
+          route->object_generation == record.reference.object_generation
+          && route->authority_owner_generation == record.reference.authority_owner_generation;
+        if (!current
+            && (!record.relocated_source
+                || !accepts_relocated_source (*record.relocated_source, route->object_generation,
+                                              route->authority_owner_generation, *route->sender)))
+            return nullptr;
+        route->accepted_owner = record.reference;
+        error = stateful_error_t::none;
+        return &record;
+    }
     // Fence publication can occur while the original waits for Store confirmation.
     // The current generation can accept immediately, or the same restore owns the hold.
     if (auto *current = find_record_locked (committed->target, error))

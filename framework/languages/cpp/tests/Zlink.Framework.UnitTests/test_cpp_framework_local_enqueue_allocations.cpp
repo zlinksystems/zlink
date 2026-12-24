@@ -1262,7 +1262,7 @@ TEST (LocalEnqueueAllocations, ReadyNativePublicationMovesFinalIdentityStorage)
       key_storage.largest);
     std::size_t publication_begin = 0;
     runtime->configure_relocation_gate (
-      {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>) {
+      {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>, const auto *) {
           if (tests::allocation_event_log)
               publication_begin = tests::allocation_event_log->count;
           return task_t<std::shared_ptr<serial_application_target_t>> (

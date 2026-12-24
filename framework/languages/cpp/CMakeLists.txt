@@ -2384,6 +2384,30 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime
     TIMEOUT 120)
 
+  add_zlink_framework_test(test_cpp_framework_relocated_spot_send
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocated_spot_send.cpp
+    "framework-unit;framework-contract;spot;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_relocated_spot_send)
+  target_include_directories(test_cpp_framework_relocated_spot_send PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_relocated_spot_send
+    zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_relocated_spot_send PRIVATE
+    opentelemetry-cpp::metrics)
+  # Each case starts and relocates its own hosts.
+  set_tests_properties(test_cpp_framework_relocated_spot_send PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime
+    TIMEOUT 240)
+
+  add_zlink_framework_test(test_cpp_framework_relocated_source_fence
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocated_source_fence.cpp
+    "framework-unit;relocation;admission" unit)
+  target_use_zlink_gtest_main(test_cpp_framework_relocated_source_fence)
+  target_include_directories(test_cpp_framework_relocated_source_fence PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+
   add_zlink_framework_test(test_cpp_framework_spotwide_target_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_target_admission.cpp
     "framework-unit;relocation;admission" unit)

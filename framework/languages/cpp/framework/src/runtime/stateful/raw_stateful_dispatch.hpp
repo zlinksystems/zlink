@@ -276,7 +276,8 @@ class raw_stateful_dispatch_t
                                  pending_delivery_t &pending,
                                  Take &take,
                                  stateful_error_t collision_error,
-                                 ingress_admission_t &admission);
+                                 ingress_admission_t &admission,
+                                 const ingress_route_t *route = nullptr);
     template <class Take>
     task_t<stateful_error_t>
     commit_accepted_ingress (const object_ref_t &owner,
@@ -285,7 +286,8 @@ class raw_stateful_dispatch_t
                              Take take,
                              stateful_error_t collision_error,
                              ingress_admission_t &admission,
-                             const committed_target_ingress_t *committed_target);
+                             const committed_target_ingress_t *committed_target,
+                             ingress_route_t *route = nullptr);
     stateful_error_t register_accepted_ingress (const object_ref_t &owner,
                                                 turn_record_t &turn,
                                                 pending_delivery_t &pending,

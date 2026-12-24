@@ -438,6 +438,7 @@ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_s
         }
         object.membership.clear ();
         object.timers.clear ();
+        object.relocated_source.reset ();
     }
     seal.ingress_phase = relocation_ingress_phase_t::follow_only;
     seal.frozen.clear ();

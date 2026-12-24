@@ -1043,11 +1043,13 @@ spot_node_runtime_t::spot_execution_queue (std::string spot_key) const
 
 task_t<std::shared_ptr<runtime::serial_application_target_t>>
 spot_node_runtime_t::prepare_spot_dispatch (
-  std::string key, std::optional<runtime::protocol::spot_route_fence_t> route) const
+  std::string key,
+  std::optional<runtime::protocol::spot_route_fence_t> route,
+  const runtime::protocol::request_source_fence_t *sender) const
 {
     auto state = _state;
     co_return co_await state->lane.run_task ([state, key = std::move (key),
-                                              route = std::move (route)] {
+                                              route = std::move (route), sender] {
         const auto found = state->spot_contexts_by_id.find (key);
         const auto context = found == state->spot_contexts_by_id.end ()
                                ? nullptr
@@ -1061,7 +1063,7 @@ spot_node_runtime_t::prepare_spot_dispatch (
             const auto lease = lifecycle
                                  ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
                                  : std::optional<location_owner_token_t>{};
-            if (!context->accepts_route_fence (*route, lease))
+            if (!context->accepts_route_fence (*route, lease, sender))
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");
         }

@@ -57,6 +57,15 @@ public_host_runtime_t::submit_relocation_target_authority (
     if (target_owner.owner_id.empty () || target_owner.lease_generation <= 0)
         return relocation_target_settlement_t::retry;
 
+    // The commit is observed here, so the Message Follow period starts here (Location §7.3).
+    const auto relocated_source = [&] (std::size_t index) {
+        const auto &prepare = attempt.prepare;
+        return stateful::relocated_source_t{
+          {attempt.sources[index],
+           {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
+            prepare.source_node_routing_id, prepare.source_node_generation}},
+          std::chrono::steady_clock::now () + _message_follow_duration};
+    };
     try {
         const auto adopt_store_fences = [&] {
             std::vector<stateful::authority_relocation_reference_t> current;
@@ -77,7 +86,8 @@ public_host_runtime_t::submit_relocation_target_authority (
                 const auto &committed = current[index].target;
                 if (committed != attempt.targets[index]
                     && _objects.reconcile_relocation_restore_authority (
-                         attempt.targets[index], committed, attempt.restore_identity)
+                         attempt.targets[index], committed, attempt.restore_identity,
+                         relocated_source (index))
                          != stateful::stateful_error_t::none) {
                     return false;
                 }
@@ -121,8 +131,8 @@ public_host_runtime_t::submit_relocation_target_authority (
                   attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c))
                 return relocation_target_settlement_t::retry;
             if (committed != staged
-                && _objects.reconcile_relocation_restore_authority (staged, committed,
-                                                                    attempt.restore_identity)
+                && _objects.reconcile_relocation_restore_authority (
+                     staged, committed, attempt.restore_identity, relocated_source (0))
                      != stateful::stateful_error_t::none)
                 return relocation_target_settlement_t::retry;
             attempt.ready = {published.current->ready};
@@ -176,8 +186,8 @@ public_host_runtime_t::submit_relocation_target_authority (
                 || placement->target_owner.lease_generation != target_owner.lease_generation)
                 return relocation_target_settlement_t::retry;
             if (placement->target != staged
-                && _objects.reconcile_relocation_restore_authority (staged, placement->target,
-                                                                    attempt.restore_identity)
+                && _objects.reconcile_relocation_restore_authority (
+                     staged, placement->target, attempt.restore_identity, relocated_source (index))
                      != stateful::stateful_error_t::none)
                 return relocation_target_settlement_t::retry;
             adopted.push_back (placement->target);
