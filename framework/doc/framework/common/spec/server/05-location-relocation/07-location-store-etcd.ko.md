@@ -163,7 +163,7 @@ owner의 기한보다 먼저 만료되어 다른 owner가 아직 실행 중인 �
 시작하거나, 한 서버가 읽은 뒤 오래 멈췄다가 기록해도 Store 시각은 한 번에 앞으로 뛰지 않는다.
 
 **뒤처진 Store 시각을 따라잡지 않는다.** Store 시각은 서버가 멈춰 있던 시간과 기록에 걸린 시간만큼 실제 시각보다
-늦어지고, 그 차이는 줄지 않는다. 늦어지는 쪽은 안전하고, lease의 남은 시간은 같은 read의 두 Store 시각을 빼서
+늦어지며, 서버는 그 시간을 뒤의 기록에 더하지 않는다. 늦어지는 쪽은 안전하고, lease의 남은 시간은 같은 read의 두 Store 시각을 빼서
 구하므로 뒤처진 양의 영향을 받지 않는다. 따라잡으려고 실제보다 빨리 가게 하면 아래 식의 여유가 줄어든다.
 
 [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)은 Store 시계가 앞으로 뛰는 양과
@@ -178,7 +178,7 @@ node local monotonic의 진행 차이를 합한 오차가 fencing margin 안에 
 ```
 
 기본 설정(TTL 30초, margin 5초)에서 앞의 두 항의 합은 약 1.03초이므로 `D`는 3.9초까지 허용된다. Framework는
-`D`를 0으로 둔 이 식을 startup에서 확인한다([Location runtime §5](01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)).
+`D`를 0으로 둔 이 식을 startup에서 확인한다([Location runtime §5](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)).
 `D`가 0이 아닌 만큼은 운영자가 확인한다. 예를 들어 TTL 7일·margin 5초는 첫 항만 300초를 넘으므로 startup이
 실패한다.
 
@@ -431,7 +431,7 @@ operationTimeout  // operation 하나의 전체 시간 상한, 다시 수행하�
 
 Provider는 생성할 때 위 조건을 검사하고, 어긋나면 etcd에 접속하기 전에 언어별 argument 오류로 거부한다.
 http와 https endpoint를 섞은 목록, http endpoint에 준 `tls`, 비어 있는 인증서·key·user·password가
-여기에 해당한다. Store 시각의 갱신 주기·따라잡기 비율과 snapshot 유효 시간은 option이
+여기에 해당한다. Store 시각의 갱신 주기와 snapshot 유효 시간은 option이
 아니다.
 
 ## 12. 검증 요구

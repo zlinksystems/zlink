@@ -224,10 +224,8 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
 These declarations are exported from the `@zlink-systems/framework-locations-etcd` package root. The
 public provider surface is the options and one Location Store implementation class. The meaning and conditions of each option are defined by the
 [common options](../../../05-location-relocation/07-location-store-etcd.en.md#11-public-options), and the constructor throws `TypeError` or `RangeError` before
-connecting to etcd if those conditions are violated. The same package provides the Store maintenance
-tool command, whose form is defined by
-[common spec §4.4](../../../05-location-relocation/07-location-store-etcd.en.md#44-store-maintenance-tool-commands). The tool's update engine
-isn't exported from the package root. The
+connecting to etcd if those conditions are violated. The Location server initializes the store, advances its
+time, and cleans up expired records. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
 ## 4. Types Not Made Public

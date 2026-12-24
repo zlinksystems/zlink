@@ -86,7 +86,7 @@ options.addLocationStore(new ZLinkEtcdLocationStore(new ZLinkEtcdLocationOptions
 **운영 환경에서는 다음을 더한다.**
 
 - **앱이 다른 컴퓨터에서 붙으면** 서버에 받는 주소와 TLS 인증서를 설정하고, 앱에는 `https://` 주소를 준다. 앱은 운영체제가 믿는 CA를
-  쓰며, 직접 만든 CA면 `trustedCa`로 지정한다. 사용자 이름과 비밀번호, client 인증서도 줄 수 있다.
+  쓰며, 직접 만든 CA면 그 인증서를 언어별 TLS option에 PEM으로 준다. 사용자 이름과 비밀번호, client 인증서도 줄 수 있다.
 - **컴퓨터 한 대가 고장 나도 멈추면 안 되면** 서로 다른 컴퓨터에 띄운 Location 서버 3대를 cluster 하나로 묶고, 앱에 세 주소를 모두
   등록한다. 따로 켠 서버 3대의 주소를 함께 적는 것이 아니다. 따로 켠 서버는 저마다 다른 저장소다.
 - **`--data` 폴더는 전원이 꺼져도 남는 디스크에 둔다.** 폴더를 잃으면 마지막 기록까지 되살릴 방법이 없다. 3대 가운데 한 대만 잃었으면

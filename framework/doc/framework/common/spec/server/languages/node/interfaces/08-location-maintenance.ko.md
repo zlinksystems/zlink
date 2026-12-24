@@ -206,9 +206,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
 이 선언은 `@zlink-systems/framework-locations-etcd` package root가 내보낸다. 공개하는 provider 표면은
 options와 Location Store 구현 class 하나다. 각 option의 뜻과 조건은
 [공통 option](../../../05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)이 정하고, constructor는 그 조건에 어긋나면 etcd에 접속하기 전에
-`TypeError` 또는 `RangeError`를 던진다. 같은 package가 Store 관리 도구 명령을 제공하며 그 형태는
-[공통 스펙 §4.4](../../../05-location-relocation/07-location-store-etcd.ko.md#44-store-관리-도구-명령)가 정한다. 관리 도구의 갱신 engine은 package
-root에서 내보내지 않는다. 나머지 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
+`TypeError` 또는 `RangeError`를 던진다. 저장소의 초기화, 시각 갱신과 만료 record의 정리는 Location 서버가 한다. 나머지 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
 ## 4. 공개하지 않는 타입
 

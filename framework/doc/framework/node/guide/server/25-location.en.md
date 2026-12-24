@@ -87,7 +87,7 @@ After registration, the Framework manages the Store's lifetime.
 
 - **When applications connect from other computers,** configure the server's listen address and TLS
   certificates, and give the applications the `https://` address. An application trusts the CAs that the
-  operating system trusts; for a CA of your own, set `trustedCa`. You can also give a user name and a password,
+  operating system trusts; for a CA of your own, give its certificate as PEM in the TLS options of your language. You can also give a user name and a password,
   or a client certificate.
 - **When the service must survive the loss of one computer,** join three Location servers on different computers
   into one cluster, and register all three addresses in the applications. This isn't the same as listing the

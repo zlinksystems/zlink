@@ -187,7 +187,7 @@ servers stop and restart, or one server pauses for a long time after reading and
 then writes, Store time doesn't jump forward at once.
 
 **Store time doesn't catch up when it falls behind.** It falls behind real time by the time the servers
-were stopped and by the time the writes took, and the difference doesn't shrink. Falling behind is the
+were stopped and by the time the writes took, and a server never adds that time to a later write. Falling behind is the
 safe direction, and the remaining time of a lease is the difference of two Store times from the same
 read, so how far Store time is behind doesn't affect it. Running faster than real time to catch up would
 use up the allowance in the formula below.
@@ -206,7 +206,7 @@ domain that uses this provider must satisfy the following for every owner lease 
 
 With the default settings (TTL 30 s, margin 5 s), the first two terms add up to about 1.03 s, so
 `D` may be up to 3.9 s. The Framework checks this formula at startup with `D` as 0
-([Location runtime §5](01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops)).
+([Location runtime §5](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage)).
 The operator confirms the part that comes from a `D` above 0. For example, startup fails with a TTL of
 7 days and a margin of 5 s, because the first term alone exceeds 300 s.
 
@@ -499,7 +499,7 @@ operationTimeout  // Upper bound on the total time of one operation, including r
 
 The provider checks these conditions when it is created and rejects violations with the language's
 argument error before connecting to etcd. This includes a list that mixes http and https endpoints,
-`tls` given with http endpoints, and an empty certificate, key, user, or password. The Store time update interval and catch-up rate, and the snapshot validity,
+`tls` given with http endpoints, and an empty certificate, key, user, or password. The Store time update interval and the snapshot validity
 aren't options.
 
 ## 12. Verification Requirements
