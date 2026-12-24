@@ -259,7 +259,15 @@ jobs:
           ls -l "${stage}"
           for file in "${stage}"/*; do
             case "${RUNNER_OS}" in
-              Windows) dumpbin.exe -dependents "${file}" ;;
+              Windows)
+                imports="$(dumpbin.exe -dependents "${file}")"
+                echo "${imports}"
+                # The package carries no OpenSSL DLL, so neither file may need one.
+                if grep -Eiq 'libcrypto|libssl' <<<"${imports}"; then
+                  echo "::error::${file} must not import OpenSSL DLLs" >&2
+                  exit 1
+                fi
+                ;;
               macOS) otool -L "${file}" ;;
               Linux) readelf --dynamic "${file}" | grep NEEDED; ldd "${file}" ;;
             esac
