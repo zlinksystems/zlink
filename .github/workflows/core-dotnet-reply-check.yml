@@ -5,6 +5,7 @@ on:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
       tcphold: { description: Hold connections, default: false, type: boolean }
+      javarepeat: { description: Repeat one Java test class, default: false, type: boolean }
       open3: { description: Bound the open calls, default: false, type: boolean }
       headers: { description: Compile one header, default: false, type: boolean }
       packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
@@ -15,7 +16,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold && !inputs.javarepeat }}
     strategy:
       fail-fast: false
       matrix:
@@ -210,6 +211,31 @@ jobs:
               (sleep 10; docker network disconnect nat c$p; echo "$p cut") & done
           fi
           sleep 105; show s*.log c*.log; [ "$RUNNER_OS" = Windows ] && for c in $(docker ps -aq); do docker logs $c | grep -v 'send result'; done; pkill -CONT tcphold; exit 0
+  javarepeat:
+    if: ${{ inputs.javarepeat }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ['55778c38a7263e29d867b1e97582d2d154f38eb9', '2354c084402fb29bdbfc99797f2e8c71f4bb1ec9']
+        part: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: "${{ matrix.ref }}", persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '25' }
+      - run: |
+          mkdir -p ~/.gradle/init.d; cp scripts/ci/gradle/ci-mirror.gradle ~/.gradle/init.d/
+          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=OFF -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF > /dev/null
+          cmake --build core/build --parallel "$(nproc)" --target libzlink | tail -1
+          bash scripts/wire/fetch-wire.sh
+      - working-directory: framework/languages/java
+        run: |
+          set +e; export ZLINK_JAVA_BINDINGS_SOURCE="$GITHUB_WORKSPACE/bindings/java" ZLINK_CORE_SOURCE=local ZLINK_CORE_INCLUDE_DIR="$GITHUB_WORKSPACE/core/include" ZLINK_CORE_LIB_DIR="$GITHUB_WORKSPACE/core/build/lib"
+          ./gradlew :zlink-framework-core:testClasses -q > /dev/null 2>&1; for i in 1 2; do (while :; do :; done) & done
+          end=$((SECONDS+900)); n=0; bad=0; while [ $SECONDS -lt $end ]; do n=$((n+1)); ./gradlew --max-workers=2 :zlink-framework-core:test --rerun --tests '*ZLinkSentRequestShutdownTest' > out.log 2>&1 || { bad=$((bad+1)); grep -E ' FAILED$' out.log | grep -v Task; grep -A3 'Caused by' out.log | head -8; }; done
+          tail -3 out.log; echo "RESULT rounds $n bad $bad"; kill $(jobs -p); exit 0
   headers:
     if: ${{ inputs.headers }}
     runs-on: macos-15
