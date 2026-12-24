@@ -1580,6 +1580,25 @@ def synchronize(
     )
     for pattern, replacement in java_rules:
         sync.regex(java, pattern, replacement, 1)
+    for language in ("ko", "en"):
+        # guide C++ release archives
+        guide = f"bindings/doc/guide/cpp/index.{language}.md"
+        sync.regex(guide, rf"(releases/download/core/v){SEMVER}", rf"\g<1>{core_version}", 1)
+        sync.regex(
+            guide,
+            rf"(releases/download/cpp/v|zlink-cpp-){SEMVER}",
+            rf"\g<1>{bindings['cpp']}",
+            4,
+        )
+        # guide Java/Kotlin Maven coordinates
+        guide = f"bindings/doc/guide/java/index.{language}.md"
+        sync.regex(guide, rf"(systems\.zlink:zlink:){SEMVER}", rf"\g<1>{binding_version}", 1)
+        sync.regex(
+            guide,
+            rf"(<artifactId>zlink</artifactId>\s*<version>){SEMVER}(</version>)",
+            rf"\g<1>{binding_version}\2",
+            1,
+        )
 
     binding_version = bindings["node"]
     sync.regex(

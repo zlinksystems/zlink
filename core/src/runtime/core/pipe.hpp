@@ -393,7 +393,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     // published once, for the whole record.
     void read_record_tail (msg_t *parts_out_, size_t part_count_);
     int reserve_inbound_decoder_frame (
-      uint64_t payload_bytes_, unsigned char msg_flags_, bool track_multipart_,
+      uint64_t payload_bytes_, unsigned char msg_flags_,
       decoder_frame_reservation_t *reservation_storage_,
       decoder_frame_reservation_t **reservation_out_);
     int write_reserved_decoder_frame (
@@ -1009,7 +1009,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     uint64_t _in_incomplete_bytes;
     uint64_t _out_incomplete_bytes;
     uint64_t _out_incomplete_payload_bytes;
-    bool _decoder_multipart_started_empty;
     //  Public payload bound for one complete message, or 0 when unlimited.
     std::atomic<uint64_t> _max_message_bytes;
     std::atomic<uint64_t> _oversize_message_admission_count;
