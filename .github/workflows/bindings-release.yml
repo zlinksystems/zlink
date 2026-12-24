@@ -46,6 +46,8 @@ jobs:
   resolve:
     name: Resolve Target/Version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       target: ${{ steps.resolve.outputs.target }}
       node_version: ${{ steps.resolve.outputs.node_version }}
@@ -190,6 +192,8 @@ jobs:
   prepare-node-windows-prebuild:
     name: Prepare Node Windows Prebuild
     runs-on: windows-2022
+    permissions:
+      contents: read
     needs: resolve
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     steps:
