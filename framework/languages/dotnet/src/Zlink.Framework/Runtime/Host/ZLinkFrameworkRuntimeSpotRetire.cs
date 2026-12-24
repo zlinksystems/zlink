@@ -393,11 +393,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         var spotParticipant = stage.SpotParticipant;
         if (Volatile.Read(ref stage.Published) == 0)
         {
-            // The target commit is confirmed before this point. Each member
-            // Actor's bound Session projection follows that commit before the
-            // ordered backlog runs (relocation 04 §4.6, §7), so a backlog
-            // handler pushes with the committed target binding.
-            var handoffId = stage.Envelope.AggregateId.ToString("N");
             foreach (var actorState in stage.ActorStates)
             {
                 var actorRef =
@@ -421,14 +416,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                         _ => DeactivateActorOnOwnershipLossAsync(actorState)
                     )
                     .ConfigureAwait(false);
-                actorState.MarkRelocationSessionAuthorityCommitted(
-                    handoffId,
-                    actorRef,
-                    authority.AuthorityOwnerGeneration,
-                    ZLinkMeshName.FromBoundary(stage.TargetMeshName, nameof(stage.TargetMeshName)),
-                    stage.TargetNodeLifecycleGeneration,
-                    stage.TargetOwnerLeaseGeneration
-                );
             }
             await PrepareInboundSpotAggregateCoreAsync(stage, spotParticipant, cancellationToken)
                 .ConfigureAwait(false);
