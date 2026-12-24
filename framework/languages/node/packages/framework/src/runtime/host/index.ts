@@ -909,6 +909,7 @@ export class ZLinkFrameworkRuntimeHost
       requests: this.requests,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
+      dispatchErrors: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       registration: options.registration,
       shutdownRequested: () => this.shutdownRequested.signal,
       shutdownDeadline: () => this.shutdownDeadline?.controller.signal,
