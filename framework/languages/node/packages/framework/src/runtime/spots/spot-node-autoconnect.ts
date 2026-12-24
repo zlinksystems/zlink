@@ -11,6 +11,7 @@ import type { ZLinkSpotNodeOptions } from '../configuration';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import { toBackendRoutingId as toBackendRoutingId } from '../routing-id';
+import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-state-projections';
 import { MeshPeerRuntimeState } from '../foundation/service-runtime-contracts';
 import {
   ZLinkLocationRuntime,
@@ -141,7 +142,10 @@ function meshDescriptorPeerResolver(
             objectRole: descriptor.objectRole,
             hasRouteMeshServerChannel: String(Object.keys(descriptor.channelWeights).length > 0),
             descriptorRevision: descriptor.descriptorRevision.toString(),
-            securityIdentity: descriptor.securityIdentity
+            securityIdentity: descriptor.securityIdentity,
+            hostDraining: String(
+              discoveryAvailabilityForRuntimeState(descriptor.state) === 'retiring'
+            )
           }
         }))
         .filter(
@@ -240,7 +244,8 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
         nodeRoutingId: String(target.nodeRid),
         endpoint: target.endpoint,
         securityIdentity: toAdmissionSecurityIdentity(target.metadata?.securityIdentity),
-        lifecycleGeneration: target.lifecycleGeneration
+        lifecycleGeneration: target.lifecycleGeneration,
+        hostDraining: target.metadata?.hostDraining === 'true'
       });
     }
   }
