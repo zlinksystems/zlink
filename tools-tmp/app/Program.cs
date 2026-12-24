@@ -19,14 +19,18 @@ await using var app = builder.Build(); await app.StartAsync(); await Task.Delay(
 var client = app.Services.GetRequiredService<IZLinkRouteClient>();
 // PROBE=<ms>: the client's own liveness probe (same method, same socket), sent every <ms> instead of every 5 s.
 var probeMs = int.Parse(Environment.GetEnvironmentVariable("PROBE") ?? "0"); long probes = 0, slowProbes = 0; double longestProbe = 0;
+var queues = new List<(string Name, Systems.Zlink.ISocketMonitor Monitor)>();
 if (probeMs > 0)
 {
     const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
     object? found = null; var seen = new HashSet<object>(ReferenceEqualityComparer.Instance); var todo = new Queue<object>(); todo.Enqueue(client);
-    while (found is null && todo.TryDequeue(out var o))
+    todo.Enqueue(app.Services); while (todo.TryDequeue(out var o) && (found is null || queues.Count < 2))
     {
         if (!seen.Add(o) || seen.Count > 200000) continue;
-        if (o.GetType().GetMethod("RequestLivenessProbeAsync", all) is not null) { found = o; break; }
+        if (found is null && o.GetType().GetMethod("RequestLivenessProbeAsync", all) is not null) found = o;
+        // A socket has one monitor. The runtime already opened the client's; the server has none.
+        if (o is Systems.Zlink.ISocketMonitor taken) { try { taken.Status(); if (queues.All(q => q.Name != "client")) queues.Add(("client", taken)); } catch { } continue; }
+        if (o is Systems.Zlink.IRouterSocket router && queues.All(q => q.Name != "server")) { try { queues.Add(("server", router.MonitorOpen(Systems.Zlink.SocketEvent.Disconnected))); } catch (Exception e) { Console.WriteLine("monitor: " + e.Message); } continue; }
         if (o is System.Collections.IEnumerable many and not string) { try { foreach (var x in many) if (x is not null && !x.GetType().IsPrimitive) todo.Enqueue(x); } catch { } }
         for (var type = o.GetType(); type is not null && type != typeof(object); type = type.BaseType)
             foreach (var f in type.GetFields(all | System.Reflection.BindingFlags.DeclaredOnly))
@@ -34,6 +38,7 @@ if (probeMs > 0)
     }
     if (found is null) { Console.WriteLine("RESULT no connection object found"); Environment.Exit(3); }
     var call = found.GetType().GetMethod("RequestLivenessProbeAsync", all)!; var generation = found.GetType().GetField("_physicalGeneration", all)!.GetValue(found)!; var liveness = found.GetType().GetField("_liveness", all)!.GetValue(found)!;
+    Console.WriteLine($"queues watched: {string.Join(", ", queues.Select(q => q.Name))}");
     ulong id = 1_000_000;
     _ = Task.Run(async () => { while (true) { await Task.Delay(probeMs); _ = Task.Run(async () => { var from = Stopwatch.GetTimestamp(); await (Task)call.Invoke(found, [Interlocked.Increment(ref id), generation, liveness, CancellationToken.None])!; var ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds; Interlocked.Increment(ref probes); if (ms > 300) Interlocked.Increment(ref slowProbes); lock (call) longestProbe = Math.Max(longestProbe, ms); }); } });
 }
@@ -48,9 +53,16 @@ async Task One(int size)
     Seen();
 }
 var load = Enumerable.Range(0, bigs).Select(_ => 1400 * 1024).Concat(Enumerable.Repeat(1024, 8)).Select(async size => { while (!Volatile.Read(ref done)) await One(size); }).ToArray();
+var shown = 0; var shownAt = 0d; var kinds = new SortedDictionary<string, int>();
 while (Now() < seconds * 1000)
 {
     await Task.Delay(20);
+    if (queues.Count == 2 && Volatile.Read(ref last) > 0 && Now() - Volatile.Read(ref last) > 150 && Now() - shownAt > 90)
+    {
+        shownAt = Now(); var line = $"at {shownAt:F0}: nothing for {shownAt - Volatile.Read(ref last):F0} ms"; var kind = "";
+        foreach (var (name, monitor) in queues.OrderBy(q => q.Name == "client")) { var q = monitor.Status(); line += $" | {name} snd {q.SndPendingMsgs} msgs {q.SndPendingBytes} B, rcv {q.RcvPendingMsgs} msgs {q.RcvPendingBytes} B"; kind += name == "server" ? $"server snd {(q.SndPendingMsgs == 0 ? "empty" : "holds")}, " : $"client rcv {(q.RcvPendingMsgs == 0 ? "EMPTY" : "holds")}"; }
+        kinds[kind] = kinds.GetValueOrDefault(kind) + 1; if (++shown <= 12 || kind.Contains("EMPTY") && shown < 200) Console.WriteLine("  " + line);
+    }
     if (Volatile.Read(ref last) > 0 && Now() - Volatile.Read(ref last) > 80 && stacks < 6 && Environment.GetEnvironmentVariable("STACK") is { } tool)
     {
         stacks++; var at = Now();
@@ -60,6 +72,7 @@ while (Now() < seconds * 1000)
     }
 }
 Volatile.Write(ref done, true);
+foreach (var (k, n) in kinds) Console.WriteLine($"  QUEUES while nothing was answered: {n} x {k}");
 Console.WriteLine($"RESULT x{bigs} probe {probeMs} ms: probes {probes}, over 300 ms {slowProbes}, longest {longestProbe:F0} ms; gaps {gaps}; big {big}, small {small}, bad {bad} in {seconds} s");
 Environment.Exit(0);
 public sealed record Ask(int Size);
