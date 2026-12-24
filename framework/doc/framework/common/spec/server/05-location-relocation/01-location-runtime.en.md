@@ -1475,9 +1475,13 @@ has passed, it doesn't submit again or start the factory.
 - If the record is `Missing`, it resubmits. If the resubmission is a `Conflict` or its response isn't received either, it
   reads the authority again and decides the same way, because the earlier submission may have taken effect late.
 - If the record is another reservation or another owner's, it follows the losing-`Reserve` result below.
-- A read failure and the deadline follow the existing error and completion rules. The result of a write already submitted is
-  still confirmed after the deadline (§10), and a reservation of its own that remains is deleted on the condition of its
-  fence. If the lease or the lifecycle ends before that, the [§6.1](#61-read-and-cas) release applies.
+- A read failure and the deadline follow the existing error and completion rules.
+
+**A reservation that takes effect after the deadline is deleted by the target that submitted it.** A write already submitted can
+still take effect after the deadline, so reading `Missing` once doesn't settle it. The target keeps the `reservationId` whose
+result it doesn't know in memory and reads that authority again each time it renews its owner lease. If its own reservation is
+there, it deletes it on the condition of its fence. It stops once it deleted the reservation, learned the result of the write,
+or that owner lease ended. If the lease ends first, the [§6.1](#61-read-and-cas) release applies. No new timer is added.
 
 | When the target process ended | What follows |
 |---|---|
@@ -2493,6 +2497,8 @@ store record golden fixture. Each item maps to one test.
 - When the same operation of the same source arrives again during activation, the handler runs only once (§7.1).
 - When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
   factory only once (§7.1).
+- When `Reserve` takes effect after that operation's deadline, the target deletes that reservation at its next owner lease
+  renewal, and an Instance intent message for the same ID succeeds again (§7.1).
 - An authority record whose activation recovery section isn't empty, and an Instance Spot's `pendingCreation` that has
   creation request fields, end with `DataLost` (§3.4).
 - A host that registers an Instance Spot factory and `RecreateOnRelocation`/`PreserveStateWith` factories starts with only
