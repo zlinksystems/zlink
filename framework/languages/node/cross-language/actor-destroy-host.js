@@ -269,6 +269,7 @@ async function actorDestroyHost(owner, args, required, appendEvent, writeReady) 
       destroy(label) {
         assert(DESTROY_LABELS.includes(label), `invalid destroy label ${label}`);
         assert(oldRef, 'the first ActorRef was not observed');
+        if (label === 'retry' && scenario === 'f') store.expectRelease();
         const started = nowUs();
         start(
           label,

@@ -21,6 +21,10 @@ internal sealed class ActorDestroyStore(
     private int _createObservedClosing;
     private int _observedValidLease;
     private int _observedInvalidLease;
+    private int _releaseWatch;
+
+    // Called before the Destroy whose release start scenario f observes.
+    public void ExpectRelease() => Volatile.Write(ref _releaseWatch, ReleaseArmed);
 
     public void HoldDelete() => _delete.Arm();
 
@@ -45,8 +49,11 @@ internal sealed class ActorDestroyStore(
         CancellationToken cancellationToken = default
     )
     {
+        var actorRead = !events.Owner && key == _actorKey;
+        if (actorRead)
+            ObserveReleaseStart();
         var result = await inner.ReadAsync(key, cancellationToken);
-        if (events.Owner || key != _actorKey || result is not ZLinkStoreReadResult.Found found)
+        if (!actorRead || result is not ZLinkStoreReadResult.Found found)
             return result;
 
         var authority = OutageCanonicalStoreReader.ReadAuthority(found.Value.Bytes);
@@ -56,6 +63,7 @@ internal sealed class ActorDestroyStore(
             && authority.ObjectGeneration == Volatile.Read(ref _original)?.ObjectGeneration
         )
         {
+            Interlocked.CompareExchange(ref _releaseWatch, ReleaseClosingRead, ReleaseArmed);
             if (_createInProgress && Interlocked.Exchange(ref _createObservedClosing, 1) == 0)
                 events.Write("createObservedClosing");
 
@@ -145,6 +153,8 @@ internal sealed class ActorDestroyStore(
         {
             await delete.WaitAsync(cancellationToken);
         }
+        if (!events.Owner && deleting)
+            ObserveReleaseStart();
         // The caller's release decision is this write, so observe the authority and lease
         // here, before submission, as the other hosts do. An authority read can precede the
         // Framework's own lease read and miss the expiry.
@@ -167,7 +177,7 @@ internal sealed class ActorDestroyStore(
             if (events.Owner && deleting && original is not null)
                 events.WriteAt(committed.StoreNow, "ownerDeleteCommitted");
             if (release is not null)
-                RecordRelease(request, committed, original!, release);
+                RecordRelease(request, committed, release);
             if (
                 !events.Owner
                 && original is not null
@@ -261,10 +271,20 @@ internal sealed class ActorDestroyStore(
         var original =
             Volatile.Read(ref _original)
             ?? throw new InvalidOperationException("Original authority has not been observed.");
-        var row = await inner.ReadAsync(
-            OutageCanonicalStoreReader.OwnerKey(original.OwnerId),
-            cancellationToken
+        return LeaseKind(
+            original,
+            await inner.ReadAsync(
+                OutageCanonicalStoreReader.OwnerKey(original.OwnerId),
+                cancellationToken
+            )
         );
+    }
+
+    private string LeaseKind(
+        OutageCanonicalStoreReader.Authority original,
+        ZLinkStoreReadResult row
+    )
+    {
         if (row is ZLinkStoreReadResult.Missing missing)
         {
             var deadline = Interlocked.Read(ref _validUntilTicks);
@@ -315,10 +335,35 @@ internal sealed class ActorDestroyStore(
         }
     }
 
-    private static bool ConditionsOn(ZLinkStoreWriteRequest request, ZLinkStoreKey key) =>
-        request.Conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition).Contains(key);
+    private const int ReleaseArmed = 1;
+    private const int ReleaseClosingRead = 2;
 
-    private sealed record ReleaseRead(string Version, bool InvalidLease, bool MembershipRemoved);
+    // A release first reads the authority again or submits the batch that deletes it. After
+    // Destroy has read the original Closing, its next request for that key starts the release.
+    private void ObserveReleaseStart()
+    {
+        if (
+            Interlocked.CompareExchange(ref _releaseWatch, 0, ReleaseClosingRead)
+            == ReleaseClosingRead
+        )
+            events.Write("releaseStarted");
+    }
+
+    // The condition that holds exactly while the key keeps the state in read.
+    private static ZLinkStoreCondition RequireState(ZLinkStoreKey key, ZLinkStoreReadResult read) =>
+        read is ZLinkStoreReadResult.Found found
+            ? new ZLinkStoreCondition.Version(key, found.Value.Version)
+            : new ZLinkStoreCondition.Missing(key);
+
+    private sealed record ReleaseRead(
+        ZLinkStoreCondition Authority,
+        ZLinkStoreCondition Lease,
+        ZLinkStoreCondition Descriptor,
+        string Version,
+        bool InvalidLease,
+        bool MembershipRemoved,
+        ZLinkStoreKey CapacityKey
+    );
 
     // Only a Delete submitted while the row is still the original Closing is a release.
     private async Task<ReleaseRead?> ReadReleaseAsync(
@@ -337,61 +382,67 @@ internal sealed class ActorDestroyStore(
             || payload is not { State: 2, OperationKind: 3 }
         )
             return null;
-        var version =
-            request
-                .Conditions.OfType<ZLinkStoreCondition.Version>()
-                .FirstOrDefault(condition => condition.Key == _actorKey)
-                ?.Expected.Value
-            ?? "missing";
-        var lease = await ReadLeaseAsync(cancellationToken);
+        var authorityCondition = RequireState(_actorKey, row);
+        var required = request.Conditions.Contains(authorityCondition);
+        var leaseKey = OutageCanonicalStoreReader.OwnerKey(original.OwnerId);
+        var leaseRow = await inner.ReadAsync(leaseKey, cancellationToken);
+        var leaseCondition = RequireState(leaseKey, leaseRow);
+        var descriptorKey = OutageCanonicalStoreReader.MeshKey(meshName, payload.OwnerRid);
         return new(
-            version,
-            ConditionsOn(request, OutageCanonicalStoreReader.OwnerKey(original.OwnerId))
-                && lease != "valid",
+            authorityCondition,
+            leaseCondition,
+            RequireState(descriptorKey, await inner.ReadAsync(descriptorKey, cancellationToken)),
+            required ? found.Value.Version.Value : "missing",
+            request.Conditions.Contains(leaseCondition) && LeaseKind(original, leaseRow) != "valid",
             // An Entry Spot Actor's membership is carried by its authority row.
-            version == found.Value.Version.Value && payload.SpotKind == 1
+            required && payload.SpotKind == 1,
+            ZLinkProviderLocationRepository.CapacityCounterKey(
+                meshName,
+                payload.OwnerRid.ToHex(),
+                "actors",
+                pending: false
+            )
         );
     }
 
     private void RecordRelease(
         ZLinkStoreWriteRequest request,
         ZLinkStoreWriteResult.Applied committed,
-        OutageCanonicalStoreReader.Authority original,
         ReleaseRead release
     )
     {
-        var ownerKey = OutageCanonicalStoreReader.OwnerKey(original.OwnerId);
-        var rid = OutageCanonicalStoreReader.ReadActorPayload(original.Payload).OwnerRid;
-        var descriptorKey = OutageCanonicalStoreReader.MeshKey(meshName, rid);
-        var capacityKey = ZLinkProviderLocationRepository.CapacityCounterKey(
-            meshName,
-            rid.ToHex(),
-            "actors",
-            pending: false
-        );
         var isolation = new ZLinkStoreCondition.Missing(
             OutageCanonicalStoreReader.IsolationKey(_actorKey)
         );
+        // A StoreVersion is never reused, so an applied batch required the state read before it.
         var others = request
-            .Conditions.Where(condition => condition != isolation)
-            .SelectMany(ZLinkStoreBatchKeys.ForCondition)
-            .Where(key =>
-                key != _actorKey && key != descriptorKey && key != capacityKey && key != ownerKey
+            .Conditions.Where(condition =>
+                condition != release.Authority
+                && condition != release.Lease
+                && condition != release.Descriptor
+                && condition != isolation
             )
+            .SelectMany(ZLinkStoreBatchKeys.ForCondition)
             .Select(key => key.Value.Replace("\0", "\\0", StringComparison.Ordinal));
-        // Redis checks the counter and rejects a negative result within the Add batch.
-        var delta = request
-            .Mutations.OfType<ZLinkStoreMutation.Add>()
-            .Where(add => add.Key == capacityKey)
-            .Sum(add => add.Delta);
+        // Location Store §4.1: Add itself checks the counter, and no condition gates it.
+        var capacity = request
+            .Mutations.Where(mutation =>
+                ZLinkStoreBatchKeys.ForMutation(mutation) == release.CapacityKey
+            )
+            .ToArray();
+        var delta = capacity.OfType<ZLinkStoreMutation.Add>().Sum(add => add.Delta);
         events.Write(
             "releaseCommitted",
             ("version", release.Version),
             ("invalidLease", Flag(release.InvalidLease)),
-            ("descriptorCondition", Flag(ConditionsOn(request, descriptorKey))),
+            ("descriptorCondition", Flag(request.Conditions.Contains(release.Descriptor))),
             (
                 "capacityCondition",
-                Flag(delta < 0 && committed.PutVersions.ContainsKey(capacityKey))
+                Flag(
+                    capacity.Length == 1
+                        && delta < 0
+                        && committed.PutVersions.ContainsKey(release.CapacityKey)
+                )
             ),
             ("membershipRemoved", Flag(release.MembershipRemoved)),
             ("capacityDelta", delta),
