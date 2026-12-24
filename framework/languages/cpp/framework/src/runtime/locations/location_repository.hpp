@@ -887,6 +887,21 @@ class location_repository_t
     virtual task_t<std::optional<creation_terminal_record_t>>
     read_creation_terminal (creation_operation_identity_t operation,
                             std::stop_token cancellation = {}) = 0;
+    // The first read of a creation request that a target received. A retained result answers a
+    // repeated request also while admission is closed; a failed read then ends the new work with
+    // ShuttingDown (Location runtime §5.1).
+    task_t<std::optional<creation_terminal_record_t>>
+    read_creation_terminal_for_new_work (creation_operation_identity_t operation,
+                                         std::stop_token cancellation = {})
+    {
+        try {
+            co_return co_await read_creation_terminal (std::move (operation), cancellation);
+        }
+        catch (...) {
+            require_admission ();
+            throw;
+        }
+    }
     virtual task_t<bool>
     release_ended_reservation (authority_key_t key,
                                std::string expected_store_version,

@@ -1281,12 +1281,25 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     const auto [refused, refused_reservation] = prepare_create ("closed-target", 8);
     auto closed_access = std::make_shared<location_repository_t::access_t> ();
     closed_access->admit = [] { return false; };
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
     store->configure_access (std::move (closed_access));
     const auto refused_reply = send_create_and_wait (refused);
     store->configure_access ({});
     assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
               foundation::operation_terminal_t::completed, refused_reply.header, true)
             == framework_error_kind_t::shutting_down);
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    const auto actor_target_terminal_read =
+      store
+        ->read_creation_terminal_for_new_work (
+          {node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+           source->status ().lifecycle_generation (),
+           {96, 11}})
+        .result ();
+    assert (!actor_target_terminal_read);
+    assert (actor_target_terminal_read.error ()
+            && actor_target_terminal_read.error ()->kind ()
+                 == framework_error_kind_t::shutting_down);
     assert (materialize_count == 0);
     assert (!read_terminal (refused));
     (void) store
@@ -1294,6 +1307,29 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
       .result ()
       .value ();
     check_released (refused, refused_reservation);
+
+    const auto [retained_closed, retained_closed_reservation] =
+      prepare_create ("closed-retained", 9);
+    const auto retained_closed_first = send_create_and_wait (retained_closed);
+    assert (retained_closed_first.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);
+    closed_access = std::make_shared<location_repository_t::access_t> ();
+    closed_access->admit = [] { return false; };
+    store->configure_access (std::move (closed_access));
+    const auto retained_closed_reply = send_create_and_wait (retained_closed);
+    store->configure_access ({});
+    assert (retained_closed_reply.result == retained_closed_first.result);
+    assert (retained_closed_reply.header.terminal_result
+            == retained_closed_first.header.terminal_result);
+    assert (retained_closed_reply.header.failure_code == retained_closed_first.header.failure_code);
+    const auto [open_failed_read, open_failed_reservation] =
+      prepare_create ("open-read-failure", 10);
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    const auto open_failed_reply = send_create_and_wait (open_failed_read);
+    assert (open_failed_reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (open_failed_reply.header.failure_code
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
+    check_released (open_failed_read, open_failed_reservation);
 
     const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);

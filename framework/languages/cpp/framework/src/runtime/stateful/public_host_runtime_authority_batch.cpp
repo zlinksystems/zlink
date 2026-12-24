@@ -1064,7 +1064,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         .value ());
                     continue;
                 }
-                const auto retained = co_await store->read_creation_terminal (operation);
+                const auto retained =
+                  co_await store->read_creation_terminal_for_new_work (operation);
                 if (retained) {
                     const auto decoded =
                       mesh_node_host_service_detail::decode_user_spot_creation_terminal (
