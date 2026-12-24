@@ -734,7 +734,7 @@ the source temporarily holds new messages during a move is called
 
 | Resource | Move rule |
 |---|---|
-| A message arriving after new work is blocked | The source retains it under [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover); permit handoff follows Application job queue §3. Target commit delivers it with original operation identity and ObjectGeneration; winning source `Preserve` returns it to the source queue in order. |
+| A message arriving after new work is blocked | The source retains it under [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover); permit handoff follows Application job queue §3. Target commit delivers it with original operation identity and ObjectGeneration; winning source `Preserve` returns it to the source queue in order. The same §4.4 decides when a User Spot's Logical Multicast subscription moves. |
 | `SpotWide`/Instance Spot timer | The runtime handle and continuation aren't moved. Logical registration, next fire time, and pending tick are moved, and the target automatically restores them in queue order. The application doesn't duplicate-capture a timer or re-register it in restore. |
 | Entry/`PerActor` Actor timer | Moves with the Actor queue to the Actor owner. Spot-level application timers aren't moved — a schedule that must be kept is managed in the application's external state. |
 | A session connected to an Actor | The physical STREAM connection is kept. The specific seal/route-transition order and timeouts are summarized by [04 §7](04-relocation-flow.en.md#7-session-during-actor-relocation) and owned by [Session and Actor Binding "8"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |

@@ -467,11 +467,13 @@ public final class ZLinkActorCreationCoordinator
         if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
             return failed("Actor authority identity does not match");
         }
-        if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
+        boolean closing = authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+        if (closing && getOrCreate) {
             return awaitConflict().thenCompose(ignored -> observe.get());
         }
-        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
-                || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE) {
+        if (!closing
+                && (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
+                        || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE)) {
             return failed("Actor authority is not Ready");
         }
         if (!getOrCreate) {

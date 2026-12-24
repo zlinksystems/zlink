@@ -100,6 +100,8 @@ public final class ZLinkSpotCloseCallAccess {
 
         void acceptActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
 
+        ZLinkHandlerTurn currentHandlerTurn();
+
         CompletionStage<Void> enqueueApplication(
                 ZLinkSerialExecutionQueue queue,
                 Supplier<CompletionStage<Void>> operation,
@@ -171,6 +173,16 @@ public final class ZLinkSpotCloseCallAccess {
                 .acceptActorDestroyAdmission(
                         Objects.requireNonNull(queue, "queue"),
                         Objects.requireNonNull(attempt, "attempt"));
+    }
+
+    /**
+     * Returns the handler turn that the calling code runs in, or null when it runs in no turn. Code
+     * that outlives its turn runs in no turn.
+     */
+    public static ZLinkHandlerTurn currentHandlerTurn() {
+        // No turn can run before the queue class registers this bridge.
+        SpotCloseCallAccess selected = access;
+        return selected == null ? null : selected.currentHandlerTurn();
     }
 
     public static CompletionStage<Void> enqueueApplication(

@@ -109,13 +109,12 @@ final class ZLinkActorDestroyContractTest {
     }
 
     @Test
-    void exclusiveCreateWaitsForDestroyThenCreatesNextIncarnation() throws Exception {
+    void exclusiveCreateReportsAlreadyExistsUntilTheDestroyEnds() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(locations);
         String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var deleteReached = new CompletableFuture<Void>();
         var releaseDelete = new CompletableFuture<Void>();
-        var reread = new CompletableFuture<Void>();
         var gated =
                 intercept(
                         repository,
@@ -135,9 +134,7 @@ final class ZLinkActorDestroyContractTest {
                         });
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
-                        .locationStores(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        observeReservationReread(gated, deleteReached, reread)));
+                        .locationStores(ZLinkRegisteredLocationStores.fromUnified(gated));
         try (var runtime = start(locations, "destroy-owner", null, construction)) {
             var manager = runtime.actorManager();
             var previous = create(runtime);
@@ -150,14 +147,13 @@ final class ZLinkActorDestroyContractTest {
                                 ZLinkAuthoritySnapshot.class,
                                 await(repository.read(key, () -> false)));
                 assertTrue(closing.actorClosing());
-                var next = manager.create(ACTOR_ID, ACTOR_TYPE).submit().toCompletableFuture();
-                await(CompletableFuture.anyOf(reread, next));
-                assertFalse(next.isDone());
+                assertAlreadyExists(manager.create(ACTOR_ID, ACTOR_TYPE).submit());
+                assertFalse(destroy.isDone());
                 releaseDelete.complete(null);
                 assertTrue(await(destroy));
-                var created = assertInstanceOf(ZLinkActorCreateResult.Created.class, await(next));
-                assertTrue(created.actor().objectGeneration() > previous.objectGeneration());
-                assertEquals(created.actor(), await(manager.find(ACTOR_ID)).orElseThrow());
+                var created = create(runtime);
+                assertTrue(created.objectGeneration() > previous.objectGeneration());
+                assertEquals(created, await(manager.find(ACTOR_ID)).orElseThrow());
             } finally {
                 releaseDelete.complete(null);
             }
@@ -695,7 +691,7 @@ final class ZLinkActorDestroyContractTest {
         assertEquals(ZLinkFrameworkErrorKind.ALREADY_EXISTS, frameworkFailure(failure).kind());
     }
 
-    private static boolean isClosingPut(ZLinkAuthorityMutation mutation) {
+    static boolean isClosingPut(ZLinkAuthorityMutation mutation) {
         return mutation instanceof ZLinkAuthorityPut put
                 && new ZLinkActorAuthorityPayloadCodec()
                         .decode(put.payload())
@@ -706,7 +702,7 @@ final class ZLinkActorDestroyContractTest {
                         .isPresent();
     }
 
-    private static ZLinkFrameworkException frameworkFailure(Throwable failure) {
+    static ZLinkFrameworkException frameworkFailure(Throwable failure) {
         for (var cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof ZLinkFrameworkException framework) return framework;
         }
