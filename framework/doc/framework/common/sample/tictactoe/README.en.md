@@ -25,7 +25,7 @@ turn, win/draw judgment, and the actor-destroy policy.
 
 The scope starts with room creation. It ends after the host and guest complete a game, the observer
 confirms the Wins 100 milestone, the two players each send `LeaveGameMsg`, and the runner confirms
-that both Actors were destroyed at their Entry Spots. The following features are excluded.
+that the destroy of both Actors was accepted at their Entry Spots. The following features are excluded.
 
 - An actual account provider, ranking, and persistent match history
 - Automatic peer discovery and a service registry
@@ -80,7 +80,7 @@ endpoint and RID, using generation `0` or treating the RID as the security ident
 | join | The room owner judges whether the join payload's `PlayerInfo.Level` is at least `RequiredLevel`. | Sample policy |
 | multicast | The milestone is a publish, and publish completion isn't used as the game result. | Framework + Sample |
 | disconnect | On a physical stream disconnect, the Framework runs the disconnected lifecycle callback at each bound Actor's current Spot and cleans up the binding. It doesn't start leave, change membership, or destroy the Actor. | Framework lifecycle |
-| verification | The client checks response, notification, and milestone payloads, while the runner confirms that each Actor was destroyed. | Sample self-check |
+| verification | The client checks response, notification, and milestone payloads, while the runner confirms that the destroy of each Actor was accepted. | Sample self-check |
 
 ### 2.3 Choice Criteria Versus Bingo
 
@@ -302,7 +302,7 @@ After the game ends, each `LeaveGameMsg` starts cleanup for the player that sent
    the Entry Spot's `onJoinedActor`.
 4. The Entry Spot checks the Actor's destroy marker and calls `destroyActor` on the Entry Spot
    context.
-5. The runner verifies that the Room leave callback ran and Entry Spot destruction completed for
+5. The runner verifies that the Room leave callback ran and the destroy was accepted at the Entry Spot for
    each Actor.
 
 Completion of the `LeaveGameMsg` send doesn't include a destroy result. The client therefore
@@ -414,8 +414,9 @@ session without changing membership.
 After checking the state, the host and guest each send `LeaveGameMsg`. The Room Spot marks the Actor
 that sent the message and calls public leave. Once the Framework moves that Actor to the Entry Spot,
 the Entry Spot calls `destroyActor`. `LeaveGameMsg` is one-way, so client-side send completion alone
-doesn't prove destroy completion. For each Actor, the runner separately checks that the Room leave
-callback ran and destruction at the Entry Spot completed.
+doesn't prove that the destroy was accepted. For each Actor, the runner separately checks that the Room leave
+callback ran and the destroy was accepted at the Entry Spot. `destroyActor` returns once it is accepted and doesn't
+wait for the remaining cleanup ([Actor model §6.8](../../spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-tictactoe-disconnect-en.html" title="Disconnect and destroy" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/sample-tictactoe-disconnect-en.html" target="_blank">↗ View larger</a></p>
@@ -519,7 +520,7 @@ TicTacToe, just like the other languages.
     Actor and binds its exact ActorRef, send `JoinGameMsg` again with the same RoomId. Confirm the
     `GameState` in `JoinGameNotify` pushed to the current session matches the previous final state.
 11. Have the host and guest each send one-way `LeaveGameMsg`. Confirm through the runner that each
-    Actor left the Room, moved to an Entry Spot, and was then destroyed.
+    Actor left the Room, moved to an Entry Spot, and then had its destroy accepted.
 12. Confirm the response and push contain no NodeRid, ActorRef, or endpoint route.
 13. Waiting for a push uses the connector's public wait interface and a bounded timeout.
 
