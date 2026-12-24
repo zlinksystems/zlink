@@ -428,7 +428,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         Assert.Contains(
-            "ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-B8 ZW-F2",
+            "ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-F2",
             runner,
             StringComparison.Ordinal
         );
