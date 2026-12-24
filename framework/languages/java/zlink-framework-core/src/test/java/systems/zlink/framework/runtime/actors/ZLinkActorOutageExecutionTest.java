@@ -109,8 +109,8 @@ final class ZLinkActorOutageExecutionTest {
                                     });
                     ZLinkSpotCloseCallAccess.executionPolicy(spotQueue, spotExecution);
                     spotExecution.ready().toCompletableFuture().join();
-                    actors.confirmReady("first", null).toCompletableFuture().join();
-                    actors.confirmReady("second", null).toCompletableFuture().join();
+                    actors.confirmReady("first").toCompletableFuture().join();
+                    actors.confirmReady("second").toCompletableFuture().join();
                     var firstTurn =
                             actors.dispatches.prepareAsync("first").toCompletableFuture().join();
                     var secondTurn =
@@ -160,7 +160,7 @@ final class ZLinkActorOutageExecutionTest {
                                             .join());
                     var replacement = actor(actors, "first", spot, 2);
                     currentFirst.set(replacement);
-                    actors.confirmReady("first", null).toCompletableFuture().join();
+                    actors.confirmReady("first").toCompletableFuture().join();
                     var freshTurn =
                             actors.dispatches.prepareAsync("first").toCompletableFuture().join();
                     oldRemote.complete(null);

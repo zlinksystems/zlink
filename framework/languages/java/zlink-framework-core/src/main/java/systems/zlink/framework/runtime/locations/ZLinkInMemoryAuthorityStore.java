@@ -779,7 +779,8 @@ final class ZLinkInMemoryAuthorityStore {
                 current.withPayloadAndAllocation(
                         Long.toString(revision + 1),
                         readyPayload,
-                        current.allocation.withState(ZLinkPlacementAllocationState.ACTIVE));
+                        withAllocationState(
+                                current.allocation, ZLinkPlacementAllocationState.ACTIVE));
         ready.validate(null);
         revision++;
         rows.put(reservation.authorityKey(), ready);
@@ -1767,6 +1768,17 @@ final class ZLinkInMemoryAuthorityStore {
                 && row.allocation.descriptor().equals(reservation.targetDescriptor())
                 && row.allocation.descriptorLifecycleGeneration()
                         == reservation.targetDescriptorLifecycleGeneration();
+    }
+
+    private static ZLinkPlacementAllocation withAllocationState(
+            ZLinkPlacementAllocation allocation, ZLinkPlacementAllocationState state) {
+        return new ZLinkPlacementAllocation(
+                state,
+                allocation.objectKind(),
+                allocation.stableType(),
+                allocation.descriptor(),
+                allocation.descriptorLifecycleGeneration(),
+                allocation.capacityBundle());
     }
 
     private void activateAllocation(ZLinkPlacementAllocation allocation) {

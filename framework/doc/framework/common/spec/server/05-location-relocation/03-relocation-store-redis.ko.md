@@ -10,8 +10,6 @@ title: "Relocation Store provider SPI와 공식 Redis 구현"
 > byte payload를 보관하는 Relocation Store의 공개 provider interface(SPI)와, 공식 Redis
 > 구현이 언어 간 상호 운용을 위해 반드시 따라야 하는 key·data type을 정의한다.
 
-> **Framework는 이 SPI를 쓰지 않는다.** 등록을 요구하지 않고 payload를 저장하지 않는다([Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-
 ## 1. 이 문서가 정하는 계약
 
 주소와 상태를 가진 논리 instance인 [Spot](../00-foundation/02-glossary.ko.md#spot)의 현재 실행 책임
@@ -65,7 +63,7 @@ Relocation Store SPI가 제공하는 operation과 provider의 책임은 다음 �
 Retention의 밀리초 변환은 [Location Store §3](02-location-store-redis.ko.md#3-key-value-version과-clock)을 따른다.
 
 SPI type과 interface가 따르는 provider abstraction package 경계는
-[Location runtime §2.1](01-location-runtime.ko.md#21-provider-package-원칙)이
+[Location runtime §2.1](01-location-runtime.ko.md#21-두-spi가-공유하는-provider-package-원칙)이
 정의한다.
 
 Relocation 단계, manifest, participant, replay cursor와 completion마다 별도 public

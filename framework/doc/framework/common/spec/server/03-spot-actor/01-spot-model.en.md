@@ -470,8 +470,9 @@ Since Instance Spot doesn't support Actor membership, it doesn't provide
 Actor create/join/joined/leave/disconnect callbacks. In cold activation of a
 Missing Instance Spot, once the factory builds the instance, `Configure` and
 `OnInitializeAsync` run. It doesn't use the `OnCreateAsync` or empty creation
-request used for User Spot creation — instead, the first message
-that started activation is processed first after Ready.
+request used for User Spot creation — instead, the first business message
+that started activation is preserved as the durable inbox's first record
+before Ready.
 
 `OnClosingAsync` is called with reason `ExplicitClose` if the application
 normally closes it from its own context, `HostShutdown` if the host

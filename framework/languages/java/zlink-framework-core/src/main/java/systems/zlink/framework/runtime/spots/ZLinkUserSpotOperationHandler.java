@@ -883,11 +883,7 @@ final class ZLinkUserSpotOperationHandler
                                                                 null);
                             }
                             return lifecycle
-                                    .publishReserved(
-                                            prepared,
-                                            ZLinkAuthorityStored.created(snapshot, ready)
-                                                    .snapshot(
-                                                            admission.reservation().authorityKey()))
+                                    .publishReserved(prepared)
                                     .thenApply(
                                             ignored -> {
                                                 node.rememberSpotAuthority(

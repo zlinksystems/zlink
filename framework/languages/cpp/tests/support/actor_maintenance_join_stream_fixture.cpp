@@ -45,14 +45,7 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
         co_await stream.actors ().bind_or_get (ref).async ();
         bound = stream.actors ().bound ();
     }
-    if (dispatch.can_reply) {
-        const auto reply = co_await bound.front ()
-                             .relay_request (std::string (dispatch.packet_name), payload)
-                             .async ();
-        co_await stream.reply_packet (reply).async ();
-    } else {
-        co_await bound.front ().relay (std::string (dispatch.packet_name), payload);
-    }
+    co_await bound.front ().relay (std::string (dispatch.packet_name), payload);
     {
         std::lock_guard lock (observations->mutex);
         observations->relay_completed = true;
@@ -60,15 +53,12 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
     observations->changed.notify_all ();
 }
 
-view_client_t::view_client_t (std::string endpoint,
-                              std::optional<std::chrono::milliseconds> heartbeat_timeout)
+view_client_t::view_client_t (std::string endpoint)
 {
     zlink::stream_connector::connector_options_t options;
     options.endpoint = std::move (endpoint);
     options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
     options.reconnect.enabled = false;
-    if (heartbeat_timeout)
-        options.heartbeat.timeout = *heartbeat_timeout;
     _connector = zlink::stream_connector::connector_factory_t::create (options);
     _closed_subscription = _connector.on_disconnected ([this] (auto) {
         {
@@ -96,22 +86,16 @@ bool view_client_t::connect ()
     return static_cast<bool> (_connector.connect ());
 }
 
-bool view_client_t::closed ()
-{
-    std::lock_guard lock (_mutex);
-    return _closed;
-}
-
-bool view_client_t::wait_closed (std::chrono::milliseconds limit)
+bool view_client_t::wait_closed ()
 {
     std::unique_lock lock (_mutex);
-    return _changed.wait_for (lock, limit, [&] { return _closed; });
+    return _changed.wait_for (lock, wait_budget, [&] { return _closed; });
 }
 
-std::optional<int> view_client_t::wait_view (std::size_t index, std::chrono::milliseconds limit)
+std::optional<int> view_client_t::wait_view (std::size_t index)
 {
     std::unique_lock lock (_mutex);
-    if (!_changed.wait_for (lock, limit, [&] { return _views.size () > index; }))
+    if (!_changed.wait_for (lock, wait_budget, [&] { return _views.size () > index; }))
         return std::nullopt;
     return _views[index];
 }
@@ -134,22 +118,8 @@ std::optional<int> view_client_t::view ()
     return _views[before];
 }
 
-void view_client_t::record (int value)
-{
-    _connector.send (record_t{value}).submit ();
-}
-
-std::optional<int> view_client_t::probe (int value, std::chrono::milliseconds limit)
-{
-    auto reply = _connector.request (probe_t{value}).timeout (limit).submit<probe_t> ();
-    if (!reply)
-        return std::nullopt;
-    return reply.value ().value;
-}
-
 template void configure_session<relay_session_t> (host_t &,
                                                   const std::shared_ptr<observations_t> &,
                                                   std::shared_ptr<fw::location_store_t>,
-                                                  std::shared_ptr<fw::relocation_store_t>,
-                                                  std::optional<std::chrono::milliseconds>);
+                                                  std::shared_ptr<fw::relocation_store_t>);
 } // namespace zlink::framework::test::actor_maintenance_join

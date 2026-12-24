@@ -356,8 +356,9 @@ Node handler가 Spot의 mailbox를 대신 읽어 처리하지 않는다. Spot의
 
 1. [Location Store](02-glossary.ko.md#location-store)에서 생성 권한을 얻은 node 하나가
    [factory](02-glossary.ko.md#factory)를 실행한다.
-2. 그 node가 최초 message를 local queue 맨 앞에 둔 채 location `Ready`를 commit한다.
-3. Framework가 activation barrier를 연다.
+2. 그 node가 최초 record를 [durable activation inbox](02-glossary.ko.md#durable-activation-inbox)에 확정한다.
+3. 복구에 필요한 recovery root와 cursor를 함께 담아 location `Ready`를 commit한다.
+4. Framework가 최초 record를 local queue 맨 앞으로 되돌린 뒤 activation barrier를 연다.
 
 최초 message의 `Reserve`에서 진 receiver는 이긴 node의 결과를 사용하거나 수락한 operation을
 전달하지 않는다. 그 operation은 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)에 따라 끝낸다.

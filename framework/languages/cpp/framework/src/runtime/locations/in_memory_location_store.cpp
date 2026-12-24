@@ -1338,9 +1338,9 @@ task_t<bool> in_memory_location_repository_t::seal_relocation_inventory (
     return _lane
       .run ([&] {
           // §8.3: one sealed source inventory per (relocationId, 1); a reseal must be identical.
-          const auto [sealed, inserted] =
-            _sealed_inventories.try_emplace (aggregate_inventory::key_suffix (fence),
-                                             sealed_inventory_t{digest, std::move (participants)});
+          const auto [sealed, inserted] = _sealed_inventories.try_emplace (
+            aggregate_inventory::key_suffix (fence),
+            sealed_inventory_t{std::move (digest), std::move (participants)});
           return completed (inserted || sealed->second.digest == digest);
       })
       .get ();

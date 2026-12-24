@@ -97,7 +97,7 @@ The Location Store SPI only provides the following three operation groups.
 
 The provider abstraction package boundary that the SPI type and interface
 follow is defined by
-[Location Runtime §2.1](01-location-runtime.en.md#21-provider-package-principles).
+[Location Runtime §2.1](01-location-runtime.en.md#21-package-principles-shared-by-the-two-spis).
 Per-descriptor, per-authority, per-reservation, per-capacity, per-aggregate,
 per-lease, and per-change-stamp public methods or DTOs aren't added. Redis
 commands, key layout, scripts, and private record encoding also aren't

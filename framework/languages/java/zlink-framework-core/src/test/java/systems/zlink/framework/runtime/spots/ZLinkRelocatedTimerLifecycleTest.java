@@ -101,7 +101,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                             .toCompletableFuture()
                             .get(3, java.util.concurrent.TimeUnit.SECONDS);
                 lifecycle
-                        .publishReserved(prepared, committed(prepared))
+                        .publishReserved(prepared)
                         .toCompletableFuture()
                         .get(3, java.util.concurrent.TimeUnit.SECONDS);
                 if (target) {
@@ -322,7 +322,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                                 .toCompletableFuture()
                                 .get(3, java.util.concurrent.TimeUnit.SECONDS);
                 lifecycle
-                        .publishReserved(prepared, committed(prepared))
+                        .publishReserved(prepared)
                         .toCompletableFuture()
                         .get(3, java.util.concurrent.TimeUnit.SECONDS);
                 published = true;
@@ -457,8 +457,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                         var ready = prepared;
                         published =
                                 publication.thenCompose(
-                                        ignored ->
-                                                lifecycle.publishReserved(ready, committed(ready)));
+                                        ignored -> lifecycle.publishReserved(ready));
                         assertFalse(
                                 published.toCompletableFuture().isDone(),
                                 "Ready publication must still be held");
@@ -1140,10 +1139,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                                             .beginReservedIngressHold(prepared)
                                             .toCompletableFuture()
                                             .join();
-                            lifecycle
-                                    .publishReserved(prepared, committed(prepared))
-                                    .toCompletableFuture()
-                                    .join();
+                            lifecycle.publishReserved(prepared).toCompletableFuture().join();
                             published = true;
                             lifecycle.publishReservedTimers(prepared);
                             lifecycle
@@ -1316,14 +1312,5 @@ final class ZLinkRelocatedTimerLifecycleTest {
                                     null);
             return registration.thenApply(ignored -> null);
         }
-    }
-
-    private static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
-            committed(ZLinkSpotLifecycle.PreparedUserSpot prepared) {
-        return systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess.committed(
-                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
-                        prepared.spotId()),
-                new systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken(
-                        "owner", 1));
     }
 }

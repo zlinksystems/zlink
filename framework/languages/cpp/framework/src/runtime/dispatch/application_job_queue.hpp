@@ -1340,17 +1340,8 @@ class handler_entry_t
         handler_entry_t (std::function<void ()> (std::move (callback)))
     {
     }
-    // A moved-from entry is empty; std::function alone does not promise that.
-    handler_entry_t (handler_entry_t &&other) noexcept :
-        _callback (std::exchange (other._callback, {})), _permit (std::move (other._permit))
-    {
-    }
-    handler_entry_t &operator= (handler_entry_t &&other) noexcept
-    {
-        _callback = std::exchange (other._callback, {});
-        _permit = std::move (other._permit);
-        return *this;
-    }
+    handler_entry_t (handler_entry_t &&) = default;
+    handler_entry_t &operator= (handler_entry_t &&) = default;
     handler_entry_t (const handler_entry_t &) = delete;
     handler_entry_t &operator= (const handler_entry_t &) = delete;
     explicit operator bool () const noexcept

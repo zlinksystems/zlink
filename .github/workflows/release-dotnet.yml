@@ -381,8 +381,9 @@ jobs:
       concurrency_key: release-dotnet-${{ github.run_id }}
 
   # The Windows half of the binding that the examples of a dry run install.
+  # A publishing run skips its steps, not the job: a skipped job would also skip the publication after it.
   build-framework-dotnet-windows-binding:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework' && !inputs.publish_registry)
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build the .NET binding of this commit (Windows x64)
     runs-on: windows-2022
     steps:
@@ -422,10 +423,7 @@ jobs:
 
   # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
   build-framework-dotnet:
-    # A publishing run skips the Windows binding job, which only serves the examples of a dry run.
-    if: >-
-      !cancelled() && !failure() &&
-      (github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework'))
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build .NET framework packages
     runs-on: ubuntu-24.04
     needs: build-framework-dotnet-windows-binding
@@ -669,7 +667,7 @@ jobs:
     if: needs.build-framework-dotnet.outputs.publish_registry == 'true'
     name: Publish .NET framework packages
     runs-on: ubuntu-24.04
-    needs: [check-mirror-access, test-dotnet, build-framework-dotnet, examples-dotnet]
+    needs: [check-mirror-access, test-dotnet, build-framework-dotnet-windows-binding, build-framework-dotnet, examples-dotnet]
     permissions:
       id-token: write
     steps:

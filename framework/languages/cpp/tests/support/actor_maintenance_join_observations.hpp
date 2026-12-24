@@ -30,7 +30,6 @@ inline constexpr auto wait_budget = 5s;
 inline constexpr auto default_follow_duration = 30s;
 inline constexpr auto source_follow_duration = 3s;
 inline constexpr int instance_probe = -1;
-inline constexpr int recorded_probe = -2;
 inline constexpr auto actor_type = "member";
 inline constexpr auto actor_id = "member";
 inline constexpr auto mesh_name = "maintenance-join";

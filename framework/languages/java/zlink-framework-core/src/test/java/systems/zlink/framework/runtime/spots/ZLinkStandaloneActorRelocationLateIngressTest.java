@@ -111,14 +111,6 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                         terminal.toCompletableFuture().isDone(),
                         "prepared FIFO must stay closed before publication");
             } finally {
-                owner.setCommittedAuthority(
-                        staged,
-                        systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
-                                .committed(
-                                        systems.zlink.framework.runtime.locations
-                                                .ZLinkAuthorityKeyCodec.actor(ACTOR_ID),
-                                        new systems.zlink.framework.runtime.internal.locations
-                                                .ZLinkLocationOwnerToken("owner", 1)));
                 owner.publishHidden(backlog, 11);
                 owner.openAdmission(staged);
                 terminal.toCompletableFuture()

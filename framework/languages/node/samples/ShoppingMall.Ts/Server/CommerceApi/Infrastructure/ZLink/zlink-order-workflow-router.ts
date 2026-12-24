@@ -1,8 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { setTimeout as delay } from 'node:timers/promises';
-import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '@zlink-systems/framework';
+import { Injectable } from '@nestjs/common';
 import type { ZLinkSpotOutbound } from '@zlink-systems/framework';
 import { ZLINK_SPOT_OUTBOUND } from '@zlink-systems/nestjs';
+import { Inject } from '@nestjs/common';
 import { SampleNames } from '../../../../Shared/Configuration/sample-names';
 import { OrderWorkflowRouterPort } from '../../Application/order-workflow-router-port';
 import {
@@ -102,38 +101,14 @@ class ZLinkOrderWorkflowRouter implements OrderWorkflowRouterPort {
   }
 
   // --8<-- [start:doc-sm-api-request]
-  private async request<TResponse>(payload: object): Promise<TResponse> {
+  private request<TResponse>(payload: object): Promise<TResponse> {
     const orderId = requireOrderId(payload);
-    const submit = () =>
-      this.spots
-        .requestToSpot(orderId, payload)
-        .instanceSpot(SampleNames.orderWorkflowSpotType)
-        .inMesh(SampleNames.orderWorkflowSpotMesh)
-        .timeout(SampleNames.requestTimeout)
-        .submit<TResponse>();
-
-    try {
-      return await submit();
-    } catch (error) {
-      if (
-        !(error instanceof ZLinkFrameworkException) ||
-        (error.kind !== ZLinkFrameworkErrorKind.Unavailable &&
-          error.kind !== ZLinkFrameworkErrorKind.ShuttingDown) ||
-        !(
-          payload instanceof StartOrderWorkflowReq ||
-          payload instanceof ContinueOrderWorkflowReq ||
-          payload instanceof RebuildOrderProjectionReq
-        )
-      ) {
-        throw error;
-      }
-      // Wait for node discovery to refresh before submitting the same command.
-      await delay(SampleNames.workflowRetryDelay);
-      console.log(
-        `shoppingmall-request-retry order=${orderId} request=${payload.constructor.name} kind=${ZLinkFrameworkErrorKind[error.kind]}`
-      );
-      return submit();
-    }
+    return this.spots
+      .requestToSpot(orderId, payload)
+      .instanceSpot(SampleNames.orderWorkflowSpotType)
+      .inMesh(SampleNames.orderWorkflowSpotMesh)
+      .timeout(SampleNames.requestTimeout)
+      .submit<TResponse>();
   }
   // --8<-- [end:doc-sm-api-request]
 }

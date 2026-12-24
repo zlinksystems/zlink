@@ -60,7 +60,7 @@ struct transport_pair_state_t
         ready_lanes (0),
         expected_lane_count (0),
         reset_active (false),
-        intent_retired (false)
+        reconnect_enabled (true)
     {
     }
 
@@ -130,17 +130,21 @@ struct transport_pair_state_t
         return count == 1u ? 1u : count == 2u ? 3u : 0u;
     }
 
-    // The connect intent is gone: it was disconnected, its reconnect interval
-    // allows no retry, or its socket closes. A failed attempt never retires it.
-    void retire_intent () { intent_retired.store (true, std::memory_order_release); }
+    void disable_reconnect ()
+    {
+        reconnect_enabled.store (false, std::memory_order_release);
+    }
 
-    bool can_reconnect () const { return !intent_retired.load (std::memory_order_acquire); }
+    bool can_reconnect () const
+    {
+        return reconnect_enabled.load (std::memory_order_acquire);
+    }
 
     std::atomic<uint64_t> generation;
     std::atomic<unsigned int> ready_lanes;
     std::atomic<unsigned char> expected_lane_count;
     std::atomic<bool> reset_active;
-    std::atomic<bool> intent_retired;
+    std::atomic<bool> reconnect_enabled;
     // Serializes a generation reset against the short socket-owner commit that
     // publishes an optional Completion child for that exact generation. Slow
     // address resolution happens before this lease is acquired.

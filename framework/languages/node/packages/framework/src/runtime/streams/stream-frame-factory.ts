@@ -10,7 +10,6 @@ import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-sto
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
-import { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
 import { selectSerializerWithContentType } from '../messaging/payload-codec';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
 import {
@@ -202,8 +201,7 @@ export class ZLinkStreamFrameMessageFactory {
     payload: unknown,
     packetName: string,
     direction: 'Request' | 'Response' | 'Error' | 'Send'
-  ): { readonly codec: ZLinkStreamCodec; readonly payload: Uint8Array } {
-    if (payload instanceof ZLinkEncodedActorReply) return payload;
+  ): { codec: ZLinkStreamCodec; payload: Uint8Array } {
     if (direction === 'Response' || direction === 'Send') {
       const typedMessage = isZLinkMessage(payload) && !payload.isEncoded() ? payload : undefined;
       const value = typedMessage === undefined ? payload : typedMessage.decode();

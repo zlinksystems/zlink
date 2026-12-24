@@ -580,7 +580,7 @@ implementation to close its own lifecycle.
 
 [Spot address messaging](../../../03-spot-actor/06-spot-address-messaging.en.md) and [Object lifecycle](../../../03-spot-actor/09-object-lifecycle.en.md) define Create/GetOrCreate results; .NET exposes `Async(...)` and maps errors to `InvalidOperation`, `TypeMismatch`, and `DeadlineExceeded`.
 
-[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md) defines the scope in which a cold activation continues; [Location runtime](../../../05-location-relocation/01-location-runtime.en.md) defines operational query limits.
+[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md) defines stored creation intent resumption; [Location runtime](../../../05-location-relocation/01-location-runtime.en.md) defines operational query limits.
 
 [Spot address messaging](../../../03-spot-actor/06-spot-address-messaging.en.md) defines cold activation failure.
 

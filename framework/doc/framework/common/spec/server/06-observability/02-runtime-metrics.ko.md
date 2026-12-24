@@ -119,9 +119,9 @@ handler를 순회하지 않는다.
 | `zlink.host.core_hwm.accounted` | observable | `By` | `state` | Core의 current 또는 epoch peak accounted bytes다. DEALER-ROUTER reply byte를 포함한다. |
 | `zlink.host.core_hwm.completion_accounted` | observable | `By` | `state` | ROUTER-ROUTER [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)의 current 또는 epoch peak accounted bytes다. DEALER-ROUTER reply byte는 포함하지 않는다. |
 | `zlink.host.core_hwm.blocked_ratio` | observable | `{ppm}` | 없음 | Core snapshot의 blocked ratio다. |
-| `zlink.host.application_job_queue.limit` | observable | `{job}` | 없음 | Startup에서 고정한 effective maximum이다. `PAUSED`·`RUNNING`의 경계를 계산하는 수이며, `queued`와 `in_use`가 이보다 클 수 있다. |
-| `zlink.host.application_job_queue.jobs` | observable | `{job}` | `state` | `reserved|queued|in_use|peak`별 aggregate다. `queued`는 handler의 시작을 기다리는 job, `reserved`는 미리 확보한 permit이고 `in_use`는 둘의 합, `peak`는 `in_use`의 최댓값이다. Pressure 상태는 `queued`로 정한다. |
-| `zlink.host.application_job_queue.capacity_waiters` | observable | `{waiter}` | 없음 | [Job memory나 합한 수의 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory) 때문에 현재 permit을 기다리는 waiter 수다. |
+| `zlink.host.application_job_queue.limit` | observable | `{job}` | 없음 | Startup에서 고정한 effective maximum이다. |
+| `zlink.host.application_job_queue.jobs` | observable | `{job}` | `state` | `reserved|queued|in_use|peak`별 aggregate다. |
+| `zlink.host.application_job_queue.capacity_waiters` | observable | `{waiter}` | 없음 | 현재 capacity waiter 수다. |
 | `zlink.host.application_job_queue.capacity_waits` | counter | `{wait}` | 없음 | 현재 epoch의 capacity wait 횟수다. |
 | `zlink.host.application_job_queue.capacity_wait_duration` | counter | `s` | 없음 | 현재 epoch의 capacity wait 누적 시간이다. |
 | `zlink.host.application_job_queue.pressure_state` | observable | `{state}` | `state` | 현재 상태에 해당하는 `running`·`paused` series 하나만 `1`로 관측한다. |

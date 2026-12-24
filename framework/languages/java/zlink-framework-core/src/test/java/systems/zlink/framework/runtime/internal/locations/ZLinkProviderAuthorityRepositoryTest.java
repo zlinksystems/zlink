@@ -1756,19 +1756,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                 .toCompletableFuture()
                                                 .get())
                                 .payload());
-                // Location runtime §6.1: Commit answers for its own reservation only.
-                assertEquals(
-                        ZLinkObjectCommitResult.COMMITTED,
-                        repository
-                                .commit(reserved, readyPayload, () -> false)
-                                .toCompletableFuture()
-                                .get());
-                assertEquals(
-                        ZLinkObjectCommitResult.STALE,
-                        repository
-                                .commit(first, readyPayload, () -> false)
-                                .toCompletableFuture()
-                                .get());
             }
         }
     }

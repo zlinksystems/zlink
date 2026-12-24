@@ -11,9 +11,11 @@ Java public types follow
 Kotlin doesn't add a per-domain Store — it implements the Java
 `ZLinkLocationStore`'s opaque key/value atomic batch contract and the
 `ZLinkRelocationStore`'s immutable blob contract based on a
-Framework-issued reference, unchanged. The Framework stores nothing in the Relocation Store. The state handoff payload of an Actor/Spot relocation is
-transferred as chunks directly from source to target, and the result of a request completed after relocation is stored
-in the Location Store.
+Framework-issued reference, unchanged. The state handoff payload of an
+Actor/Spot relocation isn't stored in this Store — it is transferred as
+chunks directly from source to target — and the Relocation Store owns
+the Instance Spot cold activation record and the terminal record of a
+pending request completed after relocation.
 
 ---
 <!-- framework-adapter-nav:bottom:start -->

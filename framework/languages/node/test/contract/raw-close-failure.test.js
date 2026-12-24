@@ -231,9 +231,8 @@ test('channel registry releases each successfully closed native socket', async (
   assert.equal(attempts, 2);
 });
 
-test('stream manager closes the monitor of a failed bind and retains a failed socket for subsequent disposal', async () => {
+test('stream manager retains a failed socket for subsequent disposal', async () => {
   let attempts = 0;
-  const monitor = { open: false };
   const failure = new Error('first stream socket close failed');
   const startupFailure = new Error('stop after the stream socket is owned');
   const registration = framework.createFrameworkRegistration({});
@@ -241,21 +240,10 @@ test('stream manager closes the monitor of a failed bind and retains a failed so
   const manager = new ZLinkStreamRuntimeManager({
     registration,
     backendAdapterFactory: {
-      createMonitoringAdapter: () => ({
-        openSocketMonitor() {
-          monitor.open = true;
-          return { async dispose() { monitor.open = false; } };
-        }
-      }),
+      createMonitoringAdapter: () => ({}),
       createStreamAdapter: () => ({ createStreamSocket: () => ({
-        bind() {
-          assert.equal(monitor.open, true);
-          throw startupFailure;
-        },
-        async dispose() {
-          assert.equal(monitor.open, false);
-          if (++attempts === 1) throw failure;
-        }
+        bind() { throw startupFailure; },
+        async dispose() { if (++attempts === 1) throw failure; }
       }) })
     }
   });

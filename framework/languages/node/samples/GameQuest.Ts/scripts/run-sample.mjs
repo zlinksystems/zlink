@@ -362,43 +362,25 @@ async function waitRedisReady(containerId, port) {
     }, dockerCommandTimeoutMs);
   });
 
-  // Docker inside WSL publishes a new port to Windows after Redis is ready, so a refused or
-  // dropped connection is tried again until the deadline.
-  const deadline = Date.now() + dockerCommandTimeoutMs;
-  let reply;
-  while (reply === undefined && Date.now() < deadline) {
-    assertRunning();
-    reply = await pingRedis(port, deadline - Date.now());
-    if (reply === undefined) await sleep(100);
-  }
-  if (reply === undefined) {
-    throw new Error(`Redis container ${containerId} did not answer PING on 127.0.0.1:${port}.`);
-  }
-  if (reply !== '+PONG\r\n') {
-    throw new Error(`Redis container ${containerId} returned an invalid PING response.`);
-  }
-}
-
-// Resolves with the reply line, or undefined when the connection was refused, dropped or timed out.
-function pingRedis(port, timeoutMs) {
-  return new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const socket = net.connect(port, '127.0.0.1');
     let reply = '';
-    const finish = (value) => {
-      clearTimeout(timer);
+    const deadline = setTimeout(() => {
       socket.destroy();
-      resolve(value);
-    };
-    const timer = setTimeout(finish, timeoutMs);
+      reject(new Error(`Redis container ${containerId} did not answer PING on 127.0.0.1:${port}.`));
+    }, dockerCommandTimeoutMs);
     socket.once('connect', () => socket.write('PING\r\n'));
     socket.on('data', (chunk) => {
       reply += chunk.toString();
-      if (reply.includes('\r\n')) finish(reply);
+      if (reply.includes('\r\n')) {
+        clearTimeout(deadline);
+        socket.destroy();
+        if (reply === '+PONG\r\n') resolve();
+        else reject(new Error(`Redis container ${containerId} returned an invalid PING response.`));
+      }
     });
-    socket.once('close', () => finish());
     socket.once('error', (error) => {
-      if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code)) return finish();
-      clearTimeout(timer);
+      clearTimeout(deadline);
       reject(error);
     });
   });

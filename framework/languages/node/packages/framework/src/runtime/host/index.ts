@@ -782,6 +782,7 @@ export class ZLinkFrameworkRuntimeHost
       factories?.createBoundSessionRelay ??
       ((relayOptions: ZLinkBoundSessionRelayOptions) => new ZLinkBoundSessionRelay(relayOptions));
     this.boundSessionRelay = createBoundSessionRelay({
+      messageSerializers: options.registration.messageSerializers,
       diagnosticLease: this.diagnosticLease,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
       admission: this.admission,

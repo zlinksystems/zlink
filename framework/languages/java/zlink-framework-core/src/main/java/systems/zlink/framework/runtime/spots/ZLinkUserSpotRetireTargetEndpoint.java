@@ -39,6 +39,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.ZLinkSpot;
 
@@ -396,7 +397,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .readTargetAuthorities(prepared, OPEN)
                 .thenCompose(
                         snapshots -> {
-                            Map<String, Long> generations = ownerGenerations(snapshots);
+                            Map<String, Long> generations = new HashMap<>();
+                            snapshots.forEach(
+                                    (key, snapshot) ->
+                                            generations.put(
+                                                    key, snapshot.authorityOwnerGeneration()));
                             var finalRequest =
                                     ZLinkCanonicalUserSpotRelocationEnvelope.decode(
                                             request.payload().envelope(),
@@ -412,7 +417,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 "published relocation payload does not match the"
                                                         + " target Spot"));
                             }
-                            staging.setCommittedAuthorities(target.staged(), snapshots);
+                            staging.setCommittedSpotAuthority(
+                                    target.staged(),
+                                    snapshots.get(ZLinkAuthorityKeyCodec.spot(request.spotId())));
                             Map<String, Long> actorOwnerGenerations = new HashMap<>();
                             for (var participant : request.participants()) {
                                 if (participant.objectKind()
@@ -1461,12 +1468,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
         var participant = request.participants().getFirst();
         var prepared = target.authority().prepared().get();
         return coordinator
-                .readTargetAuthorities(prepared, OPEN)
+                .readTargetOwnerGenerations(prepared, OPEN)
                 .thenCompose(
-                        snapshots -> {
-                            Map<String, Long> generations = ownerGenerations(snapshots);
-                            actorStaging.setCommittedAuthority(
-                                    target.staged(), snapshots.get(participant.authorityKey()));
+                        generations -> {
                             long targetOwnerGeneration =
                                     requireGeneration(generations, participant.authorityKey());
                             var backlog =
@@ -1500,12 +1504,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
         var participant = request.participants().getFirst();
         var preparedAuthority = target.authority().prepared().get();
         return ZLinkSerialExecutionQueue.yieldCurrent(
-                        coordinator.readTargetAuthorities(preparedAuthority, OPEN))
+                        coordinator.readTargetOwnerGenerations(preparedAuthority, OPEN))
                 .thenCompose(
-                        snapshots -> {
-                            Map<String, Long> generations = ownerGenerations(snapshots);
-                            actorStaging.setCommittedAuthority(
-                                    target.staged(), snapshots.get(participant.authorityKey()));
+                        generations -> {
                             long targetOwnerGeneration =
                                     requireGeneration(generations, participant.authorityKey());
                             var replay =
@@ -1724,14 +1725,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
             throw new IllegalStateException("standalone Actor target stage is unavailable");
         }
         return target;
-    }
-
-    private static Map<String, Long> ownerGenerations(
-            Map<String, ZLinkAuthoritySnapshot> snapshots) {
-        Map<String, Long> generations = new HashMap<>();
-        snapshots.forEach(
-                (key, snapshot) -> generations.put(key, snapshot.authorityOwnerGeneration()));
-        return generations;
     }
 
     private static long requireGeneration(Map<String, Long> generations, String authorityKey) {

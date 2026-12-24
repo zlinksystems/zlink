@@ -427,8 +427,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private volatile String key;
         private final Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply;
         private Supplier<String> parent;
-        // Set in the lane turn that tracks this object. Null means there is no record to compare or
-        // clean up: an Entry Spot, a closed object, or a record that isolation owns.
         private volatile ZLinkAuthoritySnapshot confirmed;
         private CompletionStage<Void> operation;
         private volatile Runnable resume;
@@ -448,62 +446,39 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             this.cleanup = cleanup;
         }
 
-        /** Tracks an execution that has no authority record of its own, such as an Entry Spot. */
         public CompletionStage<Void> ready() {
-            return ready(null);
-        }
-
-        /**
-         * Tracks this object with the authority that this host committed for it. Both happen in one
-         * lane turn, so an outage never retains an object whose content is unknown, and every later
-         * write of this host reaches the record through {@link #recordAuthorityWrite}.
-         *
-         * <p>The object is Ready from here on. The read that follows only supplies the StoreVersion
-         * of a commit that did not report it, so nothing waits for it.
-         */
-        public CompletionStage<Void> ready(ZLinkAuthoritySnapshot committed) {
             String registeredKey = authorityKey.get();
-            if (registeredKey != null) Objects.requireNonNull(committed, "committed");
+            ZLinkAuthoritySnapshot before = confirmed;
             return stateLane
                     .runAsync(
                             () -> {
-                                if (discarded()) return null;
-                                executions.remove(key == null ? this : key, this);
-                                key = registeredKey;
-                                if (key != null && isolatedAuthorities.contains(key)) {
-                                    discardCore();
-                                    check(true);
+                                if (!discarded()) {
+                                    executions.remove(key == null ? this : key, this);
+                                    key = registeredKey;
+                                    if (key != null && isolatedAuthorities.contains(key)) {
+                                        discardCore();
+                                        check(true);
+                                    }
+                                    executions.put(key == null ? this : key, this);
                                 }
-                                confirmed = key == null ? null : committed;
-                                executions.put(key == null ? this : key, this);
                                 return null;
                             })
-                    .thenAccept(
-                            ignored -> {
-                                if (registeredKey != null)
-                                    readStoreVersion(registeredKey, committed);
-                            });
-        }
-
-        /**
-         * A failed read decides nothing (Location runtime §5.1): recovery reads the Store again.
-         */
-        private void readStoreVersion(String registeredKey, ZLinkAuthoritySnapshot committed) {
-            CompletableFuture.completedFuture(null)
-                    .thenCompose(ignored -> locationStore().read(registeredKey, () -> false))
-                    .handle((read, failure) -> read)
+                    .thenCompose(
+                            ignored ->
+                                    registeredKey == null
+                                            ? CompletableFuture
+                                                    .<ZLinkAuthorityReadResult>completedFuture(null)
+                                            : locationStore().read(registeredKey, () -> false))
                     .thenCompose(
                             read ->
                                     stateLane.runAsync(
                                             () -> {
-                                                // A write recorded meanwhile is newer than the
-                                                // read.
-                                                if (confirmed == committed
+                                                if (!discarded()
+                                                        && confirmed == before
                                                         && read
                                                                 instanceof
-                                                                ZLinkAuthoritySnapshot stored
-                                                        && committed.sameContent(stored))
-                                                    confirmed = stored;
+                                                                ZLinkAuthoritySnapshot snapshot)
+                                                    confirmed = snapshot;
                                                 return null;
                                             }));
         }
@@ -752,9 +727,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     if (execution == null || execution.discarded()) return null;
                     ZLinkAuthoritySnapshot written = write.get();
                     ZLinkAuthoritySnapshot recorded = execution.confirmed;
-                    if (recorded.objectGeneration() == written.objectGeneration()
-                            && recorded.authorityOwnerGeneration()
-                                    <= written.authorityOwnerGeneration())
+                    if (recorded == null
+                            || recorded.objectGeneration() == written.objectGeneration()
+                                    && recorded.authorityOwnerGeneration()
+                                            <= written.authorityOwnerGeneration())
                         execution.confirmed = written;
                     return null;
                 });
@@ -2096,7 +2072,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 && stored.relocationUndecided(execution.relocating))
             throw new RecoveryUnconfirmedException(
                     new IllegalStateException("Relocation is undecided"));
-        // Null when the object closed while the Store was being read.
         ZLinkAuthoritySnapshot recorded = execution.confirmed;
         if (recorded != null
                 && read instanceof ZLinkAuthoritySnapshot current

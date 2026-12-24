@@ -280,8 +280,7 @@ ZLINK_EXPORT zlink_submit_result_t zlink_request (
   zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
   uint32_t timeout_ms_, void *user_context_,
   zlink_completion_id_t *completion_id_out_);
-/* A reply goes only to the transport pair of its REQUEST; the opaque token
- * ends with that pair. */
+/* Successful submission alone consumes the opaque reply token. */
 ZLINK_EXPORT zlink_submit_result_t zlink_reply (
   void *router_, const zlink_routing_id_t *source_rid_,
   zlink_reply_token_t reply_token_, zlink_msg_t *parts_, size_t part_count_);

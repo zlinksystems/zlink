@@ -1281,40 +1281,7 @@ void test_router_explicit_logical_rid_removal_invalidates_reply_token ()
     test_context_socket_close_zero_linger (router);
 }
 
-// Selected routes of a ROUTER, driving its commands and those of peer_.
-void wait_for_route_count (void *router_, void *peer_, size_t expected_)
-{
-    TEST_ASSERT_TRUE (zlink_test_wait_until (kWaitMilliseconds, [&] {
-        process_socket_commands_through_public_api (router_);
-        if (peer_)
-            process_socket_commands_through_public_api (peer_);
-        zlink_router_route_t rows[4];
-        size_t count = 0;
-        return zlink_router_routes_snapshot (router_, rows, 4, &count) == ZLINK_CONFIG_OK
-               && count == expected_;
-    }));
-}
-
-void pause_dealer_and_wait (void *dealer_, void *router_)
-{
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (dealer_, ZLINK_RECEIVE_FLOW_PAUSED));
-    zlink_socket_monitor_open_options_t options;
-    memset (&options, 0, sizeof (options));
-    void *monitor = zlink_socket_monitor_open (router_, &options);
-    TEST_ASSERT_NOT_NULL (monitor);
-    TEST_ASSERT_TRUE (zlink_test_wait_until (kWaitMilliseconds, [&] {
-        process_socket_commands_through_public_api (dealer_);
-        process_socket_commands_through_public_api (router_);
-        zlink_monitor_status_t status;
-        memset (&status, 0, sizeof (status));
-        return zlink_monitor_status (monitor, &status) == ZLINK_CONFIG_OK
-               && status.flow_paused_connections == 1;
-    }));
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
-}
-
-void test_router_reply_does_not_move_to_reconnected_rid ()
+void test_router_physical_disconnect_preserves_token_for_same_rid_reconnect ()
 {
     const char *const endpoint =
       "inproc://phase3-reply-token-same-rid-reconnect";
@@ -1339,33 +1306,32 @@ void test_router_reply_does_not_move_to_reconnected_rid ()
     TEST_ASSERT_EQUAL_STRING ("retain-token", request.payload.c_str ());
 
     test_context_socket_close_zero_linger (dealer);
-    wait_for_route_count (router, NULL, 0);
+    for (int attempt = 0; attempt != 20; ++attempt) {
+        process_socket_commands_through_public_api (router);
+        msleep (1);
+    }
 
     void *replacement = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_NOT_NULL (replacement);
     set_routing_id_text (replacement, "reply-token-reconnect");
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (replacement, endpoint));
-    wait_for_route_count (router, replacement, 1);
-    const zlink_completion_id_t current_id = send_public_request (replacement, "current-request");
-    const router_part_t current = receive_router_part_eventually (router);
+    msleep (SETTLE_TIME);
 
     zlink_msg_t reply;
     init_part (&reply, "reply-after-reconnect");
-    const zlink_submit_result_t late =
-      zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
-    // The route ends just before the token, so either result can be first.
-    TEST_ASSERT_TRUE (late == ZLINK_SUBMIT_NOT_FOUND || late == ZLINK_SUBMIT_NOT_CONNECTED);
-    assert_part_consumed (&reply);
-    assert_no_completion_for (replacement, 20);
-
-    init_part (&reply, "current-reply");
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_SUBMIT_OK, zlink_reply (router, &current.source_rid, current.reply_token, &reply, 1));
-    zlink_completion_t completion = receive_completion_eventually (replacement);
-    TEST_ASSERT_EQUAL_UINT64 (current_id, completion.completion_id);
-    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
-    zlink_completion_close (&completion);
+      ZLINK_SUBMIT_OK,
+      zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1));
+    assert_part_consumed (&reply);
+
+    init_part (&reply, "duplicate-after-reconnect");
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_FOUND,
+      zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1));
+    TEST_ASSERT_EQUAL_INT (ENOENT, zlink_errno ());
+    assert_part_consumed (&reply);
 
     test_context_socket_close_zero_linger (replacement);
     test_context_socket_close_zero_linger (router);
@@ -1486,9 +1452,11 @@ void test_router_reply_final_timeout_retains_token_for_full_retry ()
     const router_part_t request = receive_router_part_eventually (router);
     TEST_ASSERT_NOT_EQUAL (0, request.reply_token);
 
-    // The peer stays connected: bb66e85376 blocked this reply on a missing
-    // route, which ends the REQUEST since 40137f1bd0 and no longer waits.
-    pause_dealer_and_wait (dealer, router);
+    test_context_socket_close_zero_linger (dealer);
+    for (int attempt = 0; attempt != 20; ++attempt) {
+        process_socket_commands_through_public_api (router);
+        msleep (1);
+    }
 
     zlink_msg_t timed_out_reply[2];
     init_part (&timed_out_reply[0], "timed-out-prefix");
@@ -1527,8 +1495,11 @@ void test_router_reply_final_timeout_retains_token_for_full_retry ()
     TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
     assert_part_consumed (&zero_budget_retry);
 
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (dealer, ZLINK_RECEIVE_FLOW_RUNNING));
+    void *replacement = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (replacement);
+    set_routing_id_text (replacement, "reply-timeout-peer");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (replacement, endpoint));
     sndtimeo = kWaitMilliseconds;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
@@ -1536,8 +1507,8 @@ void test_router_reply_final_timeout_retains_token_for_full_retry ()
                         sizeof (sndtimeo)));
 
     zlink_msg_t retry[2];
-    init_part (&retry[0], "retry-prefix-after-resume");
-    init_part (&retry[1], "retry-final-after-resume");
+    init_part (&retry[0], "retry-prefix-after-reconnect");
+    init_part (&retry[1], "retry-final-after-reconnect");
     TEST_ASSERT_EQUAL_INT (
       ZLINK_SUBMIT_OK,
       zlink_reply (router, &request.source_rid, request.reply_token, retry, 2));
@@ -1554,20 +1525,20 @@ void test_router_reply_final_timeout_retains_token_for_full_retry ()
     TEST_ASSERT_EQUAL_INT (ENOENT, zlink_errno ());
     assert_part_consumed (&consumed_token);
 
-    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (replacement);
     test_context_socket_close_zero_linger (router);
 }
 
-// Closes one of the two sockets while a reply waits for the other one, and
-// returns the result of that reply.
-zlink_submit_result_t close_under_waiting_reply (const char *endpoint, bool close_router_)
+void test_router_reply_final_waits_for_same_rid_reconnect ()
 {
+    const char *const endpoint =
+      "inproc://phase3-reply-final-waits-reconnect";
     void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_NOT_NULL (router);
     TEST_ASSERT_NOT_NULL (dealer);
     set_routing_id_text (dealer, "reply-wait-peer");
-    const int sndtimeo = 4 * kWaitMilliseconds;
+    const int sndtimeo = kWaitMilliseconds;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
       zlink_set_option (router, ZLINK_OPT_SNDTIMEO, &sndtimeo,
@@ -1581,55 +1552,49 @@ zlink_submit_result_t close_under_waiting_reply (const char *endpoint, bool clos
     const router_part_t request = receive_router_part_eventually (router);
     TEST_ASSERT_NOT_EQUAL (0, request.reply_token);
 
-    pause_dealer_and_wait (dealer, router);
+    test_context_socket_close_zero_linger (dealer);
+    for (int attempt = 0; attempt != 20; ++attempt) {
+        process_socket_commands_through_public_api (router);
+        msleep (1);
+    }
 
-    // Only one submission can hold the token, and it gives up its socket turn
-    // only to wait. The other one then reports it as in progress.
-    zlink_submit_result_t results[2];
-    std::atomic<int> finished (0);
-    std::thread replies[2];
-    for (int i = 0; i != 2; ++i)
-        replies[i] = std::thread ([&, i] () {
-            zlink_msg_t reply;
-            init_part (&reply, "reply-while-paused");
-            results[i] = zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
-            zlink_msg_close (&reply);
-            finished.fetch_or (1 << i, std::memory_order_acq_rel);
-        });
-    const bool one_returned = zlink_test_wait_until (
-      kWaitMilliseconds, [&] { return finished.load (std::memory_order_acquire) != 0; });
-    const int first = finished.load (std::memory_order_acquire);
-    void *const closed = close_router_ ? router : dealer;
-    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now ();
-    const zlink_close_result_t close_result = zlink_close (closed);
-    replies[0].join ();
-    replies[1].join ();
-    const std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::now () - started;
+    zlink_msg_t reply;
+    init_part (&reply, "reply-during-reconnect");
+    void *replacement = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (replacement);
+    set_routing_id_text (replacement, "reply-wait-peer");
+    std::atomic<bool> entered (false);
+    std::atomic<bool> finished (false);
+    zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
+    std::thread reply_thread ([&] () {
+        entered.store (true, std::memory_order_release);
+        errno = 0;
+        result = zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
+        finished.store (true, std::memory_order_release);
+    });
+    while (!entered.load (std::memory_order_acquire))
+        std::this_thread::yield ();
+    msleep (20);
+    const bool was_waiting = !finished.load (std::memory_order_acquire);
+    const zlink_connect_result_t connect_result =
+      zlink_connect (replacement, endpoint);
+    reply_thread.join ();
 
-    TEST_ASSERT_TRUE (one_returned && first != 3);
-    const int waiter = first == 1 ? 1 : 0;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_STATE, results[1 - waiter]);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_result);
-    TEST_ASSERT_TRUE_MESSAGE (elapsed < std::chrono::milliseconds (sndtimeo / 2),
-                              "the reply kept waiting");
-    test_context_socket_mark_closed (closed);
-    test_context_socket_close_zero_linger (close_router_ ? dealer : router);
-    return results[waiter];
-}
+    TEST_ASSERT_TRUE (was_waiting);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, connect_result);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    assert_part_consumed (&reply);
 
-// Waiting for the RID to reconnect came with bb66e85376 and lost its purpose
-// in 40137f1bd0, where a REQUEST ends together with its pair.
-void test_router_waiting_reply_ends_with_its_pair ()
-{
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED,
-                           close_under_waiting_reply ("inproc://phase3-waiting-reply-ends", false));
-}
+    init_part (&reply, "already-consumed");
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_FOUND,
+      zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1));
+    TEST_ASSERT_EQUAL_INT (ENOENT, zlink_errno ());
+    assert_part_consumed (&reply);
 
-// A waiting reply holds no admission, like a waiting send or request.
-void test_router_waiting_reply_admits_close ()
-{
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_TERMINATED,
-                           close_under_waiting_reply ("inproc://phase3-waiting-reply-close", true));
+    test_context_socket_close_zero_linger (replacement);
+    test_context_socket_close_zero_linger (router);
 }
 
 struct concurrent_reqrep_payload_t
@@ -1965,13 +1930,14 @@ int main ()
       test_router_reply_registry_capacity_fair_pollin_and_round_robin_redrive);
     RUN_PHASE3_REQUEST_TEST (
       test_router_explicit_logical_rid_removal_invalidates_reply_token);
-    RUN_PHASE3_REQUEST_TEST (test_router_reply_does_not_move_to_reconnected_rid);
+    RUN_PHASE3_REQUEST_TEST (
+      test_router_physical_disconnect_preserves_token_for_same_rid_reconnect);
     RUN_PHASE3_REQUEST_TEST (
       test_router_reply_final_distinguishes_context_and_socket_shutdown);
     RUN_PHASE3_REQUEST_TEST (
       test_router_reply_final_timeout_retains_token_for_full_retry);
-    RUN_PHASE3_REQUEST_TEST (test_router_waiting_reply_ends_with_its_pair);
-    RUN_PHASE3_REQUEST_TEST (test_router_waiting_reply_admits_close);
+    RUN_PHASE3_REQUEST_TEST (
+      test_router_reply_final_waits_for_same_rid_reconnect);
     RUN_PHASE3_REQUEST_TEST (
       test_router_reply_distinct_tokens_submit_concurrently);
     RUN_PHASE3_REQUEST_TEST (

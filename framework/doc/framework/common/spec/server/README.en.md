@@ -159,8 +159,9 @@ binding, rebinding, disconnect, and relocation of the connection to an Actor.
 
 ### 05-location-relocation
 
-Covers how the current location of an Actor or Spot is found and where the result of a request
-completing after relocation is kept (the Location Store), the common order for a planned move (Host relocation,
+Covers how the current location of an Actor or Spot is found (the Location
+Store), how a request completing after relocation is recovered (the
+Relocation Store), the common order for a planned move (Host relocation,
 Actor Join, and so on), and the scope of automatic failover.
 
 | Document | Question It Answers | Layer |

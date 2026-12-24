@@ -1581,7 +1581,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             })
         );
 
-        await _pump.StopAsync(cancellationToken).ConfigureAwait(false);
+        await _pump.DisposeAsync().ConfigureAwait(false);
         if (forceStop)
             await _node.ForceStopAsync(cancellationToken).ConfigureAwait(false);
         else

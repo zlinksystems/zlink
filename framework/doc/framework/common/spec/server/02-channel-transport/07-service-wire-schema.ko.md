@@ -32,7 +32,7 @@ title: "Service wire protobuf schema"
 | [7. Closed enum과 값의 검증](#7-closed-enum과-값의-검증) | enum, 범위·길이·UTF-8, 상한 |
 | [8. 생성된 validator](#8-생성된-validator) | 소유 범위, `semanticConstraints` |
 | [9. 잘못된 입력과 decode 결과](#9-잘못된-입력과-decode-결과) | protobuf 관례, parse 실패, decode 결과의 소유 |
-| [10. Durable envelope](#10-durable-envelope) | 저장소에 남는 값의 형식, envelope를 쓰는 값과 쓰지 않는 값 |
+| [10. Durable envelope](#10-durable-envelope) | envelope 유지, body protobuf, format version 2, 형식을 유지하는 값 |
 | [11. Relocation logical stream](#11-relocation-logical-stream) | record 배치, chunk 경계, CRC-32C, record별 buffer, 한도 |
 | [12. 검증 요구](#12-검증-요구) | golden byte 일치와 변경 요구 |
 
@@ -173,13 +173,18 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
 
 ## 10. Durable envelope
 
-저장소에 남는 bytes는 프로세스보다 오래 살아 형식 판별과 무결성이 필요하다.
+저장소에 남는 bytes는 프로세스보다 오래 살아 형식 판별과 무결성이 필요하다. 그래서 envelope는 유지하고 body만 protobuf로 바꾼다.
 
-- **`authority-payload-v1`(`ZLAU`)만 envelope를 쓴다.** magic 4 byte, formatVersion 1 byte, flags 2 byte(big-endian), body 길이 4 byte(big-endian), body, 그리고 magic부터
-  body까지를 덮는 CRC-32C(Castagnoli) 4 byte(big-endian)다. 정의한 flag bit는 없으므로 flags가 0이 아니면 거부한다. 이 값은 Location Store authority record의 `payload`이며 객체가 사는 동안 남는다.
+- **envelope.** magic 4 byte, formatVersion 1 byte, flags 2 byte(big-endian), body 길이 4 byte(big-endian), protobuf body, 그리고 magic부터
+  body까지를 덮는 CRC-32C(Castagnoli) 4 byte(big-endian)다. 정의한 flag bit는 없으므로 flags가 0이 아니면 거부한다.
+- **formatVersion은 `2`다.** 옛 format 1 값은 "인식하지 못하는 format은 명시적으로 실패"([Redis Location Store §10](../05-location-relocation/02-location-store-redis.ko.md#10-검증-요구))로 처리되며 변환 경로가 없다.
+- **protobuf body로 바뀌는 durable format은 셋이며 이름이 `-v2`로 끝난다.** `instance-activation-recovery-v2`(`ZLIA`),
+  `relocation-data-chunk-v2`(`ZLTC`), `relocation-manifest-v2`(`ZLTM`). 이름의 숫자는 formatVersion과 같다. body는 각각 같은 이름의 protobuf message다.
+  셋은 Relocation Store에 최대 24시간 남으므로([Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.ko.md)) 업그레이드 전 값이 남아 있어도 보관 기한 뒤 사라진다.
+- **`authority-payload-v1`(`ZLAU`)은 바꾸지 않는다.** Location Store authority record의 `payload`라 객체가 사는 동안 남기 때문이다.
   formatVersion `1`과 지금 body 배치를 그대로 쓰며, 형식은 [Location runtime §3.4](../05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)의 authority record `payload`와 공용 golden이 소유한다.
-- **Store 값이 싣는 application payload는 body 안에 있다.** Store 값은 wire record가 아니어서 head 뒤 payload가 없으므로 `creation-operation-terminal-v2` body의 `payload` bytes 필드가 payload를 싣고,
-  packet name과 content type은 같은 body의 `payload_descriptor`가 싣는다.
+- **Store 값이 싣는 application payload는 body 안에 있다.** Store 값은 wire record가 아니어서 head 뒤 payload가 없으므로 body의 `payload` bytes 필드가 payload를 싣고,
+  packet name과 content type은 같은 body의 `payload_descriptor`가 싣는다. `instance-activation-recovery-v2`와 `creation-operation-terminal-v2`가 그렇다.
 - **`creation-operation-terminal-v2`는 envelope 없이 protobuf message bytes 그대로다.** 옛 v1 bytes는 첫 byte가 version `1`이라 protobuf에서 필드 번호 0의
   tag로 읽혀 parse가 실패하므로 명시적 실패가 된다. Store는 이 bytes를 해석하지 않고 그대로 보관만 하며 보관
   기한은 최초 deadline에서 5분 뒤까지다([Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)). 그러므로 이관 없이 진행 중인 생성 작업의 deadline + 5분이
@@ -187,7 +192,7 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
 - **decoder는 magic·version·길이·checksum을 모두 확인한 뒤에 body를 parse한다.** 하나라도 어긋나면 실패이며 부분 복원은 없다.
   body의 parse와 validator는 [§8](#8-생성된-validator)·[§9](#9-잘못된-입력과-decode-결과)를 따른다. 저장소 provider는 이 bytes를 해석하지 않는다.
 - **오래 남는 값은 형식을 바꾸지 않는다.** `object-creation-intent`는 독립한 Store 값이 아니라 authority record의 `pendingCreation` 필드이므로
-  authority JSON 형식을 따른다.
+  authority JSON 형식을 따르며 바뀌지 않는다. `relocation-root-pointer`의 형식도 바뀌지 않는다.
   `aggregate-participant-mutation-bytes`의 형식과 participant ID 규칙도 바뀌지 않으며 [09. JSON 저장 형식](../05-location-relocation/09-json-storage-formats.ko.md)이 소유한다.
 
 ## 11. Relocation logical stream

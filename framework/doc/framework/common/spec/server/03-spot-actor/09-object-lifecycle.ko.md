@@ -84,8 +84,8 @@ intent가 없는 `Closing` direct call의 결과는 [Spot 메시징 §9](06-spot
 다른 정식 lifecycle operation이 authority release를 완료한 뒤에만 resolver가 새 `Missing`
 입력을 만들 수 있다.
 
-Cold activation은 최초 message를 받은 target process 안에서만 이어진다. 그 process가 종료되거나 owner lease가 무효가
-되면 이어 가지 않으며, steady `Ready` owner 장애의 takeover나 queue recovery에 사용하지 않는다.
+Stored creation intent는 같은 target node·lifecycle에서, 그 authority의 owner lease가 유효한 동안 끝나지 않은 최초
+cold activation operation만 재개한다. Steady `Ready` owner 장애의 takeover나 queue recovery에 사용하지 않는다.
 
 이 구분이 없으면 오타 하나가 객체를 만든다. 잘못된 ID로 보낸 message가 그 ID의 객체를
 새로 만들어 버리고, 그 객체는 아무도 정리하지 않는다.
@@ -131,11 +131,10 @@ Target runtime이 같은 route를 application message admission에 사용하는 
 
 따라서 순서는 다음과 같다.
 
-1. 초기화가 끝나면 최초 message를 아직 열지 않은 대기열의 선두에 두고, 대상 node가 `Ready` authority를 Location
-   Store에 commit한다.
+1. 대상 node가 `Ready` authority를 Location Store에 commit한다.
 2. commit이 성공한 같은 동기 continuation에서 대상 runtime이 `instance intent`를
    등록한다.
-3. 그 뒤에 대기열을 연다.
+3. 그 뒤에 activation continuation이 첫 application message를 대기열에 넣는다.
 
 2번이 늦어지면 Store에는 `Ready`가 있지만 target runtime에는 route가 없다. 이 사이에 첫
 application message가 도착하면 `NotFound` 또는 stale route 오류로 끝날 수 있다. 다음
@@ -261,11 +260,11 @@ Instance Spot 한정으로 추가했다([Spot 모델](01-spot-model.ko.md)). Use
 
 ## 6. 메모리 회계를 어느 단위로 하는가
 
-**Core는 아직 받지 않은 byte를 센다.** Core의 byte HWM이 queue가 보유한 frame byte를
+**메모리를 byte로 재는 곳은 Core 하나다.** Core의 byte HWM이 queue가 보유한 frame byte를
 제한하고, 못 읽으면 그 byte가 쌓여 보내는 쪽을 막는다.
 
-**Framework는 받은 job의 수와 memory를 센다.** Handler 시작을 기다리는 job의 수가 경계에
-이르면 `PAUSED`를 걸고, 그 job의 memory가 상한에 닿으면 받기를 멈춘다. 세는 자리는 host 하나뿐이다. 실행 queue, mailbox, worker
+**Framework는 건수만 센다.** Host가 handler 시작을 기다리는 job 수를 세고, 그 수가 상한의
+80 %에 이르면 `PAUSED`를 건다. 세는 자리는 host 하나뿐이다. 실행 queue, mailbox, worker
 대기열에는 각자의 상한이 없다 — 있으면 같은 것을 두 번 세게 되고, 어느 층에서 막혔는지에
 따라 결과가 갈린다.
 

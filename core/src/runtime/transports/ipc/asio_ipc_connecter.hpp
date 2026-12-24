@@ -48,6 +48,7 @@ class asio_ipc_connecter_t ZLINK_FINAL : public own_t, public io_object_t
 
     void add_connect_timer ();
     void add_reconnect_timer ();
+    int get_new_reconnect_ivl ();
 
     void create_engine (fd_t fd_, const std::string &local_address_);
 
@@ -70,6 +71,7 @@ class asio_ipc_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     //  True from async_connect until its completion callback runs, even after
     //  the socket is closed
     bool _connecting;
+    int _current_reconnect_ivl;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_ipc_connecter_t)
 };

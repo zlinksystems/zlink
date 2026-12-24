@@ -12,7 +12,6 @@ import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -153,11 +152,6 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                     staged.durableBacklog = backlog;
                     return backlog;
                 });
-    }
-
-    void setCommittedAuthority(Staged staged, ZLinkAuthoritySnapshot snapshot) {
-        requireActive(staged);
-        backend.setCommittedAuthority(staged.actor(), snapshot);
     }
 
     void publishHidden(DurableBacklog backlog, long targetOwnerGeneration) {
@@ -998,8 +992,6 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                     new IllegalStateException("standalone Actor timer staging is unavailable"));
         }
 
-        default void setCommittedAuthority(Object actor, ZLinkAuthoritySnapshot snapshot) {}
-
         default void publish(Object actor, Request request) {
             throw new IllegalStateException("Actor publication requires a target owner generation");
         }
@@ -1092,11 +1084,6 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             spots.stageEntryActorTimerRelocationEnvelope(
                     request.targetSpotId(), request.actorId(), timerEnvelope);
             return CompletableFuture.completedFuture(null);
-        }
-
-        @Override
-        public void setCommittedAuthority(Object actor, ZLinkAuthoritySnapshot snapshot) {
-            ((ZLinkActorRuntime.PreparedTransferredActor) actor).setCommittedAuthority(snapshot);
         }
 
         @Override

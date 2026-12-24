@@ -602,7 +602,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 disposed.incrementAndGet();
                                 signal();
                             });
-            await(execution.ready(f.read(ZLinkAuthorityKeyCodec.spot(id))));
+            await(execution.ready());
             return execution;
         }
 
@@ -620,7 +620,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                             },
                             () -> spotKey,
                             disposed::incrementAndGet);
-            await(execution.ready(f.read(ZLinkAuthorityKeyCodec.actor(id))));
+            await(execution.ready());
             return execution;
         }
 
@@ -1147,7 +1147,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                         disposed.incrementAndGet();
                                         return CompletableFuture.completedFuture(null);
                                     });
-                    await(execution.ready(ready));
+                    await(execution.ready());
                     var relocation = prepared(f.f, key, ready);
                     f.heldReads.put(
                             key,
@@ -1413,7 +1413,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                                 }),
                                 () -> parentKey,
                                 disposed::incrementAndGet);
-                await(member.ready(f.f.read(ZLinkAuthorityKeyCodec.actor("member"))));
+                await(member.ready());
                 ZLinkSpotCloseCallAccess.executionPolicy(queue, member);
                 var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
                 f.heldWrites.put(parentKey, held);
@@ -1461,7 +1461,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                                 }),
                                 () -> null,
                                 disposed::incrementAndGet);
-                await(a.ready(f.f.read(ZLinkAuthorityKeyCodec.spot("a"))));
+                await(a.ready());
                 ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
                 var remote = new CompletableFuture<Void>();
                 var yielded = new CompletableFuture<Void>();
@@ -1682,7 +1682,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 disposed.incrementAndGet();
                                 queue.discardApplications();
                             });
-            await(a.ready(f.f.read(ZLinkAuthorityKeyCodec.spot("a"))));
+            await(a.ready());
             ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
             var active = new CompletableFuture<Void>();
             var entered = new CompletableFuture<Void>();
@@ -1883,7 +1883,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                         reservation.objectGeneration(),
                                         f.f.node.meshName(),
                                         f.f.node.rid())));
-                await(execution.ready(f.f.read(key)));
+                await(execution.ready());
                 assertEquals(
                         1,
                         f.reads,
@@ -2304,7 +2304,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 snapshot -> CompletableFuture.completedFuture(null),
                                 () -> null,
                                 () -> disposal);
-                await(lost.ready(f.f.read(key)));
+                await(lost.ready());
                 f.f.rewrite(key, f.f.closing("lost"));
                 f.outage();
                 f.at(26, 0);
@@ -2382,7 +2382,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 },
                                 spotKey::get,
                                 disposed::incrementAndGet);
-                await(mover.ready(f.f.read(ZLinkAuthorityKeyCodec.actor("mover"))));
+                await(mover.ready());
                 f.outage();
                 var spotDisposed = new AtomicInteger();
                 f.bind("created", spotDisposed, applied);
@@ -2426,7 +2426,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                             disposed.incrementAndGet();
                                             return CompletableFuture.completedFuture(null);
                                         });
-                        await(execution.ready(ready));
+                        await(execution.ready());
                         if (actor) prepared(f.f, key, ready);
                         f.outage();
                         f.at(35, 0);

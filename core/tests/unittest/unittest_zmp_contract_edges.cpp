@@ -3,6 +3,7 @@
 #include "../testutil.hpp"
 #include "../testutil_unity.hpp"
 
+#include "api/message/submit_result_internal.hpp"
 #include "api/socket/part_helper_internal.hpp"
 #include "api/socket/request_reply_frame_buffer_internal.hpp"
 #include "api/socket/request_reply_protocol_internal.hpp"
@@ -474,6 +475,33 @@ void test_error_reply_without_errno_part_becomes_protocol_error ()
     TEST_ASSERT_EQUAL_UINT64 (0, callback_part_count);
 }
 
+void test_missing_completion_pipe_is_not_connected ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *dealer = zlink_socket (ctx, ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (dealer);
+    socket_handle_t handle = as_socket_handle (dealer);
+    TEST_ASSERT_NOT_NULL (handle.socket);
+
+    zlink_msg_t frame;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&frame, 5));
+    memcpy (zlink_msg_data (&frame), "reply", 5);
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      -1, zlink::socket_reqrep_internal::send_completion_staged_frames (
+            handle.socket, NULL, NULL, NULL, 0, &frame));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_CONNECTED,
+      zlink::submit_result_internal::from_errno (errno));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&frame));
+
+    handle = socket_handle_t ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (dealer));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx));
+}
+
 void test_request_reply_frame_buffer_spills_after_eight_owned_frames ()
 {
     zlink::socket_reqrep_internal::request_reply_frame_buffer_t frames;
@@ -909,6 +937,7 @@ int main ()
     RUN_TEST (test_zmp_socket_send_rejects_oversized_borrowed_payload);
     RUN_TEST (test_error_reply_with_zero_errno_becomes_protocol_error);
     RUN_TEST (test_error_reply_without_errno_part_becomes_protocol_error);
+    RUN_TEST (test_missing_completion_pipe_is_not_connected);
     RUN_TEST (test_request_reply_frame_buffer_spills_after_eight_owned_frames);
     RUN_TEST (test_recv_sequence_buffers_two_parts_inline_and_rolls_back_oom);
     RUN_TEST (test_zero_request_timeout_resolves_to_implementation_default);

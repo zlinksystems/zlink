@@ -519,9 +519,7 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         if (!context)
             continue;
         try {
-            // The target owner reports Relocated (Host relocation §10.5). The readiness
-            // item ends first, so Close takes the next lifecycle position.
-            context->end_relocation_ready ();
+            context->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
         }
         catch (...) {
             report_failure (source);

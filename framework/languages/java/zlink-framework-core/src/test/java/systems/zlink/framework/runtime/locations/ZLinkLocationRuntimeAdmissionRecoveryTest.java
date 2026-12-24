@@ -70,12 +70,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                                 started.complete(null);
                                 return stopped;
                             });
-            old.ready(
-                            ZLinkLocationRuntimeTestAccess.committed(
-                                    ZLinkAuthorityKeyCodec.actor("isolated"),
-                                    runtime.currentOwnerToken()))
-                    .toCompletableFuture()
-                    .join();
+            old.ready().toCompletableFuture().join();
             var other =
                     runtime.execution(
                             ZLinkAuthorityKeyCodec.actor("healthy"),
@@ -83,12 +78,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             ignored -> CompletableFuture.completedFuture(null),
                             () -> null,
                             () -> {});
-            other.ready(
-                            ZLinkLocationRuntimeTestAccess.committed(
-                                    ZLinkAuthorityKeyCodec.actor("healthy"),
-                                    runtime.currentOwnerToken()))
-                    .toCompletableFuture()
-                    .join();
+            other.ready().toCompletableFuture().join();
             store.write(
                             new ZLinkStoreWriteRequest(
                                     List.of(),
@@ -161,12 +151,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             ignored -> CompletableFuture.completedFuture(null),
                             () -> null,
                             () -> {});
-            next.ready(
-                            ZLinkLocationRuntimeTestAccess.committed(
-                                    ZLinkAuthorityKeyCodec.actor("isolated"),
-                                    runtime.currentOwnerToken()))
-                    .toCompletableFuture()
-                    .join();
+            next.ready().toCompletableFuture().join();
             next.check(true);
         } finally {
             stopped.complete(null);

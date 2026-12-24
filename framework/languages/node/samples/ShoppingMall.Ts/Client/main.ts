@@ -6,10 +6,10 @@ import { ShoppingMallClientScenario } from './shoppingmall-client-scenario';
 async function main(): Promise<void> {
   const config = loadSampleConfig();
   const apiA = ZLinkHttpClient.create(config.apiAHttpUrl)
-    .timeout(SampleNames.httpRequestTimeout)
+    .timeout(SampleNames.clientTimeout)
     .build();
   const apiB = ZLinkHttpClient.create(config.apiBHttpUrl)
-    .timeout(SampleNames.httpRequestTimeout)
+    .timeout(SampleNames.clientTimeout)
     .build();
   try {
     await new ShoppingMallClientScenario().run(

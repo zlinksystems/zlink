@@ -118,12 +118,12 @@ Framework exception으로 변환하는 경우 원래 예외를 cause로 연결�
 
 <a id="bounded-queue-failure"></a>
 **Framework가 소유한 줄이 가득 찼다는 것은 오류가 아니다.** 자리가 날 때까지 기다린다. 들어오는 속도를 늦추는
-수단은 상대에게 알리는 [`PAUSED`](../01-execution/04-application-job-queue-and-backpressure.ko.md#6-pressure-상태와-socket-제어)와,
-상한에 닿으면 [받기를 멈추는 것](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory) 둘이다.
+수단은 [§6](../01-execution/04-application-job-queue-and-backpressure.ko.md#6-pressure-상태와-socket-제어)의
+`PAUSED` 하나뿐이다.
 
 - **어느 줄이든 같다.** 같은 runtime의 Spot·Actor 대기열, worker 대기열, 답을 보관할 자리,
-  진행 중인 호출 표와 완료 자리가 모두 그렇다. Handler의 시작을 기다리는 job은 host의 job 수와 memory로 센다. 진행 중인
-  호출, 답을 보관할 자리와 완료 자리는 permit을 쓰지 않고 각자의 완료 계약을 따른다.
+  진행 중인 호출 표와 완료 자리가 모두 그렇다. 기다리는 동안 host permit을 쥐고 있으므로
+  사용하는 permit이 늘고, 경계에 닿으면 `PAUSED`가 나간다.
 - **다른 node의 줄도 같다.** 상대가 밀리면 상대의 `PAUSED`와 Core의 byte 상한이 이쪽 send를
   늦춘다. 줄을 누가 가졌는지로 오류를 나누지 않는다.
 - **관측은 이 규칙의 대상이 아니다.** status snapshot, trace, observer notification은 처리해야
@@ -136,11 +136,12 @@ Framework exception으로 변환하는 경우 원래 예외를 cause로 연결�
   대신 전달하는 동작인 [Message Follow](02-glossary.ko.md#message-follow) relay queue와
   relocation ingress hold에는 relocation 자체가 정하는
   record 수나 byte 상한이 없다.**
-  - 여기에 보관한 양이 늘었다는 이유만으로 오류를 돌려주지 않는다. 보관하는 record는
-    host permit을 반환하고, 다시 실행할 수 있게 되면 기다리지 않고 얻는다
-    ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)).
+  - 여기에 보관한 양이 늘었다는 이유만으로 오류를 돌려주지 않는다. 보관하는 동안 그 record는
+    host permit을 계속 쥐므로 쌓일수록 사용하는 permit이 늘고 경계에서 `PAUSED`가 나간다.
   - 단일 message에 협상된 크기 상한, transport, deadline과 cancellation이 정하는 제한은
     그대로 적용한다.
+  - 보관한 work를 일반 application execution lane이 수락한 뒤에는 그 lane의 reservation을
+    적용하지만, 이 reservation을 relay queue나 hold의 보관 상한으로 사용하지 않는다.
   - 이 제한 때문에 실패하면 위 규칙대로 오류를 정한다
     ([Spot Actor](../03-spot-actor/05-spot-actor-membership.ko.md), [위치 runtime](../05-location-relocation/01-location-runtime.ko.md)).
 

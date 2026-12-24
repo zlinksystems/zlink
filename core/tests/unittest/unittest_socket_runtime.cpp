@@ -757,48 +757,23 @@ void test_socket_dispatch_bridge_tracks_send_recovery_edges ()
     //  which is what keeps has_out() from reporting a stale edge.
     TEST_ASSERT_FALSE (bridge.send_recovery_pending ());
     TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
-    (void) bridge.mark_send_recovery_ready (zlink::send_recovery_writable);
+    bridge.mark_send_recovery_ready ();
     TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
 
     bridge.mark_send_recovery_pending ();
     TEST_ASSERT_TRUE (bridge.send_recovery_pending ());
     TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
 
-    (void) bridge.mark_send_recovery_ready (zlink::send_recovery_writable);
+    bridge.mark_send_recovery_ready ();
     TEST_ASSERT_TRUE (bridge.send_recovery_ready ());
 
     bridge.clear_send_recovery_ready ();
     TEST_ASSERT_TRUE (bridge.send_recovery_pending ());
     TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
 
-    (void) bridge.mark_send_recovery_ready (zlink::send_recovery_writable);
+    bridge.mark_send_recovery_ready ();
     bridge.clear_send_recovery_pending ();
     TEST_ASSERT_FALSE (bridge.send_recovery_pending ());
-    TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
-}
-
-void test_socket_dispatch_bridge_keeps_write_room_over_pair_end ()
-{
-    zlink::socket_dispatch_bridge_t bridge;
-    bridge.mark_send_recovery_pending ();
-
-    // The end of a pair raises the signal once and takes it back.
-    TEST_ASSERT_TRUE (bridge.mark_send_recovery_ready (zlink::send_recovery_pair_ended));
-    TEST_ASSERT_FALSE (bridge.mark_send_recovery_ready (zlink::send_recovery_pair_ended));
-    bridge.clear_send_recovery_pair_ended ();
-    TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
-    TEST_ASSERT_TRUE (bridge.send_recovery_pending ());
-
-    // Write room outranks it in either order and needs no second wake.
-    TEST_ASSERT_TRUE (bridge.mark_send_recovery_ready (zlink::send_recovery_pair_ended));
-    TEST_ASSERT_FALSE (bridge.mark_send_recovery_ready (zlink::send_recovery_writable));
-    bridge.clear_send_recovery_pair_ended ();
-    TEST_ASSERT_TRUE (bridge.send_recovery_ready ());
-    TEST_ASSERT_FALSE (bridge.mark_send_recovery_ready (zlink::send_recovery_pair_ended));
-    bridge.clear_send_recovery_pair_ended ();
-    TEST_ASSERT_TRUE (bridge.send_recovery_ready ());
-
-    bridge.clear_send_recovery_ready ();
     TEST_ASSERT_FALSE (bridge.send_recovery_ready ());
 }
 
@@ -903,7 +878,6 @@ int main (int, char **)
     RUN_TEST (test_socket_command_runtime_throttles_command_polls_by_tsc_window);
     RUN_TEST (test_socket_command_runtime_tracks_recv_ticks_until_reset);
     RUN_TEST (test_socket_dispatch_bridge_tracks_send_recovery_edges);
-    RUN_TEST (test_socket_dispatch_bridge_keeps_write_room_over_pair_end);
     RUN_TEST (test_socket_public_send_scope_combines_initial_admission_and_sync);
     RUN_TEST (test_socket_public_send_scope_unlocks_sync_but_keeps_inflight_admission);
     RUN_TEST (test_socket_public_send_scope_without_sync_keeps_inflight_admission);

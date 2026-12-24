@@ -14,7 +14,6 @@ import sys
 EVERY_RUN = "every run"
 ALL_PLATFORMS_RUN = "runs that build every C++ platform"
 PUBLISHING_RUN = "publishing runs"  # What only publishes, guards a publication or follows one.
-NON_PUBLISHING_RUN = "non-publishing runs"
 TAG_PUSH = "tag pushes"  # What works on the GitHub Release of the pushed tag.
 
 ANY = "any target"
@@ -33,10 +32,8 @@ JOBS = {
         "tutorial-node": ("node", PUBLISHING_RUN),
         "mirror-node": ("node", PUBLISHING_RUN),
         "release-unity": ("node", TAG_PUSH),
-        "test-java": ("java", EVERY_RUN),
         "build-java-udp-issuer-windows": ("java", EVERY_RUN),
         "build-java": ("java", EVERY_RUN),
-        "examples-java": ("java", EVERY_RUN),
         "publish-java": ("java", PUBLISHING_RUN),
         "wait-tutorial-java": ("java", PUBLISHING_RUN),
         "tutorial-java": ("java", PUBLISHING_RUN),
@@ -57,7 +54,7 @@ JOBS = {
         "release-dotnet": ("binding", EVERY_RUN),
         "check-mirror-access": ("framework", PUBLISHING_RUN),
         "test-dotnet": ("framework", EVERY_RUN),
-        "build-framework-dotnet-windows-binding": ("framework", NON_PUBLISHING_RUN),
+        "build-framework-dotnet-windows-binding": ("framework", EVERY_RUN),
         "build-framework-dotnet": ("framework", EVERY_RUN),
         "examples-dotnet": ("framework", EVERY_RUN),
         "publish-framework-dotnet": ("framework", PUBLISHING_RUN),
@@ -83,7 +80,7 @@ def judge(workflow, needs, target, publishing, tag_push, cpp_single_platform=Fal
         problems.append(f"{job} is missing from {where}")
 
     active = {EVERY_RUN: True, ALL_PLATFORMS_RUN: not cpp_single_platform,
-              PUBLISHING_RUN: publishing, NON_PUBLISHING_RUN: not publishing, TAG_PUSH: tag_push}
+              PUBLISHING_RUN: publishing, TAG_PUSH: tag_push}
     rows = []
     for job, (owner, when) in JOBS[workflow].items():
         if job not in needs:

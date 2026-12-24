@@ -93,12 +93,15 @@ services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
  new ZLinkRedisLocationStore(redisOptions)); // Opaque location record의 atomic batch를 제공한다.
+ options.AddRelocationStore(
+ new ZLinkRedisRelocationStore(relocationOptions)); // Instance Spot cold activation과 pending request terminal 기록을 별도 capability로 보관한다.
 });
 ```
 
-Redis 전용 registration helper는 제공하지 않는다. Root의 `AddLocationStore(...)`는
-interface instance를 하나 받는다. Location instance는 직접 read, conditional atomic batch와 bounded
-snapshot scan을 제공한다. `AddRelocationStore(...)`는 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
+Redis 전용 registration helper는 제공하지 않는다. Root의 `AddLocationStore(...)`와 `AddRelocationStore(...)`는
+각 interface instance를 하나씩 받는다. Location instance는 직접 read, conditional atomic batch와 bounded
+snapshot scan을 제공한다. Relocation instance는 Framework가 발급한 reference에 immutable payload를 저장한다.
+한 instance가 두 capability를 함께 구현하는 것을 공식 Redis 계약으로 제공하지 않는다.
 
 Manual peer만 사용하고 분산 location 기능을 사용하지 않는 [MeshNode](../../../00-foundation/02-glossary.ko.md#meshnode)는 [location store](../../../00-foundation/02-glossary.ko.md#location-store) 없이 시작할 수 있다.
 Manual peer도 [MeshName](../../../00-foundation/02-glossary.ko.md#meshname), RID, lifecycle generation, ChannelName set과 security identity admission을 통과한다.
@@ -128,6 +131,8 @@ Host는 network bind 전에 다음 조건을 검증한다.
 - Node placement weight와 active/pending capacity
 - Host `ApplicationVersion` 범위와 `MaintenanceWave` 형식
 - `PreserveStateWith`의 Actor·Spot adapter type과 factory 대상의 일치 여부
+- `RecreateOnRelocation` 또는 `PreserveStateWith` factory가 하나라도 있거나 Instance Spot factory가 하나라도 있을 때 Relocation
+ Store가 정확히 하나 등록되었는지 여부
 - 자동 discovery 또는 분산 location 기능에 필요한 store instance
 - RID prefix 형식과 fixed RID 재claim 충돌
 - TLS certificate, key와 trust 설정

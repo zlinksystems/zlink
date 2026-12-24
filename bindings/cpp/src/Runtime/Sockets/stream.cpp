@@ -10,7 +10,6 @@
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 
 #include <stdexcept>
-#include <utility>
 
 namespace zlink
 {
@@ -76,9 +75,9 @@ stream_packet_t::~stream_packet_t ()
 stream_packet_t::stream_packet_t (stream_packet_t &&other_) noexcept
 {
     if (!other_._receiving.load (std::memory_order_acquire)) {
-        _routing_id = std::exchange (other_._routing_id, std::nullopt);
-        _header = std::exchange (other_._header, std::nullopt);
-        _body = std::exchange (other_._body, std::nullopt);
+        _routing_id = std::move (other_._routing_id);
+        _header = std::move (other_._header);
+        _body = std::move (other_._body);
     }
 }
 
@@ -88,9 +87,9 @@ stream_packet_t &stream_packet_t::operator= (stream_packet_t &&other_) noexcept
         return *this;
     close ();
     if (!other_._receiving.load (std::memory_order_acquire)) {
-        _routing_id = std::exchange (other_._routing_id, std::nullopt);
-        _header = std::exchange (other_._header, std::nullopt);
-        _body = std::exchange (other_._body, std::nullopt);
+        _routing_id = std::move (other_._routing_id);
+        _header = std::move (other_._header);
+        _body = std::move (other_._body);
     }
     return *this;
 }

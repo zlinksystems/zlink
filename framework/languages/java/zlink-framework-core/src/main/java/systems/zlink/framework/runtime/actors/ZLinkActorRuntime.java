@@ -1445,9 +1445,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 prepared.actorId,
                                 publicRefFor(publish.actor()));
                     }
-                    // Tracking starts before the relocation writes this record again.
-                    if (prepared.context.execution != null)
-                        prepared.context.execution.ready(prepared.committed);
                     return publish.actor();
                 });
     }
@@ -1485,6 +1482,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (!prepared.published || prepared.terminal) {
             throw new IllegalStateException(
                     "prepared Actor must be published exactly once before completion");
+        }
+        if (prepared.context.execution != null) {
+            prepared.context.execution.ready();
         }
         prepared.context.endMove();
         actorRegistry.clearPendingTransfer(prepared.actorId);
@@ -1647,7 +1647,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         private final ZLinkActor actor;
         private final DefaultActorContext context;
         private final ZLinkBackendActorRef actorRef;
-        private ZLinkAuthoritySnapshot committed;
         private boolean published;
         private boolean terminal;
 
@@ -1670,11 +1669,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         public ZLinkBackendActorRef actorRef() {
             return actorRef;
-        }
-
-        /** The authority that the relocation committed for this host; publication tracks it. */
-        public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
-            committed = snapshot;
         }
 
         public String actorId() {
@@ -2167,12 +2161,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return locations.removeSessionRoute(context.boundSessionSourceSessionRid());
     }
 
-    CompletionStage<Void> confirmReady(String actorId, ZLinkAuthoritySnapshot committed) {
+    CompletionStage<Void> confirmReady(String actorId) {
         ZLinkActor actor = actorRegistry.actor(actorId);
         DefaultActorContext context = actor == null ? null : actorRegistry.context(actor);
         return context == null || context.execution == null
                 ? CompletableFuture.completedFuture(null)
-                : context.execution.ready(committed);
+                : context.execution.ready();
     }
 
     private CompletionStage<Void> discardExecution(DefaultActorContext context) {

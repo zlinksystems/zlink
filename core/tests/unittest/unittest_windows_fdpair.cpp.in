@@ -39,7 +39,6 @@ struct sockaddr_un
 {
 };
 static int mode, mkdir_calls, bind_calls, tcp_calls, close_calls;
-static SOCKET marked_socket;
 
 namespace zlink
 {
@@ -61,10 +60,6 @@ static SOCKET open_socket (int, int, int)
         return retired_fd;
     }
     return 10;
-}
-static void make_socket_noninheritable (fd_t socket_)
-{
-    marked_socket = socket_;
 }
 static int wsa_error_to_errno (int error_)
 {
@@ -160,7 +155,6 @@ int main ()
         int violations = 0;
         for (int iteration = 1; iteration <= 40; ++iteration) {
             mkdir_calls = bind_calls = tcp_calls = close_calls = 0;
-            marked_socket = zlink::retired_fd;
             zlink::fd_t r = zlink::retired_fd, w = zlink::retired_fd;
             errno = 0;
             const int rc = zlink::make_fdpair (&r, &w);
@@ -169,7 +163,7 @@ int main ()
             switch (mode) {
                 case 0:
                     ok = rc == 0 && r == 11 && w == 10 && mkdir_calls == 1 && bind_calls == 1
-                         && tcp_calls == 0 && close_calls == 1 && marked_socket == r;
+                         && tcp_calls == 0 && close_calls == 1;
                     break;
                 case 1:
                     ok = rc == -1 && error == EACCES && r == zlink::retired_fd

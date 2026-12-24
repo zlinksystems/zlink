@@ -571,7 +571,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                         recovered.add(
                                                 (ZLinkServiceM6BWireCodec.InstanceRouteFence)
                                                         arguments[0]);
-                                        recoveryFailures.add((Throwable) arguments[2]);
+                                        recoveryFailures.add((Throwable) arguments[1]);
                                         return CompletableFuture.completedFuture(null);
                                     }
                                     case "routingId" -> {

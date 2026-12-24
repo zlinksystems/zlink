@@ -238,13 +238,14 @@ ExecuteTimer(timerName, work)
 
 ## 5. How the Two Queues Relate
 
-**Neither queue has a bound of its own.** How much has piled up is counted in one place per host, as
-the number of jobs and their memory, and from these the host announces `PAUSED` or stops receiving
-([04 §3](04-application-job-queue-and-backpressure.en.md#job-memory)).
+**Neither queue has a bound of its own.** How much has piled up is counted once, as the host's
+job count, and `PAUSED` goes out when that number reaches 80%
+([04 §1](04-application-job-queue-and-backpressure.en.md#1-two-independent-capacity-authorities)).
 Splitting the work into two queues orders it and isolates owners; it never decided how much
 each may hold.
 
-What this host has not received accumulates in the Core queue, and Core's byte HWM bounds those bytes.
+Measuring memory in bytes is Core's byte HWM. When this host stops reading, those bytes
+accumulate in the Core queue and the sender is held there.
 
 ## 6. The Serial Queue Primitive
 

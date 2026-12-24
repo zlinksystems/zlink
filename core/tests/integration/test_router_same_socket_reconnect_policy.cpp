@@ -222,7 +222,7 @@ void await_reconnected_request (void *client_, void *server_)
     void *poller = zlink_poller_new ();
     TEST_ASSERT_NOT_NULL (poller);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (
-      poller, client_, NULL, ZLINK_POLLCOMPLETION | ZLINK_POLLOUT | ZLINK_POLLROUTE));
+      poller, client_, NULL, ZLINK_POLLCOMPLETION | ZLINK_POLLOUT));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (
       poller, server_, NULL, ZLINK_POLLIN));
     const zlink_routing_id_t target = routing_id ("server");
@@ -231,11 +231,6 @@ void await_reconnected_request (void *client_, void *server_)
     unsigned attempts = 0;
     while (!done) {
         if (!pending) {
-            // Read the route change first: a route selected after this call
-            // wakes the poller again if the submit still finds none.
-            zlink_router_route_t route;
-            size_t routes = 0;
-            TEST_ASSERT_SUCCESS_ERRNO (zlink_router_routes_snapshot (client_, &route, 1, &routes));
             zlink_msg_t part;
             TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&part, 1));
             *static_cast<char *> (zlink_msg_data (&part)) = 'Q';
@@ -252,8 +247,8 @@ void await_reconnected_request (void *client_, void *server_)
             }
             ++attempts;
             TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_modify (
-              poller, client_,
-              ZLINK_POLLCOMPLETION | (pending ? 0 : ZLINK_POLLOUT | ZLINK_POLLROUTE)));
+              poller, client_, ZLINK_POLLCOMPLETION
+                                  | (pending ? 0 : ZLINK_POLLOUT)));
         }
         zlink_poller_event_t events[2] = {};
         zlink_config_result_t error = ZLINK_CONFIG_OK;
@@ -413,28 +408,6 @@ void run_disabled_or_cancelled_inproc_retry (const char *endpoint_,
     test_context_socket_close_zero_linger (replacement);
 }
 
-// Lanes of the abandoned attempt can meet the new ones in one set at the
-// server. The one remaining intent must still end up connected.
-void test_tcp_reconnect_after_disconnect_converges ()
-{
-    void *server = new_router ("server", ZLINK_RID_DUPLICATE_HANDOVER);
-    void *client = new_router ("client", ZLINK_RID_DUPLICATE_HANDOVER, 10);
-    char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (server, endpoint, sizeof endpoint);
-    observation_t client_events (client);
-    for (int round = 0; round != 20; ++round) {
-        client_events.events.clear ();
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
-        client_events.wait (ZLINK_EVENT_CONNECTED, 0);
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (client, endpoint));
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
-        await_reconnected_request (client, server);
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (client, endpoint));
-    }
-    test_context_socket_close_zero_linger (client);
-    test_context_socket_close_zero_linger (server);
-}
-
 void test_reconnect_ivl_minus_one_discards_inproc_intent ()
 {
     run_disabled_or_cancelled_inproc_retry (
@@ -515,7 +488,6 @@ int main ()
     RUN_SELECTED (test_handover_tcp);
     RUN_SELECTED (test_handover_inproc);
     RUN_SELECTED (test_reject_retry_inproc);
-    RUN_SELECTED (test_tcp_reconnect_after_disconnect_converges);
     RUN_SELECTED (test_reconnect_ivl_minus_one_discards_inproc_intent);
     RUN_SELECTED (test_reconnect_ivl_zero_discards_inproc_intent);
     RUN_SELECTED (test_disconnect_cancels_pending_inproc_retry);

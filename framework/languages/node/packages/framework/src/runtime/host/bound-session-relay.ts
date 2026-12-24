@@ -1,5 +1,5 @@
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
-import type { ActorRef } from '../../contracts';
+import type { ActorRef, ZLinkMessageSerializer } from '../../contracts';
 import type { ZLinkBackendActorSessionNode } from '../backend';
 import { type ZLinkActorRoutedJoinTransport } from '../actors';
 import type { DefaultZLinkActorManager } from '../actors';
@@ -23,6 +23,7 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly currentOwner: ZLinkRemoteBoundSessionRelayOptions['currentOwner'];
   readonly diagnosticLease?: ZLinkRemoteBoundSessionRelayOptions['diagnosticLease'];
   readonly admission?: ZLinkRuntimeAdmissionGate;
+  readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly requestTimeoutMs: number;
   readonly sessionRelocationSealTimeoutMs: number;
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
@@ -49,6 +50,7 @@ export class ZLinkBoundSessionRelay {
   constructor(options: ZLinkBoundSessionRelayOptions) {
     this.actorPackets = new ZLinkActorPacketRelay({
       admission: options.admission,
+      messageSerializers: options.messageSerializers,
       requestTimeoutMs: options.requestTimeoutMs,
       actorManager: options.actorManager,
       streamBindingRuntime: options.streamBindingRuntime,

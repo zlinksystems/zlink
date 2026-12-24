@@ -463,14 +463,7 @@ void spot_context_state_t::run_local_close_steps (
               finish (std::move (report));
           });
     };
-    const auto readiness = owner->lane
-                             .run ([&] {
-                                 closed = reason;
-                                 return take_relocation_ready_core ();
-                             })
-                             .get ();
-    if (readiness)
-        readiness->cancel ();
+    owner->lane.run ([&] { closed = reason; }).get ();
     cancel_timers ();
     bool closing_failed = false;
     try {
@@ -894,17 +887,10 @@ void spot_context_state_t::defer_relocation_ready ()
     // earlier Join callbacks have settled and later ones remain behind it.
     auto reserved =
       serial_queue->reserve_barrier_next ("relocation-ready", true, [self = shared_from_this ()] {
-          using queues_t = std::vector<std::shared_ptr<runtime::serial_execution_queue_t>>;
-          const auto owner = self->state_lane_owner ();
-          if (!owner) {
-              // Without its state owner the Spot has no member and no relocation.
-              self->end_relocation_ready ();
-              return task_t<queues_t> (result_t<queues_t>::success ({}));
-          }
-          return owner->lane.run_task ([self, owner] {
-              queues_t queues;
+          return self->state_lane_owner ()->lane.run_task ([self] {
+              std::vector<std::shared_ptr<runtime::serial_execution_queue_t>> queues;
               const auto coordinator = self->ensure_spot_serial_executor ();
-              for (const auto &[key, membership] : owner->actor_spot_ids) {
+              for (const auto &[key, membership] : self->node->actor_spot_ids) {
                   if (membership == self->spot_id)
                       queues.push_back (coordinator->actor_executor (key)->queue ());
               }
@@ -962,21 +948,6 @@ void spot_context_state_t::complete_relocation_ready (spot_relocation_ready_outc
     });
     if (owned.first)
         run_relocation_ready_completion (owned.second, outcome);
-}
-
-std::shared_ptr<deferred_barrier_t> spot_context_state_t::take_relocation_ready_core ()
-{
-    relocation_boundary_active = false;
-    // A target_pending phase holds no barrier, and its commit still owes the Relocated callback.
-    if (relocation_ready.phase != relocation_ready_phase_t::source_registered)
-        return {};
-    return std::exchange (relocation_ready, {}).barrier;
-}
-
-void spot_context_state_t::end_relocation_ready ()
-{
-    if (const auto barrier = state_sync ([this] { return take_relocation_ready_core (); }))
-        barrier->cancel ();
 }
 
 void spot_context_state_t::run_relocation_ready_completion (

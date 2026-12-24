@@ -112,8 +112,7 @@ json_field() {
 
 post_json() {
   local base_url="$1" path="$2" body="$3"
-  # CommerceApi may request the workflow twice: 5 s + 1.5 s + 5 s.
-  curl --connect-timeout 1 --max-time 15 -fsS -H 'Content-Type: application/json' \
+  curl --connect-timeout 1 --max-time 10 -fsS -H 'Content-Type: application/json' \
     --data "$body" "$base_url$path"
 }
 
@@ -254,7 +253,6 @@ scale_out_order_id="$(produced_order scale-out)"
 # public planned-maintenance operation, and waits for the relocated order.
 planned_relocation_body="$(post_json "$API_A_HTTP_URL" /self-check/workflow/inventory-reserved '{"cartId":"cart-success","shippingAddressId":"addr-home","paymentMethodId":"pm-ok","idempotencyKey":"order-planned-relocation-001"}')"
 planned_relocation_order_id="$(json_field "$planned_relocation_body" orderId)"
-post_json "$API_A_HTTP_URL" /self-check/projection/delete "{\"orderId\":\"$success_order_id\"}" >/dev/null
 relocation_trigger="$(post_json "$WORKFLOW_A_HTTP_URL" /self-check/relocation "{\"orderId\":\"$planned_relocation_order_id\"}")"
 if [[ "$(json_field "$relocation_trigger" accepted)" != true ]]; then
   relocation_trigger="$(post_json "$WORKFLOW_B_HTTP_URL" /self-check/relocation "{\"orderId\":\"$planned_relocation_order_id\"}")"
@@ -263,38 +261,10 @@ fi
   echo "planned relocation trigger did not find the active workflow spot" >&2
   exit 1
 }
-# The trigger returns before the drain. Orders keep starting on both APIs while one workflow drains,
-# 0.1 s apart. They run in the background so that they overlap the drain. This cart is out of stock,
-# so they reserve nothing.
-drain_pids=()
-for number in 0 1 2 3 4 5; do
-  if (( number % 2 == 0 )); then drain_api_url="$API_A_HTTP_URL"; else drain_api_url="$API_B_HTTP_URL"; fi
-  { sleep "0.$number"; post_json "$drain_api_url" /orders/start \
-    "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"order-drain-$number\"}"; } \
-    >"$RUN_DIR/drain-order-$number.json" &
-  drain_pids+=("$!")
-done
-wait_prefix_exact_across "workflow drain" "shoppingmall-order drained node=" 1 \
-  "$LOG_DIR/workflow-a.log" "$LOG_DIR/workflow-b.log"
-# Right after the drain, api-b may still choose the drained workflow for this order.
-rebuild_body="$(post_json "$API_B_HTTP_URL" /orders/rebuild "{\"orderId\":\"$success_order_id\",\"sourceCommandId\":\"rebuild:$success_order_id\"}")"
-[[ "$(json_field "$rebuild_body" status)" == Confirmed ]] || {
-  echo "projection rebuild did not restore Confirmed: $rebuild_body" >&2
-  exit 1
-}
-drain_order_ids=""
-for number in 0 1 2 3 4 5; do
-  wait "${drain_pids[number]}" || { echo "order $number did not start during the drain" >&2; exit 1; }
-  drain_order_id="$(json_field "$(<"$RUN_DIR/drain-order-$number.json")" orderId)"
-  drain_order_ids+="${drain_order_ids:+,}\"$drain_order_id\""
-done
-# Each API logs a refused request when it requests again, so a second line means a second repeat.
-repeated="$(grep -oE 'requested-again order=[^ ]+ request=[^ ]+' "$LOG_DIR/api-a.log" "$LOG_DIR/api-b.log" | sort | uniq -d || true)"
-[[ -z "$repeated" ]] || { echo "a refused request was repeated more than once: $repeated" >&2; exit 1; }
 # The relocated workflow fixture resumes from its target lifecycle and finishes
 # the order itself; the runner does not issue a continuation after relocation.
 wait_order_status "$API_A_HTTP_URL" "$planned_relocation_order_id" Confirmed
-assertion_body="{\"successfulOrderId\":\"$success_order_id\",\"pendingRecoveredOrderId\":\"$client_pending_order_id\",\"concurrentOrderId\":\"$concurrent_order_id\",\"resumedOrderId\":\"$resume_order_id\",\"inventoryFailureOrderId\":\"$inventory_failure_order_id\",\"paymentFailureOrderId\":\"$payment_failure_order_id\",\"scaleOutOrderId\":\"$scale_out_order_id\",\"drainOrderIds\":[$drain_order_ids]}"
+assertion_body="{\"successfulOrderId\":\"$success_order_id\",\"pendingRecoveredOrderId\":\"$client_pending_order_id\",\"concurrentOrderId\":\"$concurrent_order_id\",\"resumedOrderId\":\"$resume_order_id\",\"inventoryFailureOrderId\":\"$inventory_failure_order_id\",\"paymentFailureOrderId\":\"$payment_failure_order_id\",\"scaleOutOrderId\":\"$scale_out_order_id\"}"
 assertion_result="$(post_json "$API_A_HTTP_URL" /self-check/assert "$assertion_body")"
 [[ "$(json_field "$assertion_result" passed)" == true ]] || {
   echo "ShoppingMall server assertion failed: $assertion_result" >&2

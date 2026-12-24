@@ -393,7 +393,7 @@ const zlink_routing_id_t *zlink::socket_base_t::last_recv_source_rid_view () con
 }
 
 void zlink::socket_base_t::arm_send_recovery_after_backpressure (
-  send_recovery_ready_t (*check_) (const void *userdata_), const void *userdata_)
+  const zlink_routing_id_t *route_rid_or_null_)
 {
     const bool was_pending = dispatch_runtime ().send_recovery_pending ();
     const bool was_ready = dispatch_runtime ().send_recovery_ready ();
@@ -402,24 +402,14 @@ void zlink::socket_base_t::arm_send_recovery_after_backpressure (
     // immediately before this EAGAIN armed recovery. Recheck the transport
     // after publishing pending so that state becomes a level-ready poll edge
     // instead of waiting for a second pipe transition that may never come.
-    const send_recovery_ready_t ready = check_                 ? check_ (userdata_)
-                                        : transport_has_out () ? send_recovery_writable
-                                                               : send_recovery_not_ready;
-    (void) dispatch_runtime ().mark_send_recovery_ready (ready);
+    const bool credit_ready = route_rid_or_null_
+                                ? xsend_writable_target_room (route_rid_or_null_) != 0
+                                : transport_has_out ();
+    if (credit_ready)
+        dispatch_runtime ().mark_send_recovery_ready ();
     if (!was_pending
         || (!was_ready && dispatch_runtime ().send_recovery_ready ()))
         static_cast<mailbox_t *> (_mailbox)->signal ();
-}
-
-void zlink::socket_base_t::publish_send_recovery_ready (send_recovery_ready_t reason_)
-{
-    if (dispatch_runtime ().mark_send_recovery_ready (reason_))
-        static_cast<mailbox_t *> (_mailbox)->signal ();
-}
-
-void zlink::socket_base_t::withdraw_send_recovery_pair_ended ()
-{
-    dispatch_runtime ().clear_send_recovery_pair_ended ();
 }
 
 int zlink::socket_base_t::stream_mark_raw_part_receive ()

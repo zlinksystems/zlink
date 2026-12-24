@@ -907,7 +907,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return true;
         if (Volatile.Read(ref stage.AuthorityPublished) != 0)
             return false;
-        if (runtime.DrainAdmission.IsTerminallySealed)
+        if (runtime.DrainAdmission.IsSealedForShutdown)
         {
             return await AbortLocalTargetStageAsync(fence, stage).ConfigureAwait(false);
         }

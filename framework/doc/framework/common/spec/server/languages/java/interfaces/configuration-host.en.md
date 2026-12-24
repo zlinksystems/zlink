@@ -267,7 +267,7 @@ Retention eligibility, the admission bound when `false`, and domain-wide identic
 
 The `coreHwmMemoryLimitBytes`, `coreHwmBudgetBytes`, and `coreHwmProfile` members of the
 `ZLinkInboundDispatchOptions` returned by `configureInboundDispatch()` are forwarded to Core. Core and job-queue profiles are independent enums, both defaulting to `BALANCED`.
-The manual number of jobs is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
+Manual job cap is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
 32/64/128/256 coefficients. Pressure thresholds default to pause `80` and resume `60`; pause
 is an integer in `1..100`, resume is an integer in `0..99`, and resume must be less than pause.
 Violating these bounds or their ordering, or overflowing capacity, fails before bind, and runtime
@@ -378,10 +378,15 @@ User/Instance Spot ID matches this reserved format, it's rejected with
 The Location provider provides, through `ZLinkLocationStore`, read of
 the framework's opaque record, version-conditional atomic batch, and
 bounded snapshot scan. A separate per-domain Store instance isn't
-registered on the host. No factory needs a `ZLinkRelocationStore` registration
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
-A missing or duplicate Location Store registration is a startup configuration error before socket bind.
-A Redis-specific registration helper isn't provided.
+registered on the host. A host that selected `recreateOnRelocation()` or
+`preserveStateWith(...)` even once, or registered even one Instance Spot
+factory, registers exactly one `ZLinkRelocationStore`. A host with no
+Instance Spot factory, where every factory selected
+`disableRelocation()` and only uses same-node joins, can omit the
+Relocation Store. A missing or duplicate Store registration is a startup
+configuration error before socket bind. An API that registers Location
+and Relocation capability together, and a Redis-specific registration
+helper, aren't provided.
 
 `ApplicationVersion` is a deployment sequence number in range
 `0..Long.MAX_VALUE`. A negative value is rejected in startup validation.
@@ -823,7 +828,7 @@ start and shutdown are each delivered once to the same
 ## Inbound Queue And Session Seal Options
 
 Core and job-queue profiles are independent enums, both defaulting to `BALANCED`.
-The manual number of jobs is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
+Manual job cap is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
 32/64/128/256 coefficients. Range violation and overflow fail before bind, and runtime does
 not recompute the result.
 `sessionRelocationSealTimeout` is a startup-only positive `Duration` defaulting to three

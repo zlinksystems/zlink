@@ -22,9 +22,11 @@ The following boundaries of the Java contract apply to Kotlin unchanged.
  based TTL semantics aren't changed.
 - The Relocation Store stores an immutable blob at a reference the
  framework issued in advance.
-- The framework stores nothing in this Store. The state handoff payload of an Actor/Spot relocation is transferred
- as chunks directly from source to target, and the result of a request completed after relocation is stored in the
- Location Store.
+- The state handoff payload of an Actor/Spot relocation isn't stored in
+ this Store — it is transferred as chunks directly from source to
+ target. The steady-state responsibilities remaining with the Store are
+ the Instance Spot cold activation record and the terminal record of a
+ pending request completed after relocation.
 - [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.en.md) defines reference retry; Kotlin uses Java's `AlreadyStored` and `Conflict` outcomes.
 - One data chunk is at most 64 MiB of application bytes, and the framework composes a
  logical stream of at most 256 GiB from at most 4,096 chunks. The encoded blob limit is

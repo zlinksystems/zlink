@@ -779,8 +779,9 @@ void assert_timed_reply_recovery (bool tcp_)
         }
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
         TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+        // The internal remaining-millisecond calculation truncates fractions.
         TEST_ASSERT_TRUE (std::chrono::steady_clock::now () - start
-                          >= std::chrono::milliseconds (sndtimeo));
+                          >= std::chrono::milliseconds (sndtimeo - 1));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&part));
         blocked = received;
         blocked_id = id;

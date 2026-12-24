@@ -65,13 +65,11 @@ class shoppingmall_client_scenario_t
               const std::string &projection_continue_order_id,
               const std::string &projection_rebuild_order_id)
     {
-        // CommerceApi may request the workflow twice: 5 s + 1.5 s + 5 s.
-        constexpr auto http_timeout = std::chrono::seconds (15);
         auto api_a = zlink::http_client::client_t::create (api_a_http_url)
-                       .timeout (http_timeout)
+                       .timeout (std::chrono::milliseconds (5000))
                        .build ();
         auto api_b = zlink::http_client::client_t::create (api_b_http_url)
-                       .timeout (http_timeout)
+                       .timeout (std::chrono::milliseconds (5000))
                        .build ();
 
         const auto success_req = start_order_req_t{

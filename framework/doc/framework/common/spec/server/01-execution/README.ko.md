@@ -63,7 +63,7 @@ flowchart LR
     end
     subgraph App["Application Job Queue"]
         direction TB
-        A1["handler 시작 전<br/>대기 job의 수와 memory"]
+        A1["handler 시작 전<br/>대기 job 수"]
         A2["receive·claim 직전 예약,<br/>callback 첫 instruction 직전 반환"]
     end
     Wire["socket 수신"] --> Core --> App --> Handler["handler 실행"]
@@ -71,8 +71,8 @@ flowchart LR
 
 - **Core byte HWM**은 전송 경로의 byte 단위 마지막 안전장치다. Framework pressure가
   줄여도 이미 들어간 data가 있을 수 있다.
-- **Application Job Queue**는 handler 시작 전 대기 job의 수로 상대에게 그만 보내라고 알리고, 그 memory로
-  받기를 멈추는 Framework 소유 장치다. Core queue가 비어 있어도 handler job은 오래 대기할 수 있다.
+- **Application Job Queue**는 handler 시작 전 대기 job 수를 세는 Framework 소유
+  한도다. Core queue가 비어 있어도 handler job은 오래 대기할 수 있다.
 - 두 counter는 서로 값을 복사하지 않는다. 설정·profile·단위·계상 경계·관측값을
   공유하지 않는다.
 
@@ -89,7 +89,7 @@ flowchart LR
 | Handler가 실행되는 동안 같은 Spot의 다른 handler는 왜 끼어들 수 없는가 | [Handler turn과 execution gate 「1. Queue와 gate 분리 원칙」](02-handler-turn-and-execution-gate.ko.md#1-queue와-gate-분리-원칙) |
 | `Yield`와 `Defer()`는 각각 무엇을 반납하고 무엇을 유지하는가 | [Handler turn과 execution gate 「3. `Yield` 시 gate와 claim」](02-handler-turn-and-execution-gate.ko.md#3-yield-시-gate와-claim) · [「5. Actor Join과 `Defer()` 완료 경계」](02-handler-turn-and-execution-gate.ko.md#5-actor-join과-defer-완료-경계) |
 | handler가 원격 응답을 기다리는 동안 timeout·종료·새 연결은 왜 계속 진행하는가 | [Handler turn과 execution gate 「13. Application과 infrastructure 진행 분리」](02-handler-turn-and-execution-gate.ko.md#13-application과-infrastructure-진행-분리) |
-| Core byte HWM과 Framework의 job 수·memory 기준은 왜 다른 값인가, 어디서 만나는가 | [§3](#3-두-capacity-authority) · [Application job queue와 backpressure 「1. 두 독립된 capacity authority」](04-application-job-queue-and-backpressure.ko.md#1-두-독립된-capacity-authority) |
+| Core byte HWM과 Framework job 수 제한은 왜 다른 값인가, 어디서 만나는가 | [§3](#3-두-capacity-authority) · [Application job queue와 backpressure 「1. 두 독립된 capacity authority」](04-application-job-queue-and-backpressure.ko.md#1-두-독립된-capacity-authority) |
 | Cancellation은 이미 시작된 작업에 무엇을 하는가, 무엇을 못 하는가 | [취소와 종료](03-cancellation-and-shutdown.ko.md) |
 | message가 socket에서 handler까지 가는 동안 byte를 몇 번 복사하는가 | [Payload ownership과 codec](05-payload-ownership-and-codec.ko.md) |
 | 응답·timeout·취소·종료가 동시에 오면 무엇이 이기는가 | [Submit과 완료 「9. Request completion — 완료 경쟁과 timeout budget」](01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget) |

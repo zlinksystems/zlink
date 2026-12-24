@@ -1110,10 +1110,10 @@ raw_stateful_dispatch_t::claim_turn (const object_ref_t &owner,
         if (!accepted_owner)
             accepted_owner = std::make_shared<runtime::serial_application_record_t> ();
         accepted_owner->admission.retain_initial (
-          runtime::handler_entry_t (std::exchange (transport.before_application_handler, {}),
+          runtime::handler_entry_t (std::move (transport.before_application_handler),
                                     std::move (*transport.application_permit)));
     } else if (before_application_handler) {
-        *before_application_handler = std::exchange (transport.before_application_handler, {});
+        *before_application_handler = std::move (transport.before_application_handler);
     }
     return {stateful_error_t::none,
             stateful_delivery_t{owner, std::move (turn), std::move (frozen),

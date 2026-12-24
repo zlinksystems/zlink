@@ -330,6 +330,9 @@ bool zlink::asio_tls_listener_t::apply_accept_filters (fd_t fd_,
                                                        const struct sockaddr_storage &ss,
                                                        socklen_t ss_len) const
 {
+    //  Make socket non-inheritable
+    make_socket_noninheritable (fd_);
+
     //  Check accept filters
     if (!options.tcp_accept_filters.empty ()) {
         bool matched = false;

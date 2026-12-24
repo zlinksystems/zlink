@@ -517,7 +517,7 @@ SpotRef를 사용한다.
 member Actor 전체를 하나의 aggregate로 이전하며 participant 총수에 고정 상한을 두지 않는다.
 `PerActor` User Spot은 stateless shell만 새 target에 다시 만들고 Actor를 독립된 unit으로 이전한다.
 
-Cold activation을 이어 가는 범위와 steady `Ready` owner 실패의 구분은
+Stored creation intent의 재개 범위와 steady `Ready` owner 실패의 구분은
 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)가 소유한다.
 
 `spot_ref_t`는 global SpotId, `1..9223372036854775807` 범위의 ObjectGeneration과 조회 시점

@@ -428,7 +428,7 @@ previous Session are defined by
 The Session owner keeps the existing route until the terminal reply, and
 atomically switches to the new route afterward. So the Session owner doesn't
 keep a separate durable retry journal after switching, and doesn't record the
-binding route in the Location Store.
+binding route in the Location Store or Relocation Store.
 
 ### 3.2 Sending a Message Using the Stored Route
 
@@ -455,7 +455,7 @@ delivered exactly once via an active Message Follow route, or ends with
 `Unavailable`. It doesn't find a new `ActorRef` from the Location Store and
 automatically send the same operation to a different owner.
 
-The Location Store doesn't store or update the binding
+The Location Store and Relocation Store don't store or update the binding
 route. This route is owned by the Session owner runtime. Updating the direct
 route cache doesn't automatically change the Session binding route.
 

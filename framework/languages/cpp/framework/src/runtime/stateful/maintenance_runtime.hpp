@@ -503,9 +503,7 @@ enum class relocation_reason_t
     authority_unsettled_at_stop,
     /* Location runtime §10: the authority record is Missing. Same expired-owner
      * terminal as owner_lease_expired; only the diagnostic differs. */
-    authority_missing,
-    /* The source could not encode its captured payload; the bound was not the cause. */
-    payload_encoding_failed
+    authority_missing
 };
 
 inline relocation_prepare_result_t::relocation_prepare_result_t (
@@ -651,8 +649,7 @@ class maintenance_runtime_t
     /* The direct-transfer wire payload is exactly the schema's
      * relocation-envelope-v2 logical stream (28 §4.2). The codec owns the
      * bytes; these statics own the mapping between the runtime's frozen
-     * object model and the stream. A stream longer than its bound throws
-     * std::length_error; a payload the schema cannot express throws service_wire_error_t. */
+     * object model and the stream. */
     static std::vector<std::uint8_t>
     encode_envelope (const std::vector<frozen_object_state_t> &participants,
                      const protocol::relocation_id_t &relocation,

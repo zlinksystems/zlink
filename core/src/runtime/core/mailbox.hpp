@@ -43,10 +43,11 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     //  possibly shared signaler. The command owner must still call recv().
     uint64_t begin_command_wait_observation ();
     void end_command_wait_observation ();
-    int wait_for_command_signal (int timeout_,
-                                 const uint64_t *observed_epoch_ = NULL,
-                                 const std::atomic<uint64_t> *progress_epoch_ = NULL,
-                                 uint64_t observed_progress_epoch_ = 0);
+    int wait_for_command_signal (
+      int timeout_,
+      const uint64_t *observed_epoch_ = NULL,
+      const std::atomic<uint64_t> *receive_epoch_ = NULL,
+      uint64_t observed_receive_epoch_ = 0);
     //  Wakes a registered command waiter after the receive progress epoch
     //  advanced without a mailbox command. Lock-free when nobody sleeps.
     void wake_command_waiters_for_receive_progress ();

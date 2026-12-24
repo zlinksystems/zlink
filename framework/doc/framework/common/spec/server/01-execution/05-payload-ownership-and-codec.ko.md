@@ -263,8 +263,8 @@ Registry 자체는 불변이므로 캐시에 들어간 type의 결과는 한 번
 Application shared permit은 각 개별 target의 child callback 실제 첫
 instruction에서 반환하고, pre-start terminal child는 permit을 정확히 한 번 반환한다.
 
-첫 child를 큐에 넣은 뒤 remaining child permit은 child를 큐에 넣을 때마다
-[기다리지 않고](04-application-job-queue-and-backpressure.ko.md#job-memory) 확보하며,
+첫 child를 큐에 넣은 뒤 remaining child permit은
+[dispatch loop](04-application-job-queue-and-backpressure.ko.md)의 FIFO를 통해 lazy하게 확보하며,
 확보하지 않은 child payload를 별도 무제한 queue에 복제하지 않는다.
 
 - **Shared payload owner는 모든 child와 필요한 record-level reply attempt가 terminal이 된

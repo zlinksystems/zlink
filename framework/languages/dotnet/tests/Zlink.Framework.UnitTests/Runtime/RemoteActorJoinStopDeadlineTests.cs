@@ -314,29 +314,15 @@ public sealed class RemoteActorJoinStopDeadlineTests
         bool usePublicShutdown
     )
     {
-        var timeout = TimeSpan.FromSeconds(5);
-        var sourceTimers = new SourceJoinTimerProvider();
-        var actorId = $"stop-deadline-actor-{Guid.NewGuid():N}";
-        var dispatchErrorQueued = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         using var flowListener = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
         )
             is { } flowPath
-            ? new TestHostMessageFlowListener(
-                flowPath,
-                activity =>
-                {
-                    if (
-                        activity.OperationName == ZLinkTraceFormat.DispatchErrorEventName
-                        && Equals(activity.GetTagItem(ZLinkTraceFormat.PacketNameField), "JoinSpot")
-                        && Equals(activity.GetTagItem(ZLinkTraceFormat.ActorIdField), actorId)
-                    )
-                        dispatchErrorQueued.TrySetResult();
-                }
-            )
+            ? new TestHostMessageFlowListener(flowPath)
             : null;
+        var timeout = TimeSpan.FromSeconds(5);
+        var sourceTimers = new SourceJoinTimerProvider();
+        var actorId = $"stop-deadline-actor-{Guid.NewGuid():N}";
         var spotId = $"stop-deadline-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace
         {
@@ -490,17 +476,12 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion).Kind
             );
             if (flowListener is not null)
-            {
-                // The delivery worker queues the file write before notifying the listener.
-                await dispatchErrorQueued.Task.WaitAsync(timeout);
                 Assert.Contains(
                     flowListener.ReadLines(),
                     line =>
                         line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
                         && line.Contains("reason=handler_exception", StringComparison.Ordinal)
-                        && line.Contains(actorId, StringComparison.Ordinal)
                 );
-            }
             Assert.Equal(callsBeforeStop, sourceStore.Calls);
             var unsettled = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)

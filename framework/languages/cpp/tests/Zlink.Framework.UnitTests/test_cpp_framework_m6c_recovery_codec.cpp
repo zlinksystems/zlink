@@ -7,13 +7,11 @@
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
-#include "../support/runtime_failure_fixture.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -43,18 +41,6 @@ std::optional<protocol::relocation_envelope_t> read_stream (std::span<const std:
     }
     catch (const protocol::service_wire_error_t &) {
         return std::nullopt;
-    }
-}
-
-bool encoding_rejects (const frozen_object_state_t &state,
-                       const protocol::relocation_id_t &relocation)
-{
-    try {
-        (void) maintenance_runtime_t::encode_envelope ({state}, relocation);
-        return false;
-    }
-    catch (const protocol::service_wire_error_t &) {
-        return true;
     }
 }
 }
@@ -119,20 +105,17 @@ void test_envelope_round_trip (test_context_t &test)
         && envelope->object.object_id == "spot-a" && envelope->object.object_generation == 3
         && envelope->object.expected_authority_owner_generation == 9
         && envelope->application_states.size () == 1 && envelope->saved_work.size () == 1
-        && envelope->saved_work.front ().order == 1 && envelope->timer_registrations.size () == 1,
+        && envelope->saved_work.front ().order == 4 && envelope->timer_registrations.size () == 1,
       "the stream must carry the declared schema sections");
     // Re-encoding the decoded model must be byte-exact.
     test.require (envelope && protocol::encode_relocation_envelope (*envelope) == encoded,
                   "the schema relocation envelope must re-encode byte-exactly");
 
-    // The stream numbers saved work by its queue position.
-    auto received_state = frozen;
-    received_state.pending_application.front ().sequence = 1;
     const auto materialized = maintenance_runtime_t::materialize_envelope (
       *envelope,
       {relocation_participant_identity_t{frozen.owner, frozen.stable_type, std::nullopt}});
     test.require (materialized.has_value () && materialized->size () == 1
-                    && materialized->front () == received_state,
+                    && materialized->front () == frozen,
                   "queue and timer state must round-trip through the schema stream");
 
     protocol::frozen_record_t expected_execution;
@@ -159,60 +142,10 @@ void test_envelope_round_trip (test_context_t &test)
              == expected_execution,
       "materialized saved work must project source, reply route, target, metadata and payload");
 
-    // Relocation flow §4.2: saved work keeps the source queue's order, and the target runs it
-    // in that order. A turn admitted by the raw dispatch has a sequence; a native one has none.
-    auto queued = frozen;
-    queued.timers.clear ();
-    queued.pending_application.clear ();
-    std::vector<protocol::wire_operation_id_t> accepted;
-    for (const std::uint64_t admission : {4, 0, 0, 5}) {
-        auto item = admitted;
-        item.operation = {0, 100 + accepted.size ()};
-        item.reply_route_id = item.operation.low;
-        accepted.push_back (item.operation);
-        queued.pending_application.push_back (
-          {admission, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (item)});
-    }
-    std::uint32_t queued_crc = 0;
-    const auto queued_bytes =
-      maintenance_runtime_t::encode_envelope ({queued}, relocation, 1, {}, &queued_crc);
-    const auto queued_envelope = read_stream (queued_bytes, queued_bytes.size (), queued_crc);
-    std::vector<std::uint64_t> orders;
-    if (queued_envelope)
-        for (const auto &work : queued_envelope->saved_work)
-            orders.push_back (work.order);
-    test.require (orders == std::vector<std::uint64_t>{1, 2, 3, 4},
-                  "saved work must be numbered by its position in the source queue");
-    const auto queued_state =
-      queued_envelope
-        ? maintenance_runtime_t::materialize_envelope (
-            *queued_envelope,
-            {relocation_participant_identity_t{queued.owner, queued.stable_type, std::nullopt}})
-        : std::nullopt;
-    test.require (queued_state && queued_state->size () == 1, "the saved queue must materialize");
-    if (queued_state) {
-        stateful_object_runtime_t target_objects;
-        auto target = queued.owner;
-        target.node_id = "node-b";
-        ++target.authority_owner_generation;
-        const relocation_restore_identity_t identity{"saved-order", 1};
-        test.require (
-          await_task (target_objects.restore_relocation (queued_state->front (), target, identity))
-              == stateful_error_t::none
-            && target_objects.commit_relocation_restore (target, identity)
-                 == stateful_error_t::none,
-          "the target must restore the saved queue");
-        std::vector<protocol::wire_operation_id_t> started;
-        while (started.size () != accepted.size ()) {
-            const auto [error, turn] =
-              target_objects.try_claim (target, turn_domain_t::application);
-            if (error != stateful_error_t::none || !turn || !turn->frozen_record)
-                break;
-            started.push_back (protocol::project_saved_record (*turn->frozen_record).operation);
-            (void) target_objects.complete_claim (target, turn_domain_t::application);
-        }
-        test.require (started == accepted, "the target must start saved work in accepted order");
-    }
+    auto unordered = frozen;
+    unordered.pending_application.push_back (unordered.pending_application.front ());
+    test.require (maintenance_runtime_t::encode_envelope ({unordered}, relocation).empty (),
+                  "encoder must reject duplicate or unordered queue sequences");
 
     auto with_retained_turn = frozen;
     with_retained_turn.pending_application.insert (with_retained_turn.pending_application.begin (),
@@ -223,14 +156,14 @@ void test_envelope_round_trip (test_context_t &test)
     // protoc --encode of the Root, ApplicationState, SavedWork and TimerRegistration
     // headers with their length prefixes and raw payloads gives this stream fixture.
     constexpr std::size_t retained_size = 297;
-    constexpr std::uint32_t retained_expected_crc = 0x2df9a51f;
+    constexpr std::uint32_t retained_expected_crc = 0x1e64ca74;
     test.require (retained_bytes.size () == retained_size && retained_crc == retained_expected_crc,
                   "the saved-work stream must have the reference length and CRC-32C");
     const auto retained_envelope =
       read_stream (retained_bytes, retained_size, retained_expected_crc);
     test.require (retained_envelope && retained_envelope->saved_work.size () == 1
-                    && retained_envelope->saved_work.front ().order == 1,
-                  "a retained turn without saved work must take no saved order");
+                    && retained_envelope->saved_work.front ().order == 4,
+                  "a retained turn without saved work must preserve the next saved sequence");
 
     auto invalid_capture = admitted;
     invalid_capture.operation_kind =
@@ -238,13 +171,15 @@ void test_envelope_round_trip (test_context_t &test)
     auto with_invalid_capture = with_retained_turn;
     with_invalid_capture.pending_application.front ().application_record =
       std::move (invalid_capture);
-    test.require (encoding_rejects (with_invalid_capture, relocation),
-                  "a saved application capture that fails to freeze must fail the envelope");
+    test.require (
+      maintenance_runtime_t::encode_envelope ({with_invalid_capture}, relocation).empty (),
+      "a saved application capture that fails to freeze must fail the envelope");
 
     auto with_invalid_payload = with_retained_turn;
     with_invalid_payload.pending_application.front ().payload = {0xff};
-    test.require (encoding_rejects (with_invalid_payload, relocation),
-                  "a saved payload that fails to decode must fail the envelope");
+    test.require (
+      maintenance_runtime_t::encode_envelope ({with_invalid_payload}, relocation).empty (),
+      "a saved payload that fails to decode must fail the envelope");
 
     // A two-participant aggregate: the canonical inventory order is the
     // UTF-8 authority-key byte order, so the Actor precedes the Spot.
@@ -269,44 +204,6 @@ void test_envelope_round_trip (test_context_t &test)
                     && aggregate_envelope->saved_work.size () == 1
                     && aggregate_envelope->saved_work.front ().participant_id == 2,
                   "participant ids must follow the sorted authority-key inventory");
-    auto actor_with_work = actor;
-    actor_with_work.pending_application = queued.pending_application;
-    std::uint32_t both_crc = 0;
-    const auto both_bytes = maintenance_runtime_t::encode_envelope ({queued, actor_with_work},
-                                                                    relocation, 1, {}, &both_crc);
-    const auto both_envelope = read_stream (both_bytes, both_bytes.size (), both_crc);
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> numbered;
-    if (both_envelope)
-        for (const auto &work : both_envelope->saved_work)
-            numbered.emplace_back (work.participant_id, work.order);
-    test.require (numbered
-                    == std::vector<std::pair<std::uint64_t, std::uint64_t>>{{1, 1},
-                                                                            {1, 2},
-                                                                            {1, 3},
-                                                                            {1, 4},
-                                                                            {2, 1},
-                                                                            {2, 2},
-                                                                            {2, 3},
-                                                                            {2, 4}},
-                  "each participant must number its own saved work from one");
-    // Relocation flow §5.3: the saved records of a unit have no limit of their own.
-    auto long_queue = queued;
-    long_queue.pending_application.clear ();
-    constexpr std::uint64_t long_queue_size = 5000;
-    for (std::uint64_t item = 1; item <= long_queue_size; ++item) {
-        auto record = admitted;
-        record.operation = {1, item};
-        record.reply_route_id = item;
-        long_queue.pending_application.push_back (
-          {0, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (record)});
-    }
-    std::uint32_t long_crc = 0;
-    const auto long_bytes =
-      maintenance_runtime_t::encode_envelope ({long_queue}, relocation, 1, {}, &long_crc);
-    const auto long_envelope = read_stream (long_bytes, long_bytes.size (), long_crc);
-    test.require (long_envelope && long_envelope->saved_work.size () == long_queue_size
-                    && long_envelope->saved_work.back ().order == long_queue_size,
-                  "a long source queue must be saved whole");
     const relocation_session_binding_t binding{{actor.owner.key, actor.owner.object_generation},
                                                {0, {'s'}, 7, "session-owner", 9, {'r'}, 11}};
     std::uint32_t bound_crc = 0;
@@ -325,7 +222,7 @@ void test_envelope_round_trip (test_context_t &test)
                                          std::pair{std::string ("spot-a"), std::uint64_t{3}}}});
     test.require (aggregate_materialized && aggregate_materialized->size () == 2
                     && aggregate_materialized->front () == actor
-                    && aggregate_materialized->back () == received_state,
+                    && aggregate_materialized->back () == frozen,
                   "aggregate participants must round-trip in inventory order");
 
     // Tampering with the stream must be rejected by the decoder.
@@ -497,7 +394,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     try {
         oversized_actor.pending_application.front ().frozen_record =
           protocol::freeze_saved_record (oversized_work);
-        oversized_rejected = encoding_rejects (oversized_actor, relocation);
+        oversized_rejected =
+          maintenance_runtime_t::encode_envelope ({oversized_actor}, relocation).empty ();
     }
     catch (const protocol::service_wire_error_t &) {
         oversized_rejected = true;
@@ -521,17 +419,7 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     const auto invalid_work =
       protocol::encode_actor_join_recovery_saved_work (std::move (invalid_recovery));
     int target_prepares = 0;
-    std::vector<std::string> reported;
-    const auto monitoring = zlink::framework::test::runtime_failure_monitoring ();
-    monitoring->runtime_failures->bind_runtime_reporter ([&] (std::exception_ptr failure) {
-        try {
-            std::rethrow_exception (failure);
-        }
-        catch (const std::exception &error) {
-            reported.emplace_back (error.what ());
-        }
-    });
-    eligible_relocation_unit_t::canonical_wire_context_t wire{
+    const eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = relocation,
       .target_attempt_generation = 1,
       .coordinator = {"owner-a", 17, {'s', 'r', 'c'}, 13, "store-v1"},
@@ -549,27 +437,14 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
           ++target_prepares;
           co_return relocation_reason_t::restore_failed;
       },
-      .abort_target_before_cutover = [] { return true; },
-      .monitoring = monitoring};
+      .abort_target_before_cutover = [] { return true; }};
     const auto result = await_task (maintenance.relocate (source, "target", {"target-owner", 2},
                                                           1024 * 1024, digest_with (0x41), wire));
     test.require (result.terminal == relocation_terminal_t::blocked
-                    && result.reason == relocation_reason_t::payload_encoding_failed,
-                  "invalid Join saved work must end as an encoding failure");
-    test.require (reported.size () == 1 && reported.front ().find (source.key) != std::string::npos,
-                  "an encoding failure must be reported once with its object");
+                    && result.reason == relocation_reason_t::payload_bound_exceeded,
+                  "invalid Join saved work must keep the writer's encode failure terminal");
     test.require (target_prepares == 0 && store->log.empty (),
                   "invalid Join saved work must fail before target preparation or a Store write");
-
-    const auto bounded = create_actor (objects, "bounded-payload");
-    wire.augment_frozen = {};
-    const auto over_bound = await_task (
-      maintenance.relocate (bounded, "target", {"target-owner", 2}, 1, digest_with (0x41), wire));
-    test.require (over_bound.terminal == relocation_terminal_t::blocked
-                    && over_bound.reason == relocation_reason_t::payload_bound_exceeded,
-                  "a payload over the source's bound must end as an exceeded bound");
-    test.require (reported.size () == 2 && target_prepares == 0,
-                  "an exceeded bound must be reported and must not reach the target");
 }
 
 } // namespace m6c_test

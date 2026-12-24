@@ -74,23 +74,6 @@ final class ZLinkAggregateActorMembershipPublicationTest {
                                     (lane, record) -> CompletableFuture.completedFuture(null))
                             .toCompletableFuture()
                             .join();
-            String spotKey =
-                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(ROOM_ID);
-            String actorKey =
-                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.actor(
-                            ACTOR_ID);
-            var ownerToken =
-                    new systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken(
-                            "owner", 1);
-            owner.setCommittedAuthorities(
-                    staged,
-                    Map.of(
-                            spotKey,
-                            systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
-                                    .committed(spotKey, ownerToken),
-                            actorKey,
-                            systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
-                                    .committed(actorKey, ownerToken)));
             owner.publishHidden(backlog, Map.of(ACTOR_ID, TARGET_OWNER_GENERATION))
                     .toCompletableFuture()
                     .join();

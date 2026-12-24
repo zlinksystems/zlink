@@ -245,7 +245,6 @@ class serial_deferred_barrier_t final
     {
         phase_t work;
         async_work_t async_work;
-        bool pending;
         const auto turn = detail::capture_current_serial_turn ();
         {
             std::lock_guard lock (_mutex);
@@ -257,9 +256,8 @@ class serial_deferred_barrier_t final
                 _resume = turn->resume_scheduler ();
             if (complete)
                 _complete = std::move (complete);
-            pending = _state == state_t::pending;
-            if (pending) {
-                work = std::exchange (_work, {});
+            if (_state == state_t::pending) {
+                work = std::move (_work);
             } else {
                 work = _state == state_t::activated ? std::move (_work) : phase_t{};
                 async_work =
@@ -267,7 +265,7 @@ class serial_deferred_barrier_t final
                 complete = std::move (_complete);
             }
         }
-        if (pending || !complete) {
+        if (!complete) {
             if (work)
                 work (turn ? result_t<void>::success ()
                            : result_t<void>::failure (framework_error_kind_t::shutting_down,
@@ -418,7 +416,7 @@ class serial_deferred_barrier_t final
             _async_work = std::move (work);
             if (!_reached) {
                 if (_complete) {
-                    cancelled_phase = std::exchange (_work, {});
+                    cancelled_phase = std::move (_work);
                 }
             } else {
                 complete = std::move (_complete);
@@ -479,7 +477,7 @@ class serial_deferred_barrier_t final
             _state = state_t::cancelled;
             _settle = {};
             phase = std::move (_work);
-            complete = std::exchange (_complete, {});
+            complete = std::move (_complete);
         }
         if (_cancel)
             _cancel ();
@@ -1722,14 +1720,14 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
                 auto &item = prepared.emplace_back ();
                 item.name = std::move (work.name);
                 item.work = std::move (work.work);
-                item.cancel = std::exchange (work.cancel, {});
+                item.cancel = std::move (work.cancel);
                 item.lane = work.options.lane;
                 item.byte_cost = normalized_byte_cost (work.options);
                 item.retained_message = std::move (work.options.retained_message);
                 item.application_record = std::move (work.options.application_record);
                 item.turn = create_turn (item.name, item.lane, {},
                                          work.options.holds_application_while_waiting);
-                bind_completion (item, std::exchange (work.options.completion, {}));
+                bind_completion (item, std::move (work.options.completion));
             }
             if (shared_spot_gate ()) {
                 // The suffix takes over every accepted record: no publication may stay

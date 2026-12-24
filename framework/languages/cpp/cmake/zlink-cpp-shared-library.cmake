@@ -102,10 +102,9 @@ function(zlink_framework_cpp_configure_shared_library target_name)
       set_property(GLOBAL PROPERTY
         ZLINK_FRAMEWORK_CPP_APPLE_EXPORTS_GENERATED TRUE)
     endif()
-    # The install name stays CMake's own, @rpath/<name>: a program has an rpath to the library
-    # it links, wherever the program is. @loader_path would mean the folder of the program.
-    # The libraries find each other in their own folder through this rpath.
-    set_property(TARGET ${target_name} PROPERTY INSTALL_RPATH "@loader_path")
+    set_target_properties(${target_name} PROPERTIES
+      INSTALL_NAME_DIR "@loader_path"
+      INSTALL_RPATH "@loader_path")
     target_link_options(${target_name} PRIVATE
       "-Wl,-exported_symbols_list,${_zlink_apple_exports}")
   endif()

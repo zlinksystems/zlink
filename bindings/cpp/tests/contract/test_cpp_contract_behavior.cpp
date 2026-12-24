@@ -89,12 +89,6 @@ void test_stream_packet_reset_and_reuse ()
     const auto first_rid = *packet.routing_id ();
     send_packet ("second-packet");
     assert (*packet.routing_id () == first_rid);
-    zlink::stream_packet_t moved (std::move (packet));
-    assert (packet.empty ());
-    assert (moved.body ().to_string () == "second-packet");
-    packet = std::move (moved);
-    assert (moved.empty ());
-    assert (packet.body ().to_string () == "second-packet");
     packet.close ();
     assert (!packet.routing_id ().has_value ());
     assert (packet.empty ());

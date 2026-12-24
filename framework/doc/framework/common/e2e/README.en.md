@@ -439,7 +439,7 @@ endpoints a client calls are also decided from this viewpoint.
   capability with `AddRelocationStore(instance)`, each separately.
   Don't use a Redis-only registration function or one that bundles both
   capabilities
-  ([Framework API — Location Store Registration](../spec/server/00-foundation/06-framework-api.en.md#13-location-store-registration)).
+  ([Framework API — Location Store And Relocation Store](../spec/server/00-foundation/06-framework-api.en.md#13-location-store-and-relocation-store-registration)).
   Don't hide framework configuration behind a thin wrapper/extension
   method.
 - Don't create separate runnable projects like `Server/Driver`,

@@ -689,11 +689,6 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
 
         @Override
-        public void setCommittedAuthority(Object actor, ZLinkAuthoritySnapshot snapshot) {
-            ((ZLinkActorRuntime.PreparedTransferredActor) actor).setCommittedAuthority(snapshot);
-        }
-
-        @Override
         public void publish(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,

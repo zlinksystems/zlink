@@ -9,7 +9,6 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.spots.ZLinkSpotIdValidator;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
@@ -243,8 +242,7 @@ final class ZLinkSpotLifecycle {
                                                                 created)));
     }
 
-    CompletionStage<Void> publishReserved(
-            PreparedUserSpot prepared, ZLinkAuthoritySnapshot committed) {
+    CompletionStage<Void> publishReserved(PreparedUserSpot prepared) {
         if (!prepared.created().response().accepted()) {
             throw new IllegalStateException("Rejected User Spot cannot cross the Ready barrier");
         }
@@ -263,7 +261,7 @@ final class ZLinkSpotLifecycle {
 
         return (activation.context.execution == null
                         ? CompletableFuture.<Void>completedFuture(null)
-                        : activation.context.execution.ready(committed))
+                        : activation.context.execution.ready())
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 

@@ -5,7 +5,6 @@
 #include "transports/udp/asio_udp_listener.hpp"
 #include "transports/udp/udp_stream_peer.hpp"
 #include "sockets/stream/unreliable_channel_queue.hpp"
-#include "transports/asio/asio_socket_lifecycle.hpp"
 
 #include "core/io_thread.hpp"
 #include "core/msg.hpp"
@@ -399,7 +398,7 @@ int asio_udp_listener_t::set_local_address (const char *address_)
     }
 
     boost::system::error_code error;
-    open_asio_socket (_datagrams, bind_address.protocol (), error);
+    _datagrams.open (bind_address.protocol (), error);
     if (error)
         return set_socket_error (error);
     if (bind_address.protocol () == udp::v6 ()) {

@@ -914,8 +914,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         var index = new ZLinkDeadlineIndex<ZLinkManagedMeshNode.PendingOperation>(
             ZLinkRequestDeadlineIndex.DefaultRotation.Ticks
         );
-        var retained = Dispatch(index);
-        await retained.Drained;
+        var retained = await DispatchAsync(index);
         Assert.Same(retained.Entry, index.Head);
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -925,18 +924,16 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.False(retained.Value.TryGetTarget(out _));
         Assert.Same(retained.Entry, index.Head);
 
-        // Return from the frame that owns the strong references before collecting.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static (
+        static async Task<(
             ZLinkManagedMeshNode.PendingOperation<object> Entry,
             WeakReference<Task<object>> Caller,
             WeakReference<Func<ZLinkManagedMeshNode.ManagedRequestCompletion, object>> Codec,
-            WeakReference<object> Value,
-            Task Drained
-        ) Dispatch(ZLinkDeadlineIndex<ZLinkManagedMeshNode.PendingOperation> index)
+            WeakReference<object> Value
+        )> DispatchAsync(ZLinkDeadlineIndex<ZLinkManagedMeshNode.PendingOperation> index)
         {
-            var captured = new object();
-            Func<ZLinkManagedMeshNode.ManagedRequestCompletion, object> codec = _ => captured;
+            object? captured = new object();
+            Func<ZLinkManagedMeshNode.ManagedRequestCompletion, object>? codec = _ => captured!;
             var entry = new ZLinkManagedMeshNode.PendingOperation<object>(
                 new MeshOperationId(1, 1),
                 MeshOperationKind.NodeRequest,
@@ -950,19 +947,24 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             var completions = new ZLinkMeshCompletionTable();
             completions.ReserveDispatcher();
             entry.DispatcherOwner = completions;
-            var caller = entry.Completion;
-            var value = new object();
+            Task<object>? caller = entry.Completion;
+            object? value = new object();
             var references = (
                 Entry: entry,
                 Caller: new WeakReference<Task<object>>(caller),
                 Codec: new WeakReference<
                     Func<ZLinkManagedMeshNode.ManagedRequestCompletion, object>
                 >(codec),
-                Value: new WeakReference<object>(value),
-                Drained: Task.WhenAll(caller, completions.CompletionDrained)
+                Value: new WeakReference<object>(value)
             );
             entry.Complete();
             entry.DispatchReply(value);
+            await caller;
+            await completions.CompletionDrained;
+            caller = null;
+            codec = null;
+            value = null;
+            captured = null;
             return references;
         }
     }

@@ -906,7 +906,7 @@ class location_runtime_t
                 const auto remaining =
                   remaining_until (attempt->deadline_at, (*attempt->runtime->_lease_now) ());
                 if (remaining <= std::chrono::milliseconds::zero ()) {
-                    auto expire = std::exchange (attempt->expire, {});
+                    auto expire = std::move (attempt->expire);
                     lock.unlock ();
                     if (expire)
                         expire ();

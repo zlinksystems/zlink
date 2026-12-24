@@ -9,7 +9,6 @@ internal enum ZLinkDrainOwner
     Relocation = 1,
     Shutdown = 2,
     RelocationRollback = 3,
-    Relocated = 4,
 }
 
 internal readonly record struct ZLinkActorAdmissionSnapshot(long Epoch, int ActiveCount);
@@ -54,7 +53,7 @@ internal sealed class ZLinkRelocationRollbackLease : IDisposable
 
 internal sealed class ZLinkDrainAdmissionGate
 {
-    private const int SealedBit = 8;
+    private const int SealedBit = 4;
     private readonly ZLinkStateLane _lane = new();
     private int _acceptedActorAdmissions;
     private long _actorAdmissionEpoch;
@@ -94,12 +93,7 @@ internal sealed class ZLinkDrainAdmissionGate
             {
                 if (
                     owner == ZLinkDrainOwner.Shutdown
-                    && (
-                        Owner
-                        is ZLinkDrainOwner.Relocation
-                            or ZLinkDrainOwner.RelocationRollback
-                            or ZLinkDrainOwner.Relocated
-                    )
+                    && (Owner is ZLinkDrainOwner.Relocation or ZLinkDrainOwner.RelocationRollback)
                 )
                 {
                     var rollbackLease = _rollbackLease;
@@ -121,21 +115,14 @@ internal sealed class ZLinkDrainAdmissionGate
         return result.Started;
     }
 
-    internal void ClaimShutdown() => ClaimTerminal(ZLinkDrainOwner.Shutdown);
-
-    internal void ClaimRelocated() => ClaimTerminal(ZLinkDrainOwner.Relocated);
-
-    private void ClaimTerminal(ZLinkDrainOwner owner)
+    internal void ClaimShutdown()
     {
         var rollbackLease = RunState(() =>
         {
             _draining = 1;
             var current = _rollbackLease;
             _rollbackLease = null;
-            // Shutdown may already own the gate when relocation finishes.
-            var terminalOwner =
-                Owner == ZLinkDrainOwner.Shutdown ? ZLinkDrainOwner.Shutdown : owner;
-            Interlocked.Exchange(ref _admissionState, (int)terminalOwner | SealedBit);
+            Interlocked.Exchange(ref _admissionState, (int)ZLinkDrainOwner.Shutdown | SealedBit);
             return current;
         });
         rollbackLease?.Invalidate();
@@ -148,16 +135,6 @@ internal sealed class ZLinkDrainAdmissionGate
     //  admission but is not a shutdown, so the owner decides.
     internal bool IsSealedForShutdown =>
         Volatile.Read(ref _admissionState) == ((int)ZLinkDrainOwner.Shutdown | SealedBit);
-
-    internal bool IsTerminallySealed
-    {
-        get
-        {
-            var state = Volatile.Read(ref _admissionState);
-            return state == ((int)ZLinkDrainOwner.Shutdown | SealedBit)
-                || state == ((int)ZLinkDrainOwner.Relocated | SealedBit);
-        }
-    }
 
     public void Seal() => RunState(() => Interlocked.Or(ref _admissionState, SealedBit));
 

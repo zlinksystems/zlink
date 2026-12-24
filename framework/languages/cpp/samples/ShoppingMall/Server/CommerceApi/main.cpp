@@ -12,8 +12,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <memory>
-#include <syncstream>
 #include <thread>
 
 namespace zlink::samples::shoppingmall
@@ -193,16 +191,13 @@ class commerce_api_handlers_t
     {
         return _store.read ([&] (const nlohmann::json &state) {
             std::vector<std::string> evidence;
-            std::vector<std::string> order_ids{request.successful_order_id,
-                                               request.pending_recovered_order_id,
-                                               request.concurrent_order_id,
-                                               request.resumed_order_id,
-                                               request.inventory_failure_order_id,
-                                               request.payment_failure_order_id,
-                                               request.scale_out_order_id};
-            order_ids.insert (
-              order_ids.end (), request.drain_order_ids.begin (), request.drain_order_ids.end ());
-            for (const auto &order_id : order_ids) {
+            for (const auto &order_id : {request.successful_order_id,
+                                         request.pending_recovered_order_id,
+                                         request.concurrent_order_id,
+                                         request.resumed_order_id,
+                                         request.inventory_failure_order_id,
+                                         request.payment_failure_order_id,
+                                         request.scale_out_order_id}) {
                 const auto events = event_types_for (state, order_id);
                 std::string line = order_id + ":";
                 for (std::size_t i = 0; i < events.size (); ++i) {
@@ -223,15 +218,6 @@ class commerce_api_handlers_t
                                                           "InventoryReservedEvent",
                                                           "PaymentAuthorizedEvent",
                                                           "OrderConfirmedEvent"};
-            const auto drain_orders_started_once = std::all_of (
-              request.drain_order_ids.begin (),
-              request.drain_order_ids.end (),
-              [&] (const std::string &order_id) {
-                  const auto events = event_types_for (state, order_id);
-                  return std::count (
-                           events.begin (), events.end (), std::string{"OrderStartedEvent"})
-                         == 1;
-              });
             const auto passed =
               has_sequence (state, request.successful_order_id, success)
               && has_prefix (state, request.pending_recovered_order_id, success)
@@ -249,13 +235,13 @@ class commerce_api_handlers_t
                                 "InventoryReleasedEvent",
                                 "OrderFailedEvent"})
               && has_sequence (state, request.scale_out_order_id, success)
-              && drain_orders_started_once && state["paymentAttempts"].size () >= 1
+              && state["paymentAttempts"].size () >= 1
               && state["releasedReservations"].size () >= 1
-              /* Five runner fixtures (including planned relocation), five Client keys and the
-               * orders started during the drain are expected.  The
+              /* Five runner fixtures (including planned relocation) plus five Client keys are
+               * expected.  The
                * assertion still receives every Client-created order id from
                * this run, rather than relying on guessed order numbers. */
-              && state["idempotency"].size () == 10 + request.drain_order_ids.size ();
+              && state["idempotency"].size () == 10;
             if (passed) {
                 const std::string line = std::format (
                   "shoppingmall-evidence order={} events={}\n",
@@ -286,49 +272,9 @@ class commerce_api_handlers_t
                                      "Order '" + order_id + "' did not reach status " + status);
     }
 
-    /* Longer than the default 1-second node list refresh, so the second request uses a new list. */
-    static constexpr auto workflow_retry_delay = std::chrono::milliseconds (1500);
-
-    /* Requests an order's workflow, and requests once more when the first request ends with
-     * Unavailable or ShuttingDown: the chosen node had just finished draining, or the other
-     * CommerceApi started the same order first. The second request carries the same message, so
-     * the workflow doesn't record the order twice. */
-    template <typename TReply, typename TRequest>
-    task_t<TReply> request_workflow (const TRequest &request)
-    {
-        try {
-            co_return co_await submit_workflow<TReply> (request);
-        }
-        catch (const framework_exception_t &error) {
-            if (error.kind () != framework_error_kind_t::unavailable
-                && error.kind () != framework_error_kind_t::shutting_down) {
-                throw;
-            }
-            std::osyncstream (std::cout)
-              << "shoppingmall-order requested-again order=" << request.order_id
-              << " request=" << TRequest::packet_name << " kind="
-              << (error.kind () == framework_error_kind_t::unavailable ? "Unavailable"
-                                                                       : "ShuttingDown")
-              << std::endl;
-        }
-        co_await wait_before_retry ();
-        co_return co_await submit_workflow<TReply> (request);
-    }
-
-    /* Waits on its own thread: a sleeping handler thread would hold up the other requests. */
-    static task_t<void> wait_before_retry ()
-    {
-        auto elapsed = std::make_shared<task_completion_source_t<void>> ();
-        std::thread ([elapsed] {
-            std::this_thread::sleep_for (workflow_retry_delay);
-            elapsed->complete (result_t<void>::success ());
-        }).detach ();
-        return elapsed->task ();
-    }
-
     // --8<-- [start:doc-sm-api-request]
     template <typename TReply, typename TRequest>
-    task_t<TReply> submit_workflow (const TRequest &request)
+    task_t<TReply> request_workflow (const TRequest &request)
     {
         co_return co_await _routes.request_to_spot (spot_id_t (request.order_id), request)
           .instance_spot (sample_names_t::order_workflow_spot)

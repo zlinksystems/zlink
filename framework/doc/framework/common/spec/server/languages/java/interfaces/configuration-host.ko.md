@@ -260,7 +260,7 @@ public interface FanoutChannelBuilder {
 
 `configureInboundDispatch()`가 반환하는 `ZLinkInboundDispatchOptions`의 `coreHwmMemoryLimitBytes`,
 `coreHwmBudgetBytes`, `coreHwmProfile`은 Core에 전달한다. Core와 job queue profile은 기본값
-`BALANCED`인 독립된 enum과 계산이다. 직접 정하는 job 수는 `1..2,147,483,647`이고 생략하면 common startup
+`BALANCED`인 독립된 enum과 계산이다. Manual job cap은 `1..2,147,483,647`이고 생략하면 common startup
 CPU snapshot과 32/64/128/256 계수를 사용한다. Pressure threshold 기본값은 pause `80`, resume `60`이고,
 pause는 `1..100`, resume은 `0..99`의 정수이며 resume은 pause보다 작아야 한다. 이 범위·순서 위반과
 capacity overflow는 bind 전에 실패하며 runtime 중 다시 계산하지 않는다.
@@ -343,9 +343,11 @@ active owner와 충돌하면 새 UUID로 다시 시도하지 않고 즉시 confi
 
 Location provider는 `ZLinkLocationStore`를 통해 Framework의 opaque record read, version 조건부 atomic
 batch와 bounded snapshot scan을 제공한다. 별도 domain별 Store instance를 host에 등록하지 않는다.
-`ZLinkRelocationStore` 등록은 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-Location Store가 없거나 중복 등록되면 socket bind 전에 startup
-configuration error다. Redis 전용 registration helper는
+`recreateOnRelocation()` 또는 `preserveStateWith(...)`를
+하나라도 선택했거나 Instance Spot factory를 하나라도 등록한 host는 `ZLinkRelocationStore`를 정확히 하나 등록한다.
+Instance Spot factory가 없고 모든 factory가 `disableRelocation()`을 선택하며 same-node join만 사용하는 host는 Relocation Store가 없어도 된다.
+Missing 또는 duplicate Store registration은 socket bind 전에 startup
+configuration error다. Location과 Relocation capability를 함께 등록하는 API와 Redis 전용 registration helper는
 제공하지 않는다.
 
 `ApplicationVersion`은 `0..Long.MAX_VALUE` 범위의 배포 순번이다. 음수는 startup validation에서 거부한다.
@@ -752,7 +754,7 @@ shutdown이 같은 `ZLinkFrameworkRuntime`에 한 번씩 전달되는지 확인�
 ## Inbound queue와 Session seal option
 
 Core와 job queue
-profile은 독립된 enum이며 둘 다 기본값은 `BALANCED`다. 직접 정하는 job 수는 `1..2,147,483,647`이고 생략하면
+profile은 독립된 enum이며 둘 다 기본값은 `BALANCED`다. Manual job cap은 `1..2,147,483,647`이고 생략하면
 common startup CPU snapshot과 32/64/128/256 계수를 사용한다. 범위 위반과 overflow는 bind 전에 실패하며
 runtime 중 다시 계산하지 않는다.
 `sessionRelocationSealTimeout`은 startup-only 양수 `Duration`, 기본값 3초다. Millisecond로 유한하게

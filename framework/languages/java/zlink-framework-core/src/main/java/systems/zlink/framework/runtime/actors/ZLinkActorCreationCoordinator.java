@@ -727,14 +727,7 @@ public final class ZLinkActorCreationCoordinator
                                                 actor.actorId(),
                                                 published)
                                         .thenCompose(
-                                                ignored ->
-                                                        actors.confirmReady(
-                                                                actor.actorId(),
-                                                                ZLinkAuthorityStored.created(
-                                                                                snapshot, ready)
-                                                                        .snapshot(
-                                                                                reservation
-                                                                                        .authorityKey())))
+                                                ignored -> actors.confirmReady(actor.actorId()))
                                         .thenCompose(ignored -> response(envelope));
                             }
                             return actors.discardReservedActor(

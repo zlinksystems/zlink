@@ -536,17 +536,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         //  operation-gate order without allowing rollback to reopen shutdown.
         _drainAdmission.ClaimShutdown();
         _autoConnect?.WakeDiscoveryForShutdown();
-        SealStreamSessionAdmissions(cancellationToken);
-    }
-
-    internal void SealApplicationAdmissionsForRelocation(CancellationToken cancellationToken)
-    {
-        _drainAdmission.ClaimRelocated();
-        SealStreamSessionAdmissions(cancellationToken);
-    }
-
-    private void SealStreamSessionAdmissions(CancellationToken cancellationToken)
-    {
         var streamNodes = AwaitStateLane(
             _stateLane.RunAsync(() =>
                 _state?.StreamNodes.Values.ToArray() ?? Array.Empty<ZLinkStreamNodeRuntime>()
@@ -602,7 +591,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             )
         );
         await operationsDrained.ConfigureAwait(false);
-        if (_drainAdmission.IsTerminallySealed)
+        if (_drainAdmission.IsSealedForShutdown)
         {
             if (_state is { } currentState)
             {
@@ -1343,7 +1332,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         {
             ZLinkStateLane.ObserveWork("inbound-reserved");
             var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
-            if (_drainAdmission.IsTerminallySealed || phase == ZLinkRuntimeLifecyclePhase.Stopping)
+            if (_drainAdmission.IsSealedForShutdown || phase == ZLinkRuntimeLifecyclePhase.Stopping)
                 return ZLinkRuntimeOperationAdmission.Refused;
             // Before native startup no transport can deliver a record. A neutral lease
             // keeps dispatcher construction independent from startup without an operation.

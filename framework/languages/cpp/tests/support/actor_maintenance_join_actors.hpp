@@ -15,7 +15,6 @@ class actor_t final : public fw::actor_t
     actor_t (fw::actor_context_t context, std::shared_ptr<observations_t> evidence);
     ~actor_t () override;
     int instance;
-    int recorded = 0;
     fw::actor_context_t &context () noexcept override;
     const fw::actor_context_t &context () const noexcept override;
     fw::task_t<void> on_join_completed (const fw::actor_join_completion_t &completion) override;

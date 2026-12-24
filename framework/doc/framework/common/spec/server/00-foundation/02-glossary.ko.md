@@ -243,8 +243,18 @@ RouteMesh에 참여하여 message를 보내거나 받는 runtime node다. Object
 <a id="relocation-store"></a>
 ### Relocation Store
 
-Payload를 opaque bytes로 보관하는 provider의 옛 등록 표면이다. Framework는 여기에 아무것도 저장하지 않고 등록을
-요구하지 않는다([Location runtime §2](../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
+Instance Spot cold activation에 필요한 activation envelope와 relocation 뒤 완료되는
+request의 reply payload·완료 결과를 opaque byte payload로 보관하는 저장소다. Location
+Store가 관리하는 authority는 다루지 않으며, Location Store에 게시하기 전의 payload와
+이미 게시된 payload만 Framework가 발급한 reference로 저장한다.
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | Distributed provider capability |
+| .NET 표기 | `IZLinkRelocationStore`; `Put`·`Read`·`Renew`·`Delete` operation을 제공하는 provider interface다. |
+| 공개 구성 | Framework가 발급한 opaque reference로 식별하는 immutable payload, retention과 provider 기준 만료 시각(`StoreNow`)을 관리한다. |
+| 생성·관리 | Provider package가 SPI를 구현하고 Framework가 등록된 provider instance를 호출한다. Application은 이 SPI를 직접 호출하지 않는다. |
+| 수명 | Framework가 지정한 retention 동안 유지되며 `Renew`로 연장하거나 `Delete`로 명시적으로 제거한다. |
 
 <a id="object-role"></a>
 ### Object Client와 Object Server role
@@ -570,8 +580,8 @@ Location Store의 authority가 `Missing`이고 caller가 Instance intent를 지�
 |---|---|
 | 형태 | Framework lifecycle process |
 | .NET 표기 | 독립 public type 없음. `InstanceSpot(...)` call과 `IZLinkInstanceSpot` lifecycle callback으로 관찰한다. |
-| 공개 구성 | Target 선택, reservation, factory·initialize, Ready commit과 최초 message 실행 단계로 구성된다. |
-| 수명 | Missing authority에서 시작하여 `Ready` 게시 뒤 queue를 열거나 fenced terminal failure로 끝난다. |
+| 공개 구성 | Target 선택, durable envelope 저장, reservation, factory·initialize, inbox first record, Ready commit과 first handler dispatch 단계로 구성된다. |
+| 수명 | Missing authority에서 시작하여 Ready 또는 fenced terminal failure로 끝난다. |
 
 각 단계의 순서, 경쟁하는 target 사이의 조정과 sequence diagram은
 [Framework API 「16. Missing object 생성 — cold activation 순서」](06-framework-api.ko.md#16-missing-object-생성--cold-activation-순서)가
@@ -581,15 +591,15 @@ Location Store의 authority가 `Missing`이고 caller가 Instance intent를 지�
 ### Activation envelope
 
 최초 application message와 Spot 생성 및 reply에 필요한 정보를 함께 담아 target에
-보내는 전달 단위다. Target은 이 message를 memory에 두었다가 Spot이 Ready가 된 뒤 가장
-먼저 한 번 실행한다.
+보내는 전달 단위다. Target은 이 message를 보관했다가 Spot이 Ready가 된 뒤 같은
+Spot queue에 한 번 넣는다.
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | Framework 내부 복합 envelope |
 | .NET 표기 | public type 없음. 아래 구성 표는 contract pseudocode다. |
-| 생성·관리 | Source Framework가 Missing Instance Spot call을 시작할 때 한 번 만들고 target runtime이 memory에 둔다. 저장소에는 저장하지 않는다. |
-| 수명 | 최초 message의 handler가 끝날 때까지 유지한다. Target process가 종료되면 함께 사라진다([Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)). |
+| 생성·관리 | Source Framework가 Missing Instance Spot call을 시작할 때 한 번 만들고 target runtime과 Relocation Store가 보존한다. |
+| 수명 | First handler terminal completion과 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 유지한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. |
 
 | 공개 구성 | 의미 |
 |---|---|
@@ -784,15 +794,78 @@ target이 동시에 생성하려고 해도 생성 권한을 먼저 확보한 tar
 <a id="activation-barrier"></a>
 ### Activation barrier
 
-Spot 초기화가 끝나기 전에 최초 application message가 handler로 전달되지 않게 막는 경계다. Framework는
-최초 message를 queue 선두에 둔 채 `Ready` authority를 확정한 뒤 이 경계를 연다.
+Spot 초기화와 durable activation inbox의 첫 record 확정이 끝나기 전에 최초
+application message가 handler로 전달되지 않게 막는 경계다. Framework는 recovery
+root와 replay cursor를 유지한 `Ready` authority를 확정하고 첫 record를 queue
+선두에 복원한 뒤 이 경계를 연다.
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | Framework internal admission barrier |
 | .NET 표기 | Public type 없음 |
-| 공개 구성 | Initialize completion, Ready authority와 queue 선두의 최초 message를 함께 검사한다. |
+| 공개 구성 | Initialize completion, durable inbox first record, Ready authority와 local queue-head restore 조건을 함께 검사한다. |
 | 수명 | Cold activation 시작부터 조건을 모두 만족해 first handler admission을 열 때까지 유지된다. |
+
+<a id="durable-activation-inbox"></a>
+### Durable activation inbox
+
+Instance Spot cold activation의 최초 application message를, 같은 실행 세대 안에서 activation이
+끊겨도 복원할 수 있도록 저장하는 기록이다. 복원하는 조건은
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation-recovery)이 정한다. Framework는 이 message를 첫 record로 확정한
+뒤에만 Spot의 `Ready` authority를 게시한다.
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | Durable ordered record sequence |
+| .NET 표기 | Public type 없음 |
+| 공개 구성 | Inbox sequence, complete activation envelope와 처리 완료 상태를 보존한다. Provider는 envelope payload를 해석하지 않는다. |
+| 생성·관리 | Target runtime이 Relocation Store에 first record를 확정하고 handler 완료를 durable하게 기록한다. |
+| 수명 | Ready 전에 생성하며 first handler 완료와 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 복구 근거로 유지한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. |
+
+<a id="replay-cursor"></a>
+### Replay cursor
+
+Durable activation inbox에서 처리가 끝났다고 durable하게 기록한 마지막 위치다.
+Framework는 최초 handler 완료를 기록한 뒤 cursor를 해당 inbox sequence까지
+갱신한다.
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | Monotonic inbox position |
+| .NET 표기 | Public type 없음 |
+| 공개 구성 | 마지막으로 terminal completion을 기록한 inbox sequence 하나다. 구체적인 encoding은 공개 계약이 아니다. |
+| 생성·관리 | Target runtime이 handler terminal completion을 durable하게 기록한 뒤 갱신한다. |
+| 수명 | Ready authority의 recovery pointer에 포함되며 pointer를 해제할 때까지 유지한다. 이전 위치로 되돌리지 않는다. |
+
+<a id="activation-recovery-pointer"></a>
+### Activation recovery pointer
+
+Cold activation을 복구할 때 읽을 recovery root와 replay cursor를 `Ready` authority가
+계속 가리키게 하는 정보다. 최초 handler 완료와 cursor 갱신이 끝나기 전에는 이
+pointer만 따로 제거하지 않는다. Authority를 해제하면 pointer도 함께 없어진다.
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | Recovery root reference와 cursor의 복합 pointer |
+| .NET 표기 | Public type 없음. Authority의 opaque Framework payload에 포함한다. |
+| 공개 구성 | Immutable activation recovery root reference와 현재 replay cursor를 함께 가리킨다. |
+| 생성·관리 | Ready commit이 authority payload에 기록하고 expected-version `Preserve` CAS로 제거한다. |
+| 수명 | Ready Instance cold activation에만 존재한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. Creating·Closing·Relocating authority와 Actor·Entry·User Spot에는 둘 수 없다. |
+
+<a id="recovery-receipt"></a>
+### Recovery receipt
+
+Relocation Store에 저장한 activation recovery root와 Pending creation authority의
+연결을 확인하는 정보다. Location Store는 creation reservation과 함께 이를 기록하고
+직접 읽기에서 반환한다.
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | Immutable content 검증 record |
+| .NET 표기 | Dedicated public type 없음. Provider 표면에서는 content reference, `ReadOnlyMemory<byte>` SHA-256과 encoded size로 표현한다. |
+| 공개 구성 | Recovery root reference, SHA-256 hash와 encoded byte size를 포함한다. |
+| 생성·관리 | Target이 root를 먼저 저장한 뒤 Location Store reservation에 원자적으로 연결한다. |
+| 수명 | Ready commit 또는 fenced failure cleanup까지 Pending creation authority와 함께 유지한다. |
 
 <a id="reservation-fence"></a>
 ### Reservation fence
@@ -973,12 +1046,11 @@ Core가 실제 budget과 queue별 HWM을 계산한다. 이 이름의 `CoreHwmPro
 Framework host instance가 application callback 시작 전까지 보유하는 공유 supply permit queue다.
 Pre-receive에 terminal reply/error completion으로 식별되는 supply만 이 permit을 우회한다. 그 밖의 application, control, malformed ordinary
 ingress는 receive/claim 전에 permit을 확보한다. Application record의 permit은 실제 handler 첫 instruction에서
-반환하고, control·malformed record는 내부 처리를 마친 직후 반환한다. 대기하는 job의 memory가 상한에 닿거나, STREAM·PUB/SUB·Classic
-fanout에서 합한 수가 상한에 닿으면([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)) cancellable wait로
+반환하고, control·malformed record는 내부 처리를 마친 직후 반환한다. Capacity가 없으면 cancellable wait로
 backpressure를 전파하며 일반 capacity reject, drop, polling, busy-spin이나 무제한 우회 queue를 만들지 않는다.
 
-Handler의 시작을 기다리는 job의 수가 configured pause 경계 이상이면 host pressure state가 `paused`, configured resume 경계
-이하이면 `running`이 된다. 미리 확보한 permit은 이 수에 넣지 않는다. 기본 percent는 80과 60이며 두 경계 사이에서는 현재 상태를 유지한다.
+Permits in use가 configured pause 경계 이상이면 host pressure state가 `paused`, configured resume 경계
+이하이면 `running`이 된다. 기본 percent는 80과 60이며 두 경계 사이에서는 현재 상태를 유지한다.
 이 상태는 지원 socket에 적용하는 절대 flow 상태이며 route ready나 transport liveness를 직접 바꾸지 않는다.
 
 <a id="timed-out"></a>
@@ -2249,7 +2321,7 @@ Session owner가 특정 Actor binding에 보관하는 현재 Actor owner 전달 
 Actor push는 이 저장된 route를 사용한다. Message마다 Location Store를 다시 조회해
 route를 선택하지 않는다.
 
-Location Store는 binding route를 저장하거나 갱신하지 않는다. Actor
+Location Store와 Relocation Store는 binding route를 저장하거나 갱신하지 않는다. Actor
 relocation 중 target이 route 갱신을 요청하는 절차, 어떤 Actor의 route가 바뀌는지와 다른
 Actor의 route·connection이 유지되는 조건은
 [Session과 Actor binding 「8. Actor relocation 중 Session의 책임」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이

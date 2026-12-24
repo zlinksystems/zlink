@@ -1082,7 +1082,7 @@ location_runtime_t::renew_owner_lease_once_at (std::chrono::steady_clock::time_p
         {
             std::lock_guard lock (heartbeat->gate);
             heartbeat->stop.store (true, std::memory_order_release);
-            expire = std::exchange (attempt->expire, {});
+            expire = std::move (attempt->expire);
         }
         if (expire)
             expire ();
@@ -1408,7 +1408,7 @@ void location_runtime_t::stop_heartbeat () noexcept
         std::lock_guard lock (heartbeat->gate);
         attempt = std::move (heartbeat->current);
         if (attempt)
-            expire = std::exchange (attempt->expire, {});
+            expire = std::move (attempt->expire);
     }
     if (attempt) {
         if (expire)

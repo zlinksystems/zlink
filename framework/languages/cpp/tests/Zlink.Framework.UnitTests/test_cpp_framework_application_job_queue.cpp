@@ -1113,23 +1113,6 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestTerminalRemovesPermitWaiter
     }
 }
 
-// Every owner asks a handler entry whether it still holds its callback, also after a move.
-TEST (ZLinkFrameworkApplicationJobQueue, MovedHandlerEntryIsEmptyAndRunsItsCallbackOnce)
-{
-    int calls = 0;
-    zlink::framework::runtime::handler_entry_t source ([&calls] { ++calls; });
-    zlink::framework::runtime::handler_entry_t constructed (std::move (source));
-    EXPECT_FALSE (source);
-    zlink::framework::runtime::handler_entry_t assigned;
-    assigned = std::move (constructed);
-    EXPECT_FALSE (constructed);
-    source ();
-    constructed ();
-    EXPECT_EQ (0, calls);
-    assigned ();
-    EXPECT_EQ (1, calls);
-}
-
 //  §8: with limit 1, while the first job waits before callback start, the
 //  next ordinary record is not received first.
 TEST (ZLinkFrameworkApplicationJobQueue, LimitOneHoldsNextOrdinaryRecordUntilHandlerEntry)

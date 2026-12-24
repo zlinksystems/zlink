@@ -510,85 +510,79 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
             Assert.False(locations.IsBoundExecutionOpen);
             Assert.False(runtime.DrainAdmission.IsSealedForShutdown);
 
-            await AssertActorInboundRefusedAsync(runtime, isRequest);
+            var actorRef = new ZLinkBackendActorRef(RoutingId.From("entry"), "actor-refused", 1);
+            var sessionRid = RoutingId.From("caller-session");
+            var enqueueCalls = 0;
+            var replyCount = 0;
+            Exception? replyError = null;
+            var disposed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var header = new ZlinkStreamHeader(
+                isRequest ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                isRequest ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
+                isRequest ? new ZlinkStreamRequestSeq(1) : null,
+                "ping",
+                ZlinkStreamMetadata.Empty
+            );
+            var frame = new ZLinkSpotActorFrame(
+                ZLinkApplicationJobOrigin.Remote,
+                actorRef,
+                actorRef,
+                actorRef.NodeRid,
+                sessionRid,
+                isRequest ? 1UL : 0UL,
+                ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                default,
+                header,
+                Message.From(ReadOnlySpan<byte>.Empty),
+                directReply: parts =>
+                {
+                    Interlocked.Increment(ref replyCount);
+                    try
+                    {
+                        ZLinkActorReplyDecoder.DecodeTerminal(parts);
+                    }
+                    catch (Exception error)
+                    {
+                        replyError = error;
+                    }
+                    return SubmitResult.Ok;
+                }
+            );
+            var batch = new ZLinkSpotActorFrameBatch([frame], () => disposed.TrySetResult());
+            var endpoint = new CountingActorInboundEndpoint();
+            var pipeline = new ZLinkActorInboundPipeline(runtime, endpoint, "entry");
+
+            pipeline.AdmitInbound(
+                batch,
+                (_, admission) =>
+                {
+                    Interlocked.Increment(ref enqueueCalls);
+                    admission.Lease.Dispose();
+                    return true;
+                }
+            );
+
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, Volatile.Read(ref enqueueCalls));
+            Assert.Equal(0, Volatile.Read(ref endpoint.ResolveCalls));
+            if (isRequest)
+            {
+                Assert.Equal(1, Volatile.Read(ref replyCount));
+                var failure = Assert.IsType<ZLinkFrameworkException>(replyError);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            }
+            else
+            {
+                Assert.Equal(0, Volatile.Read(ref replyCount));
+                Assert.Null(replyError);
+            }
         }
         finally
         {
             await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    internal static async Task AssertActorInboundRefusedAsync(
-        ZLinkFrameworkRuntime runtime,
-        bool isRequest
-    )
-    {
-        var actorRef = new ZLinkBackendActorRef(RoutingId.From("entry"), "actor-refused", 1);
-        var sessionRid = RoutingId.From("caller-session");
-        var enqueueCalls = 0;
-        var replyCount = 0;
-        Exception? replyError = null;
-        var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var header = new ZlinkStreamHeader(
-            isRequest ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
-            ZlinkStreamCodec.Raw,
-            isRequest ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
-            isRequest ? new ZlinkStreamRequestSeq(1) : null,
-            "ping",
-            ZlinkStreamMetadata.Empty
-        );
-        var frame = new ZLinkSpotActorFrame(
-            ZLinkApplicationJobOrigin.Remote,
-            actorRef,
-            actorRef,
-            actorRef.NodeRid,
-            sessionRid,
-            isRequest ? 1UL : 0UL,
-            ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-            default,
-            header,
-            Message.From(ReadOnlySpan<byte>.Empty),
-            directReply: parts =>
-            {
-                Interlocked.Increment(ref replyCount);
-                try
-                {
-                    ZLinkActorReplyDecoder.DecodeTerminal(parts);
-                }
-                catch (Exception error)
-                {
-                    replyError = error;
-                }
-                return SubmitResult.Ok;
-            }
-        );
-        var batch = new ZLinkSpotActorFrameBatch([frame], () => disposed.TrySetResult());
-        var endpoint = new CountingActorInboundEndpoint();
-        var pipeline = new ZLinkActorInboundPipeline(runtime, endpoint, "entry");
-
-        pipeline.AdmitInbound(
-            batch,
-            (_, admission) =>
-            {
-                Interlocked.Increment(ref enqueueCalls);
-                admission.Lease.Dispose();
-                return true;
-            }
-        );
-
-        await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(0, Volatile.Read(ref enqueueCalls));
-        Assert.Equal(0, Volatile.Read(ref endpoint.ResolveCalls));
-        if (isRequest)
-        {
-            Assert.Equal(1, Volatile.Read(ref replyCount));
-            var failure = Assert.IsType<ZLinkFrameworkException>(replyError);
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
-        }
-        else
-        {
-            Assert.Equal(0, Volatile.Read(ref replyCount));
-            Assert.Null(replyError);
         }
     }
 

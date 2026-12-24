@@ -4,7 +4,6 @@
 #define ZLINK_ASIO_LISTENER_ACCEPT_POLICY_HPP_INCLUDED
 
 #include "core/options.hpp"
-#include "transports/asio/asio_socket_lifecycle.hpp"
 #include "utils/err.hpp"
 #include "utils/env.hpp"
 
@@ -98,7 +97,11 @@ inline void start_asio_listener_accepts (boost::asio::io_context &io_context_,
 
         ++*accepting_count_;
         trace_fn_ (*accepting_count_, target_accepts);
-        async_accept_asio_socket (io_context_, acceptor_, accept_socket, accept_fn_);
+        acceptor_.async_accept (*accept_socket,
+                                [accept_fn_, accept_socket] (
+                                  const boost::system::error_code &ec) {
+                                    accept_fn_ (accept_socket, ec);
+                                });
     }
 }
 }

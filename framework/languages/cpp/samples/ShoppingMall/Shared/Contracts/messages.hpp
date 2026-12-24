@@ -245,7 +245,6 @@ struct server_assertion_req_t
     std::string inventory_failure_order_id;
     std::string payment_failure_order_id;
     std::string scale_out_order_id;
-    std::vector<std::string> drain_order_ids;
 };
 
 struct server_assertion_res_t
@@ -503,9 +502,7 @@ template <> struct zlink::json::dto_traits<zlink::samples::shoppingmall::server_
         &zlink::samples::shoppingmall::server_assertion_req_t::payment_failure_order_id),
       zlink::json::field (
         "scaleOutOrderId",
-        &zlink::samples::shoppingmall::server_assertion_req_t::scale_out_order_id),
-      zlink::json::field ("drainOrderIds",
-                          &zlink::samples::shoppingmall::server_assertion_req_t::drain_order_ids)};
+        &zlink::samples::shoppingmall::server_assertion_req_t::scale_out_order_id)};
 };
 
 template <> struct zlink::json::dto_traits<zlink::samples::shoppingmall::server_assertion_res_t>

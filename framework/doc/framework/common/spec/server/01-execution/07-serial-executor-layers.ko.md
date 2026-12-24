@@ -233,12 +233,13 @@ ExecuteTimer(timerName, work)
 
 ## 5. 두 queue의 관계
 
-**두 queue 모두 자체 상한이 없다.** 얼마나 쌓였는지는 host 한 곳에서 job의 수와 memory로 세고, 그 값에 따라
-`PAUSED`를 알리거나 받기를 멈춘다([04 §3](04-application-job-queue-and-backpressure.ko.md#job-memory)).
+**두 queue 모두 자체 상한이 없다.** 얼마나 쌓였는지는 host의 job 수 하나로 세고, 그 값이
+80 %에 이르면 `PAUSED`가 나간다([04 §1](04-application-job-queue-and-backpressure.ko.md#1-두-독립된-capacity-authority)).
 queue를 둘로 나누는 것은 실행 순서와 owner isolation을 위한 것이지 각자 얼마를 담을지
 정하기 위한 것이 아니다.
 
-이 host가 받지 않은 것은 Core queue에 쌓이고, 그 byte는 Core의 byte HWM이 막는다.
+메모리를 byte로 재는 것은 Core의 byte HWM이 맡는다. 이 host가 읽지 않으면 그 byte가 Core
+queue에 쌓이고 보내는 쪽이 거기서 막힌다.
 
 ## 6. 직렬 queue primitive
 

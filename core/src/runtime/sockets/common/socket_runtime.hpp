@@ -222,7 +222,7 @@ struct socket_endpoint_runtime_t
     bool has_attached_pipes () const;
     pipe_t *attached_pipe (size_t index_);
     const pipe_t *attached_pipe (size_t index_) const;
-    void retire_transport_pair_intents ();
+    void disable_transport_pair_reconnects ();
 
     void store_last_recv_source_rid (const zlink_routing_id_t *source_rid_);
     void clear_last_recv_source_rid ();
@@ -676,20 +676,11 @@ struct socket_blocking_send_runtime_t
       logical_waits;
 };
 
-// Why POLLOUT is ready for the submits that wait for recovery. A later value
-// outranks an earlier one: write room also serves a submit whose pair lives on.
-enum send_recovery_ready_t
-{
-    send_recovery_not_ready,
-    send_recovery_pair_ended,
-    send_recovery_writable
-};
-
 struct socket_dispatch_bridge_t
 {
     socket_dispatch_bridge_t () :
         send_recovery_pending_flag (false),
-        send_recovery_ready_state (send_recovery_not_ready),
+        send_recovery_ready_flag (false),
         deferred_socket_msg_termination_head (NULL),
         deferred_socket_msg_termination_tail (NULL)
     {
@@ -697,15 +688,13 @@ struct socket_dispatch_bridge_t
 
     void mark_send_recovery_pending ();
     void clear_send_recovery_pending ();
-    // Returns whether POLLOUT became ready by this call.
-    bool mark_send_recovery_ready (send_recovery_ready_t reason_);
+    void mark_send_recovery_ready ();
     void clear_send_recovery_ready ();
-    void clear_send_recovery_pair_ended ();
     bool send_recovery_pending () const;
     bool send_recovery_ready () const;
 
     std::atomic<bool> send_recovery_pending_flag;
-    std::atomic<send_recovery_ready_t> send_recovery_ready_state;
+    std::atomic<bool> send_recovery_ready_flag;
     // Pipe termination is reported inside command dispatch. A lifetime-pinned
     // intrusive queue separates that dispatch from route retirement without
     // allocation failure; retirement reacquires the same socket turn.

@@ -4,7 +4,6 @@
 #define ZLINK_ASIO_TCP_ACCEPTOR_CONFIG_HPP_INCLUDED
 
 #include "core/options.hpp"
-#include "transports/asio/asio_socket_lifecycle.hpp"
 #include "transports/asio/asio_tcp_tuning.hpp"
 #include "utils/config.hpp"
 #include "utils/err.hpp"
@@ -52,7 +51,7 @@ inline int configure_asio_tcp_acceptor (acceptor_t &acceptor_,
 {
     boost::system::error_code ec;
 
-    open_asio_socket (acceptor_, protocol_, ec);
+    acceptor_.open (protocol_, ec);
     if (ec) {
         trace_fn_ ("open acceptor", ec, true);
         errno = acceptor_error_to_errno (ec);

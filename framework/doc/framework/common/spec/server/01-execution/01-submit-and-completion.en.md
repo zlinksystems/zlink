@@ -330,7 +330,7 @@ send ends only with one of these three events.
 | Socket close, runtime shutdown | `ShuttingDown` |
 
 The Framework does not end a send operation by timeout or caller cancellation. Binding-operation
-cancellation does not withdraw a resubmission already started
+cancellation ends only the caller's wait and does not withdraw a resubmission already started
 ([Binding async execution model §6](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation)),
 so ending a send by time or cancellation could let the message go out after a "not sent" result.
 A JVM caller's wait cancellation follows
@@ -405,16 +405,9 @@ remaining time, after subtracting what earlier stages used, to the next stage. T
 deadline fixed on the monotonic clock when the request enters, and time spent waiting for a selector or operation
 owner turn is also taken out of that deadline. No stage starts a new timeout. The time limit of
 outbound admission is the remaining request timeout, and it is not combined with a socket send
-timeout.
-
-**When a timeout or cancellation is decided first while the request waits for outbound admission, the Framework also withdraws
-the waiting transmission.** A withdrawn request is not sent when room appears. Otherwise requests whose callers already left
-would go out first whenever room appears, and new requests would fall behind while the target runs them. The Framework
-withdraws through the [binding's cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
-The caller gets its result only after the withdrawal is decided. That does not wait for Core's wait token to be taken out.
-
-Even so, a timeout or cancellation does not mean that the request was not sent — a resubmission that the binding had already
-started at the moment of withdrawal can still be sent, and a reply the binding discards on a closed correlation is not delivered to the Framework. The resubmission boundary for a request after timeout or connection failure is defined by
+timeout. When a timeout or cancellation ends the caller's wait, that does not mean the request was
+not sent — a request that ended before admission can still be sent later by a resubmission the
+binding already started, and a reply the binding discards on a closed correlation is not delivered to the Framework. The resubmission boundary for a request after timeout or connection failure is defined by
 [§5](#5-backpressure-and-error-classification). The wait for connection readiness in §5 is part of outbound admission
 and uses the same request timeout. If the deadline is reached before any binding operation starts, the result is
 still `DeadlineExceeded`.
@@ -432,9 +425,9 @@ The resubmission boundary after target connection closure or timeout is defined 
 Before the Framework publishes a cancellation, deadline, or failure result to the caller, it finishes
 releasing the local admission the request held (application job permit and capacity wait) and
 invalidating any stale route. When the caller observes the result, this cleanup is already reflected.
-A request that the target queue already accepted but whose handler has not started still runs at its existing FIFO
-position regardless of the caller's cancellation or deadline. A request that returned its permit while it was held acquires one
-again, without waiting, when it can run ([Application job queue §3](04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order)). This matches the rule that a remote handler's work is not rolled back.
+A request that the target queue already accepted but whose handler has not started still runs regardless of
+the caller's cancellation or deadline. Right before it runs, it reacquires local admission at its existing
+FIFO position. This matches the rule that a remote handler's work is not rolled back.
 
 ## 10. Operation Identity and Where Completion Happens (Implementation)
 
@@ -531,8 +524,7 @@ operation owner's deadline index.
 of reply, timeout, and disconnect came first. The Framework doesn't register this request in the pending entry table or
 the deadline index. Core's time doesn't run while the request waits as `BACKPRESSURED`, and the binding's later
 resubmission still uses the timeout it was first given. So in that case an entry is registered and kept until the request
-ends. When the original absolute deadline passes, the waiting transmission is withdrawn and then the caller's wait ends
-([§9](#9-request-completion--the-completion-race-and-timeout-budget)). Caller cancellation uses the binding's
+ends, and the caller's wait ends when the original absolute deadline passes. Caller cancellation uses the binding's
 cancellation. The request ends with one Core request and doesn't go through relocation, so what the other rules of this
 section protect — bringing the results of several paths together under one `OperationId` — isn't needed.
 

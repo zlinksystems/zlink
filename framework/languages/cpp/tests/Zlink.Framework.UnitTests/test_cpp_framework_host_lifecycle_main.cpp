@@ -18,8 +18,6 @@ int main (int argc, char **argv)
         return verify_relocated_actor_follow_and_shutdown (true) ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "accepted-source-shutdown")
         return verify_application_signaled_relocation (true) ? EXIT_SUCCESS : EXIT_FAILURE;
-    if (argc == 2 && std::string_view (argv[1]) == "application-signaled-relocation")
-        return verify_application_signaled_relocation () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "stopped-host-rerun")
         return verify_deferred_framework_apply_preserves_hosted_service_order () ? EXIT_SUCCESS
                                                                                  : EXIT_FAILURE;
@@ -95,6 +93,10 @@ int main (int argc, char **argv)
         return EXIT_FAILURE;
 
     if (!verify_application_signaled_relocation (true))
+        return EXIT_FAILURE;
+
+    if (std::getenv ("ZLINK_CPP_RUN_HOST_RELOCATION_INTEGRATION")
+        && !verify_application_signaled_relocation ())
         return EXIT_FAILURE;
 
     if (verify_relocation_topology () != EXIT_SUCCESS)

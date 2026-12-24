@@ -14,7 +14,6 @@
 #include "sockets/common/socket_base.hpp"
 
 // ASIO-only build: Transport connecters are always included
-#include "transports/asio/asio_reconnect_interval.hpp"
 #include "transports/tcp/asio_tcp_connecter.hpp"
 #if defined ZLINK_HAVE_IPC
 #include "transports/ipc/asio_ipc_connecter.hpp"
@@ -107,21 +106,20 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _pending_peer_routing_id (),
     _pending_peer_routing_id_valid (false),
     _pending_peer_socket_type (0),
-    _peer_max_message_bytes (0),
-    _pending_peer_initial_weight (100),
-    _pending_peer_initial_weight_valid (false),
-    _transport_lane (options_.transport_lane),
-    _transport_pair_id (options_.transport_pair_id),
-    _transport_pair_generation (options_.transport_pair_generation),
-    _socket_pipe_bound (false),
-    _transport_pair_reconnect_in_progress (false),
-    _current_reconnect_ivl (-1),
-    _transport_pair_owner_request_state (transport_pair_owner_idle),
-    _transport_pair_owner_connection_id (0),
-    _transport_pair_owner_pair_id (0),
-    _transport_pair_owner_generation (0),
-    _transport_pair_owner_progress_held (false),
-    _io_thread (io_thread_),
+      _peer_max_message_bytes (0),
+      _pending_peer_initial_weight (100),
+      _pending_peer_initial_weight_valid (false),
+      _transport_lane (options_.transport_lane),
+      _transport_pair_id (options_.transport_pair_id),
+      _transport_pair_generation (options_.transport_pair_generation),
+      _socket_pipe_bound (false),
+      _transport_pair_reconnect_in_progress (false),
+      _transport_pair_owner_request_state (transport_pair_owner_idle),
+      _transport_pair_owner_connection_id (0),
+      _transport_pair_owner_pair_id (0),
+      _transport_pair_owner_generation (0),
+      _transport_pair_owner_progress_held (false),
+      _io_thread (io_thread_),
     _has_linger_timer (false),
     _addr (addr_)
 {
@@ -695,8 +693,7 @@ void zlink::session_base_t::engine_ready ()
         options.transport_pair_state->mark_ready (
           _transport_lane, _transport_pair_generation);
         _transport_pair_reconnect_in_progress = false;
-    } else
-        _current_reconnect_ivl = -1;
+    }
     if (_active && !is_terminating ())
         _socket->report_connection_attempt (options.connection_attempt_context (), true, 0,
                                             ZLINK_CONNECTION_STAGE_NONE, 0, 0,
@@ -763,12 +760,14 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
     zlink_assert (reason_ == i_engine::connection_error || reason_ == i_engine::timeout_error
                   || reason_ == i_engine::protocol_error);
 
-    // Every failed attempt of a live intent is retried, a protocol error
-    // included: lanes of two attempts can meet in one set, and the peer ends
-    // that set as a READY protocol error.
-    if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ()) {
+    if ((reason_ == i_engine::connection_error
+         || reason_ == i_engine::timeout_error)
+        && is_active_transport_pair ()
+        && options.transport_pair_state->can_reconnect ()) {
         start_transport_pair_reconnect (true);
     } else {
+        if (reason_ == i_engine::protocol_error && is_active_transport_pair ())
+            options.transport_pair_state->disable_reconnect ();
         switch (reason_) {
         case i_engine::timeout_error:
             [[fallthrough]];
@@ -889,11 +888,6 @@ void zlink::session_base_t::reconnect ()
         _pipe->hiccup ();
 }
 
-int zlink::session_base_t::next_reconnect_ivl ()
-{
-    return next_asio_reconnect_interval (options, &_current_reconnect_ivl);
-}
-
 bool zlink::session_base_t::is_active_transport_pair () const
 {
     return _active && _transport_pair_id != 0
@@ -908,12 +902,8 @@ void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
         return;
 
     _transport_pair_reconnect_in_progress = true;
-    // A new generation starts only after the whole lane set was ready, or for
-    // the first retry. The backoff restarts with it.
-    const uint64_t generation = options.transport_pair_state->begin_reset ();
-    if (generation != _transport_pair_generation)
-        _current_reconnect_ivl = -1;
-    _transport_pair_generation = generation;
+    _transport_pair_generation =
+      options.transport_pair_state->begin_reset ();
     options.transport_pair_generation = _transport_pair_generation;
 
     if (_pipe) {

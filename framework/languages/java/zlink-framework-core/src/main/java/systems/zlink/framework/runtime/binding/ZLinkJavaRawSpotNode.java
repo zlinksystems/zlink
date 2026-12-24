@@ -3473,13 +3473,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     }
 
     CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
         InstanceAuthority authority = instanceAuthorities.get(route.targetSpotId());
         if (authority == null || authority.route().objectGeneration() != route.objectGeneration())
             return CompletableFuture.completedFuture(null);
-        return instanceSpots.recovered(authority.stableType(), route, committed, failure);
+        return instanceSpots.recovered(authority.stableType(), route, failure);
     }
 
     CompletionStage<Void> recoverInstanceSpot(
