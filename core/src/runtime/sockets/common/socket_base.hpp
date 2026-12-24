@@ -523,31 +523,10 @@ class socket_base_t : public own_t,
     // NULL, and ends the record. Cannot fail.
     void recv_record_tail (zlink::msg_t *parts_out_, size_t part_count_,
                            zlink::socket_receive_record_scope_t &record_scope_);
-    //  These lookups return a pipe whose lifetime is PINNED: they take a
-    //  lifetime ref while the transport-pair table is locked, because the
-    //  table slot is the only thing that proves the pipe is still alive and
-    //  the caller dereferences the result after the table is unlocked. Every
-    //  caller must call release_lifetime_ref () after its last dereference,
-    //  including on its error paths.
-    pipe_t *completion_pipe_for_application (pipe_t *application_pipe_) const;
-    pipe_t *completion_pipe_for_peer (const zlink_routing_id_t *peer_rid_) const;
     //  Borrowed predicate view. Do not dereference the result after another
     //  executor can process pipe termination.
     pipe_t *completion_pipe_for_transport_pair (uint64_t transport_pair_id_,
                                                 uint64_t transport_pair_generation_) const;
-    //  Exact ready-pair lookup used by topology-aware reply routing. The
-    //  returned pipe is pinned and must be released exactly once by the
-    //  caller. A Completion lookup on a count-1 pair returns NULL.
-    pipe_t *retain_transport_pair_pipe (
-      uint64_t transport_pair_id_, uint64_t transport_pair_generation_,
-      transport_lane_t lane_) const;
-    //  Reconnect-aware lookup for a saved logical route. Selects the latest
-    //  ready pair that still matches peer RID and peer socket type, then pins
-    //  the requested physical lane. A physical reconnect may allocate a new
-    //  pair id, so pair identity is intentionally not part of this fallback.
-    virtual pipe_t *retain_current_transport_pair_pipe (
-      const zlink_routing_id_t *peer_rid_, int peer_socket_type_,
-      transport_lane_t lane_) const;
     void cache_completion_pipe_routing_id (pipe_t *application_pipe_);
     //  Request/reply submit entries write to transport pipes directly instead
     //  of going through send()/recv(). They have to drain pending socket
@@ -1174,10 +1153,14 @@ class socket_base_t : public own_t,
     const zlink_routing_id_t *last_recv_source_rid_view () const;
     socket_base_t *detach_monitor_socket (bool send_monitor_stopped_event_ = true);
     // Every submit that ends BACKPRESSURED arms recovery here. A ROUTER reply
-    // passes its source RID so readiness follows that RID's write credit;
-    // NULL checks the whole socket.
+    // passes the check of its own pair; NULL checks the whole socket.
     void arm_send_recovery_after_backpressure (
-      const zlink_routing_id_t *route_rid_or_null_ = NULL);
+      send_recovery_ready_t (*check_) (const void *userdata_) = NULL, const void *userdata_ = NULL);
+    // Wakes the application that waits for POLLOUT, if there is one.
+    void publish_send_recovery_ready (send_recovery_ready_t reason_);
+    // An ended reply takes back the signal that the end of a pair raised, and
+    // leaves the signal of write room to the submit that waits for it.
+    void withdraw_send_recovery_pair_ended ();
 
   protected:
     // The caller owns socket receive state through the lifecycle turn.
@@ -1431,13 +1414,17 @@ class socket_base_t : public own_t,
     //  If throttle argument is true, commands are processed at most once
     //  in a predefined time period. force_if_command_pending bypasses only a
     //  throttled skip backed by a mailbox command hint.
+    //  A caller that retries an operation after this wait passes the epoch
+    //  that operation waits on, as read before its last attempt. Progress that
+    //  another thread published or drained since then ends the wait.
     int process_commands (int timeout_,
                           bool throttle_,
                           bool force_if_command_pending_ = false,
                           const uint64_t *observed_command_wait_epoch_ = NULL,
                           bool primary_poller_drain_ = false,
                           bool defer_to_async_executor_ = false,
-                          const uint64_t *observed_receive_epoch_ = NULL);
+                          const std::atomic<uint64_t> *progress_epoch_ = NULL,
+                          uint64_t observed_progress_epoch_ = 0);
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
