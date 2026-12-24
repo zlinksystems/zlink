@@ -415,7 +415,7 @@ final class ZLinkFanoutNoDropTest {
             publisher = (PubSocket) ((ZLinkJavaSocketBacked) configured).nativeSocket();
             publishers.add(publisher);
             publisher.options().sendHwm(HWM_BYTES);
-            // A fixed size keeps Windows from enlarging the buffer of a connection that is full.
+            // Windows enlarges the buffers of a full connection unless their size is fixed.
             publisher.options().sendBuffer(SOCKET_BUFFER_BYTES);
             return configured;
         }
