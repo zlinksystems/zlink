@@ -54,15 +54,15 @@ async function bootstrap(): Promise<void> {
     const maintenance = app.get(MaintenanceStore);
     state.restore(await maintenance.readAll());
     console.log(`maintenance restored node=${node.nodeId} enabled=${state.ownMaintenance()}`);
-    if (node.waitForPlacementPeer === true) {
+    if (node.allowEmptyZoneSet === true) {
+      // A crashed node stays a peer until its owner lease ends, and the mesh is degraded for that
+      // long. A replacement therefore does not wait for the mesh to be ready.
+      await waitForEmptyZoneSet(state, node.nodeId);
+    } else {
       const routeMeshRuntime = app.get<ZLinkRouteMeshRuntime>(ZLINK_ROUTE_MESH_RUNTIME, {
         strict: false
       });
       await waitForPlacementPeer(routeMeshRuntime, ZoneWorldNames.zoneMesh);
-    }
-    if (node.allowEmptyZoneSet === true) {
-      await waitForEmptyZoneSet(state, node.nodeId);
-    } else {
       await ensureZones(app, state, node.zoneCapacity);
     }
     const zones = state.zones();
