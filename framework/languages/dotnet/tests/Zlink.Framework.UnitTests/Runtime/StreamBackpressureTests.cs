@@ -109,6 +109,28 @@ public sealed class StreamBackpressureTests(ITestOutputHelper output)
     }
 #endif
 
+    [Fact]
+    public async Task StreamWrite_DontWait_returns_before_the_socket_send_timeout()
+    {
+        await using var fixture = await SaturatedStream.CreateAsync(output);
+        fixture.Socket.Options.SendTimeout = TimeSpan.FromSeconds(1);
+        await fixture.Stream.CloseAsync();
+
+        var payload = ZLinkMessage.From(new byte[] { 42 });
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var accepted = fixture.Stream.Write(payload, SendFlags.DontWait);
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        output.WriteLine($"DontWait: {elapsed.TotalMilliseconds:F3} ms, returned {accepted}");
+        Assert.True(elapsed < TimeSpan.FromMilliseconds(500), elapsed.ToString());
+
+        var message = Message.From(new byte[] { 42 });
+        start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var submission = fixture.Stream.SubmitRawAsync(message, fixture.Token);
+        elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(() => submission);
+        output.WriteLine($"Async: {elapsed.TotalMilliseconds:F3} ms, result {failure.Result}");
+    }
+
     [Theory]
     [InlineData(SendFlags.None)]
     [InlineData(SendFlags.DontWait)]
