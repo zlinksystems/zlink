@@ -3455,6 +3455,10 @@ public sealed partial class LocationRuntimeTests
         internal Func<ValueTask>? AfterMembershipCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
         internal Func<ValueTask>? AfterAuthorityRead;
+        internal Func<
+            Func<ValueTask<ZLinkObjectReserveResult>>,
+            ValueTask<ZLinkObjectReserveResult>
+        >? OnReserve;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3626,7 +3630,10 @@ public sealed partial class LocationRuntimeTests
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
-        ) => inner.ReserveAsync(request, cancellationToken);
+        ) =>
+            OnReserve is { } onReserve
+                ? onReserve(() => inner.ReserveAsync(request, cancellationToken))
+                : inner.ReserveAsync(request, cancellationToken);
 
         public override ValueTask<ZLinkObjectCommitResult> CommitAsync(
             ZLinkObjectReservation reservation,
