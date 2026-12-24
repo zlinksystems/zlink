@@ -19,4 +19,9 @@ Core 1.34.0을 사용합니다. 마지막 릴리스는 1.33.0입니다. binding�
 - 상대와 핸드셰이크가 맞지 않아도, 연결을 끊을 때까지 재연결 간격마다 다시 겁니다. 전에는 첫 protocol error에서 멈췄습니다(#772).
 - DEALER와 ROUTER는 연결할 때 처음 weight를 함께 알립니다. 1.33까지의 상대와도 연결됩니다(#521).
 
+## 알려진 문제
+
+- 이 패키지에는 Core가 들어 있지 않습니다. [Core 1.34.0](https://github.com/zlinksystems/zlink/releases/tag/core%2Fv1.34.0)을 따로 받아, `libzlink.so`가 있는 `lib` 폴더를 빌드할 때는 `ZLINK_RUST_NATIVE_DIR`로, 실행할 때는 `LD_LIBRARY_PATH`로 알려 줍니다.
+- Windows에서는 컴파일되지 않습니다. 1.32.0과 1.33.0도 같습니다(#963).
+
 전체 목록은 [Core 1.34.0 릴리스 노트](./core-1.34.0.ko.md)에 있습니다.
