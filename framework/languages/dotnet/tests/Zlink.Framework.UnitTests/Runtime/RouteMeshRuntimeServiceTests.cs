@@ -6,6 +6,7 @@ using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -785,6 +786,70 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             ready.Status.Peers,
             peer => peer.NodeRid == targetRid && peer.State == ZLinkPeerState.Ready
         );
+    }
+
+    [Fact]
+    public async Task PendingPeerHelloPublishesDrainingExactlyOnce()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            var rid = RoutingId.From("pending-server");
+            const string endpoint = "inproc://pending-server";
+            node.ConnectPeer(endpoint, rid);
+            await using var monitoring = fixture.CreateMonitoring(
+                new ControlledDescriptorQuery(),
+                new ZLinkLocationStoreHealth()
+            );
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await using var observer = monitoring
+                .ObserveAsync(RuntimeFixture.MeshName, timeout.Token)
+                .GetAsyncEnumerator(timeout.Token);
+            Assert.True(await observer.MoveNextAsync());
+            var initial = observer.Current.Status;
+            Assert.Equal(ZLinkPeerState.Connecting, Assert.Single(initial.Peers).State);
+
+            var hello = new ZLinkServiceWireCodec.AdmissionRecord(
+                RuntimeFixture.MeshName,
+                ZLinkTransportSecurityIdentity.Plaintext,
+                endpoint,
+                1,
+                1,
+                new Dictionary<string, uint>(),
+                ZLinkFrameworkRuntimeState.Serving,
+                0,
+                (byte)ZLinkMeshNodeObjectRole.Server,
+                100,
+                0,
+                0,
+                0,
+                0,
+                null
+            );
+            async Task ReceiveAsync(ZLinkServiceWireCodec.AdmissionRecord record) =>
+                await node._lane.RunAsync(() =>
+                    node.ProcessAdmissionCore(rid, 1, WireCommand.Hello, record, null)
+                );
+
+            var draining = hello with
+            {
+                RuntimeState = ZLinkFrameworkRuntimeState.Draining,
+                DescriptorRevision = 2,
+            };
+            await ReceiveAsync(draining);
+            Assert.True(await observer.MoveNextAsync());
+            var changed = observer.Current.Status;
+            Assert.Equal(initial.Sequence + 1, changed.Sequence);
+            Assert.Equal(ZLinkPeerState.Draining, Assert.Single(changed.Peers).State);
+            Assert.Equal(changed, monitoring.GetStatus(RuntimeFixture.MeshName));
+
+            await ReceiveAsync(draining);
+            await ReceiveAsync(hello with { LifecycleGeneration = 2 });
+            Assert.True(await observer.MoveNextAsync());
+            var resumed = observer.Current.Status;
+            Assert.Equal(changed.Sequence + 1, resumed.Sequence);
+            Assert.Equal(ZLinkPeerState.Connecting, Assert.Single(resumed.Peers).State);
+        });
     }
 
     [Theory]
