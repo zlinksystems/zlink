@@ -2578,7 +2578,7 @@ enum decoder_wake_order_t
     //  the decoder finished.
     waiter_after_ledger,
     //  The refusal is complete.
-    drain_after_refusal
+    drain_after_last_check
 };
 
 struct decoder_wake_turns_t
@@ -2733,7 +2733,7 @@ void test_decoder_admission_wake (decoder_wake_order_t order_, bool shrink_,
 {
     //  Only a drain after the refusal needs the wake to finish B. A waiter that
     //  the reader sees before the last check still sends the command.
-    const bool refused = order_ == drain_after_refusal;
+    const bool refused = order_ == drain_after_last_check;
     const bool command_sent = refused || order_ == drain_before_last_check;
     const uint32_t b_payload =
       large_tail_ ? decoder_wake_large_payload : decoder_wake_payload;
@@ -2910,7 +2910,7 @@ void test_decoder_admission_drain_first ()
 
 void test_decoder_admission_waiter_first ()
 {
-    test_decoder_admission_wake (drain_after_refusal, false);
+    test_decoder_admission_wake (drain_after_last_check, false);
 }
 
 void test_decoder_admission_shrink_drain_first ()
@@ -2920,7 +2920,7 @@ void test_decoder_admission_shrink_drain_first ()
 
 void test_decoder_admission_shrink_waiter_first ()
 {
-    test_decoder_admission_wake (drain_after_refusal, true);
+    test_decoder_admission_wake (drain_after_last_check, true);
 }
 
 void test_decoder_large_tail_drain_before_waiter ()
@@ -2942,8 +2942,8 @@ void test_decoder_large_tail_waiter_after_ledger ()
 
 void test_decoder_large_tail_drain_after_refusal ()
 {
-    test_decoder_admission_wake (drain_after_refusal, false, true);
-    test_decoder_admission_wake (drain_after_refusal, true, true);
+    test_decoder_admission_wake (drain_after_last_check, false, true);
+    test_decoder_admission_wake (drain_after_last_check, true, true);
 }
 
 int main (int argc, char **argv)
