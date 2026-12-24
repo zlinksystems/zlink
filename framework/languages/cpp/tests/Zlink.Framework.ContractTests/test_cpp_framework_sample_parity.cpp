@@ -1510,8 +1510,8 @@ TEST (CppFrameworkSampleParity, CommonSampleSpecsSeparateDisconnectFromExplicitD
       << "TicTacToe cleanup must record destroy intent for each Actor";
     EXPECT_NE (tictactoe.find ("Entry Spot이 `destroyActor`를 호출한다"), std::string::npos)
       << "TicTacToe must document Entry Spot-owned destroy evidence";
-    EXPECT_NE (tictactoe.find ("`LeaveGameMsg`는 one-way이므로 client의 send 완료만으로 destroy "
-                               "완료를 판단하지 않는다."),
+    EXPECT_NE (tictactoe.find ("`LeaveGameMsg`는 one-way이므로 client의 send 완료만으로 destroy가 "
+                               "확정됐다고 판단하지 않는다."),
                std::string::npos)
       << "TicTacToe one-way send completion must remain separate from destroy evidence";
 }
