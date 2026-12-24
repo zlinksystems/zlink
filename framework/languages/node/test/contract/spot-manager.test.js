@@ -3178,7 +3178,7 @@ test('source leave gate error is reported after target commit without blocking a
   request.close();
 });
 
-test('spot manager retains committed membership when target joined callback fails', async () => {
+test('spot manager reports a failed joined callback and keeps the committed Join accepted', async () => {
   const events = [];
   let committed = false;
   class StageSpot {
@@ -3194,6 +3194,11 @@ test('spot manager retains committed membership when target joined callback fail
   const manager = new framework.DefaultZLinkSpotManager({
     detachedTaskRunner: detachedTaskRunner,
     spotFactories: [StageSpot],
+    closeErrorSink: {
+      reportRuntimeTaskException(taskName, error) {
+        events.push(`${taskName}: ${error.message}`);
+      }
+    },
     entrySpotCallbacks: {
       async onLeaveActor() { events.push('entry-left'); }
     }
@@ -3213,20 +3218,24 @@ test('spot manager retains committed membership when target joined callback fail
       }
     }
   };
-  await assert.rejects(
-    () => manager.admitActorJoin('stage-rollback', actor, request, () => {
-      committed = true;
-      events.push('commit');
-      return () => {
-        committed = false;
-        events.push('rollback');
-      };
-    }),
-    /joined failed/
-  );
+  const response = await manager.admitActorJoin('stage-rollback', actor, request, () => {
+    committed = true;
+    events.push('commit');
+    return () => {
+      committed = false;
+      events.push('rollback');
+    };
+  });
 
+  assert.equal(response.accepted, true);
   assert.equal(committed, true);
-  assert.deepEqual(events, ['admission', 'commit', 'joined', 'entry-left']);
+  assert.deepEqual(events, [
+    'admission',
+    'commit',
+    'joined',
+    'OnJoinedActor alice: joined failed',
+    'entry-left'
+  ]);
   await closeUserSpot(manager, 'test.mesh', 'stage-rollback');
   request.close();
 });
