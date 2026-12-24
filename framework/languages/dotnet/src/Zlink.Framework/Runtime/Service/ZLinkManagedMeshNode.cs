@@ -229,7 +229,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     );
     private long _queuedMessages;
     private long _queuedBytes;
-    internal ZLinkApplicationJobQueueLease? _reservedRawApplicationAdmission;
+    internal int _reservedRawApplicationPermits;
     internal RawMulticastFanout? _pendingRawMulticast;
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
@@ -294,7 +294,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal string MeshName => _meshName;
     internal CancellationToken ReceiveStopToken => _stop?.Token ?? CancellationToken.None;
     internal bool HasReservedRawApplicationAdmission =>
-        Volatile.Read(ref _reservedRawApplicationAdmission) is not null;
+        Volatile.Read(ref _reservedRawApplicationPermits) != 0;
     internal ZLinkSocketConfig RouterSocketConfig { get; set; } = new();
     public ulong RouterHighWaterMark
     {
@@ -4454,7 +4454,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             mailbox.Dispose();
         _ownedMailboxes.Clear();
         _readyMailboxes.Clear();
-        Interlocked.Exchange(ref _reservedRawApplicationAdmission, null)?.Dispose();
+        _applicationJobQueue?.ReleaseReserved(
+            Interlocked.Exchange(ref _reservedRawApplicationPermits, 0),
+            ZLinkApplicationJobOrigin.Remote
+        );
         // The receive loop has stopped, so its unposted fanout children end here.
         _pendingRawMulticast?.Dispose();
         _pendingRawMulticast = null;
@@ -6083,7 +6086,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 if (_applicationJobQueue is { } queue)
                 {
                     var admission = await queue
-                        .AcquireAsync(cancellationToken, ZLinkApplicationJobOrigin.Local)
+                        .AcquireQueuedAsync(
+                            GetPermitPayloadBytes(record),
+                            cancellationToken,
+                            ZLinkApplicationJobOrigin.Local
+                        )
                         .ConfigureAwait(false);
                     owner = new ZLinkApplicationJobQueueRecordOwner(null, admission);
                 }
@@ -7044,8 +7051,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 try
                 {
                     var count = await _poller!.WaitAsync(events, waitBound).ConfigureAwait(false);
-                    var receiveReady =
-                        Volatile.Read(ref _reservedRawApplicationAdmission) is not null;
+                    var receiveReady = HasReservedRawApplicationAdmission;
                     var now = _deadlineTimeProvider.GetTimestamp();
                     DrainSocketMonitorEvents();
                     // This loop is the socket's single route observer (Core ROUTER
@@ -7132,7 +7138,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             var unbounded = new ZLinkApplicationJobQueueReservation(
                 null,
                 ZLinkApplicationJobOrigin.Remote,
-                null,
                 ReceiveBatchSize
             );
             ReceiveRawBatch(ref unbounded);
@@ -7141,7 +7146,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var reservation = new ZLinkApplicationJobQueueReservation(
             queue,
             ZLinkApplicationJobOrigin.Remote,
-            Interlocked.Exchange(ref _reservedRawApplicationAdmission, null)
+            Interlocked.Exchange(ref _reservedRawApplicationPermits, 0)
         );
         var count = 0;
         try
@@ -7182,7 +7187,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return;
             if (_pendingRawMulticast is { } fanout)
             {
-                ContinueRawMulticast(fanout, reservation.Claim());
+                ContinueRawMulticast(
+                    fanout,
+                    reservation.Claim(GetPermitPayloadBytes(fanout.Record))
+                );
                 continue;
             }
             Received? received = Received.Create();
@@ -7191,8 +7199,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             {
                 if (!_socket!.Recv(received, RecvFlags.DontWait))
                     return;
-                admission = reservation.Claim();
-                bytes = checked(bytes + ZLinkReceiveBatchBudget.MeasureParts(received.Parts));
+                var recordBytes = ZLinkReceiveBatchBudget.MeasureParts(received.Parts);
+                admission = reservation.Claim(recordBytes);
+                bytes = checked(bytes + recordBytes);
                 var ownership = new RawIngressOwnership(received, admission);
                 received = null;
                 admission = null;
@@ -7277,18 +7286,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         CancellationToken cancellationToken
     )
     {
-        ZLinkApplicationJobQueueLease? admission = null;
+        var reservation = default(ZLinkApplicationJobQueueReservation);
         try
         {
-            admission = await queue
-                .AcquireAsync(cancellationToken, ZLinkApplicationJobOrigin.Remote)
+            reservation = await queue
+                .AcquireBatchAsync(1, cancellationToken, ZLinkApplicationJobOrigin.Remote)
                 .ConfigureAwait(false);
             lock (_socketGate)
             {
                 if (cancellationToken.IsCancellationRequested)
                     return;
-                Interlocked.Exchange(ref _reservedRawApplicationAdmission, admission)?.Dispose();
-                admission = null;
+                Interlocked.Add(ref _reservedRawApplicationPermits, reservation.Detach());
                 SignalReceiveOwnerUnderLock();
             }
         }
@@ -7296,7 +7304,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         catch (ObjectDisposedException) { }
         finally
         {
-            admission?.Dispose();
+            reservation.Dispose();
         }
     }
 
@@ -13743,6 +13751,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         // Register on the submitting turn; the queue posts publications in
         // grant order without waiting for the destination lane.
         var acquisition = _applicationJobQueue!.AcquireAndPostAsync(
+            GetPermitPayloadBytes(record),
             cancellationToken,
             _operationLane,
             admission =>
@@ -13861,6 +13870,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ?? throw new InvalidOperationException(
             "Queued mesh records must carry application payload bytes."
         );
+
+    private static long GetPermitPayloadBytes(MeshReceiveRecord record) =>
+        (long)Math.Min(GetApplicationPayloadBytes(record), long.MaxValue);
 
     private static ulong SumParts(IReadOnlyList<Message> parts, int firstPart)
     {

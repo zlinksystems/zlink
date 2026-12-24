@@ -634,6 +634,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
+            submission.TryWithdraw();
             if (sent)
                 EndSentRequest();
         }
