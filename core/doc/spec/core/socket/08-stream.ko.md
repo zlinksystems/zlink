@@ -132,7 +132,10 @@ record는 `zlink_completion_recv()`로 받는다.
 유효한 `target_rid_`에 길이 0인 단일 part를 routed 송신하면 byte record를 보내지 않고 해당
 peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된다.
 
-연결을 찾을 수 없으면 `ZLINK_SUBMIT_NOT_CONNECTED`를 반환한다. 전체 결과 대응은
+지정한 RID의 연결이 없거나 종료 중이면 `NONE`과 `DONTWAIT` 모두 기다리지 않고
+`ZLINK_SUBMIT_NOT_CONNECTED`, `errno == EHOSTUNREACH`를 반환한다. 재연결은 새 RID를 사용하므로
+기다려도 그 RID로 보낼 수 없다. HWM 때문에 기다리던 `NONE`은 그 사이 연결이 끊기면 남은
+`SNDTIMEO`를 기다리지 않고 `ZLINK_SUBMIT_NOT_CONNECTED`, `errno == ENOTCONN`으로 끝난다. 전체 결과 대응은
 [errno map](../03-errors.ko.md#result와-errno-대응)을 따른다.
 
 ### 4.1 UDP endpoint와 비신뢰 송신

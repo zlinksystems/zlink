@@ -15,6 +15,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Fixed
 
 - A message of several parts whose last part exceeds the receive HWM is received once the messages before it have been read. Before, if an earlier message was still unread when it arrived, it was never received, and neither was anything behind it on that connection. This also affected a published event with one body part, because the topic is a part of its own (#56).
+- A STREAM send with `ZLINK_SEND_FLAGS_NONE` to a RID whose connection is gone returns `ZLINK_SUBMIT_NOT_CONNECTED` at once. Before, it waited for the whole `SNDTIMEO` and returned `ZLINK_SUBMIT_BACKPRESSURED`. A STREAM reconnect uses a new RID, so the wait could never succeed (#1023).
 
 ## [1.34.0]
 

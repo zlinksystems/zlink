@@ -459,6 +459,13 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
   completion_submit_wait_context_t &wait_)
 {
     const bool has_routed_target = transient_routed_target_or_null_ != NULL;
+    // A STREAM RID names one physical connection and a reconnect gets a new
+    // one, so waiting helps only while that connection is out of credit.
+    const bool target_can_reconnect = options.type != ZLINK_CORE_SOCKET_STREAM;
+    const auto worth_waiting = [target_can_reconnect] (int err_) {
+        return err_ == EAGAIN
+               || (target_can_reconnect && retryable_logical_send_errno (err_));
+    };
     bool transient_raw_target = has_routed_target;
     std::optional<routed_send_target_key_t> materialized_routed_target;
     const routed_send_target_key_t *target =
@@ -513,7 +520,7 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             admission_errno = errno;
 
             if (transient_raw_target && admission_rc != 0
-                && retryable_logical_send_errno (admission_errno)) {
+                && worth_waiting (admission_errno)) {
                 try {
                     materialized_routed_target.emplace (
                       transient_routed_target_or_null_->data,
@@ -531,8 +538,7 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
 
             // Register before releasing lifecycle sync so detach/removal
             // cannot publish a terminal handoff between refusal and waiter.
-            if (admission_rc != 0
-                && retryable_logical_send_errno (admission_errno)
+            if (admission_rc != 0 && worth_waiting (admission_errno)
                 && !logical_wait_registered) {
                 if (logical_wait.acquire ()) {
                     logical_wait_registered = true;
@@ -552,8 +558,12 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             errno = explicit_failure;
             return -1;
         }
-        if (!retryable_logical_send_errno (admission_errno)) {
-            errno = admission_errno;
+        if (!worth_waiting (admission_errno)) {
+            // A connection that ends during the wait reports the same errno as
+            // its wait token, also when this attempt sees it first.
+            errno = logical_wait_registered && admission_errno == EHOSTUNREACH
+                      ? ENOTCONN
+                      : admission_errno;
             return -1;
         }
 

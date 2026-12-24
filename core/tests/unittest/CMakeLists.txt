@@ -41,6 +41,7 @@ set(unittests
     unittest_publish_rollback
     unittest_monitor_ready_drain
     unittest_stream_monitor_ready
+    unittest_stream_blocking_disconnect
     unittest_proxy_metadata
     unittest_proxy_close
     unittest_monitor_queue_accounting

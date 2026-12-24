@@ -138,8 +138,11 @@ Routed sending of one zero-length part to a valid `target_rid_` requests
 termination of that peer connection instead of sending a byte record. Success
 also consumes this input slot.
 
-If the connection cannot be found, the function returns
-`ZLINK_SUBMIT_NOT_CONNECTED`. See the [errno map](../03-errors.en.md#result-and-errno-mapping)
+If the specified RID has no connection, or that connection is closing, both `NONE` and
+`DONTWAIT` return `ZLINK_SUBMIT_NOT_CONNECTED` with `errno == EHOSTUNREACH` without waiting.
+Reconnection uses a new RID, so waiting could not make a send to that RID succeed. If the
+connection ends while a `NONE` send waits for the HWM, the send ends at once, without the rest
+of `SNDTIMEO`, with `ZLINK_SUBMIT_NOT_CONNECTED` and `errno == ENOTCONN`. See the [errno map](../03-errors.en.md#result-and-errno-mapping)
 for the complete result mapping.
 
 ### 4.1 UDP endpoint and unreliable send
