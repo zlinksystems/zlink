@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -745,19 +746,27 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     // records behind Close while started continuations retain their turn.
     internal async ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken)
     {
-        var barrier = await TryBeginRelocationBarrierAsync(
-                ZLinkExecutionSealKind.Close,
-                allowActorClaims: false
-            )
-            .ConfigureAwait(false);
-        if (barrier is null)
-        {
+        if (!await TryBeginCloseBoundaryAsync(idleFor: null).ConfigureAwait(false))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "SPOT admission is already sealed by another lifecycle operation."
             );
-        }
+    }
+
+    // An idle Close decides that the Spot is idle in the state-lane turn that places the
+    // seal, so work admitted before the seal keeps the Spot open.
+    internal async ValueTask<bool> TryBeginCloseBoundaryAsync(TimeSpan? idleFor)
+    {
+        var barrier = await TryBeginRelocationBarrierAsync(
+                ZLinkExecutionSealKind.Close,
+                allowActorClaims: false,
+                idleFor: idleFor
+            )
+            .ConfigureAwait(false);
+        if (barrier is null)
+            return false;
         MarkBarrierBoundary(barrier.Generation);
+        return true;
     }
 
     internal bool HasPendingAcceptedState(Func<object, bool> predicate) =>
@@ -773,15 +782,35 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             _queue.HasPendingAcceptedStateOrCloseApplicationAdmission(predicate)
         );
 
-    internal ValueTask<bool> VisitPendingAcceptedStateAsync(
+    // `commit` runs in the queue turn and calls back, possibly from another lane, to visit.
+    internal async ValueTask VisitPendingAcceptedStateAsync(
         ZLinkSpotSerialExecutor? successor,
-        Action<object> visit
-    ) =>
-        _queue.RunOnSharedGateAsync(() =>
-        {
-            _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
-            return true;
-        });
+        Action<object> visit,
+        Action<Action> commit
+    )
+    {
+        var failure = await _queue
+            .RunOnSharedGateAsync(() =>
+            {
+                var turn = ZLinkSerialTurn.Current;
+                try
+                {
+                    commit(() =>
+                    {
+                        using var scope = turn is null ? default : ZLinkSerialTurn.Push(turn);
+                        _queue.VisitPendingAcceptedStateOnGate(successor?._queue, visit);
+                    });
+                    return null;
+                }
+                catch (Exception error)
+                {
+                    // The caller owns the failure; the queue does not report it.
+                    return ExceptionDispatchInfo.Capture(error);
+                }
+            })
+            .ConfigureAwait(false);
+        failure?.Throw();
+    }
 
     internal Task PendingApplicationCompletion => _queue.ApplicationDrained;
 
@@ -1407,17 +1436,19 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             && _activeApplicationClaims - _activeActorClaims == 0
         );
 
-    // Advisory read for the idle-eviction sweep: a stale atomic read is
-    // tolerated because eviction re-validates before closing, and taking
-    // a state-lane turn here would contend with every message's claim/release.
-    internal bool HasPendingApplicationWork => Volatile.Read(ref _activeApplicationClaims) != 0;
+    // Advisory read that keeps the idle inspection from waiting behind started
+    // work or another seal. It does not decide that the Spot is idle, and a
+    // state-lane turn here would contend with every message's claim/release.
+    internal bool DelaysLifecycleTurn =>
+        Volatile.Read(ref _activeApplicationClaims) != 0
+        || Volatile.Read(ref _relocationBarrier) is not null;
 
-    internal int PendingApplicationCount =>
-        RunBarrierState(() =>
-            _queue.ApplicationPendingCount
-            + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
-            + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
-        );
+    internal int PendingApplicationCount => RunBarrierState(CountPendingApplicationOnStateLane);
+
+    private int CountPendingApplicationOnStateLane() =>
+        _queue.ApplicationPendingCount
+        + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+        + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount);
 
     internal bool HasRelocationBarrier =>
         RunBarrierState(static owner => owner._relocationBarrier is not null, this);
@@ -2247,11 +2278,21 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     private ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
         ZLinkExecutionSealKind kind,
         bool allowActorClaims,
-        ZLinkSpotCloseReason? closeReason = null
+        ZLinkSpotCloseReason? closeReason = null,
+        TimeSpan? idleFor = null
     )
     {
         return RunBarrierStateAsync<ZLinkExecutionBarrierState?>(() =>
         {
+            if (
+                idleFor is { } required
+                && (
+                    CountPendingApplicationOnStateLane() != 0
+                    || Stopwatch.GetElapsedTime(LastApplicationWorkCompletedAt) < required
+                )
+            )
+                return null;
+
             // Host shutdown closes every Spot after the relocation units have ended
             // (host-relocation §14 steps 3-4). A seal left by an uncertain commit has
             // no live owner, so HostShutdown takes it over; the new generation fences

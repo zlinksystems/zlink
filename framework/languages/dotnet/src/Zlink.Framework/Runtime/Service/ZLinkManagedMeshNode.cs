@@ -5667,6 +5667,59 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         )
         {
             if (
+                readyRoute is { InstanceIntent: true }
+                && (!request || operation is not null)
+                && TryFollowInstanceSpotClose(
+                    targetSpotId,
+                    instanceIntent: true,
+                    _routingId,
+                    _lifecycleGeneration,
+                    sourceSpotId,
+                    operation?.OperationId ?? default,
+                    operation?.OperationId.Low ?? 0,
+                    operation?.DeadlineUnixMs,
+                    request,
+                    metadata,
+                    () => parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()),
+                    () =>
+                        RefuseReadyInstanceSpot(
+                            targetSpotId,
+                            targetSpotGeneration,
+                            spot,
+                            _routingId,
+                            request
+                        ),
+                    terminal =>
+                        _ = CompleteManagedOperationAsync(
+                            operation!,
+                            terminal.Result,
+                            (int)terminal.FailureCode,
+                            ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts)
+                        )
+                )
+            )
+                return SubmitResult.Ok;
+            if (readyRoute is { InstanceIntent: true } && (!request || operation is not null))
+            {
+                // A refusal has the same result as one from a remote owner: a request follows the
+                // current authority, and a send leaves its record.
+                var refusal = RefuseReadyInstanceSpot(
+                    targetSpotId,
+                    targetSpotGeneration,
+                    spot,
+                    _routingId,
+                    request
+                );
+                if (request)
+                    CompleteManagedOperation(
+                        operation!,
+                        RequestResult.Conflict,
+                        (int)refusal,
+                        Array.Empty<Message>()
+                    );
+                return SubmitResult.Ok;
+            }
+            if (
                 !request
                 || operation is null
                 || !hasLocalAuthority
@@ -5752,6 +5805,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
+            terminalReply: request && operation is not null
+                ? (result, failure) =>
+                {
+                    _ = CompleteManagedOperationAsync(operation, result, (int)failure, []);
+                    return SubmitResult.Ok;
+                }
+                : null,
             readyInstanceRoute: readyRoute
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
@@ -9618,17 +9678,57 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"stateful_spot_rejected source={sourceRid} target_node={stateful.TargetNodeRid} spot={stateful.TargetSpotId} wire_spot_gen={stateful.TargetSpotGeneration} wire_authority_gen={stateful.AuthorityOwnerGeneration} wire_lease_gen={stateful.OwnerLeaseGeneration} has_spot={hasTargetSpot} local_spot_gen={(hasTargetSpot ? spot!.LifecycleGeneration : 0)} local_authority_gen={(hasTargetSpot ? spot!.AuthorityOwnerGeneration : 0)} local_lease_gen={localOwnerLeaseGeneration}"
                 );
+                if (
+                    stateful.MessageFollowHopCount == 0
+                    && stateful.ReadyInstanceRoute is { } readyRoute
+                    && (request || readyRoute.InstanceIntent)
+                )
+                {
+                    var arrived = rawPayload;
+                    if (
+                        TryFollowInstanceSpotClose(
+                            stateful.TargetSpotId,
+                            readyRoute.InstanceIntent,
+                            sourceRid,
+                            sourceGeneration,
+                            sourceSpotId,
+                            stateful.OperationId,
+                            stateful.Correlation,
+                            deadlineUnixMs: null,
+                            request,
+                            rawMetadata,
+                            () =>
+                                Enumerable
+                                    .Range(0, arrived.Count)
+                                    .Select(index =>
+                                        (ReadOnlyMemory<byte>)arrived.GetSpan(index).ToArray()
+                                    ),
+                            () =>
+                                RefuseReadyInstanceSpot(
+                                    stateful.TargetSpotId,
+                                    stateful.TargetSpotGeneration,
+                                    spot,
+                                    sourceRid,
+                                    request
+                                ),
+                            terminal =>
+                                ReplyAndDispose(
+                                    terminal,
+                                    parts => Reply(terminal.Result, 0, parts),
+                                    (result, code) => Reply(result, code, Array.Empty<Message>())
+                                )
+                        )
+                    )
+                        return false;
+                }
                 if (instanceReadyRoute)
                 {
-                    var failureCode =
-                        hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
-                            ? Pb.FrameworkErrorCode.SpotGenerationStale
-                            : Pb.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(
+                    var failureCode = RefuseReadyInstanceSpot(
                         stateful.TargetSpotId,
+                        stateful.TargetSpotGeneration,
+                        spot,
                         sourceRid,
-                        request,
-                        failureCode
+                        request
                     );
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
@@ -9775,6 +9875,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
+            terminalReply: request
+                ? (result, failure) => Reply(result, failure, Array.Empty<Message>())
+                : null,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
@@ -9855,28 +9958,241 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
+    internal bool IsSpotActive(ZLinkSpotId spotId) =>
+        _spots.TryGetValue(spotId, out var spot) && spot.IsActive;
+
+    // The message was accepted while its Spot received, and the Spot is gone now. It ends as a
+    // message that arrives for an absent Spot does.
+    internal void EndUnreceivedSpotMessage(
+        string targetSpotId,
+        MeshReceiveRecord record,
+        ZLinkBackendRouteReceived route
+    )
+    {
+        using var received = route;
+        var request = record.Kind == MeshRecordKind.SpotRequest;
+        var readyRoute = record.MessageFollowHopCount == 0 ? record.ReadyInstanceRoute : null;
+        if (
+            readyRoute is not null
+            && (request || readyRoute.InstanceIntent)
+            && TryFollowInstanceSpotClose(
+                targetSpotId,
+                readyRoute.InstanceIntent,
+                record.SourceNodeRid,
+                record.SourceBindingGeneration,
+                record.SourceSpotId,
+                record.OperationId,
+                record.ReplyRouteId,
+                record.DeadlineUnixMs == 0 ? null : record.DeadlineUnixMs,
+                request,
+                record.ApplicationMetadata,
+                () => route.Parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()),
+                Refuse,
+                Reply
+            )
+        )
+            return;
+
+        var notFound = readyRoute is null || IsLocalTarget(record.SourceNodeRid);
+        if (notFound && !(readyRoute is { InstanceIntent: true }))
+        {
+            if (request)
+                record.ReplyTerminal(
+                    RequestResult.NotFound,
+                    (uint)Pb.FrameworkErrorCode.SpotRouteNotFound
+                );
+            else
+                ReportReadyInstanceSpotRejection(
+                    targetSpotId,
+                    record.SourceNodeRid,
+                    request,
+                    Pb.FrameworkErrorCode.SpotRouteNotFound,
+                    surface: readyRoute is null
+                        ? ZLinkDispatchErrorSurface.SpotRoute
+                        : ZLinkDispatchErrorSurface.InstanceSpot
+                );
+            return;
+        }
+        var refusal = Refuse();
+        if (request)
+            record.ReplyTerminal(RequestResult.Conflict, (uint)refusal);
+
+        Pb.FrameworkErrorCode Refuse() =>
+            RefuseReadyInstanceSpot(
+                targetSpotId,
+                readyRoute!.Authority.ObjectGeneration,
+                null,
+                record.SourceNodeRid,
+                request
+            );
+
+        void Reply(InstanceSpotActivationTerminal terminal) =>
+            ReplyAndDispose(
+                terminal,
+                parts => record.Reply(parts),
+                (result, code) => record.ReplyTerminal(result, code)
+            );
+    }
+
+    private static void ReplyAndDispose(
+        InstanceSpotActivationTerminal terminal,
+        Func<IReadOnlyList<Message>, SubmitResult> reply,
+        Func<RequestResult, uint, SubmitResult> replyFailure
+    )
+    {
+        if (terminal.Result != RequestResult.Ok)
+        {
+            replyFailure(terminal.Result, (uint)terminal.FailureCode);
+            return;
+        }
+        var parts = ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
+        try
+        {
+            reply(parts);
+        }
+        finally
+        {
+            DisposeParts(parts);
+        }
+    }
+
+    // Spot messaging §7: a message on a Ready route can arrive while this owner closes the
+    // Spot and no longer receives for it. The activation target then decides where it runs.
+    // False means that this owner is not closing the Spot.
+    private bool TryFollowInstanceSpotClose(
+        string targetSpotId,
+        bool instanceIntent,
+        RoutingId sourceRid,
+        ulong sourceGeneration,
+        string sourceSpotId,
+        MeshOperationId operationId,
+        ulong replyRouteId,
+        ulong? deadlineUnixMs,
+        bool request,
+        Pb.MetadataFrame? metadata,
+        Func<IEnumerable<ReadOnlyMemory<byte>>> copyPayload,
+        Func<Pb.FrameworkErrorCode> refuse,
+        Action<InstanceSpotActivationTerminal> reply
+    )
+    {
+        if (
+            Volatile.Read(ref _instanceSpotActivationTarget) is not { } target
+            || !target.IsClosing(targetSpotId)
+        )
+            return false;
+        var followed = target.FollowCloseAsync(
+            new InstanceSpotActivationOperation(
+                new InstanceSpotActivationTarget(
+                    _meshName,
+                    _routingId,
+                    _lifecycleGeneration,
+                    targetSpotId,
+                    string.Empty,
+                    "0"
+                ),
+                sourceRid,
+                sourceGeneration,
+                sourceSpotId,
+                request ? operationId : NextStandaloneOperationId(),
+                request,
+                request ? replyRouteId : 0,
+                deadlineUnixMs
+                    ?? checked(
+                        (ulong)
+                            _deadlineTimeProvider
+                                .GetUtcNow()
+                                .Add(DefaultServiceRequestTimeout)
+                                .ToUnixTimeMilliseconds()
+                    )
+            ),
+            instanceIntent,
+            metadata,
+            copyPayload().ToArray(),
+            _stop?.Token ?? CancellationToken.None
+        );
+        if (!RunInboundOperation(CompleteAsync))
+            _ = CompleteAsync();
+        return true;
+
+        async Task CompleteAsync()
+        {
+            try
+            {
+                var terminal = await followed.ConfigureAwait(false);
+                if (!request)
+                {
+                    if (terminal is null)
+                        refuse();
+                    return;
+                }
+                reply(
+                    terminal
+                        ?? new InstanceSpotActivationTerminal(RequestResult.Conflict, refuse(), [])
+                );
+            }
+            catch (Exception error)
+            {
+                var failure = ZLinkRequestFailureMapper.TargetFailureReply(error);
+                ReportReadyInstanceSpotRejection(
+                    targetSpotId,
+                    sourceRid,
+                    request,
+                    failure.FailureCode,
+                    error
+                );
+                if (request)
+                    reply(
+                        new InstanceSpotActivationTerminal(failure.Result, failure.FailureCode, [])
+                    );
+            }
+        }
+    }
+
+    // The one refusal of a Ready Instance Spot route that this owner no longer serves
+    // (Spot messaging §9), for local and remote callers.
+    private Pb.FrameworkErrorCode RefuseReadyInstanceSpot(
+        string targetSpotId,
+        ulong targetSpotGeneration,
+        ZLinkManagedSpot? spot,
+        RoutingId sourceRid,
+        bool request
+    )
+    {
+        var failureCode =
+            spot is not null && spot.LifecycleGeneration < targetSpotGeneration
+                ? Pb.FrameworkErrorCode.SpotGenerationStale
+                : Pb.FrameworkErrorCode.SpotMoving;
+        ReportReadyInstanceSpotRejection(targetSpotId, sourceRid, request, failureCode);
+        return failureCode;
+    }
+
     private void ReportReadyInstanceSpotRejection(
         string targetSpotId,
         RoutingId sourceRid,
         bool request,
-        Pb.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode,
+        Exception? failure = null,
+        ZLinkDispatchErrorSurface surface = ZLinkDispatchErrorSurface.InstanceSpot
     )
     {
         if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
             reporter.Report(
                 new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.InstanceSpot,
+                    surface,
                     request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
-                    ZLinkDispatchErrorReason.StaleTarget,
+                    failure is null
+                        ? ZLinkDispatchErrorReason.StaleTarget
+                        : ZLinkDispatchErrorReporter.ReasonFrom(failure),
                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     PacketName: null,
                     SpotId: targetSpotId,
                     SourceRid: sourceRid.ToString(),
-                    Exception: ZLinkRequestFailureMapper.CreateCompletionException(
-                        RequestResult.Conflict,
-                        (int)failureCode,
-                        "Ready Instance Spot owner fence"
-                    ),
+                    Exception: failure
+                        ?? ZLinkRequestFailureMapper.CreateCompletionException(
+                            RequestResult.Conflict,
+                            (int)failureCode,
+                            "Ready Instance Spot owner fence"
+                        ),
                     MeshName: _logicalMulticastMeshName
                 )
             );

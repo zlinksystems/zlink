@@ -187,7 +187,10 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
 
     internal async ValueTask UnregisterSpotAsync(string spotId, SpotDispatchState state)
     {
-        RemoveSpotRegistration(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)), state);
+        // A route is queued under the same lock while its state is registered, so nothing is
+        // queued behind the drain below.
+        lock (state.Routes)
+            RemoveSpotRegistration(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)), state);
         var failures = new ZLinkFailureCollector();
         var pending = new List<Task>();
         if (!state.Routes.IsEmpty && state.DispatchHandler is not null)
@@ -687,9 +690,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ref SpotDispatchState? routeDispatch
     )
     {
-        var state = ResolveSpotState(
-            string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId
-        );
+        var targetSpotId = string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId;
         var reply = record.Kind
             is MeshRecordKind.NodeRequest
                 or MeshRecordKind.ChannelRequest
@@ -720,8 +721,36 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             instanceIntent: record.InstanceIntent,
             readyInstanceRoute: record.ReadyInstanceRoute
         );
-        state.Routes.Enqueue(route);
-        routeDispatch = state;
+        if (TryQueueRoute(targetSpotId, route) is { } state)
+            routeDispatch = state;
+        else
+            // This node accepted the message for a Spot that stopped receiving before the
+            // message left the node mailbox.
+            ((ZLinkManagedMeshNode)_node).EndUnreceivedSpotMessage(targetSpotId, record, route);
+    }
+
+    private SpotDispatchState? TryQueueRoute(string spotId, ZLinkBackendRouteReceived route)
+    {
+        var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
+        while (true)
+        {
+            if (
+                !_spots.TryGetValue(key, out var state)
+                && _node is ZLinkManagedMeshNode node
+                && !node.IsSpotActive(key)
+            )
+                return null;
+            state ??= RegisterSpot(key);
+            lock (state.Routes)
+                if (
+                    _spots.TryGetValue(key, out var registered)
+                    && ReferenceEquals(registered, state)
+                )
+                {
+                    state.Routes.Enqueue(route);
+                    return state;
+                }
+        }
     }
 
     // Node/channel-addressed records (owned by the node). Requests carry the reply
