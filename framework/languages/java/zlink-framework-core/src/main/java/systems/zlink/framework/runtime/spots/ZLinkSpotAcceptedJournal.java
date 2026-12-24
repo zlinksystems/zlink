@@ -5,6 +5,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.Publication;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
@@ -28,7 +29,7 @@ final class ZLinkSpotAcceptedJournal {
     }
 
     static Record decode(WireRecord encoded) {
-        if (ZLinkServiceFrozenRecordCodec.isCanonical(encoded)) {
+        if (ZLinkServiceFrozenRecordCodec.isSpotRecord(encoded)) {
             var decoded = ZLinkServiceFrozenRecordCodec.decodeSpot(encoded);
             return new Record(
                     ZLinkBackendRequestResult.OK,
@@ -43,7 +44,8 @@ final class ZLinkSpotAcceptedJournal {
                     decoded.sourceOwnerId(),
                     decoded.sourceOwnerLeaseGeneration(),
                     decoded.sourceNodeGeneration(),
-                    decoded.objectGeneration());
+                    decoded.objectGeneration(),
+                    decoded.publication());
         }
         throw new IllegalArgumentException(
                 "accepted Spot journal record is not canonical relocation wire");
@@ -65,6 +67,7 @@ final class ZLinkSpotAcceptedJournal {
         }
     }
 
+    /** {@code publication} is set only for a publish, which has no target generation or reply. */
     record Record(
             ZLinkBackendRequestResult result,
             Optional<RoutingId> routingId,
@@ -77,7 +80,8 @@ final class ZLinkSpotAcceptedJournal {
             String sourceOwnerId,
             long sourceOwnerLeaseGeneration,
             long sourceNodeGeneration,
-            long objectGeneration) {
+            long objectGeneration,
+            Publication publication) {
         Record {
             // sourceNodeGeneration is a node lifecycle-generation opaque
             // equality token (.NET ulong, spec 01-glossary "Lifecycle
@@ -89,7 +93,7 @@ final class ZLinkSpotAcceptedJournal {
                     || sourceOwnerId.isBlank()
                     || sourceOwnerLeaseGeneration <= 0
                     || sourceNodeGeneration == 0
-                    || objectGeneration <= 0) {
+                    || (publication == null && objectGeneration <= 0)) {
                 throw new IllegalArgumentException("accepted Spot source fence is invalid");
             }
             applicationMetadata =

@@ -884,6 +884,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         }
 
                         @Override
+                        public void requireReplayable(
+                                ZLinkCanonicalRelocationProtocol.ObjectFence unit,
+                                WireRecord frozenRecord) {
+                            endpoint.requireReplayable(unit, frozenRecord);
+                        }
+
+                        @Override
                         public CompletionStage<Void> stageRelayedRecord(
                                 ZLinkSpotRetireControl.StageRequest request,
                                 WireRecord frozenRecord) {

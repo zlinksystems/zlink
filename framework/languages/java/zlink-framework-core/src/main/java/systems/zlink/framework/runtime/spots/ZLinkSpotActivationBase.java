@@ -37,6 +37,9 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             ZLinkSpotAcceptedJournal.Record record,
             Function<ZLinkBackendReceived, CompletionStage<Void>> dispatch) {
         Objects.requireNonNull(record, "record");
+        if (record.publication() != null) {
+            return replayPublication(record).thenApply(ignored -> List.of());
+        }
         CompletableFuture<List<byte[]>> reply = new CompletableFuture<>();
         List<Message> parts = record.parts().stream().map(Message::from).toList();
         var received =
@@ -68,6 +71,22 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         record.requestSequence().isPresent()
                                 ? reply
                                 : CompletableFuture.completedFuture(List.of()));
+    }
+
+    /**
+     * Runs a relocated publish through the dispatch an ordinary subscription uses, under one
+     * application job permit like the other replayed records.
+     */
+    private CompletionStage<Void> replayPublication(ZLinkSpotAcceptedJournal.Record record) {
+        return host.admitApplicationJob(
+                () ->
+                        dispatchSpotSubscription(
+                                new ZLinkBackendTopicMessage(
+                                        record.routingId(),
+                                        record.publication().channelName(),
+                                        record.publication().topic(),
+                                        record.applicationMetadata(),
+                                        record.parts().stream().map(Message::from).toList())));
     }
 
     static <T> CompletionStage<T> finishCleanup(Throwable failure, CompletionStage<T> cleanup) {
