@@ -678,7 +678,14 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
   }
 
   writeReply(reply: unknown): void {
-    const parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
+    let parts: ReturnType<typeof encodeChannelReplyParts>;
+    try {
+      parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
+    } catch (error) {
+      // Encoding failed before submission, so the request still owns its reply token.
+      this.writeError(error);
+      return;
+    }
     try {
       this.dispatcher.submitReplyParts(
         this.router,
