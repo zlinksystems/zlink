@@ -205,6 +205,87 @@ class CompletionRaceContractTest {
         CompletionNativeFixture.runProbe(Retry.class);
     }
 
+    @Test
+    void withdrawBeforeAdmission() throws Exception {
+        CompletionNativeFixture.runProbe(Withdrawal.class);
+    }
+
+    static class Withdrawal {
+        public static void main(String[] args) throws Throwable {
+            var core = new CompletionNativeFixture();
+            try (Context ctx = Zlink.createContext(); DealerSocket socket = ctx.createDealerSocket()) {
+                var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
+                long id = 30;
+                for (boolean cancelReply : List.of(false, true)) {
+                    for (var result : List.of(SubmitResult.INVALID_STATE, SubmitResult.OK,
+                            SubmitResult.BACKPRESSURED, SubmitResult.NOT_FOUND)) {
+                        core.armAdmissionGate();
+                        core.attempts.add(new CompletionNativeFixture.Attempt(
+                            SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, ++id));
+                        var request = socket.request().message(Message.from("request"))
+                            .timeout(TIMEOUT).submit();
+                        var admission = request.admitted().toCompletableFuture();
+                        var reply = request.reply().toCompletableFuture();
+                        var selected = cancelReply ? reply : admission;
+                        var first = core.submissions.getLast();
+                        if (result == SubmitResult.INVALID_STATE) {
+                            assertTrue(selected.cancel(false));
+                            assertNull(owner.pending.find(first.context()));
+                            core.writable(first, 0, 0);
+                            CompletionNativeFixture.drain(owner);
+                        } else {
+                            core.writable(first, 0, 0);
+                            int errno = switch (result) {
+                                case OK -> 0;
+                                case BACKPRESSURED -> NativeErrno.EAGAIN;
+                                default -> NativeErrno.ENOENT;
+                            };
+                            core.attempts.add(new CompletionNativeFixture.Attempt(result, errno,
+                                result == SubmitResult.NOT_FOUND ? 0 : ++id, true));
+                            var drain = new FutureTask<Integer>(() -> CompletionNativeFixture.drain(owner));
+                            Thread.ofPlatform().start(drain);
+                            try {
+                                assertTrue(core.admissionEntered.await(MS, TimeUnit.MILLISECONDS));
+                                assertTrue(selected.cancel(false));
+                            } finally {
+                                core.releaseAdmission.countDown();
+                            }
+                            drain.get(MS, TimeUnit.MILLISECONDS);
+                            if (result == SubmitResult.BACKPRESSURED) {
+                                core.writable(core.submissions.getLast(), 0, 0);
+                                CompletionNativeFixture.drain(owner);
+                            }
+                        }
+                        if (result == SubmitResult.NOT_FOUND) {
+                            for (var stage : List.of(admission, reply))
+                                assertEquals(result, assertInstanceOf(ZlinkSubmitException.class,
+                                    CompletionNativeFixture.failure(stage)).getResult());
+                        } else {
+                            if (result == SubmitResult.OK)
+                                admission.get(MS, TimeUnit.MILLISECONDS);
+                            else
+                                assertTrue(admission.isCancelled());
+                            assertTrue(reply.isCancelled());
+                        }
+                        core.verifySubmissions();
+                    }
+                }
+                core.attempts.add(new CompletionNativeFixture.Attempt(
+                    SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, ++id));
+                var send = socket.send().message(Message.from("stop")).submit()
+                    .admitted().toCompletableFuture();
+                assertTrue(send.cancel(false));
+                core.writable(core.submissions.getLast(), 0, 0);
+                CompletionNativeFixture.drain(owner);
+                assertTrue(send.isCancelled());
+                core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 0));
+                socket.send().message(Message.from("next")).submit().admitted()
+                    .toCompletableFuture().get(MS, TimeUnit.MILLISECONDS);
+                core.verify(11);
+            }
+        }
+    }
+
     static class Retry {
         public static void main(String[] args) throws Throwable {
             var core = new CompletionNativeFixture();
@@ -237,7 +318,7 @@ class CompletionRaceContractTest {
                     Thread runner = callback.get(MS, TimeUnit.MILLISECONDS);
                     assertEquals(1, calls.get());
                     if (result == SubmitResult.OK)
-                        assertTrue(admission.isCancelled());
+                        assertNull(admission.get(MS, TimeUnit.MILLISECONDS));
                     else
                         assertEquals(result, assertInstanceOf(ZlinkSubmitException.class,
                             CompletionNativeFixture.failure(admission)).getResult());
