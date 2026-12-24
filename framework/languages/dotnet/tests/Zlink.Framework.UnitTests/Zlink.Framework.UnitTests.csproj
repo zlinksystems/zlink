@@ -60,6 +60,7 @@
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
+        <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionSendTests.cs"/>
         <Compile Include="Runtime/BoundSessionSendFixture.cs"/>
         <Compile Include="Runtime/BoundSessionSendIngressTests.cs"/>
