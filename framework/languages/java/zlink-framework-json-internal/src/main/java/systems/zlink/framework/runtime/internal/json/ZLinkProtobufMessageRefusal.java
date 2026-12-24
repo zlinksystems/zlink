@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.SerializationConfig;
@@ -108,6 +109,17 @@ public final class ZLinkProtobufMessageRefusal {
         public Object deserialize(JsonParser parser, DeserializationContext context)
                 throws IOException {
             throw ZLinkJsonDiagnostic.protobufDecode(parser, type);
+        }
+
+        // Jackson asks this instead of deserialize for a JSON null. A nullable field may be null,
+        // but a message type as the whole value is always refused.
+        @Override
+        public Object getNullValue(DeserializationContext context) throws JsonMappingException {
+            JsonParser parser = context.getParser();
+            if (parser.getParsingContext().inRoot()) {
+                throw ZLinkJsonDiagnostic.protobufDecode(parser, type);
+            }
+            return null;
         }
     }
 }

@@ -90,9 +90,11 @@ final class ZLinkProtobufInJsonTest {
     @ParameterizedTest
     @ValueSource(classes = {StringValue.class, ListValue.class, Empty.class, MessageLite.class})
     void decodeRefusesAMessageType(Class<?> type) {
-        var failure = assertThrows(IllegalArgumentException.class, () -> decode("{}", type));
+        for (String json : List.of("{}", "null")) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> decode(json, type));
 
-        assertEquals(refusedDecode(type, "$", type), failure.getMessage());
+            assertEquals(refusedDecode(type, "$", type), failure.getMessage());
+        }
     }
 
     @Test
