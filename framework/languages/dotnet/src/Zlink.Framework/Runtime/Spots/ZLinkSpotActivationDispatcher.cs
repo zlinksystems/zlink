@@ -444,7 +444,7 @@ internal sealed class ZLinkSpotActivationDispatcher
         string channelName,
         ZLinkAcceptedWorkAdmission admission,
         ZLinkFrameworkRuntime runtime,
-        (string SpotId, string Source, Task Completion)? committedClose = null
+        (string SpotId, string Cause, Task Completion)? committedClose = null
     )
     {
         using (received)
@@ -502,7 +502,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                         CorrelationId: header.CorrelationId,
                         Exception: new ZLinkFrameworkException(
                             errorKind,
-                            $"{message} Close reason: {ZLinkSpotCloseReason.ExplicitClose} via {close.Source}."
+                            $"{message} Close reason: {close.Cause}."
                         ),
                         ActivationState: "closing",
                         FlowId: flowValue?.FlowId,
