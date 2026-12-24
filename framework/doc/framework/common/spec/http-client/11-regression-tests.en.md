@@ -27,8 +27,10 @@ percent-encoding · default header + per-request override ·
 Basic/Bearer injection.
 
 **body**: typed JSON round trip · raw · form · multipart · body source
-exclusion violation → `ProtocolError` · whether streaming upload is
-actually chunked (raw socket verification).
+exclusion violation → `ProtocolError` · a Protobuf message as the value
+itself, in a field, a list, a map, or two levels deep of a typed JSON body
+→ `ProtocolError` and no request reaches the server · whether streaming
+upload is actually chunked (raw socket verification).
 
 **Response**: HEAD empty body · typed null body for 204/empty success ·
 typed status ≥ 400 → `InternalFailure` · malformed JSON →

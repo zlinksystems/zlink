@@ -48,6 +48,13 @@ request. The semantics are the same as the per-attempt timeout in
   cpp `to_json` (nlohmann ADL), dotnet codec registry (default
   `System.Text.Json` Web), java/kotlin Jackson, node
   `JSON.stringify`.
+- **When a typed JSON body holds a Protobuf message, nothing is sent and the request ends with `ProtocolError`.** The
+  value itself, fields, lists, maps, and anything deeper are all checked. Turning it into JSON as it is would lose
+  Protobuf fields without an error or change their shape. What counts as a Protobuf message, and what the error
+  message says, are the same as on the server ([Message model](../server/00-foundation/05-message-model.en.md)). In C++
+  it fails to compile, because a Protobuf message has no `to_json`. This doesn't apply when a Protobuf codec registered
+  in the dotnet codec registry encodes a top-level message. To send Protobuf, encode it and send the bytes as a raw
+  body.
 - A streaming provider is pull-based: it returns a chunk, and signals
   end with the language-idiomatic "none" value (cpp `std::nullopt`,
   dotnet/java/kotlin/node `null`).

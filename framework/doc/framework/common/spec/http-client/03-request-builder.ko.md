@@ -43,6 +43,11 @@ client builder(one-shot) 양쪽에서 동일 이름으로 제공한다.
 - typed JSON 직렬화는 언어 codec 계층에 위임한다: cpp `to_json`(nlohmann ADL),
   dotnet codec registry(기본 `System.Text.Json` Web), java/kotlin Jackson,
   node `JSON.stringify`.
+- **typed JSON body에 Protobuf message가 있으면 보내지 않고 `ProtocolError`로 끝난다.** 값 자체, 필드, 목록, map과 더 깊은 곳을
+  모두 본다. 그대로 JSON으로 바꾸면 Protobuf의 필드가 오류 없이 사라지거나 모양이 달라지기 때문이다. 무엇을 Protobuf message로 보는지와
+  오류 메시지에 적는 것은 서버의 규칙([Message model](../server/00-foundation/05-message-model.ko.md))과 같다. C++는 Protobuf
+  message에 `to_json`이 없어 compile에 실패한다. dotnet의 codec registry에 등록한 Protobuf codec이 최상위 message를 encode하는 것에는
+  적용하지 않는다. Protobuf를 보내려면 encode한 bytes를 raw body로 보낸다.
 - streaming provider는 pull형이다: chunk를 반환하고, 종료를 언어 관용의
   "없음" 값으로 알린다(cpp `std::nullopt`, dotnet/java/kotlin/node `null`).
 - streaming 업로드는 rewind가 불가능하므로 retry와 redirect 재전송에서
