@@ -1,0 +1,19 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -173,14 +173,14 @@
+             return spotTurnEnd;
+         var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+         return
+-            ZLinkBoundSessionDispatchScope.TrySubmitDeferred(
++            ZLinkBoundSessionDispatchScope.TryDefer(
+                 state.ActorId,
+                 _ =>
+                 {
+                     replied.TrySetResult();
+                     return ValueTask.CompletedTask;
+                 }
+-            ) == ZLinkOneWaySubmitStatus.Submitted
++            )
+             ? Task.WhenAll(replied.Task, spotTurnEnd ?? Task.CompletedTask)
+             : spotTurnEnd;
+     }

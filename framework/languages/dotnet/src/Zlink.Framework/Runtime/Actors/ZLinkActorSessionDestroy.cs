@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
@@ -103,9 +104,9 @@ internal sealed partial class ZLinkActorSessionManager
     )
     {
         var closingPublished = false;
+        Exception? failure = null;
         if (operation.Closing is not null)
         {
-            Exception? failure = null;
             try
             {
                 closingPublished = await LocationLifecycle!
@@ -116,32 +117,34 @@ internal sealed partial class ZLinkActorSessionManager
             {
                 failure = exception;
             }
-
-            if (
-                !await state
-                    .ExecuteLockedAsync(
-                        () => state.FinishClosingOnLane(operation, failure),
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false)
-            )
-                return;
         }
 
-        await ObserveActorTeardownAsync(
-                state,
-                nativeActor,
-                StartActorTeardown(
-                    state,
-                    nativeActor,
-                    operation,
-                    callerTurnEnd,
-                    closingPublished,
-                    CancellationToken.None
-                ),
-                reconcile: !closingPublished
+        var teardown = await state
+            .ExecuteLockedAsync(
+                () =>
+                    state.FinishClosingOnLane(
+                        operation,
+                        failure,
+                        PrepareActorTeardown(
+                            state,
+                            nativeActor,
+                            operation,
+                            callerTurnEnd,
+                            closingPublished,
+                            CancellationToken.None
+                        )
+                    ),
+                CancellationToken.None
             )
             .ConfigureAwait(false);
+        if (teardown is not null)
+            await ObserveActorTeardownAsync(
+                    state,
+                    nativeActor,
+                    teardown,
+                    reconcile: !closingPublished
+                )
+                .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -169,14 +172,15 @@ internal sealed partial class ZLinkActorSessionManager
         if (!callerTurns.OfType<ZLinkActorRuntimeState.DispatchOwnership>().Any())
             return spotTurnEnd;
         var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        return ZLinkBoundSessionDispatchScope.TryDefer(
-            state.ActorId,
-            _ =>
-            {
-                replied.TrySetResult();
-                return ValueTask.CompletedTask;
-            }
-        )
+        return
+            ZLinkBoundSessionDispatchScope.TrySubmitDeferred(
+                state.ActorId,
+                _ =>
+                {
+                    replied.TrySetResult();
+                    return ValueTask.CompletedTask;
+                }
+            ) == ZLinkOneWaySubmitStatus.Submitted
             ? Task.WhenAll(replied.Task, spotTurnEnd ?? Task.CompletedTask)
             : spotTurnEnd;
     }
@@ -190,13 +194,22 @@ internal sealed partial class ZLinkActorSessionManager
             !TryGetState(actorId, out var state)
             || !state.IsTeardownPending
             || CurrentDestroyTurns(state) is not { Length: > 0 } turns
-            || !await state
-                .ExecuteLockedAsync(
-                    () => state.IsDestroyCalledFromOnLane(turns),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false)
         )
+            return;
+
+        var destroy = await state
+            .ExecuteLockedAsync(
+                () => state.FindDestroyCalledFromOnLane(turns),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        if (destroy is not { } operation)
+            return;
+
+        // Closing publication does not wait for the caller's turn (Actor model §6.8).
+        if (operation.Closing is { } closing && await closing.ConfigureAwait(false) is not null)
+            return;
+        if (operation.Completion.IsCompleted)
             return;
 
         throw new ZLinkFrameworkException(

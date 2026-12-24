@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -207,7 +207,7 @@
+             return;
+ 
+         // Closing publication does not wait for the caller's turn (Actor model §6.8).
+-        if (operation.Closing is { } closing && await closing.ConfigureAwait(false) is not null)
++        if (operation.Closing is { IsCompleted: true } closing && await closing.ConfigureAwait(false) is not null)
+             return;
+         if (operation.Completion.IsCompleted)
+             return;
