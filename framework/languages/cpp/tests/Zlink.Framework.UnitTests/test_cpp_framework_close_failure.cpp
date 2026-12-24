@@ -914,6 +914,40 @@ int main (int argc, char **argv)
         assert (failed);
         return 0;
     }
+    // A close failure is recorded, and the MeshNode still completes its stop.
+    if (owner == "mesh-node-stop") {
+        zlink::framework::service_collection_t services;
+        zlink::framework::handler_registry_t handlers;
+        zlink::framework::serializer_registry_t serializers;
+        zlink::framework::zlink_builder_t builder;
+        const auto monitoring = zlink::framework::test::runtime_failure_monitoring ();
+        zlink::framework::detail::bind_zlink_monitoring (builder, monitoring);
+        zlink::framework::zlink_framework_options_t options (services, handlers, serializers,
+                                                             builder);
+        options.add_route_mesh ("close-failure")
+          .listen ("tcp://127.0.0.1:0")
+          .set_routing_id (zlink::routing_id_t::from ("close-failure"));
+        options.apply ();
+        for (const auto &registration :
+             zlink::framework::detail::mesh_node_runtime_t::registrations (builder))
+            registration->core_context = std::make_shared<zlink::context_t> ();
+        const auto mesh =
+          zlink::framework::detail::mesh_node_runtime_t::from (builder, "close-failure");
+        mesh->bind_serializers (serializers);
+        mesh->start ().result ().value ();
+        fail_socket = true;
+        mesh->stop ();
+        assert (!fail_socket);
+        bool failed = false;
+        try {
+            monitoring->runtime_failures->rethrow_if_failed ();
+        }
+        catch (const zlink::close_error_t &) {
+            failed = true;
+        }
+        assert (failed);
+        return 0;
+    }
     if (owner == "timer-destructor") {
         auto failures = std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ();
         const auto before = poller_attempts;

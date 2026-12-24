@@ -634,7 +634,8 @@ final class ZLinkJoinedActorSendAdmissionTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             leaveEntered.complete(
-                    context instanceof DefaultSpotContext owner && owner.isCurrentSpotTurn());
+                    context instanceof DefaultSpotContext owner
+                            && owner.serials.spotQueue.isCurrent());
             return leaveRelease;
         }
     }

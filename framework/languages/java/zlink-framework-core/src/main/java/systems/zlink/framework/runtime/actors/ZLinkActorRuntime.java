@@ -52,6 +52,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -106,7 +107,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -134,22 +134,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 Object createContext,
                 long deadlineUnixMs);
     }
-
-    @FunctionalInterface
-    public interface SourceActorLeaver {
-        CompletionStage<Void> leave(ZLinkActor actor);
-
-        /**
-         * Cleans the source membership captured before a local join changes the actor context.
-         * Existing leavers may keep the legacy behavior.
-         */
-        default CompletionStage<Void> leave(ZLinkActor actor, LocalMoveSource source) {
-            return leave(actor);
-        }
-    }
-
-    /** Source membership captured before a same-process join is committed. */
-    public record LocalMoveSource(Object spotSurface, String spotId) {}
 
     /**
      * Framework-internal view of one captured Actor packet during a failed remote move. The host
@@ -290,8 +274,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
     private Supplier<Object> actorCreateContextSupplier = () -> null;
     private Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier =
-            ignored -> CompletableFuture.completedFuture(null);
-    private SourceActorLeaver sourceActorLeaver =
             ignored -> CompletableFuture.completedFuture(null);
     private LocalActorJoiner localActorJoiner =
             (actor, spotId, request, deadlineNanos) ->
@@ -838,6 +820,43 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             ZLinkFrameworkErrorKind.NOT_FOUND,
                             "Actor Mesh was not found: " + selectedMesh));
         }
+        ZLinkHandlerTurn turn = ZLinkSpotCloseCallAccess.currentHandlerTurn();
+        CompletionStage<Void> destroying =
+                turn == null ? null : dispatches.acceptanceAskedBy(actorId, turn);
+        if (destroying == null) {
+            return submitAdmittedCreate(actorId, actorType, createRequest, getOrCreate, timeout);
+        }
+        // Spec 03-spot-actor/04-actor-model §6.5: that destroy can need the end of this turn, so
+        // the call does not wait for it. A refused destroy leaves the Actor as it was.
+        return destroying
+                .handle((accepted, refused) -> refused == null)
+                .thenCompose(
+                        accepted ->
+                                accepted
+                                        ? CompletableFuture.failedFuture(
+                                                ZLinkFrameworkErrorOrigin.framework(
+                                                        getOrCreate
+                                                                ? ZLinkFrameworkErrorKind
+                                                                        .INVALID_OPERATION
+                                                                : ZLinkFrameworkErrorKind
+                                                                        .ALREADY_EXISTS,
+                                                        "Actor was destroyed in this turn and can be"
+                                                                + " created after the turn ends: "
+                                                                + actorId))
+                                        : submitAdmittedCreate(
+                                                actorId,
+                                                actorType,
+                                                createRequest,
+                                                getOrCreate,
+                                                timeout));
+    }
+
+    private CompletionStage<ZLinkActorCreateResult> submitAdmittedCreate(
+            String actorId,
+            String actorType,
+            ZLinkMessage createRequest,
+            boolean getOrCreate,
+            Duration timeout) {
         CreationSubmitter submitter = creationSubmitter;
         if (submitter != null) {
             return submitter.submit(actorId, actorType, createRequest, getOrCreate, timeout);
@@ -1729,24 +1748,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return packet.reply();
     }
 
-    private static void failHandoffPackets(List<ZLinkActorHandoffPacket> packets, Throwable error) {
-        packets.forEach(
-                packet -> {
-                    if (packet.fail(error)) {
-                        packet.close();
-                    }
-                });
-    }
-
-    private static Throwable unwrapTransferFailure(Throwable error) {
-        Throwable current = error;
-        while ((current instanceof CompletionException || current instanceof ExecutionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
     public boolean claimAcceptedHandoffOperation(
             ZLinkActor actor, long operationHigh, long operationLow) {
         DefaultActorContext context = requireContext(actor);
@@ -1770,29 +1771,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private record AcceptedHandoffOperation(
             long objectGeneration, long operationHigh, long operationLow) {}
 
-    public CompletionStage<Void> leaveSourceForLocalMove(ZLinkActor actor) {
-        LocalMoveSource source = beginLocalMove(actor);
-        return cleanupSourceForLocalMove(actor, source)
-                .thenRun(() -> requireContext(actor).markLeft());
-    }
-
-    public LocalMoveSource beginLocalMove(ZLinkActor actor) {
-        DefaultActorContext context = requireContext(actor);
-        context.beginMove();
-        return new LocalMoveSource(context.currentSpot(), context.joinedSpotId());
-    }
-
-    public CompletionStage<Void> leaveSourceForLocalMove(ZLinkActor actor, LocalMoveSource source) {
-        CompletionStage<Void> cleanup = cleanupSourceForLocalMove(actor, source);
-        return cleanup.thenRun(() -> requireContext(actor).markLeft());
-    }
-
-    public CompletionStage<Void> cleanupSourceForLocalMove(
-            ZLinkActor actor, LocalMoveSource source) {
-        if (source == null || source.spotId() == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return sourceActorLeaver.leave(actor, source);
+    public void beginLocalMove(ZLinkActor actor) {
+        requireContext(actor).beginMove();
     }
 
     void cancelRemoteMove(ZLinkActor actor) {
@@ -2115,19 +2095,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkActor actor,
             RoutingId entryNodeRid,
             String entrySpotId,
-            long entrySpotGeneration) {
-        return commitEntryLocation(
-                actor,
-                entryNodeRid,
-                entrySpotId,
-                entrySpotGeneration,
-                System.nanoTime() + defaultRequestTimeout.toNanos());
-    }
-
-    public CompletionStage<Void> commitEntryLocation(
-            ZLinkActor actor,
-            RoutingId entryNodeRid,
-            String entrySpotId,
             long entrySpotGeneration,
             long deadlineNanos) {
         DefaultActorContext context = requireContext(actor);
@@ -2371,16 +2338,16 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("actor is required");
         }
 
-        boolean ownTurn = dispatches.isCurrent(actor.actorId());
+        var caller = ZLinkActorDispatchSerials.Caller.current();
         return locations.destroy(
                 actor,
                 actorJoinCanonicalMeshNode,
                 defaultRequestTimeout,
-                ref -> destroyLocal(ref, null, ownTurn));
+                ref -> destroyLocal(ref, null, caller));
     }
 
     private CompletionStage<Boolean> destroyLocal(
-            ActorRef actor, ZLinkActor expected, boolean ownTurn) {
+            ActorRef actor, ZLinkActor expected, ZLinkActorDispatchSerials.Caller caller) {
         return ZLinkHandlerStages.fromStageSupplier(
                 () -> {
                     var entry = actorRegistry.entry(actor.actorId());
@@ -2403,7 +2370,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             .destroy(
                                     actorId,
                                     context,
-                                    ownTurn,
+                                    currentDispatchTarget.apply(entry.actor()),
+                                    caller,
                                     () ->
                                             locations.publishActorClosing(
                                                     entry.actorType(),
@@ -2453,7 +2421,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
                                                 .thenRun(context.state::clearRetiredState);
-                                    })
+                                    },
+                                    failure ->
+                                            reportLifecycleFailure(
+                                                    actorId,
+                                                    failure,
+                                                    systems.zlink.framework.runtime.internal
+                                                            .diagnostics.ZLinkDispatchErrorReason
+                                                            .TARGET_CLOSED))
                             .thenApply(ignored -> true);
                 });
     }
@@ -3040,6 +3015,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         enqueueActorLifecycleTurn(
                                 actorRef.actorId(),
                                 () -> {
+                                    var callbackTurn = new ZLinkActorCallbackTurn();
                                     DefaultActorContext context = actorRegistry.context(actor);
                                     if (context == null || !context.state.active()) {
                                         return CompletableFuture.failedFuture(
@@ -3078,9 +3054,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                     (identity, timeout) -> {
                                                         binding.complete(true);
                                                         return hasBoundCallback
-                                                                ? notifySessionBound(
-                                                                        actor, context, identity,
-                                                                        timeout)
+                                                                ? callbackTurn.run(
+                                                                        () ->
+                                                                                notifySessionBound(
+                                                                                        actor,
+                                                                                        context,
+                                                                                        identity,
+                                                                                        timeout))
                                                                 : CompletableFuture.completedFuture(
                                                                         null);
                                                     }));
@@ -4475,13 +4455,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         : disconnectedNotifier;
     }
 
-    public void setSourceActorLeaver(SourceActorLeaver sourceActorLeaver) {
-        this.sourceActorLeaver =
-                sourceActorLeaver == null
-                        ? ignored -> CompletableFuture.completedFuture(null)
-                        : sourceActorLeaver;
-    }
-
     public void setLocalActorJoiner(LocalActorJoiner joiner) {
         localActorJoiner = Objects.requireNonNull(joiner, "joiner");
     }
@@ -4594,8 +4567,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         actorJoinCanonicalMeshNode = meshNode;
         if (meshNode != null && locations.hasStoreResolver()) {
             meshNode.setActorDestroyHandler(
-                    fence ->
-                            locations.receiveDestroy(fence, ref -> destroyLocal(ref, null, false)));
+                    fence -> locations.receiveDestroy(fence, ref -> destroyLocal(ref, null, null)));
         }
     }
 
@@ -4678,11 +4650,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return requireContext(actor).entrySpotNodeRid();
     }
 
-    public boolean isRoutedTransferActor(ZLinkActor actor) {
-        requireContext(actor);
-        return actorRegistry.isRoutedTransfer(actor.context().actorId());
-    }
-
     public String entrySpotId(ZLinkActor actor) {
         return requireContext(actor).entrySpotId();
     }
@@ -4722,11 +4689,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     new ZLinkConfigurationException(
                             "Actor is not owned by this Entry Spot: " + actorId));
         }
-        return destroyLocal(
-                        new ActorRef(actorId, ref.generation(), meshName, entryNodeRid),
-                        actor,
-                        dispatches.isCurrent(actorId))
-                .thenApply(ignored -> null);
+        return ZLinkActorManagerCalls.resumeOnCallingTurn(
+                destroyLocal(
+                                new ActorRef(actorId, ref.generation(), meshName, entryNodeRid),
+                                actor,
+                                ZLinkActorDispatchSerials.Caller.current())
+                        .thenApply(ignored -> null));
     }
 
     public void close() {
@@ -5026,7 +4994,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     "actor is not managed by this runtime: " + actorId);
                         }
                         entry.pendingTransfer = true;
-                        entry.routedTransfer = true;
                         return null;
                     });
         }
@@ -5048,14 +5015,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         }
                         entry.pendingTransfer = false;
                         return true;
-                    });
-        }
-
-        boolean isRoutedTransfer(String actorId) {
-            return inStateLane(
-                    () -> {
-                        ActorEntry entry = byId.get(actorId);
-                        return entry != null && entry.routedTransfer;
                     });
         }
 
@@ -5124,7 +5083,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         private final ZLinkActor actor;
         private final DefaultActorContext context;
         private boolean pendingTransfer;
-        private boolean routedTransfer;
 
         private ActorEntry(String actorType, ZLinkActor actor, DefaultActorContext context) {
             this.actorType = actorType;

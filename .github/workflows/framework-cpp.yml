@@ -301,7 +301,14 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
             -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
           cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
-            --parallel "${BUILD_PARALLEL}" --target install
+            --parallel "${BUILD_PARALLEL}" --target install udp_issuer_unload_tests
+
+      - name: Check that the UDP issuer can be unloaded
+        if: ${{ !inputs.skip_tests }}
+        continue-on-error: ${{ inputs.warm_cache == true }}
+        run: >-
+          ctest --test-dir "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" --output-on-failure
+          --no-tests=error -R '^udp_issuer_unload$'
 
       - name: Build the checkout C++ binding package
         if: ${{ !inputs.skip_tests }}
@@ -654,6 +661,28 @@ jobs:
         run: |
           .\scripts\local-package\cpp\build-windows.ps1 `
             -CorePrefix "${{ steps.core.outputs.prefix }}"
+
+      # As in the Linux job. The tests find the OpenSSL DLL next to the other vcpkg ones; a release
+      # links it statically (.github/actions/udp-issuer).
+      - name: Build the checkout UDP issuer package
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-udp-issuer-build"
+          cmake -S core/udp -B $buildDir -A x64 `
+            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl `
+            "-DCMAKE_PREFIX_PATH=$env:VCPKG_INSTALLED_DIR/x64-windows" `
+            "-DCMAKE_INSTALL_PREFIX=$env:ZLINK_LOCAL_PACKAGE_ROOT/install/zlink-udp-issuer"
+          cmake --build $buildDir --config Release --parallel $env:BUILD_PARALLEL --target zlink_udp_issuer udp_issuer_unload_tests
+          cmake --install $buildDir --config Release
+
+      - name: Check that the UDP issuer can be unloaded
+        continue-on-error: ${{ inputs.warm_cache == true }}
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:VCPKG_INSTALLED_DIR/x64-windows/bin;$env:PATH"
+          ctest --test-dir (Join-Path $env:RUNNER_TEMP "framework-cpp-udp-issuer-build") -C Release `
+            --output-on-failure --no-tests=error -R '^udp_issuer_unload$'
 
       # sccache puts the headers' absolute paths into the key of an MSVC compile. The package roots
       # carry a version, so without this a version bump would miss every file (as on Linux, #6699).
