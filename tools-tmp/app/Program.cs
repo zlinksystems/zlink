@@ -20,6 +20,7 @@ var client = app.Services.GetRequiredService<IZLinkRouteClient>();
 // PROBE=<ms>: the client's own liveness probe (same method, same socket), sent every <ms> instead of every 5 s.
 var probeMs = int.Parse(Environment.GetEnvironmentVariable("PROBE") ?? "0"); long probes = 0, slowProbes = 0; double longestProbe = 0;
 var queues = new List<(string Name, Systems.Zlink.ISocketMonitor Monitor)>();
+var probesOpen = 0; var open3 = Environment.GetEnvironmentVariable("OPEN") == "3";
 if (probeMs > 0)
 {
     const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
@@ -40,7 +41,7 @@ if (probeMs > 0)
     var call = found.GetType().GetMethod("RequestLivenessProbeAsync", all)!; var generation = found.GetType().GetField("_physicalGeneration", all)!.GetValue(found)!; var liveness = found.GetType().GetField("_liveness", all)!.GetValue(found)!;
     Console.WriteLine($"queues watched: {string.Join(", ", queues.Select(q => q.Name))}");
     ulong id = 1_000_000;
-    _ = Task.Run(async () => { while (true) { await Task.Delay(probeMs); _ = Task.Run(async () => { var from = Stopwatch.GetTimestamp(); await (Task)call.Invoke(found, [Interlocked.Increment(ref id), generation, liveness, CancellationToken.None])!; var ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds; Interlocked.Increment(ref probes); if (ms > 300) Interlocked.Increment(ref slowProbes); lock (call) longestProbe = Math.Max(longestProbe, ms); }); } });
+    _ = Task.Run(async () => { while (true) { await Task.Delay(probeMs); if (open3 && Volatile.Read(ref probesOpen) >= 3) continue; Interlocked.Increment(ref probesOpen); _ = Task.Run(async () => { var from = Stopwatch.GetTimestamp(); await (Task)call.Invoke(found, [Interlocked.Increment(ref id), generation, liveness, CancellationToken.None])!; var ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds; Interlocked.Increment(ref probes); if (ms > 300) Interlocked.Increment(ref slowProbes); lock (call) longestProbe = Math.Max(longestProbe, ms); Interlocked.Decrement(ref probesOpen); }); } });
 }
 var t0 = Stopwatch.GetTimestamp(); double Now() => Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
 long last = 0, big = 0, small = 0, bad = 0; var done = false; var gate = new object(); var stacks = 0; var gaps = 0; var lines = 0;

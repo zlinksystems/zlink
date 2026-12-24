@@ -4,6 +4,7 @@ on:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
+      open3: { description: Bound the open calls, default: false, type: boolean }
       headers: { description: Compile one header, default: false, type: boolean }
       packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
       queues: { description: Run the application with queue sizes, default: false, type: boolean }
@@ -13,7 +14,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,6 +156,19 @@ jobs:
           dotnet build -c Release -nologo -v q -p:FrameworkVersion=${{ matrix.version }} -o out | tail -3
           grep -oE '"Zlink(\.Framework)?/[0-9.]+"' out/app.deps.json | sort -u
           for r in ${{ matrix.runs }}; do PROBE=${r#*:} timeout 100 dotnet out/app.dll ${{ inputs.seconds }} ${r%:*} || echo "exit $?"; done
+  open3:
+    if: ${{ inputs.open3 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 8.0.x }
+      - run: |
+          cp -r tools-tmp/app tools-tmp/feed "$RUNNER_TEMP/"; cd "$RUNNER_TEMP/app"; dotnet nuget add source "$RUNNER_TEMP/feed" -n local
+          dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.101 -o out | tail -3
+          for o in 0 3 0 3; do echo "open $o"; OPEN=$o PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16; done
   headers:
     if: ${{ inputs.headers }}
     runs-on: macos-15
