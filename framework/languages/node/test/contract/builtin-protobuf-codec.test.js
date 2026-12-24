@@ -1,16 +1,14 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const { logs, SeverityNumber } = require('@opentelemetry/api-logs');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const esbuild = require('esbuild');
 const protobuf = require('protobufjs');
-const protobufCli = require.resolve('protobufjs-cli/bin/pbjs');
 const { createCodecRegistry } = require('../../packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');
 const payloadCodec = require('../../packages/framework/dist/runtime/messaging/payload-codec');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
 
 const { root, type } = protobuf.parse(`
   syntax = "proto3";
@@ -238,24 +236,6 @@ test('preserved unknown protobuf fields own their wire bytes across protobufjs i
   }
 });
 
-function createPbjsFixture(t) {
-  const directory = fs.mkdtempSync(path.join(__dirname, '../../node_modules/.protobufjs-pbjs-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const schema = path.join(directory, 'probe.proto');
-  fs.writeFileSync(schema, `
-    syntax = "proto3";
-    package zlink.codec.generated;
-    message Probe { string text = 1; uint32 number = 2; }
-    message GetStatusRequest {}
-    message BytesProbe { bytes data = 1; bytes extra = 2; }
-  `);
-  return (filename, options = []) => {
-    const output = path.join(directory, filename);
-    execFileSync(process.execPath, [protobufCli, '-t', 'static-module', '-w', 'commonjs', ...options, '-o', output, schema]);
-    return output;
-  };
-}
-
 test('pbjs classes with the four supported generation option sets use the built-in codec', (t) => {
   const generate = createPbjsFixture(t);
   const optionSets = [
@@ -357,7 +337,10 @@ test('STREAM replies select the generated message serializer before falling back
     const plain = reply({ text: 'reply' }, codecs.registeredSerializers);
     assert.equal(plain.codec, ZLinkStreamCodec.Json);
     assert.equal(Buffer.from(plain.body).toString(), '{"text":"reply"}');
-    assert.equal(reply(payload, codecs.registeredSerializers).codec, ZLinkStreamCodec.Json);
+    assert.throws(
+      () => reply(payload, codecs.registeredSerializers),
+      /does not accept Protobuf message 'Probe'.*Protobuf codec/
+    );
   });
 });
 
