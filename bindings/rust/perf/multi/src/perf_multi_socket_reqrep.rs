@@ -883,43 +883,53 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_admission_completes_reply_without_socket_event() {
+    fn dropped_admission_leaves_the_reply_task_to_finish_the_request() {
         let ctx = zlink::Context::new().unwrap();
+        let endpoint = "inproc://perf-reqrep-drop-admission";
         let dealer = ctx.create_dealer_socket().unwrap();
         dealer.common_options().set_immediate(true).unwrap();
-        dealer
-            .connect("inproc://perf-reqrep-cancel-admission")
-            .unwrap();
+        dealer.connect(endpoint).unwrap();
         let poller = Poller::new().unwrap();
         poller.add_socket(&dealer, POLLCOMPLETION, 0).unwrap();
         let submission = dealer
             .request()
-            .message(Message::try_from(b"cancel request").unwrap())
+            .message(Message::try_from(b"request").unwrap())
+            .timeout(Duration::from_secs(1))
             .submit()
             .unwrap();
         assert_eq!(submission.result, SubmitResult::Backpressured);
 
         let mut requests = common::ConcurrentTasks::new(1);
         requests.push(submission.reply);
-        requests.poll_ready_with(|_, _| panic!("reply completed before cancellation"));
-        assert!(requests.any_pending());
-
+        requests.poll_ready_with(|_, _| panic!("reply completed before admission"));
+        // The drop wakes the reply task without a socket event.
         drop(submission.admitted);
+        requests.poll_ready_with(|_, _| panic!("dropping admission completed the reply"));
+
+        let router = ctx.create_router_socket().unwrap();
+        router
+            .common_options()
+            .set_receive_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        router.bind(endpoint).unwrap();
         let mut events = [PollEvent::default()];
-        let count = poller.wait(&mut events, 0).unwrap();
-        assert_eq!(count, 0, "cancellation produced a socket event");
-        let mut completed = Vec::new();
+        assert_eq!(poller.wait(&mut events, 1_000).unwrap(), 1);
+        requests.poll_ready_with(|_, _| panic!("reply completed before the server replied"));
+
+        let mut received = zlink::Received::empty();
+        assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+        received
+            .reply()
+            .message(Message::try_from(b"reply").unwrap())
+            .submit()
+            .unwrap();
+        assert_eq!(poller.wait(&mut events, 1_000).unwrap(), 1);
         assert_eq!(
-            requests.poll_ready_with(|_, reply| completed.push(reply)),
+            requests.poll_ready_with(|_, reply| {
+                assert_eq!(reply.unwrap()[0].as_bytes(), b"reply");
+            }),
             1
         );
-        assert_eq!(completed.len(), 1, "cancellation must complete one reply");
-        assert!(matches!(
-            completed.as_slice(),
-            [Err(ZlinkError::Submit(error))]
-                if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ECANCELED
-        ));
         assert!(!requests.any_pending());
     }
 
