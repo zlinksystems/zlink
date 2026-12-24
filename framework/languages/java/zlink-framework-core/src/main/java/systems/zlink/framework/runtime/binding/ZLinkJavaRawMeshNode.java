@@ -9112,7 +9112,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         var pending = exchange.submission;
         if (pending == null || pending.isDone()) pending = exchange.admitSubmission;
         if (pending != null && !pending.isDone()) {
-            pending.whenComplete(
+            ZLinkStateLane.publishOutsideLane(
+                    pending,
                     (ignored, failure) ->
                             descriptorStateLane.runAsync(
                                     () -> finishAdmissionExchange(target, exchange)));

@@ -187,6 +187,51 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
         }
     }
 
+    /** Host relocation §14: an admitted peer receives the Draining update after its exchange. */
+    @Test
+    void drainingUpdateReachesThePeerAfterItsExchange() throws Exception {
+        try (var context = Zlink.createContext();
+                var local = new ZLinkJavaRawMeshNode(context, "mesh");
+                var peer = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            start(local, "late-submission-local");
+            start(peer, "late-submission-peer");
+            local.connectPeer(endpoint(peer), peer.routingId());
+            await(() -> admitted(local) && admitted(peer));
+            await(() -> !local.helloExchanges.containsKey(peer.routingId()));
+            var submission =
+                    new java.util.concurrent.CompletableFuture<Void>() {
+                        private int pendingReads = 2;
+
+                        @Override
+                        public boolean isDone() {
+                            if (super.isDone()) return true;
+                            // The turn reads this twice before it registers its continuation.
+                            if (--pendingReads == 0) complete(null);
+                            return false;
+                        }
+                    };
+            local.helloExchanges.put(
+                    peer.routingId(),
+                    new ZLinkJavaRawMeshNode.HelloExchange(
+                            peer.routingId(),
+                            Long.parseUnsignedLong(
+                                    local.topology
+                                            .peer(peer.routingId())
+                                            .orElseThrow()
+                                            .connectionId(),
+                                    16),
+                            submission,
+                            descriptor(local)));
+            sendAdmission(peer, local, ServiceRecord.ADMIT_FIELD_NUMBER);
+            await(() -> !local.helloExchanges.containsKey(peer.routingId()));
+            local.markServiceDraining();
+            await(
+                    () ->
+                            remoteState(peer, local.routingId())
+                                    == ZLinkServiceNodeDescriptor.State.DRAINING);
+        }
+    }
+
     @Test
     void sealedPeerLossStopsHelloKeepsDrainingAndCompletesDrain() throws Exception {
         var drains = new ZLinkMeshDrainCoordinator(List.of("mesh"));
