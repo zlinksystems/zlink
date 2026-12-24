@@ -677,15 +677,11 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
     return `No channel request handler is registered for '${this.channelName}:${this.fields.packetName}'.`;
   }
 
-  writeReply(reply: unknown): void {
-    let parts: ReturnType<typeof encodeChannelReplyParts>;
-    try {
-      parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
-    } catch (error) {
-      // Encoding failed before submission, so the request still owns its reply token.
-      this.writeError(error);
-      return;
-    }
+  encodeReply(reply: unknown): readonly MessageLike[] {
+    return encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
+  }
+
+  submitReply(parts: readonly MessageLike[]): void {
     try {
       this.dispatcher.submitReplyParts(
         this.router,
@@ -768,17 +764,17 @@ class ZLinkMeshRequestDispatch<
     return `No ${this.handlerSurface} request handler is registered for '${this.channelName}:${this.fields.packetName}'.`;
   }
 
-  writeReply(reply: unknown): void {
-    requireMeshReplyAccepted(
-      this.record.reply(
-        encodeChannelReplyParts(
-          this.envelope.header,
-          reply,
-          this.codecs,
-          this.record.contentType === SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-        )
-      )
+  encodeReply(reply: unknown): readonly MessageLike[] {
+    return encodeChannelReplyParts(
+      this.envelope.header,
+      reply,
+      this.codecs,
+      this.record.contentType === SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
     );
+  }
+
+  submitReply(parts: readonly MessageLike[]): void {
+    requireMeshReplyAccepted(this.record.reply(parts));
   }
 
   writeError(error: unknown): void {
@@ -792,6 +788,62 @@ class ZLinkMeshRequestDispatch<
         )
       )
     );
+  }
+}
+
+/** One request received on a route channel and handed to the dispatch pipeline. */
+class ZLinkRoutedRequestDispatch implements ZLinkRequestDispatch<ZLinkRouteMessageContext> {
+  constructor(
+    readonly fields: ZLinkChannelDispatchFields,
+    readonly envelope: ReturnType<typeof decodeChannelEnvelope>,
+    readonly codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+    private readonly registration:
+      PreparedHandler<Pick<ZLinkRequestDispatch<ZLinkRouteMessageContext>, 'handler'>> | undefined,
+    readonly context: ZLinkRouteMessageContext,
+    readonly signal: AbortSignal | undefined,
+    private readonly router: ZLinkRoutedReplyRouter,
+    private readonly routingId: unknown,
+    private readonly replyToken: unknown,
+    private readonly routerChannelId: string
+  ) {}
+
+  get handler(): ZLinkRequestDispatch<ZLinkRouteMessageContext>['handler'] {
+    return this.registration?.handler;
+  }
+
+  get decodePayload(): ZLinkChannelPayloadDecoder | undefined {
+    return this.registration?.decodePayload;
+  }
+
+  get missingHandlerMessage(): string {
+    return `No routed request handler is registered for '${this.routerChannelId}:${this.fields.packetName}'.`;
+  }
+
+  encodeReply(reply: unknown): readonly MessageLike[] {
+    return encodeChannelReplyParts(this.envelope.header, reply, this.codecs);
+  }
+
+  submitReply(parts: readonly MessageLike[]): void {
+    submitRoutedReply(this.router, this.routingId, this.replyToken, parts);
+  }
+
+  writeError(error: unknown): void {
+    this.submitReply(encodeChannelErrorReplyParts(this.envelope.header, error));
+  }
+}
+
+interface ZLinkRoutedReplyRouter {
+  reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
+}
+
+function submitRoutedReply(
+  router: ZLinkRoutedReplyRouter,
+  routingId: unknown,
+  replyToken: unknown,
+  parts: readonly MessageLike[]
+): void {
+  if (appendParts(router.reply(routingId, replyToken), parts).submit() === false) {
+    throw new ZLinkConfigurationException('Route reply was not accepted by Core.');
   }
 }
 
@@ -1028,9 +1080,7 @@ export class ZLinkRoutePacketDispatcher {
       replyToken: unknown | null;
       send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
     },
-    router: {
-      reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
-    },
+    router: ZLinkRoutedReplyRouter,
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     infrastructureChecked = false,
@@ -1063,13 +1113,13 @@ export class ZLinkRoutePacketDispatcher {
           replyToken === null
             ? undefined
             : async (protocolError) => {
-                this.submitReply(
-                  appendParts(
-                    router.reply(received.routingId, replyToken),
-                    encodeChannelErrorReplyParts(
-                      malformedProtocolErrorRequestHeader(this.routerChannelId, info),
-                      protocolError
-                    )
+                submitRoutedReply(
+                  router,
+                  received.routingId,
+                  replyToken,
+                  encodeChannelErrorReplyParts(
+                    malformedProtocolErrorRequestHeader(this.routerChannelId, info),
+                    protocolError
                   )
                 );
               }
@@ -1128,32 +1178,20 @@ export class ZLinkRoutePacketDispatcher {
       flowId: envelope.header.flowId,
       flowOrigin: envelope.header.flowOrigin
     };
-    const handler = this.requestHandlers.get(packetName);
-    const replyToken = received.replyToken;
-    const codecs = codecsForFrameworkPacket(packetName, this.codecs);
-    await this.pipeline.dispatchRequest({
-      fields: requestFields,
-      envelope,
-      handler: handler?.handler,
-      decodePayload: handler?.decodePayload,
-      context: this.createRouteContext(envelope, received.routingId, receivedAt),
-      signal,
-      missingHandlerMessage: `No routed request handler is registered for '${this.routerChannelId}:${packetName}'.`,
-      writeReply: (reply) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelReplyParts(envelope.header, reply, codecs)
-          )
-        ),
-      writeError: (error) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelErrorReplyParts(envelope.header, error)
-          )
-        )
-    });
+    await this.pipeline.dispatchRequest(
+      new ZLinkRoutedRequestDispatch(
+        requestFields,
+        envelope,
+        codecsForFrameworkPacket(packetName, this.codecs),
+        this.requestHandlers.get(packetName),
+        this.createRouteContext(envelope, received.routingId, receivedAt),
+        signal,
+        router,
+        received.routingId,
+        received.replyToken,
+        this.routerChannelId
+      )
+    );
   }
 
   dispatchMesh(
@@ -1298,12 +1336,6 @@ export class ZLinkRoutePacketDispatcher {
       },
       admit
     );
-  }
-
-  private submitReply(operation: ZLinkMultipartReplyOperation): void {
-    if (operation.submit() === false) {
-      throw new ZLinkConfigurationException('Route reply was not accepted by Core.');
-    }
   }
 
   private createRouteContext(
