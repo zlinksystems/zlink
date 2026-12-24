@@ -33,7 +33,7 @@ public sealed partial class RelocationRuntimeTests
         );
         // protoc --encode=zlink.framework.service.v1.FrozenRecord, pinned schema.
         var frozenRecord = Convert.FromHexString(
-            "0a130a110a016e1101000000000000001a016f200132210a1f0a1d0a017012186170706c69636174696f6e2f6f637465742d73747265616d"
+            "0a130a110a016e1101000000000000001a016f200132273a250a01631201741a1d0a017012186170706c69636174696f6e2f6f637465742d73747265616d"
         );
         var data = new ZLinkServiceWireCodec.RelocationDataRecord(
             relocationId,
@@ -54,7 +54,7 @@ public sealed partial class RelocationRuntimeTests
             ZLinkRelocationRole.Source,
             subject,
             1,
-            0x0598222eU
+            0xd369474fU
         );
 
         stage.ValidateBoundary(cutover);
@@ -66,11 +66,11 @@ public sealed partial class RelocationRuntimeTests
                 cutover with
                 {
                     // Independent CRC-32C for packet name "q" in the same frozen record.
-                    BoundaryChecksumCrc32c = 0x5ba6b08eU,
+                    BoundaryChecksumCrc32c = 0x8d57d5efU,
                 }
             )
         );
-        var held = Assert.Single(stage.SnapshotHeldRecords()).RequireFrozenRecord();
+        var held = stage.SnapshotAcceptedJobs(spot)[^1].RequireFrozenRecord();
         Assert.Equal(frozenRecord, held.ReceivedBytes!.Value.ToArray());
         Assert.Empty(held.Payload!.Value.ToArray());
     }

@@ -90,6 +90,15 @@ final class ZLinkSpotRetireControl {
         CompletionStage<Void> publish(
                 StageRequest request, ZLinkTargetRelocationReplies completions);
 
+        /**
+         * Rejects a command 31 record this target cannot run, while the cutover is verified and
+         * nothing is committed.
+         */
+        default void requireReplayable(
+                ZLinkCanonicalRelocationProtocol.ObjectFence unit, WireRecord frozenRecord) {
+            throw new IllegalStateException("relocation data staging is unavailable");
+        }
+
         /** Stages one command 31 frozen application record in arrival order. */
         default CompletionStage<Void> stageRelayedRecord(
                 StageRequest request, WireRecord frozenRecord) {

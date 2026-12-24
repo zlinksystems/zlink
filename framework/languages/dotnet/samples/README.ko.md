@@ -74,25 +74,31 @@ sample 하나가 실행된다.
 아래는 이 언어의 명령만 적는다. 이 `samples` 디렉터리(저장소 checkout이면
 `framework/languages/dotnet/samples`, examples repository를 clone했으면 `samples/`
 root)에서 실행한다. 러너가 자기 Redis 컨테이너를 Docker로 직접 띄우므로 따로
-손으로 띄우지 않는다. 실행 결과는 다음 절이 읽을 파일에 남긴다.
+손으로 띄우지 않는다. 아래 블록은 각 sample을 차례로 실행한다.
 
 **Linux · WSL — bash**
 
 ```bash title="linux"
-set -o pipefail
-./TicTacToe/run_sample.sh 2>&1 | tee tictactoe-run.log
+./Bingo/run_sample.sh
+./DeliveryDispatch/run_sample.sh
+./GameQuest/run_sample.sh
+./ShoppingMall/run_sample.sh
+./SupportChat/run_sample.sh
+./TicTacToe/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-.\TicTacToe\run_sample.ps1 *>&1 | Tee-Object -FilePath tictactoe-run.log
-if ($LASTEXITCODE -ne 0) { throw "run_sample.ps1 failed with exit $LASTEXITCODE" }
+.\Bingo\run_sample.ps1
+.\DeliveryDispatch\run_sample.ps1
+.\GameQuest\run_sample.ps1
+.\ShoppingMall\run_sample.ps1
+.\SupportChat\run_sample.ps1
+.\TicTacToe\run_sample.ps1
+.\ZoneWorld\run_sample.ps1
 ```
-
-모든 sample을 확인하려면 `Bingo`, `DeliveryDispatch`, `GameQuest`,
-`ShoppingMall`, `SupportChat`, `TicTacToe`, `ZoneWorld`를 각각 실행하고 아래 완료
-marker를 확인한다.
 
 러너는 역할별 설정 파일을 만들고, 각 역할을 별도 process로 시작하고, 준비될 때까지
 기다리고, probe나 client self-check를 실행한 뒤, 자신이 만든 process와 Redis
@@ -115,22 +121,21 @@ sample의 완료 마커를 기록하고 종료 코드 `0`으로 끝난다.
 | GameQuest | `gamequest-placement=completed` |
 | ZoneWorld | `zoneworld=completed` |
 
-TicTacToe는 위 "실행"에서 만든 `tictactoe-run.log`의 마지막 줄이
-`tictactoe-placement=completed`인지 확인한다.
+아래 블록은 TicTacToe 하나로 이를 확인한다.
 
 **Linux · WSL — bash**
 
 ```bash title="linux"
-grep -q 'tictactoe-placement=completed' tictactoe-run.log
+set -o pipefail
+./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'
 echo "tictactoe=ok"
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-if (-not (Select-String -Path tictactoe-run.log -Pattern 'tictactoe-placement=completed' -Quiet)) {
-  throw "tictactoe verify failed"
-}
+$lines = @(& .\TicTacToe\run_sample.ps1 *>&1 | ForEach-Object { "$_" })
+if ($lines[-1] -ne 'tictactoe-placement=completed') { throw ('TicTacToe failed: ' + $lines[-1]) }
 Write-Output 'tictactoe=ok'
 ```
 

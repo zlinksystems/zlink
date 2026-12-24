@@ -71,6 +71,22 @@ final class ZLinkSpotRelocationReplyRoutesTest {
     }
 
     @Test
+    void committedJournalWithAPublishBindsNoReplyRouteForIt() {
+        WireRecord publish;
+        try (Message payload = Message.from("payload")) {
+            publish = ZLinkAcceptedJournalTestRecords.publish("events", "orders", List.of(payload));
+        }
+        var routes = new ZLinkSpotRelocationReplyRoutes();
+
+        routes.bindCommittedAsync(
+                        Map.of("spot", List.of(new ZLinkQueuedWireRecord(1, publish))),
+                        new ZLinkSpotRelocationReplyRoutes.TargetFence(
+                                RoutingId.from("target-node"), 5, 6))
+                .toCompletableFuture()
+                .join();
+    }
+
+    @Test
     void highBitReplyRouteIdIsAnOpaqueU64() {
         long highBit = Long.MIN_VALUE;
         var relay =

@@ -3,7 +3,7 @@ import type { ZLinkBackendActorRef, ZLinkBackendMeshNode } from '../backend/cont
 import { closeMeshCompletion } from '../backend';
 import { RequestResult } from '../backend/runtime-values';
 import type { ZLinkActorManagerOptions } from './actor-runtime-contracts';
-import type { ZLinkActorRuntimeState } from './actor-runtime-state';
+import { startActorTeardown, type ZLinkActorRuntimeState } from './actor-runtime-state';
 import { createActorMembership } from './actor-lifecycle-snapshot';
 
 type ZLinkTransferredActorRollbackOptions = Pick<
@@ -70,10 +70,12 @@ export class ZLinkTransferredActorRollbackCoordinator {
     if (this.states.get(actor.context.actorId) !== state) {
       return;
     }
-    const operation = state.getOrStartDestroy(createActorMembership(actor).actor.nodeRid, () => ({
-      accepted: Promise.resolve(),
-      terminal: Promise.resolve().then(() => this.finalize(actor.context.actorId, state))
-    }));
+    const operation = state.getOrStartDestroy(createActorMembership(actor).actor.nodeRid, () =>
+      startActorTeardown(
+        () => Promise.resolve(),
+        () => this.finalize(actor.context.actorId, state)
+      )
+    );
     await operation.terminal;
   }
 }
