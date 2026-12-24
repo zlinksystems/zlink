@@ -746,6 +746,9 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   creates no per-record ACK or numeric high-water. The application payload of
   such a record travels like any other command, as the raw bytes after the head, and its packet name and content type are carried by
   the frozen record's `payload_descriptor` (`payload-descriptor-frame`, [07 §8](07-service-wire-schema.en.md#8-the-generated-validator)).
+  `object` names the unit being moved, the same as in command 40 and command 34 of that relocation. A record of a member Actor
+  that moves with its User Spot also names the Spot, and the frozen record's target identifies the Actor. The target
+  rejects a record whose `object` isn't that unit as a protocol error.
 - Source inserts command 34, `relocationCutover`, as `[send]` after the current
   ingress-hold relay prefix. Its body adds `boundary_record_count` and
   `boundary_checksum_crc32c`, describing the precise relayed-record batch the boundary closes

@@ -680,7 +680,9 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   connection으로 운반한다. 그 record의 application payload는 다른 command와 같이 head 뒤 raw bytes로 싣고,
   packet name과 content type은 frozen record의 `payload_descriptor`가 싣는다(`payload-descriptor-frame`, [07 §8](07-service-wire-schema.ko.md#8-생성된-validator)). Saved queue 작업이나 timer는 결코 담지 않으며 그것들은 오직 command
   52 chunk로만 이동한다. Saved queue prefix와 timer를 포함하지 않으며 record별 ACK나
-  numeric high-water를 만들지 않는다.
+  numeric high-water를 만들지 않는다. `object`에는 같은 relocation의 command 40과 34에 적은 이동 단위를 적는다. User Spot과
+  함께 이동하는 member Actor의 record도 그 Spot을 적으며, 어느 Actor의 것인지는 frozen record의 target이 나타낸다. Target은
+  `object`가 그 이동 단위와 다른 record를 protocol error로 거부한다.
 - Source는 현재 ingress-hold relay prefix 뒤에 command 34 `relocationCutover`를 `[send]`로
   넣는다. Body에는 그 boundary가 마감하는 정확한 relay batch를 설명하는 `boundary_record_count`와
   `boundary_checksum_crc32c`가 추가된다. Target은 response를 보내지 않는다. Reserved ID 32, 35와
