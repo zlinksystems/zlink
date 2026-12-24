@@ -299,8 +299,8 @@ Actor, ClientServer, bound session·session Actor relay의 send, commit된 Logic
 | 대기 중 route가 없어짐 — Core의 대상 제거([Core 대기 토큰의 종료](../../../../../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)), STREAM 연결 종료 | `Unavailable` — 제출 시점에 있던 target의 route를 잃은 것이므로 target 부재(`NotFound`)와 구분한다 |
 | Socket close·runtime shutdown | `ShuttingDown` |
 
-Framework는 send operation을 timeout이나 caller cancellation으로 종료하지 않는다. Binding에서 send의
-cancellation은 caller의 대기만 끝내고 전송을 거두지 않으므로
+Framework는 send operation을 timeout이나 caller cancellation으로 종료하지 않는다. Binding operation의
+cancellation은 이미 시작한 재제출을 거두지 않으므로
 ([Binding 비동기 실행 모델 §6](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)),
 send를 시간이나 cancellation으로 끝내면 "보내지 않았다"는 결과 뒤에 message가 나갈 수 있기 때문이다.
 JVM caller의 대기 취소는 [Cancellation과 shutdown §1](03-cancellation-and-shutdown.ko.md#1-협력적-cancellation)을
@@ -373,7 +373,7 @@ socket send timeout과 결합하지 않는다.
 
 **Outbound admission을 기다리는 동안 timeout이나 cancellation이 먼저 확정되면 Framework는 기다리던 전송도 거둔다.** 거둔
 request는 자리가 나도 전송하지 않는다. 거두지 않으면 자리가 날 때마다 caller가 이미 떠난 request가 먼저 나가고, target이 그것을
-실행하느라 새 request가 밀린다. 거두는 방법은 [binding의 request 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)이며 Framework가 재제출을 대신하지 않는다.
+실행하느라 새 request가 밀린다. 거두는 방법은 [binding의 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)이며 Framework가 재제출을 대신하지 않는다.
 Caller에게 결과를 주는 것은 거두는 것이 확정된 뒤다. Core의 대기 토큰을 꺼내는 것은 기다리지 않는다.
 
 그래도 timeout이나 cancellation이 request가 전송되지 않았다는 뜻은 아니다 — 거두는 순간 binding이 이미 시작한 재제출은

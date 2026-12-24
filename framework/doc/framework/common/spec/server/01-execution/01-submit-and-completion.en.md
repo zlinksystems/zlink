@@ -329,8 +329,8 @@ send ends only with one of these three events.
 | The route is lost while waiting — Core target removal ([Core wait-token termination](../../../../../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission)), STREAM connection close | `Unavailable` — the route of a target that existed at submit time was lost, so it is distinguished from target absence (`NotFound`) |
 | Socket close, runtime shutdown | `ShuttingDown` |
 
-The Framework does not end a send operation by timeout or caller cancellation. Cancelling a send in the
-binding ends only the caller's wait and does not withdraw the transmission
+The Framework does not end a send operation by timeout or caller cancellation. Binding-operation
+cancellation does not withdraw a resubmission already started
 ([Binding async execution model §6](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation)),
 so ending a send by time or cancellation could let the message go out after a "not sent" result.
 A JVM caller's wait cancellation follows
@@ -410,7 +410,7 @@ timeout.
 **When a timeout or cancellation is decided first while the request waits for outbound admission, the Framework also withdraws
 the waiting transmission.** A withdrawn request is not sent when room appears. Otherwise requests whose callers already left
 would go out first whenever room appears, and new requests would fall behind while the target runs them. The Framework
-withdraws through the [binding's request cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
+withdraws through the [binding's cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
 The caller gets its result only after the withdrawal is decided. That does not wait for Core's wait token to be taken out.
 
 Even so, a timeout or cancellation does not mean that the request was not sent — a resubmission that the binding had already

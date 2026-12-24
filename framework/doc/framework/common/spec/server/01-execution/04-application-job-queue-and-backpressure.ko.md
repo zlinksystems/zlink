@@ -531,7 +531,8 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
   쪽이 얻고, 기다리던 source를 닫거나 취소하면 다음 source가 얻는다.
 - Job memory와 합한 수가 모두 상한에 닿아 있어도 1:N의 나머지 job, STREAM에서 온 relay와 보관했던 record는 기다리지 않고 실행 순서에
   들어간다. RouteMesh에서 온 것은 대기 job의 수와 job memory에만, STREAM·PUB/SUB·Classic fanout에서 온 것은 합한 수에도 더해진다.
-- 합한 수의 마지막 자리를 확보한 source가 받을 record 없이 회전을 끝내거나 닫히면, 기다리던 다른 source가 바로 그 자리를 얻는다.
+- 합한 수의 마지막 자리를 확보한 source가 받을 record 없이 회전을 끝내거나 닫히면, 그 자리는 바로 돌아가고 job memory가 상한 아래이면 기다리던
+  다른 source가 그것을 얻는다.
 - 확인에 실패한 send·request는 owner queue의 sequence 관측값을 바꾸지 않는다.
 - Permit을 기다리는 ordinary ingress는 cancellable하게 기다리고, 그동안에도 terminal
   reply·error completion은 계속 진행한다.

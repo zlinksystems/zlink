@@ -613,8 +613,8 @@ internal confirmation condition.
 - While both job memory and the combined number are at their limits, the remaining 1:N jobs, a relay from STREAM, and a record that was
   held enter their execution order without waiting. Those that came from RouteMesh are added only to the number of waiting jobs and job
   memory, and those that came from STREAM, PUB/SUB, or Classic fanout also to the combined number.
-- When a source that secured the last room in the combined number ends its rotation without a record to receive, or is closed, another
-  waiting source gets that room at once.
+- When a source that secured the last room in the combined number ends its rotation without a record to receive, or is closed, that
+  room is returned at once, and another waiting source gets it if job memory is below its limit.
 - A send/request that failed a check does not change the owner queue's observed
   sequence values.
 - Ordinary ingress that waits for a permit waits cancellably, and terminal
