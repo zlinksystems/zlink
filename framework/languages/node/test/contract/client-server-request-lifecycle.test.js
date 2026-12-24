@@ -307,7 +307,7 @@ test('cancelled immediate-Ok request records cancelled once at abort, decrements
   assert.equal(afterCancel.length, 1, 'cancelled terminal must be recorded at cancellation time');
   assert.equal(afterCancel[0].result, 'cancelled');
 
-  // Late reply arrives -> must ONLY close messages, no second decrement, no succeeded trace!
+  // Late reply arrives -> closed once, no second decrement, no succeeded trace!
   const late1 = createReplyMessages({ late: true });
   reply1.resolve(late1.parts);
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -325,14 +325,14 @@ test('cancelled immediate-Ok request records cancelled once at abort, decrements
     throwIfAborted() {
       if (this.aborted) throw this.reason;
     },
-    addEventListener(_type, fn) {
-      listeners.push(fn);
+    addEventListener(_type, listener) {
+      listeners.push(listener);
     },
     removeEventListener() {}
   };
   const req2 = outbound.requestResult('orders', 'Ping', {}, 5_000, fakeSignal);
   fakeSignal.aborted = true;
-  for (const fn of listeners) fn();
+  for (const listener of listeners) listener.handleEvent();
   await assert.rejects(() => req2.pending, (err) => isAbortError(err));
   const late2 = createReplyMessages({ late: 2 });
   reply2.resolve(late2.parts);

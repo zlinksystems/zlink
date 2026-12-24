@@ -22,6 +22,7 @@ const {
   encodeChannelHeader,
   decodeChannelHeader: decodeProtobufChannelHeader
 } = require('./helpers/protobuf-channel-header');
+const { clientServerTransport } = require('./helpers/client-server-transport');
 const { ownCompletions } = require('./helpers/completion-poller');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
@@ -1803,67 +1804,27 @@ test('Logical Multicast call built before runtime disposal reports RuntimeShutdo
   });
 });
 
-test('ZLinkDealerChannelClientTransport sends without cancellation and rejects pre-aborted request/publish', async () => {
+test('ClientServer request and fanout publish reject a pre-aborted signal before the binding', async () => {
   const controller = new AbortController();
   controller.abort();
   const calls = [];
-  const transport = new framework.ZLinkDealerChannelClientTransport(
-    {
-      send() {
-        calls.push('dealer.send');
-        return createMultipartSubmitOperation();
-      },
-      request() {
-        calls.push('dealer.request');
-        return createMultipartRequestOperation();
-      }
-    },
-    {
-      publish() {
-        calls.push('pub.publish');
-        return createMultipartSubmitOperation();
-      }
-    }
-  );
-
-  assert.deepEqual(await transport.send('api', 'Greeting', 'hello'), {
-    status: ZLinkSubmitStatus.Submitted
-  });
-  await assertAborted(() =>
-    mapZLinkRequestReply(transport.request('api', 'Ping', 'ping', 250, controller.signal))
-  );
-  await assertAborted(() =>
-    transport.publish('events', 'topic', 'Event', 'event', controller.signal)
-  );
-  assert.deepEqual(calls, ['dealer.send']);
-});
-
-test('ZLinkDealerChannelClientTransport maps native request connectivity failures to public route error', async () => {
-  const nativeError = Object.assign(new Error('dealerRequest failed: Connection refused'), {
-    code: 5
-  });
-  const transport = new framework.ZLinkDealerChannelClientTransport({
-    request() {
-      return createMultipartRequestOperation({
-        submit() {
-          return {
-            result: zlink.SubmitResult.Ok,
-            admitted: Promise.resolve(),
-            reply: Promise.reject(nativeError)
-          };
-        }
-      });
+  const socket = (operation) => ({
+    [operation]() {
+      calls.push(operation);
+      throw new Error('must not reach the binding');
     }
   });
+  const transport = clientServerTransport(socket('request'), socket('publish'));
 
   await assert.rejects(
-    () => mapZLinkRequestReply(transport.request('api', 'Ping', 'ping', 100)),
-    (error) =>
-      error instanceof framework.ZLinkFrameworkException &&
-      error.kind === framework.ZLinkFrameworkErrorKind.Unavailable &&
-      !('isRetriable' in error) &&
-      error.cause === nativeError
+    mapZLinkRequestReply(transport.request('api', 'Ping', 'ping', 250, controller.signal)),
+    { name: 'AbortError' }
   );
+  await assert.rejects(
+    transport.publish('events', 'topic', 'Event', 'event', controller.signal),
+    { name: 'AbortError' }
+  );
+  assert.deepEqual(calls, []);
 });
 
 test('ZLinkModule.forRoot provides concrete channel and fanout clients', () => {
@@ -1906,7 +1867,7 @@ test('ZLinkChannelClient sends through public dealer/router binding sockets', as
     });
     const client = new framework.DefaultZLinkChannelClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer)
+      clientServerTransport(dealer)
     );
 
     const submit = client
@@ -1960,7 +1921,7 @@ test('ZLinkChannelClient request/reply round-trips through public binding socket
     });
     const client = new framework.DefaultZLinkChannelClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer)
+      clientServerTransport(dealer)
     );
 
     const replyPromise = client
@@ -2036,7 +1997,7 @@ test('ZLinkChannelClient keeps an unawaited request independent from a following
     });
     const client = new framework.DefaultZLinkChannelClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer)
+      clientServerTransport(dealer)
     );
 
     let requestSettled = false;
@@ -5366,7 +5327,7 @@ test('PUB-001 partial ZLinkFanoutClient publishes through public pub/sub binding
     });
     const fanout = new framework.DefaultZLinkFanoutClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer, pub)
+      clientServerTransport(dealer, pub)
     );
 
     const received = new zlink.TopicMessage();
@@ -5495,7 +5456,7 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
     });
     const client = new framework.DefaultZLinkChannelClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer)
+      clientServerTransport(dealer)
     );
     let sendMetadata;
     const dispatcher = new framework.ZLinkChannelRequestDispatcher({
@@ -6877,30 +6838,6 @@ function assertAbortedSync(action) {
     action,
     (error) => error instanceof Error && error.message === 'The operation was aborted.'
   );
-}
-
-function createMultipartSubmitOperation() {
-  return {
-    message() {
-      return this;
-    },
-    async submit() {}
-  };
-}
-
-function createMultipartRequestOperation(overrides = {}) {
-  return {
-    message() {
-      return this;
-    },
-    timeout() {
-      return this;
-    },
-    async submit() {
-      return [];
-    },
-    ...overrides
-  };
 }
 
 function fakeRuntimeBackendAdapterFactory(calls, router) {

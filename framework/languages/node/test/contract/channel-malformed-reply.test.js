@@ -4,6 +4,7 @@ const test = require('node:test');
 
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
+const { clientServerTransport } = require('./helpers/client-server-transport');
 const { ownCompletions } = require('./helpers/completion-poller');
 const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 
@@ -62,7 +63,7 @@ async function withMalformedChannelReply(endpoint, replyParts, expectedError) {
     });
     const client = new framework.DefaultZLinkChannelClient(
       registration,
-      new framework.ZLinkDealerChannelClientTransport(dealer)
+      clientServerTransport(dealer)
     );
     const reply = client.requestToChannel('api', ping()).timeout(1000).submit();
     const request = await receive(router);

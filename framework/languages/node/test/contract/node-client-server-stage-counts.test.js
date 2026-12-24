@@ -8,9 +8,7 @@ const { ZLinkEncodedPayload } = require('../../packages/framework/dist/contracts
 const {
   ZLinkNodeEventLoopPoller
 } = require('../../packages/framework/dist/runtime/backend/node/node-event-loop-poller');
-const {
-  ZLinkDealerChannelClientTransport
-} = require('../../packages/framework/dist/runtime/backend/node/node-dealer-channel-client-transport');
+const { clientServerTransport } = require('./helpers/client-server-transport');
 const {
   ZLinkChannelRequestDispatcher
 } = require('../../packages/framework/dist/runtime/channels/channel-dispatchers');
@@ -186,7 +184,7 @@ async function recvNextData(router) {
 test('ClientServer send and request/reply use 1 Core part per direction with 0 native Message allocations', async (t) => {
   const allocSpy = t.mock.method(zlink.Message, 'allocate');
   await withLoopbackPair(async ({ router, dealer }) => {
-    const transport = new ZLinkDealerChannelClientTransport(dealer);
+    const transport = clientServerTransport(dealer);
     const sendPartsPromise = transport.send('stage', 'Notice', makeJsonPayload('send'));
     const sent = await recvNext(router);
     try {

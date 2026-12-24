@@ -1,8 +1,4 @@
-const {
-  mapZLinkRequestReply,
-  prepareZLinkRequestReply,
-  identityRequestReply
-} = require('../../packages/framework/dist/runtime/messaging/request-result');
+const { mapZLinkRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -856,7 +852,7 @@ function readyWaitClient(t, channelTimeoutMs = 60_000, sendTimeoutMs) {
   );
   const client = new internal.DefaultZLinkChannelClient(fixture.registration, {
     request(...args) {
-      return prepareZLinkRequestReply(outbound.request(...args), identityRequestReply);
+      return outbound.requestResult(...args);
     }
   });
   class Lookup {

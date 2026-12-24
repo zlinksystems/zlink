@@ -1,15 +1,5 @@
-import {
-  ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException,
-  requestResultToPublicErrorKind
-} from '../framework-errors-internal';
-import type { Message } from '../../contracts/Common/Message';
-import {
-  type ZLinkBackendMessageLike as MessageLike,
-  isZLinkBackendResultError
-} from '../backend/runtime-values';
+import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
 import { ZLinkConfigurationException } from '../configuration';
-import { ZLinkFrameworkException } from '../../contracts';
 
 export interface ZLinkMultipartOperation<TNext> {
   message(message: MessageLike): TNext;
@@ -47,35 +37,4 @@ export function appendParts<TNext extends ZLinkMultipartOperation<TNext>>(
     current = current.message(parts[index]);
   }
   return current;
-}
-
-export async function submitRequestOperation(
-  operation: {
-    submit(): Promise<readonly Message[]>;
-  },
-  label: string
-): Promise<readonly Message[]> {
-  try {
-    return await operation.submit();
-  } catch (error) {
-    throw mapRequestFailure(error, label);
-  }
-}
-
-export function mapRequestFailure(error: unknown, label: string): unknown {
-  //  Spec 32-framework-error-model:81-92 — classify the backend request
-  //  terminal rather than collapsing every failure to Unavailable.
-  if (isZLinkBackendResultError(error) && error.operation === 'request') {
-    return new ZLinkFrameworkException(
-      requestResultToPublicErrorKind(error.result),
-      `${label} failed with result ${error.result}.`,
-      error
-    );
-  }
-  return createInternalFrameworkException(
-    ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-    `${label} failed before a reply was received.`,
-    true,
-    error
-  );
 }

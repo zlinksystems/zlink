@@ -55,7 +55,7 @@ class RequestAdmission {
   private rejectAdmission: ((error: unknown) => void) | undefined;
   confirm(): void {
     this.admitted ??= completedAdmission;
-    this.resolveAdmission?.();
+    this.takeResolver()?.();
   }
   fail(error: unknown): void {
     if (this.admitted === undefined) {
@@ -64,8 +64,17 @@ class RequestAdmission {
       // rejection here leaves the public admission Promise rejected.
       void this.admitted.catch(ignoreAdmissionFailure);
     } else {
-      this.rejectAdmission?.(error);
+      const reject = this.rejectAdmission;
+      this.takeResolver();
+      reject?.(error);
     }
+  }
+  /** Whoever takes the resolver ends the stage; a later outcome finds nothing to settle. */
+  private takeResolver(): (() => void) | undefined {
+    const resolve = this.resolveAdmission;
+    this.resolveAdmission = undefined;
+    this.rejectAdmission = undefined;
+    return resolve;
   }
   observe(): Promise<void> {
     if (this.admitted === undefined) {

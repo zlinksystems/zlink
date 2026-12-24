@@ -77,8 +77,6 @@ test('ClientServer allocates 0 native messages and reports timeout once when dea
     return socket.dispose();
   });
 
-  const existing = runtime.begin(10);
-
   const outbound = new ZLinkChannelOutboundOperations(
     {
       clientDealerForOutbound() {
@@ -99,16 +97,7 @@ test('ClientServer allocates 0 native messages and reports timeout once when dea
 
   const errors = [];
   try {
-    await outbound.request(
-      'orders',
-      'req',
-      { ok: true },
-      10,
-      undefined,
-      undefined,
-      undefined,
-      existing
-    );
+    await outbound.requestResult('orders', 'req', { ok: true }, 10).pending;
   } catch (error) {
     errors.push(error);
   }

@@ -37,7 +37,7 @@ import {
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome,
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
+import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-request-terminal';
 import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
@@ -93,7 +93,6 @@ export interface ZLinkChannelClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   tryPublish?(
@@ -205,7 +204,6 @@ interface ZLinkChannelTransportRuntime {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   tryPublish(
