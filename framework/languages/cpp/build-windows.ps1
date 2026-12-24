@@ -119,9 +119,11 @@ if ($IncludeTests -and $Install) {
 }
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
+# The empty name after the semicolon lets CMake take a location that names no configuration, which is
+# all the OpenSSL targets of Core 1.34.0 have.
 $ImportedConfigurationMaps = @("Debug", "Release", "RelWithDebInfo", "MinSizeRel") |
     Where-Object { $_ -ne $Configuration } |
-    ForEach-Object { "-DCMAKE_MAP_IMPORTED_CONFIG_$($_.ToUpperInvariant())=$Configuration" }
+    ForEach-Object { "-DCMAKE_MAP_IMPORTED_CONFIG_$($_.ToUpperInvariant())=$Configuration;" }
 
 $ConfigureArguments = @(
     "-S", $CppRoot, "-B", $BuildDir, "-G", "Visual Studio 17 2022", "-A", "x64",
