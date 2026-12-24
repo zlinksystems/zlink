@@ -397,3 +397,37 @@ for (const asynchronous of [false, true]) {
     });
   }
 }
+
+test('Spot dispatch reports one dropped send and replies once to a rejected request', async () => {
+  const runtime = new ServiceStatefulRuntime({ setServiceIngress() {} }, 'local', 7n);
+  const resolver = new ZLinkRequestSourceResolver({
+    listLiveMeshNodes: async () => [],
+    remainingOwnerTokenLeaseMs: async () => 1000
+  });
+  runtime.setRequestSourceAcceptance((rid, generation, storageKey, signal) =>
+    resolver.accept('mesh', rid, generation, storageKey, signal)
+  );
+  const events = [];
+  const replies = [];
+  runtime.setDispatchErrorReporter(
+    { captureEnabled: () => true, report: (event) => events.push(event) },
+    'mesh'
+  );
+  const prepare = (stateful) => runtime.prepareDispatch(
+    { ingress: { sourceRoutingId: 'sender', sourceNodeGeneration: 5n }, stateful },
+    new AbortController().signal
+  );
+
+  assert.equal(await prepare({
+    receiveKind: ReceiveKind.SpotRequest,
+    reply: (...reply) => replies.push(reply)
+  }), false);
+  assert.equal(replies.length, 1);
+  assert.equal(events.length, 0, 'request diagnostics stay at baseline');
+
+  assert.equal(await prepare({ receiveKind: ReceiveKind.SpotSend }), false);
+  assert.equal(replies.length, 1, 'a send has no reply');
+  assert.equal(events.length, 1, 'a dropped send has one dispatch error');
+  assert.equal(events[0].sourceRid, 'sender');
+  assert.match(events[0].error.message, /no live MeshNode descriptor/);
+});
