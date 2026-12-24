@@ -69,6 +69,10 @@ final class ZLinkJavaRawMeshNodeProbeTest {
                     fixture.caller, fixture.target.routingId(), List.of(new byte[0], new byte[0]));
             fixture.awaitProtocolErrorCount(2);
 
+            // The probe precedes admission; an admitted peer may not send an empty record.
+            fixture.sendRaw(fixture.caller, fixture.target.routingId(), List.of(new byte[0]));
+            fixture.awaitProtocolErrorCount(3);
+
             // A 0-byte single-part record with a request sequence is not a probe.
             var request =
                     fixture.caller
@@ -80,7 +84,7 @@ final class ZLinkJavaRawMeshNodeProbeTest {
                                     Duration.ofMillis(100),
                                     null)
                             .toCompletableFuture();
-            fixture.awaitProtocolErrorCount(3);
+            fixture.awaitProtocolErrorCount(4);
             request.completeExceptionally(new java.util.concurrent.CancellationException());
         }
     }
@@ -116,11 +120,11 @@ final class ZLinkJavaRawMeshNodeProbeTest {
                 };
 
         Fixture() {
-            ZLinkTelemetryTestFence.awaitIdle();
-            logger.addHandler(handler);
             caller.start();
             middle.start();
             target.start();
+            ZLinkTelemetryTestFence.awaitIdle();
+            logger.addHandler(handler);
         }
 
         void connectAndAwait() throws InterruptedException {
@@ -163,7 +167,6 @@ final class ZLinkJavaRawMeshNodeProbeTest {
 
         @Override
         public void close() {
-            ZLinkTelemetryTestFence.awaitIdle();
             logger.removeHandler(handler);
             caller.close();
             middle.close();
