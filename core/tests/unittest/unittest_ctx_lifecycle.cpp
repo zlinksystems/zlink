@@ -1004,7 +1004,7 @@ void test_session_decoder_queue_accounting_publication ()
             zlink::decoder_frame_reservation_t storage;
             zlink::decoder_frame_reservation_t *reservation = NULL;
             if (pipes[0]->reserve_inbound_decoder_frame (
-                  1, 0, true, &storage, &reservation)
+                  1, 0, &storage, &reservation)
                   != 0
                 || pipes[0]->write_reserved_decoder_frame (
                      &msg, &reservation)
@@ -1059,7 +1059,7 @@ void test_session_decoder_queue_accounting_publication ()
         zlink::decoder_frame_reservation_t storage;
         zlink::decoder_frame_reservation_t *reservation = NULL;
         TEST_ASSERT_SUCCESS_ERRNO (pipes[0]->reserve_inbound_decoder_frame (
-          multipart_sizes[i], msg.flags (), true, &storage, &reservation));
+          multipart_sizes[i], msg.flags (), &storage, &reservation));
         TEST_ASSERT_SUCCESS_ERRNO (
           pipes[0]->write_reserved_decoder_frame (&msg, &reservation));
         TEST_ASSERT_SUCCESS_ERRNO (msg.init ());
