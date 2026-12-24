@@ -1,0 +1,12 @@
+--- a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -2595,8 +2595,7 @@
+             this.requireActorManager().detachRelocationSource(state);
+           } else {
+             await this.requireActorManager().completeRelocationSource(state.actorId);
+-            if (sourceSpotId !== undefined)
+-              this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
++            void sourceSpotId;
+           }
+         } catch (error) {
+           failures.push(error);

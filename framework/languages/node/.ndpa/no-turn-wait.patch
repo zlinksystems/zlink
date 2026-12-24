@@ -1,0 +1,11 @@
+--- a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -2551,7 +2551,7 @@
+             state.actorId,
+             () => Promise.resolve()
+           );
+-          await awaitWithAbort(turnEnded, signal);
++          void awaitWithAbort(turnEnded, signal);
+         }
+         return await this.captureApplication(registration.relocation, state.actor!, signal);
+       },

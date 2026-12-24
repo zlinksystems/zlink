@@ -1,0 +1,11 @@
+--- a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -971,7 +971,7 @@
+         id: `actor:${state.actorId}`,
+         relocate: async (relocationSignal) => {
+           // An Actor that left this node by its own Join has nothing to relocate.
+-          if (actorManager.getState(state.actorId) === state) await relocate(relocationSignal);
++          await relocate(relocationSignal);
+         }
+       });
+     };

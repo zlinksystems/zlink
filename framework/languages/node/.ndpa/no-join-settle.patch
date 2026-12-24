@@ -1,0 +1,10 @@
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -1813,7 +1813,6 @@
+     signal?: AbortSignal
+   ): Promise<void> {
+     await this.actorMembership.prepareActorLeaveForTransfer(spotId, actor, signal);
+-    this.completeRelocationSource(actor.context.meshName, spotId);
+   }
+ 
+   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
