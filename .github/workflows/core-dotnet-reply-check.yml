@@ -252,10 +252,10 @@ jobs:
     steps:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          set +e; brew install -q nlohmann-json > /dev/null 2>&1; ls /opt/homebrew/include | grep -c nlohmann; gh release download framework-cpp/v0.36.1 -R "$GITHUB_REPOSITORY" -p 'zlink-framework-cpp-0.36.1-macos-arm64.tar.gz'; mkdir x; tar xzf *.tar.gz -C x; inc=$(dirname "$(dirname "$(find x -path '*include/zlink/json.hpp' | head -1)")"); echo "$inc"; ls "$inc" "$inc/zlink" | head -60
+          set +e; brew install -q nlohmann-json opentelemetry-cpp yyjson protobuf > /dev/null 2>&1; ls /opt/homebrew/include | grep -c nlohmann; gh release download framework-cpp/v0.36.1 -R "$GITHUB_REPOSITORY" -p 'zlink-framework-cpp-0.36.1-macos-arm64.tar.gz'; mkdir x; tar xzf *.tar.gz -C x; inc=$(dirname "$(dirname "$(find x -path '*include/zlink/json.hpp' | head -1)")"); echo "$inc"; ls "$inc" "$inc/zlink" | head -60
           printf '#include <memory_resource>\nint main(){std::pmr::monotonic_buffer_resource r; return r.allocate(8)!=nullptr ? 0 : 1;}\n' > pmr.cpp
           find "$inc/zlink/framework" -name 'request_task.hpp'; (cd "$inc"; ls zlink/*.hpp zlink/framework/*.hpp 2>/dev/null) | sed 's/.*/#include <&>/' > all.cpp; echo 'int main(){}' >> all.cpp; echo '#include <zlink/framework/contracts/dispatch/request_task.hpp>' > task.cpp; printf '#include <zlink/stream_connector.hpp>\n' > conn.cpp
-          for v in 11.0 13.2 13.3 14.0; do for f in pmr task all conn; do clang++ -std=c++20 -isystem /opt/homebrew/include -I "$inc" -fexperimental-library -Wunguarded-availability -mmacosx-version-min=$v -fsyntax-only $f.cpp > o.txt 2>&1; echo "== $f at $v: rc $?, errors $(grep -c 'error:' o.txt)"; grep -E 'error:|only available|unavailable|introduced' o.txt | sort | uniq -c | sort -rn | cut -c1-230 | head -4; done; done
+          for v in 13.2 13.3 14.0 15.0; do for f in all conn; do clang++ -std=c++20 -isystem /opt/homebrew/include -I "$inc" -fexperimental-library -Wunguarded-availability -mmacosx-version-min=$v -fsyntax-only $f.cpp > o.txt 2>&1; echo "== $f at $v: rc $?, errors $(grep -c 'error:' o.txt)"; grep -E 'error:|only available|unavailable|introduced' o.txt | sort | uniq -c | sort -rn | cut -c1-230 | head -4; done; done
           grep -n 'AVAILABILITY_PMR' -A3 $(xcrun --show-sdk-path)/usr/include/c++/v1/__configuration/availability.h | head -20; clang++ -std=c++20 -mmacosx-version-min=13.3 pmr.cpp -o pmr && nm -m pmr | grep -i 'memory_resource\|weak' | head; exit 0
   mesh-java:
     if: ${{ inputs.mesh }}
