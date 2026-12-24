@@ -876,8 +876,9 @@ claim과 폐기한 뒤의 재참여). 하나가 없어질 때마다 규칙 1~4�
     바꾼다.
   - **Node 실행 세대가 다르면** 다른 process가 그 RID를 쓰는 것이다. Fixed RID는
     [MeshNode §3.3](../03-spot-actor/03-mesh-node.ko.md#33-fixed-rid)대로 그 owner lease가 유효하면 바꾸지 않고, 무효이면 해제 대기 뒤에
-    바꾼다. Automatic RID는 바꾸지 않는다. 바꾸지 못하는 동안 이 host는 게시를 확인하지 못했으므로 닫혀 있고, renew interval마다 다시
-    확인한다.
+    바꾼다. 바꾸지 못하는 동안 이 host는 게시를 확인하지 못했으므로 닫혀 있고, renew interval마다 다시 확인한다. Automatic RID는 그
+    descriptor를 바꾸지 않고 새 UUID도 만들지 않으며, 이미 실행 중인 host이므로 `Error`로 바꾸고 게시를 중단한다
+    ([RID 충돌](../02-channel-transport/04-network-listener-identity.ko.md#62-rid-충돌과-lifecycle)).
   - **그 key의 descriptor가 `Missing`이면** `Missing`을 조건으로 새로 만든다.
 - Store 후퇴를 감지하면([Location Store §1](02-location-store.ko.md#1-범위와-독자)) 규칙 1~4와 관계없이 모든 객체를 폐기하고, Store가 바뀐 때와
   같이 **새 `OwnerId`로** 다시 참여한다. 되돌아간 counter가 같은 `LeaseGeneration`을 다시 발급할 수 있기 때문이다. 다른

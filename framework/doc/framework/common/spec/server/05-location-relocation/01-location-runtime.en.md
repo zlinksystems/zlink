@@ -1028,9 +1028,11 @@ returns or a new claim succeeds.
     `StoreVersion` it read.
   - **If the node run generation is different,** another process is using that RID. For a fixed RID, follow
     [MeshNode §3.3](../03-spot-actor/03-mesh-node.en.md#33-fixed-rid): the host does not replace the descriptor
-    while its owner lease is valid, and replaces it after the release wait when the lease is invalid. An automatic
-    RID is not replaced. While the host can't replace the descriptor, its publication is not confirmed, so it
-    stays closed and checks again every renew interval.
+    while its owner lease is valid, and replaces it after the release wait when the lease is invalid. While the host
+    can't replace the descriptor, its publication is not confirmed, so it stays closed and checks again every renew
+    interval. For an automatic RID, the host neither replaces the descriptor nor makes a new UUID. Because it is
+    already running, it switches to `Error` and stops publishing ([RID
+    collision](../02-channel-transport/04-network-listener-identity.en.md#62-rid-collision-and-lifecycle)).
   - **If the descriptor for that key is `Missing`,** the host creates a new one, conditioned on `Missing`.
 - If the host detects a Store rollback ([Location Store §1](02-location-store.en.md#1-scope-and-audience)),
   it discards every object regardless of rules 1 to 4 and rejoins **with a new `OwnerId`**, as when the Store
