@@ -965,12 +965,32 @@ internal sealed class UserSpotSourceHostedService(
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
+/// <summary>
+/// The public API has no way to compress an Actor reply, so the fault half of the Actor reply
+/// compression test turns the internal option on. The frame is still made by the product encoder.
+/// </summary>
+internal static class ForcedActorReplyCompression
+{
+    public static void Apply()
+    {
+        var snapshot = typeof(IZLinkActorManager).Assembly.GetType(
+            "Zlink.Framework.Runtime.Spots.ZLinkSpotActorReplyOptionsSnapshot",
+            throwOnError: true
+        )!;
+        var defaults = snapshot
+            .GetField("Default", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetValue(null);
+        snapshot.GetProperty("CompressPayload")!.SetValue(defaults, true);
+    }
+}
+
 internal sealed class EntryRelocationSourceHostedService(
     IZLinkActorManager actors,
     IZLinkFrameworkRuntime runtime,
     TestHostEventSink sink,
     string actorId,
-    int payloadBytes
+    int payloadBytes,
+    bool relocate = true
 ) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -995,6 +1015,8 @@ internal sealed class EntryRelocationSourceHostedService(
             _ => "none",
         };
         sink.Append($"entry-spot-owner-before|node={ownerBefore}");
+        if (!relocate)
+            return;
 
         // No manual PeerConnections.Connect anywhere in this mode means no
         // readiness signal to wait on before relocating -- give automatic
