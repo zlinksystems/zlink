@@ -164,6 +164,7 @@ class WorkflowTest(unittest.TestCase):
         steps = {
             "framework-release": {
                 "Wait for the binding package on npm": True,
+                "Prepare the Core release runtime for the binding of this commit": False,
                 "Build the Node binding of this commit": False,
                 "Pin the workspace to the Node binding of this commit": False,
                 "Materialize the published Java binding": True,
@@ -181,8 +182,16 @@ class WorkflowTest(unittest.TestCase):
                     step = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  \S|\Z)",
                                      text, re.M | re.S).group(1)
                     condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
-                    self.assertRegex(condition, r"^(needs\.resolve\.outputs\.publish_registry|env\.PUBLISH_REGISTRY)"
-                                                rf" {'==' if published else '!='} 'true'$")
+                    value = {"framework-release": "needs.resolve.outputs.publish_registry",
+                             "release-dotnet": "env.PUBLISH_REGISTRY"}[workflow]
+                    self.assertEqual(condition, f"{value} {'==' if published else '!='} 'true'")
+
+    def test_a_given_ref_decides_which_examples_run(self):
+        # The daily build calls this workflow with a commit, and the event is then "schedule" too.
+        text = (WORKFLOWS / "examples-smoke.yml").read_text(encoding="utf-8")
+        conditions = re.findall(r"^ +if (.*EVENT_NAME.*); then$", text, re.M)
+        self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
+                                      '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
 
 
 if __name__ == "__main__":
