@@ -1315,6 +1315,11 @@ class spot_node_runtime_t
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
                     std::stop_token cancellation = {});
+    // Starts or joins this incarnation's destroy and records the calling turn.
+    task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
+    open_actor_destroy (actor_ref_t actor,
+                        std::optional<std::string> entry_spot,
+                        std::string expected_store_version);
     task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
                                           std::optional<std::string> entry_spot = std::nullopt,
                                           std::string expected_store_version = {});
@@ -1850,12 +1855,6 @@ class spot_node_runtime_t
     result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
                                                 framework_error_kind_t disposal);
     void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
-    // Starts or joins the destroy of this incarnation; null when the incarnation is gone.
-    task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
-    open_actor_destroy (actor_ref_t actor,
-                        std::shared_ptr<serial_turn_t> turn,
-                        std::optional<std::string> entry_spot,
-                        std::string expected_store_version);
     task_t<void> publish_actor_closing (actor_ref_t actor, std::string expected_store_version);
     task_t<void>
     accept_actor_destroy (actor_ref_t actor,

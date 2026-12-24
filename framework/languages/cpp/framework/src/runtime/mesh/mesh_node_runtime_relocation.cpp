@@ -435,12 +435,9 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
     co_return result;
 }
 
-task_t<result_t<bool>>
-mesh_node_runtime_t::destroy_application_actor (actor_ref_t actor,
-                                                std::string expected_store_version)
+spot_node_runtime_t mesh_node_runtime_t::actor_spot_runtime () const
 {
-    co_return co_await spot_node_runtime_t (_state->spot_state)
-      .destroy_actor (actor, std::nullopt, std::move (expected_store_version));
+    return spot_node_runtime_t (_state->spot_state);
 }
 
 task_t<runtime::stateful::aggregate_relocation_result_t>

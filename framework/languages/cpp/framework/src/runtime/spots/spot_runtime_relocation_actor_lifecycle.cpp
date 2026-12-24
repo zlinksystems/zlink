@@ -387,134 +387,137 @@ task_t<void> spot_node_runtime_t::accept_actor_destroy (
 
 task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
 spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
-                                         std::shared_ptr<serial_turn_t> turn,
                                          std::optional<std::string> entry_spot,
                                          std::string expected_store_version)
 {
-    const auto state = _state;
-    const auto key = actor_key (actor);
-    using operation_t = spot_node_builder_state_t::actor_destroy_t;
-    struct selection_t
-    {
-        std::shared_ptr<operation_t> operation;
-        // The call runs in a turn of the Actor or of its Entry Spot.
-        bool in_turn = false;
-        // Set only when this call starts the destroy.
-        std::shared_ptr<spot_serial_executor_t> executor;
-        spot_serial_executor_t::actor_executor_ptr_t mailbox;
-    };
-    const auto blocked = co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
-    const auto selected = co_await state->lane.run_task ([&] () -> result_t<selection_t> {
-        const auto pending = state->destroying_actors.find (key);
-        if (pending != state->destroying_actors.end ()
-            && pending->second->generation == actor.object_generation ())
+    const auto open = [] (std::shared_ptr<spot_node_builder_state_t> state, actor_ref_t actor,
+                          std::shared_ptr<serial_turn_t> turn,
+                          std::optional<std::string> entry_spot, std::string expected_store_version)
+      -> task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>> {
+        const auto key = actor_key (actor);
+        using operation_t = spot_node_builder_state_t::actor_destroy_t;
+        struct selection_t
+        {
+            std::shared_ptr<operation_t> operation;
+            // The call runs in a turn of the Actor or of its Entry Spot.
+            bool in_turn = false;
+            // Set only when this call starts the destroy.
+            std::shared_ptr<spot_serial_executor_t> executor;
+            spot_serial_executor_t::actor_executor_ptr_t mailbox;
+        };
+        const auto blocked =
+          co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
+        const auto selected = co_await state->lane.run_task ([&] () -> result_t<selection_t> {
+            const auto pending = state->destroying_actors.find (key);
+            if (pending != state->destroying_actors.end ()
+                && pending->second->generation == actor.object_generation ())
+                return result_t<selection_t>::success (
+                  {pending->second, pending->second->join (turn), {}, {}});
+            const auto local =
+              spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
+            if (!local)
+                return detail::propagate_failure<selection_t> (local, "Actor destroy was rejected");
+            if (!local.value ())
+                return result_t<selection_t>::success ({});
+            if (blocked)
+                return result_t<selection_t>::failure (framework_error_kind_t::unavailable,
+                                                       "Actor transfer is in progress");
+            const auto member = state->actor_spot_ids.find (key);
+            std::shared_ptr<spot_serial_executor_t> executor;
+            if (member != state->actor_spot_ids.end ()) {
+                const auto context = state->spot_contexts_by_id.find (std::string (member->second));
+                if (context != state->spot_contexts_by_id.end () && context->second._state
+                    && context->second._state->is_entry_spot ()
+                    && (!entry_spot || *entry_spot == member->second))
+                    executor = context->second._state->spot_serial_executor;
+            }
+            if (!executor)
+                return result_t<selection_t>::failure (
+                  framework_error_kind_t::invalid_operation,
+                  "Actor must be in its Entry Spot before destroy");
+            auto mailbox = executor->actor_executor (key);
+            auto operation =
+              std::make_shared<operation_t> (actor.object_generation (), executor->spot_queue (),
+                                             mailbox ? mailbox->queue () : nullptr);
+            const bool in_turn = operation->join (turn);
+            state->destroying_actors.insert_or_assign (key, operation);
             return result_t<selection_t>::success (
-              {pending->second, pending->second->join (turn), {}, {}});
-        const auto local = spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
-        if (!local)
-            return detail::propagate_failure<selection_t> (local, "Actor destroy was rejected");
-        if (!local.value ())
-            return result_t<selection_t>::success ({});
-        if (blocked)
-            return result_t<selection_t>::failure (framework_error_kind_t::unavailable,
-                                                   "Actor transfer is in progress");
-        const auto member = state->actor_spot_ids.find (key);
-        std::shared_ptr<spot_serial_executor_t> executor;
-        if (member != state->actor_spot_ids.end ()) {
-            const auto context = state->spot_contexts_by_id.find (std::string (member->second));
-            if (context != state->spot_contexts_by_id.end () && context->second._state
-                && context->second._state->is_entry_spot ()
-                && (!entry_spot || *entry_spot == member->second))
-                executor = context->second._state->spot_serial_executor;
-        }
-        if (!executor)
-            return result_t<selection_t>::failure (
-              framework_error_kind_t::invalid_operation,
-              "Actor must be in its Entry Spot before destroy");
-        auto mailbox = executor->actor_executor (key);
-        auto operation =
-          std::make_shared<operation_t> (actor.object_generation (), executor->spot_queue (),
-                                         mailbox ? mailbox->queue () : nullptr);
-        const bool in_turn = operation->join (turn);
-        state->destroying_actors.insert_or_assign (key, operation);
-        return result_t<selection_t>::success (
-          {std::move (operation), in_turn, std::move (executor), std::move (mailbox)});
-    });
-    if (!selected)
-        co_return detail::propagate_failure<std::shared_ptr<operation_t>> (
-          selected, "Actor destroy was rejected");
-    const auto &selection = selected.value ();
-    if (selection.executor) {
-        const auto end = [state, actor,
-                          operation = selection.operation] (const result_t<void> &result) {
-            if (operation->terminal.complete (result))
-                report_actor_control_terminal (state, result, {},
-                                               std::string (actor.actor_id ().value ()));
-        };
-        // The destroy is accepted before a step starts, so a failed start only ends the steps.
-        const auto start = [end] (const auto &step) {
-            try {
-                step ();
-            }
-            catch (...) {
-                end (detail::current_exception_result<void> ());
-            }
-        };
-        std::function<void ()> proceed = [state, actor, operation = selection.operation,
-                                          executor = selection.executor,
-                                          mailbox = selection.mailbox, start, end] {
-            start ([&] {
-                executor->execute_actor_lifecycle (
-                  mailbox, "actor-destroy",
-                  [state, actor, operation, end] (auto complete) {
-                      auto pending =
-                        spot_node_runtime_t (state).finish_actor_destroy (actor, operation);
-                      detail::observe_task_completion (
-                        pending, [end, complete] (const result_t<void> &result) {
-                            complete ([end, result] { end (result); });
-                        });
-                  },
-                  end);
-            });
-        };
-        if (selection.in_turn)
-            proceed = [turn, start, remaining = std::move (proceed)] {
-                start (
-                  [&] { runtime::serial_execution_queue_t::run_after_turn (turn, remaining); });
+              {std::move (operation), in_turn, std::move (executor), std::move (mailbox)});
+        });
+        if (!selected)
+            co_return detail::propagate_failure<std::shared_ptr<operation_t>> (
+              selected, "Actor destroy was rejected");
+        const auto &selection = selected.value ();
+        if (selection.executor) {
+            const auto end = [state, actor,
+                              operation = selection.operation] (const result_t<void> &result) {
+                if (operation->terminal.complete (result))
+                    report_actor_control_terminal (state, result, {},
+                                                   std::string (actor.actor_id ().value ()));
             };
-        // An abandoned caller leaves no runtime object behind this coroutine.
-        auto accepting = spot_node_runtime_t (state).accept_actor_destroy (
-          std::move (actor), selection.operation, std::move (expected_store_version));
-        detail::observe_task_terminal (
-          accepting, [operation = selection.operation,
-                      proceed = std::move (proceed)] (const result_t<void> &result) {
-              // The steps join the calling turn before the result lets that turn end.
-              if (result)
-                  proceed ();
-              operation->accepted.complete (
-                result ? result_t<bool>::success (true)
-                       : detail::propagate_failure<bool> (result, "Actor Closing CAS failed"));
-          });
-    }
-    co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);
+            // The destroy is accepted before a step starts, so a failed start only ends the steps.
+            const auto start = [end] (const auto &step) {
+                try {
+                    step ();
+                }
+                catch (...) {
+                    end (detail::current_exception_result<void> ());
+                }
+            };
+            std::function<void ()> proceed = [state, actor, operation = selection.operation,
+                                              executor = selection.executor,
+                                              mailbox = selection.mailbox, start, end] {
+                start ([&] {
+                    executor->execute_actor_lifecycle (
+                      mailbox, "actor-destroy",
+                      [state, actor, operation, end] (auto complete) {
+                          auto pending =
+                            spot_node_runtime_t (state).finish_actor_destroy (actor, operation);
+                          detail::observe_task_completion (
+                            pending, [end, complete] (const result_t<void> &result) {
+                                complete ([end, result] { end (result); });
+                            });
+                      },
+                      end);
+                });
+            };
+            if (selection.in_turn)
+                proceed = [turn, start, remaining = std::move (proceed)] {
+                    start (
+                      [&] { runtime::serial_execution_queue_t::run_after_turn (turn, remaining); });
+                };
+            // An abandoned caller leaves no runtime object behind this coroutine.
+            auto accepting = spot_node_runtime_t (state).accept_actor_destroy (
+              std::move (actor), selection.operation, std::move (expected_store_version));
+            detail::observe_task_terminal (
+              accepting, [operation = selection.operation,
+                          proceed = std::move (proceed)] (const result_t<void> &result) {
+                  // The steps join the calling turn before the result lets that turn end.
+                  if (result)
+                      proceed ();
+                  operation->accepted.complete (
+                    result ? result_t<bool>::success (true)
+                           : detail::propagate_failure<bool> (result, "Actor Closing CAS failed"));
+              });
+        }
+        co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);
+    };
+    // The owner carries the destroy after the calling turn and its cancellable waits end.
+    auto turn = detail::capture_current_serial_turn ();
+    auto context = detail::capture_ambient_context ();
+    context.wait_owner = {};
+    detail::serial_turn_scope_t owner_turn (nullptr);
+    const auto ambient = detail::enter_ambient_context (context, false);
+    return open (_state, std::move (actor), std::move (turn), std::move (entry_spot),
+                 std::move (expected_store_version));
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
                                                            std::optional<std::string> entry_spot,
                                                            std::string expected_store_version)
 {
-    auto opening = [&] {
-        // The owner carries the destroy even after the calling turn and its
-        // cancellable waits have ended.
-        auto turn = detail::capture_current_serial_turn ();
-        auto context = detail::capture_ambient_context ();
-        context.wait_owner = {};
-        detail::serial_turn_scope_t owner_turn (nullptr);
-        const auto ambient = detail::enter_ambient_context (context, false);
-        return open_actor_destroy (std::move (actor), std::move (turn), std::move (entry_spot),
-                                   std::move (expected_store_version));
-    }();
-    const auto opened = co_await opening;
+    const auto opened = co_await open_actor_destroy (std::move (actor), std::move (entry_spot),
+                                                     std::move (expected_store_version));
     if (!opened)
         co_return detail::propagate_failure<bool> (opened, "Actor destroy was rejected");
     const auto &operation = opened.value ();
