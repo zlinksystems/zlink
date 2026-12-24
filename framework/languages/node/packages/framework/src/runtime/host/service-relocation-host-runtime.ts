@@ -1,4 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
+import { awaitWithAbort } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -2032,7 +2033,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
         }
         try {
-          await this.requireSpotManager().completeRelocationSource(activation);
+          this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
         } catch (error) {
           failures.push(error);
         }
@@ -2222,7 +2223,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           count: 1
         }
       ],
-      signal
+      signal,
+      targetMembership?.targetNodeRid
     );
     const sessions: SourceActorSession[] = [];
     const membershipSpotId =
@@ -2402,7 +2404,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           spotMessageFollowSeal,
           followAuthorities.get(spotKey.value)
         );
-        await this.requireSpotManager().completeRelocationSource(activation);
+        this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
       },
       abortSeal: async (onCleanupError) => {
         if (spotCapture !== undefined && !activation.abortRelocation(spotCapture)) {
@@ -2532,8 +2534,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         };
       },
       // The sealed Session identity is part of the canonical participant vector.
-      captureApplicationState: (signal) =>
-        this.captureApplication(registration.relocation, state.actor!, signal),
+      captureApplicationState: async (signal) => {
+        // Host relocation §7: an Actor unit moves after its current turn. A Join already runs
+        // behind that turn, and a Spot aggregate waits at the Spot's own seal.
+        if (prepareOwnSession && !retainSourceForActorJoin) {
+          const turnEnded = this.requireSpotManager().executeActorTurn(
+            state.meshName ?? meshName ?? '',
+            state.spotId,
+            state.actorId,
+            () => Promise.resolve()
+          );
+          await awaitWithAbort(turnEnded, signal);
+        }
+        return await this.captureApplication(registration.relocation, state.actor!, signal);
+      },
       commitSeal: async (followAuthorities) => {
         if (
           !prepareOwnSession ||
@@ -2542,6 +2556,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           meshName === undefined
         )
           return;
+        const sourceSpotId = state.spotId;
         const failures: unknown[] = [];
         try {
           const committedAuthority = followAuthorities.get(
@@ -2573,6 +2588,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             this.requireActorManager().detachRelocationSource(state);
           } else {
             await this.requireActorManager().completeRelocationSource(state.actorId);
+            if (sourceSpotId !== undefined)
+              this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
           }
         } catch (error) {
           failures.push(error);
@@ -4940,7 +4957,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     localRid: string,
     targetApplicationVersion?: bigint,
     requirements: readonly RelocationTargetRequirement[] = [],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The node that already took the PerActor Spot; its member Actors follow it. */
+    requiredRid?: RoutingId
   ): Promise<ZLinkMeshNodeDescriptor> {
     const descriptors = await this.options.liveDescriptors(meshName, signal);
     const local =
@@ -4952,6 +4971,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       .filter(
         (descriptor) =>
           !routingIdsEqual(descriptor.rid, localRid) &&
+          (requiredRid === undefined || routingIdsEqual(descriptor.rid, requiredRid)) &&
           descriptor.state === ZLinkFrameworkRuntimeState.Serving &&
           descriptor.objectRole === ZLinkObjectRole.Server &&
           descriptor.placementWeight > 0 &&

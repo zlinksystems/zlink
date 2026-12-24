@@ -1,0 +1,12 @@
+--- a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -2223,8 +2223,7 @@
+           count: 1
+         }
+       ],
+-      signal,
+-      targetMembership?.targetNodeRid
++      signal
+     );
+     const sessions: SourceActorSession[] = [];
+     const membershipSpotId =
