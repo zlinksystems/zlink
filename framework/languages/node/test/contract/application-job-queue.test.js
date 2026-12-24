@@ -479,6 +479,9 @@ test('application job queue pressure transitions use permits in use and reset on
   });
   const permits = [];
   for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  assert.equal(queue.snapshot().pressureState, 'running');
+  assert.deepEqual(states, []);
+  for (const permit of permits) permit.markApplicationQueued();
   assert.equal(queue.snapshot().pressureState, 'paused');
   assert.deepEqual(states, [{ state: 'paused', sequence: 1n }]);
 
