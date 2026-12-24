@@ -190,6 +190,9 @@ terminal을 보낸다. parse에 실패한 record는 부분 decode로 correlation
 correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관측하며, 호출자는 reply 없이 자신의 deadline으로
 완료한다. One-way record에는 reply를 보내지 않으며, correlation 0이나 추측한 값을 사용하지 않는다.
 
+Admission 전에 받은 0 byte part 하나는 record가 아니다. Core가 connection을 설정할 때 보내는 [probe](../../../../../../../core/doc/spec/core/socket/07-router.ko.md)이므로 버리고
+protocol error로 관측하지 않는다. Request로 온 빈 part, 둘 이상의 빈 part와 admission 뒤에 온 빈 part는 parse에 실패한 record다.
+
 ### Decode 검증과 크기 상한
 
 - Record의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다. Head 크기는 head length 필드로 parse 전에 알 수 있으므로 head와 payload의 상한을 따로 둔다. 생성된 validator가 parse 뒤에 필수 필드, 범위·상한, 닫힌 enum, UTF-8 byte 길이와 NUL, 목록의 정렬·유일, item 수를 검사한다([07 §7](07-service-wire-schema.ko.md#7-closed-enum과-값의-검증)).

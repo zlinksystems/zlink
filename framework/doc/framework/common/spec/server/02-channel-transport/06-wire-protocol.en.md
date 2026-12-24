@@ -203,6 +203,11 @@ correlation cannot be obtained, is discarded and the protocol error is observed;
 own deadline without a reply. One-way records receive no reply. A zero or guessed
 correlation is never used.
 
+A single 0-byte part received before admission is not a record. It is the
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.en.md) that Core sends when it sets up a connection, so it is
+discarded and no protocol error is observed. An empty part that arrives as a request, two or more empty parts, and
+an empty part that arrives after admission are records that fail to parse.
+
 ### Decode Validation and Size Limits
 
 - The transport enforces the maximum record size before allocation, which bounds allocation during parse. The head size is known from the head length field before parse, so the head and the payload have separate bounds. After parse, the generated validator checks required fields, ranges and bounds, closed enums, UTF-8 byte length and NUL, list order and uniqueness, and item counts ([07 §7](07-service-wire-schema.en.md#7-closed-enums-and-value-validation)).
