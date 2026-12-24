@@ -548,7 +548,7 @@ class SpotPublishHandler {
 
   async handle(_spot, event, context) {
     appendEvent(
-      `spot-publish-received|${event.value ?? event.Value}|metadata=${context.metadata.get('spot-publish-key') ?? 'missing'}`
+      `spot-publish-received|${event.value ?? event.Value}|metadata=${context.metadata.find('spot-publish-key') ?? 'missing'}`
     );
   }
 }
