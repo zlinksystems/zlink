@@ -287,6 +287,8 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
     await open(target, 'later', laterSpotId);
     const from = ticks.later;
     await until(() => ticks.later >= from + 2, t.signal, 'the later timer did not tick');
+    if (terminal.reply?.rid === 'source')
+      await until(() => ticks.source > sealedTicks, t.signal, 'the source timers did not resume');
   }
   const authority = await targetStore.readAuthority(key);
   const observed = {

@@ -6065,7 +6065,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         await this.commitSpotMessageFollow(meshName, messageFollow, followAuthority, activation);
       }
     } catch (error) {
-      throw cleanupFailure === undefined ? error : cleanupFailure.error;
+      if (cleanupFailure === undefined) throw error;
+      this.diagnostic('error', '[zlink.runtime.relocation.source_cleanup_failed]', { error });
     }
     if (cleanupFailure !== undefined) throw cleanupFailure.error;
   }
