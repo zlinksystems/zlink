@@ -34,10 +34,10 @@ using state_t = execution_right_t::state_t;
 using store_clock_t = std::chrono::system_clock;
 
 // A clock value of another clock must not reach the execution right.
-static_assert (!std::is_convertible_v<std::chrono::steady_clock::time_point,
-                                      execution_clock_t::time_point>);
-static_assert (!std::is_constructible_v<execution_clock_t::time_point,
-                                        std::chrono::system_clock::time_point>);
+static_assert (
+  !std::is_convertible_v<std::chrono::steady_clock::time_point, execution_clock_t::time_point>);
+static_assert (
+  !std::is_constructible_v<execution_clock_t::time_point, std::chrono::system_clock::time_point>);
 
 constexpr store_id_t this_store{1};
 constexpr store_id_t other_store{2};
@@ -285,7 +285,8 @@ TEST (ZLinkFrameworkExecutionRight, AnUnresolvedRenewalWithinTenSecondsPostpones
 
 TEST (ZLinkFrameworkExecutionRight, ARenewalStartedAfterTenSecondsDoesNotPostponeTheExpiry)
 {
-    for (const auto start : {execution_clock_t::duration (10s), execution_clock_t::duration (10s) + 1ns}) {
+    for (const auto start :
+         {execution_clock_t::duration (10s), execution_clock_t::duration (10s) + 1ns}) {
         host_t host;
         host.open ();
         host.ready_companion (peer (1));
@@ -909,11 +910,10 @@ TEST (ZLinkFrameworkExecutionRight, TheListenerHearsChangesOutsideTheMutex)
       execution_right_t::options_t{5s, 3s, 60s, true},
       [&] {
           // Another thread can read, so no lock of the caller is held.
-          heard.push_back (
-            std::async (std::launch::async, [&] {
-                (void) right->confirmation ();
-                return right->decision ();
-            }).get ());
+          heard.push_back (std::async (std::launch::async, [&] {
+                               (void) right->confirmation ();
+                               return right->decision ();
+                           }).get ());
       },
       [&] { return now; });
     right->store_identified (this_store);

@@ -25,8 +25,8 @@ execution_clock_t::time_point execution_clock_t::now () noexcept
                        + std::chrono::nanoseconds (value.tv_nsec));
 #else
     // On Windows and macOS steady_clock counts the time the host sleeps.
-    return time_point (std::chrono::duration_cast<duration> (
-      std::chrono::steady_clock::now ().time_since_epoch ()));
+    return time_point (
+      std::chrono::duration_cast<duration> (std::chrono::steady_clock::now ().time_since_epoch ()));
 #endif
 }
 

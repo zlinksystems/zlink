@@ -218,11 +218,13 @@ lease_relation_t broken_relation (const location_options_t &options)
     }
     catch (const zlink::framework::framework_exception_t &error) {
         const std::string_view reason = error.what ();
-        if (reason.find ("max(owner_lease_renew_interval, owner_lease_renew_timeout)") != std::string_view::npos)
+        if (reason.find ("max(owner_lease_renew_interval, owner_lease_renew_timeout)")
+            != std::string_view::npos)
             return lease_relation_t::renewal_retry;
         if (reason.find ("0.0005 * (owner_isolation_timeout") != std::string_view::npos)
             return lease_relation_t::store_clock_error;
-        if (reason.find ("(10 seconds + owner_lease_renew_timeout + owner_lease_ttl)") != std::string_view::npos)
+        if (reason.find ("(10 seconds + owner_lease_renew_timeout + owner_lease_ttl)")
+            != std::string_view::npos)
             return lease_relation_t::expiry_news;
         ADD_FAILURE () << "the error names no relation: " << reason;
     }
