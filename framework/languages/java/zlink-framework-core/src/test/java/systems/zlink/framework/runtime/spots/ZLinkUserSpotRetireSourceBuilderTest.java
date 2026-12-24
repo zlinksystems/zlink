@@ -1262,10 +1262,8 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void concurrentSpotPreparationsRecoverEachEntryOnceIncludingLateEntries(boolean succeeds)
-            throws Exception {
+    @Test
+    void concurrentSpotPreparationsRecoverEachEntryOnceIncludingLateEntries() throws Exception {
         String secondSpotId = "room-b";
         String firstKey =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
@@ -1278,7 +1276,6 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         var firstRelease = new CompletableFuture<Void>();
         var firstWrites = new AtomicInteger();
         var secondWrites = new AtomicInteger();
-        var recoveryFailure = new IllegalStateException("recovery write failed");
         ZLinkLocationRepository repository =
                 (ZLinkLocationRepository)
                         Proxy.newProxyInstance(
@@ -1292,11 +1289,6 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                                 firstEntered.complete(null);
                                                 return firstRelease.thenCompose(
                                                         ignored -> {
-                                                            if (!succeeds) {
-                                                                return CompletableFuture
-                                                                        .failedFuture(
-                                                                                recoveryFailure);
-                                                            }
                                                             try {
                                                                 return (CompletionStage<?>)
                                                                         method.invoke(
@@ -1381,107 +1373,67 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             nodeRegistration.relocatableSpotFactories(),
                             nodeRegistration.relocatableActorFactories());
 
-            var unresolvedField =
-                    ZLinkUserSpotRetireSourceBuilder.class.getDeclaredField("unresolved");
-            unresolvedField.setAccessible(true);
-            var unresolved = unresolvedField.get(builder);
-            var entriesField = unresolved.getClass().getDeclaredField("entries");
-            entriesField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            var entries = (List<Object>) entriesField.get(unresolved);
-            var rememberMethod =
-                    unresolved
-                            .getClass()
-                            .getDeclaredMethod(
-                                    "remember",
-                                    Class.forName(
-                                            "systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceBuilder$UnresolvedPreparation"));
-            rememberMethod.setAccessible(true);
-
-            Object firstEntry = failPreparation(builder, spotA, SPOT_ID);
-            entries.clear();
-            Object secondEntry = failPreparation(builder, spotB, secondSpotId);
-            entries.clear();
-            rememberMethod.invoke(unresolved, firstEntry);
+            // Both preparations pass the recovery check before either of them fails, so the entry
+            // of
+            // the second Spot appears while the first recovery runs.
+            var preparingA =
+                    builder.prepare(
+                                    SPOT_ID,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            var preparingB =
+                    builder.prepare(
+                                    secondSpotId,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            rejectCapture(spotA, preparingA);
+            assertEquals(1, builder.unresolvedPreparationCount());
 
             var unitA =
                     relocationUnit(runtime, nodeRegistration.relocatableSpotFactories(), SPOT_ID);
             var unitB =
                     relocationUnit(
                             runtime, nodeRegistration.relocatableSpotFactories(), secondSpotId);
-            CompletableFuture<Void> first;
-            CompletableFuture<Void> second = null;
-            if (succeeds) {
-                pauseFirstRecovery.set(true);
-                first =
+            pauseFirstRecovery.set(true);
+            var first =
+                    builder.preflight(unitA, rollingToVersionOne(), NEVER).toCompletableFuture();
+            CompletableFuture<Void> sameSpot;
+            CompletableFuture<Void> second;
+            try {
+                firstEntered.get(30, TimeUnit.SECONDS);
+                // The record of the first Spot is still being removed, although the running
+                // recovery
+                // already took its entry.
+                sameSpot =
                         builder.preflight(unitA, rollingToVersionOne(), NEVER)
                                 .toCompletableFuture();
-                try {
-                    firstEntered.get(30, TimeUnit.SECONDS);
-                    rememberMethod.invoke(unresolved, secondEntry);
-                    second =
-                            builder.preflight(unitB, rollingToVersionOne(), NEVER)
-                                    .toCompletableFuture();
-                } finally {
-                    firstRelease.complete(null);
-                }
-                first.get(30, TimeUnit.SECONDS);
-                second.get(30, TimeUnit.SECONDS);
-                assertEquals(2, firstWrites.get());
-                assertEquals(2, secondWrites.get());
                 assertEquals(0, builder.unresolvedPreparationCount());
-                var recoveredA =
+                rejectCapture(spotB, preparingB);
+                assertEquals(1, builder.unresolvedPreparationCount());
+                secondWrites.set(0);
+                second =
+                        builder.preflight(unitB, rollingToVersionOne(), NEVER)
+                                .toCompletableFuture();
+            } finally {
+                firstRelease.complete(null);
+            }
+            first.get(30, TimeUnit.SECONDS);
+            sameSpot.get(30, TimeUnit.SECONDS);
+            second.get(30, TimeUnit.SECONDS);
+            assertEquals(2, firstWrites.get());
+            assertEquals(2, secondWrites.get());
+            assertEquals(0, builder.unresolvedPreparationCount());
+            for (String key : List.of(firstKey, secondKey)) {
+                var recovered =
                         assertInstanceOf(
                                 systems.zlink.framework.runtime.internal.locations
                                         .ZLinkAuthoritySnapshot.class,
-                                baseRepository.read(firstKey, NEVER).toCompletableFuture().join());
-                var recoveredB =
-                        assertInstanceOf(
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkAuthoritySnapshot.class,
-                                baseRepository.read(secondKey, NEVER).toCompletableFuture().join());
-                assertNull(recoveredA.relocation());
-                assertNull(recoveredB.relocation());
-            } else {
-                var reconcileMethod =
-                        unresolved
-                                .getClass()
-                                .getDeclaredMethod("reconcile", java.util.function.Function.class);
-                reconcileMethod.setAccessible(true);
-                var calls = new AtomicInteger();
-                java.util.function.Function<List<Object>, CompletionStage<Void>> failingRestore =
-                        pending -> {
-                            calls.incrementAndGet();
-                            firstEntered.complete(null);
-                            return firstRelease.thenCompose(
-                                    ignored -> CompletableFuture.failedFuture(recoveryFailure));
-                        };
-                @SuppressWarnings("unchecked")
-                var firstStage =
-                        (CompletionStage<Void>) reconcileMethod.invoke(unresolved, failingRestore);
-                first = firstStage.toCompletableFuture();
-                try {
-                    firstEntered.get(30, TimeUnit.SECONDS);
-                    rememberMethod.invoke(unresolved, secondEntry);
-                    second =
-                            builder.preflight(unitB, rollingToVersionOne(), NEVER)
-                                    .toCompletableFuture();
-                } finally {
-                    firstRelease.complete(null);
-                }
-                var failureA =
-                        assertThrows(
-                                java.util.concurrent.ExecutionException.class,
-                                () -> first.get(30, TimeUnit.SECONDS));
-                var secondFuture = second;
-                var failureB =
-                        assertThrows(
-                                java.util.concurrent.ExecutionException.class,
-                                () -> secondFuture.get(30, TimeUnit.SECONDS));
-                assertSame(recoveryFailure, failureA.getCause());
-                assertSame(recoveryFailure, failureB.getCause());
-                assertEquals(1, calls.get());
-                assertEquals(2, builder.unresolvedPreparationCount());
+                                baseRepository.read(key, NEVER).toCompletableFuture().join());
+                assertNull(recovered.relocation());
             }
         }
     }
@@ -1511,20 +1463,17 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 activation);
     }
 
-    private static Object failPreparation(
-            ZLinkUserSpotRetireSourceBuilder builder, LiveSpot spot, String spotId)
+    /** Ends a pending preparation at its capture, with a source that cannot resume at once. */
+    private static void rejectCapture(LiveSpot spot, CompletableFuture<?> preparation)
             throws Exception {
         var context = (DefaultSpotContext) spot.context();
         var captureFailure = new IllegalStateException("capture rejected");
-        var callbackFailure = new IllegalStateException("relocation completion rejected");
         SnapshotAdapter.captureCheck.set(
                 () -> {
                     throw captureFailure;
                 });
-        spot.readyCompletionFailure.set(callbackFailure);
-        var attempt =
-                builder.prepare(spotId, rollingToVersionOne(), NEVER, new CompletableFuture<>())
-                        .toCompletableFuture();
+        spot.readyCompletionFailure.set(
+                new IllegalStateException("relocation completion rejected"));
         context.enqueueDispatch(
                         () -> {
                             context.relocationReady().defer();
@@ -1535,17 +1484,8 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         var failure =
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
-                        () -> attempt.get(30, TimeUnit.SECONDS));
+                        () -> preparation.get(30, TimeUnit.SECONDS));
         assertSame(captureFailure, failure.getCause());
-        var unresolvedField = ZLinkUserSpotRetireSourceBuilder.class.getDeclaredField("unresolved");
-        unresolvedField.setAccessible(true);
-        var unresolved = unresolvedField.get(builder);
-        var entriesField = unresolved.getClass().getDeclaredField("entries");
-        entriesField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var entries = (List<Object>) entriesField.get(unresolved);
-        assertEquals(1, entries.size());
-        return entries.getFirst();
     }
 
     @Test

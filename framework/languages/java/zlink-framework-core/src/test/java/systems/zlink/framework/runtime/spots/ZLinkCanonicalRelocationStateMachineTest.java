@@ -1067,7 +1067,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         .toCompletableFuture();
         try {
             cleanupEntered.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
-            assertFalse(staged.isDone(), "PREPARE failure follows target cleanup");
+            assertFalse(
+                    fixture.target.targets.values().iterator().next().ready().isDone(),
+                    "PREPARE failure follows target cleanup");
         } finally {
             if (failCleanup)
                 cleanup.completeExceptionally(new IllegalStateException("cleanup failed"));
@@ -1156,7 +1158,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             assertNotNull(attempt.publication(), "discard claimed publication");
             stageRelease.complete(null);
             cleanupEntered.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
-            assertFalse(staged.isDone(), "discarded PREPARE waits for target cleanup");
+            assertFalse(attempt.ready().isDone(), "discarded PREPARE waits for target cleanup");
             assertEquals(
                     0,
                     java.util.Collections.frequency(
@@ -1180,13 +1182,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void prepareCompletionSharesStateLaneWithPublicationClaim() throws Exception {
+    void prepareCompletionSharesStateLaneWithPublicationClaim() {
         var stageEntered = new CompletableFuture<Void>();
         var stageRelease = new CompletableFuture<Void>();
-        var cleanupEntered = new CompletableFuture<Void>();
-        var cleanup = new CompletableFuture<Void>();
-        var fixtureRef = new java.util.concurrent.atomic.AtomicReference<Fixture>();
-        var sharedLane = new java.util.concurrent.atomic.AtomicBoolean();
         var fixture =
                 fixture(
                         new CountingEndpoint() {
@@ -1196,15 +1194,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 stageEntered.complete(null);
                                 return stageRelease;
                             }
-
-                            @Override
-                            public CompletionStage<Void> endPrepare(
-                                    UUID id, CompletionStage<Void> terminal) {
-                                cleanupEntered.complete(null);
-                                return cleanup;
-                            }
                         });
-        fixtureRef.set(fixture);
         var staged =
                 fixture.source
                         .stage(
@@ -1213,91 +1203,43 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 Duration.ofSeconds(2),
                                 STAGE_DEADLINE)
                         .toCompletableFuture();
-        CompletableFuture<Void> discardTask = null;
+        CompletableFuture<Boolean> completedOnLane;
         try {
             stageEntered.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
             var attempt = fixture.target.targets.values().iterator().next();
-            var laneField =
-                    ZLinkCanonicalRelocationStateMachine.TargetAttempt.class.getDeclaredField(
-                            "stateLane");
-            laneField.setAccessible(true);
-            var lane =
-                    (systems.zlink.framework.runtime.internal.execution.ZLinkStateLane)
-                            laneField.get(attempt);
-            var readyField =
-                    ZLinkCanonicalRelocationStateMachine.TargetAttempt.class.getDeclaredField(
-                            "ready");
-            readyField.setAccessible(true);
-            var originalReady = (CompletableFuture<Void>) readyField.get(attempt);
-            var discardHolder =
-                    new java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>>();
-            readyField.set(
-                    attempt,
-                    new CompletableFuture<Void>() {
-                        @Override
-                        public boolean complete(Void value) {
-                            boolean insideLane =
-                                    systems.zlink.framework.runtime.internal.execution
-                                                    .ZLinkStateLane.current()
-                                            == lane;
-                            sharedLane.set(insideLane);
-                            if (!insideLane) {
-                                var discarded = new CompletableFuture<Void>();
-                                discardHolder.set(
-                                        CompletableFuture.runAsync(
-                                                () -> {
-                                                    fixtureRef
-                                                            .get()
-                                                            .target
-                                                            .sealAcceptedTargetRelocations();
-                                                    discarded.complete(null);
-                                                }));
-                                discarded
-                                        .orTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                                        .join();
-                                assertNotNull(
-                                        attempt.publication(),
-                                        "discard claimed publication while prepare completed"
-                                                + " outside state lane");
-                            }
-                            return originalReady.complete(value);
-                        }
-
-                        @Override
-                        public boolean completeExceptionally(Throwable ex) {
-                            return originalReady.completeExceptionally(ex);
-                        }
-                    });
-            stageRelease.complete(null);
-            originalReady.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
-            discardTask = discardHolder.get();
-            assertTrue(
-                    sharedLane.get(),
-                    "PREPARE completion and publication claim share the attempt state lane");
-            assertTrue(
-                    staged.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                            .handle((v, f) -> true)
-                            .join());
-            assertEquals(
-                    1,
-                    java.util.Collections.frequency(
-                            fixture.targetCommands, ServiceRecord.RELOCATION_READY_FIELD_NUMBER));
-            assertEquals(
-                    0,
-                    java.util.Collections.frequency(
-                            fixture.targetCommands, ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
+            // A dependent of ready runs on the thread, and in the lane turn, that completes it.
+            completedOnLane =
+                    attempt.ready()
+                            .thenApply(
+                                    ignored ->
+                                            systems.zlink.framework.runtime.internal.execution
+                                                            .ZLinkStateLane.current()
+                                                    != null);
         } finally {
             stageRelease.complete(null);
-            cleanup.complete(null);
-            if (discardTask != null) {
-                discardTask.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
-            }
         }
+        assertTrue(
+                completedOnLane.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join(),
+                "PREPARE completion and publication claim share the attempt state lane");
+        staged.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
+        assertEquals(
+                1,
+                java.util.Collections.frequency(
+                        fixture.targetCommands, ServiceRecord.RELOCATION_READY_FIELD_NUMBER));
+        assertEquals(
+                0,
+                java.util.Collections.frequency(
+                        fixture.targetCommands, ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void earlyCutoverStillReceivesOnePrepareReply(boolean succeeds) {
+    @org.junit.jupiter.params.provider.CsvSource({
+        "true,false",
+        "true,true",
+        "false,false",
+        "false,true"
+    })
+    void earlyCutoverStillReceivesOnePrepareReply(boolean succeeds, boolean sealed) {
         var stageEntered = new CompletableFuture<Void>();
         var stageRelease = new CompletableFuture<Void>();
         var cleanupEntered = new CompletableFuture<Void>();
@@ -1349,6 +1291,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                     com.google.protobuf.ByteString.EMPTY)
                             .toCompletableFuture();
             assertNotNull(attempt.receivedCutover(), "early CUTOVER claimed publication");
+            // A target that stops after CUTOVER does not discard the attempt (relocation §4.4).
+            if (sealed) fixture.target.sealAcceptedTargetRelocations();
             if (succeeds) {
                 stageRelease.complete(null);
                 staged.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
@@ -1368,7 +1312,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE, "restore rejected"));
                 cleanupEntered.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
-                assertFalse(staged.isDone(), "PREPARE failure follows target cleanup");
+                assertFalse(attempt.ready().isDone(), "PREPARE failure follows target cleanup");
                 cleanup.complete(null);
                 var rejection =
                         assertThrows(

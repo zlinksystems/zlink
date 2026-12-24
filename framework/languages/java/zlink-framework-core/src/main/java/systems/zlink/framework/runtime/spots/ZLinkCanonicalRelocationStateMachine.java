@@ -1249,6 +1249,14 @@ final class ZLinkCanonicalRelocationStateMachine
                                 attempt.request().completeExceptionally(cause);
                                 attempt.prepared().completeExceptionally(cause);
                                 discardTarget(fence, attempt, cause);
+                                if (attempt.receivedCutover() != null) {
+                                    // CUTOVER holds the publication, so PREPARE is answered here.
+                                    attempt.terminal()
+                                            .whenComplete(
+                                                    (settled, settleFailure) ->
+                                                            attempt.ready()
+                                                                    .completeExceptionally(cause));
+                                }
                             }
                         });
         return replyReady(fence, attempt);
@@ -1728,12 +1736,6 @@ final class ZLinkCanonicalRelocationStateMachine
     private void discardTarget(Fence fence, TargetAttempt attempt, Throwable cause) {
         CompletableFuture<Void> created = new CompletableFuture<>();
         if (!attempt.claimPublication(created, null, null).owner()) {
-            if (attempt.receivedCutover() != null) {
-                // Only CUTOVER leaves PREPARE open for this attempt to answer after terminal.
-                attempt.terminal()
-                        .whenComplete(
-                                (ignored, failure) -> attempt.ready().completeExceptionally(cause));
-            }
             return;
         }
         settleTargetTerminal(fence, attempt, created, failed(cause));

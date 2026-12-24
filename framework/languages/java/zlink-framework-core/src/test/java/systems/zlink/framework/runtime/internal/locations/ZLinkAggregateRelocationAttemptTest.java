@@ -455,6 +455,56 @@ final class ZLinkAggregateRelocationAttemptTest {
         assertEquals(1, writes.get());
     }
 
+    @Test
+    void sourceTerminalReadsAgainWhenOnlyTheRelocationChanged() {
+        var store = new ZLinkInMemoryLocationStore();
+        var writes = new java.util.concurrent.atomic.AtomicInteger();
+        var inject = new java.util.concurrent.atomic.AtomicBoolean();
+        var tracked =
+                (ZLinkLocationRepository)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (inject.get()
+                                            && method.getName().equals("compareExchange")
+                                            && writes.incrementAndGet() == 1) {
+                                        // A prepared aggregate reports the version it had before.
+                                        var current =
+                                                (ZLinkAuthoritySnapshot)
+                                                        store.read(PRIMARY, OPEN)
+                                                                .toCompletableFuture()
+                                                                .join();
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthorityConflict(
+                                                        new ZLinkAuthoritySnapshot(
+                                                                current.storeVersion(),
+                                                                current.payload(),
+                                                                current.objectGeneration(),
+                                                                current.authorityOwnerGeneration(),
+                                                                current.ownerId(),
+                                                                current.ownerLeaseGeneration(),
+                                                                current.allocation(),
+                                                                current.pendingCreation(),
+                                                                current.storeNow(),
+                                                                current.relocation()
+                                                                        .phase("preparing"),
+                                                                current.aggregateGeneration(),
+                                                                current.decodedAuthority())));
+                                    }
+                                    try {
+                                        return method.invoke(store, args);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var fixture = new Fixture(tracked);
+        inject.set(true);
+        abortSource(fixture).join();
+        assertEquals(2, writes.get());
+        assertTrue(fixture.read(fixture.primary).relocation().aborted());
+    }
+
     private static ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary(
             Fixture fixture) {
         return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
