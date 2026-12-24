@@ -1,0 +1,10 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
+@@ -399,6 +399,7 @@
+             when (stopped
+                     is OperationCanceledException
+                         or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
++                    && actor is null
+             )
+         {
+             // The stop ended the callback or closed the Entry Spot before it. The move has

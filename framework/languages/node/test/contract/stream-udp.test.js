@@ -125,7 +125,7 @@ function header(slot) {
     name: 'Snapshot', metadata: new Map(), actorSlot: slot };
 }
 
-test('UDP options precede primary and alternate binds and use the verification settings', async (t) => {
+test('UDP options and the monitor precede primary and alternate binds and use the verification settings', async (t) => {
   t.mock.method(
     require('../../packages/framework/dist/runtime/streams/connect-token-opener'),
     'ConnectTokenOpener',
@@ -151,16 +151,22 @@ test('UDP options precede primary and alternate binds and use the verification s
           configureUdp(...args) { calls.push(args); },
           bind(endpoint) { calls.push(endpoint); },
           async dispose() {}
-        })
+        }),
+        createReadablePoller() { throw stop; }
       }),
-      createMonitoringAdapter: () => ({ openSocketMonitor() { throw stop; } })
+      createMonitoringAdapter: () => ({
+        openSocketMonitor() {
+          calls.push('monitor');
+          return { async dispose() {} };
+        }
+      })
     }
   });
   assert.throws(() => manager.start(), (error) => error === stop);
   await manager.dispose();
   assert.deepEqual(calls, [
     [verification.key, new Uint8Array(32).fill(89), 23n, verification.spotAddress],
-    'udp://0.0.0.0:40100', 'tls://127.0.0.1:40101'
+    'monitor', 'udp://0.0.0.0:40100', 'tls://127.0.0.1:40101'
   ]);
 });
 
