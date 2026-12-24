@@ -434,6 +434,10 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
         return store.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation);
     }
 
+    public CompletionStage<Boolean> hasLiveOwner(ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.hasLiveOwner(store);
+    }
+
     public CompletionStage<Boolean> releaseEndedActorClosing(
             String actorId, ZLinkAuthoritySnapshot expected, ZLinkStoreCancellation cancellation) {
         return store.releaseEndedReservation(

@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { destroyTerminal } = require('../helpers/actor-destroy-terminal');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -409,7 +410,9 @@ test('Nest Actor decorators dispatch selected methods through public Actor clien
     });
     await client.requestToActor('nest-audit-player', new RoomRequest(true)).submit();
     await rejoined;
-    assert.equal(await app.get(nestjs.ZLINK_ACTOR_MANAGER).destroy(created.actor), true);
+    const actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
+    assert.equal(await actors.destroy(created.actor), true);
+    await destroyTerminal(actors, created.actor.actorId);
   } finally {
     await app.close();
   }

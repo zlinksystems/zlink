@@ -54,9 +54,11 @@ final class ZLinkActorContextState {
     private ZLinkSpot<?> spot;
     private boolean joined;
     private volatile boolean destroyAdmissionClosed;
-    private volatile boolean moving;
     private final AtomicReference<Object> deferredJoinClaim = new AtomicReference<>();
-    private CompletableFuture<Void> moveCompletion = CompletableFuture.completedFuture(null);
+    // The Actor moves while this stage is open. Moves to different targets begin on different
+    // threads, so one compare-and-set takes the place of an ended move.
+    private final AtomicReference<CompletableFuture<Void>> moveCompletion =
+            new AtomicReference<>(CompletableFuture.completedFuture(null));
 
     ZLinkActorContextState(ZLinkBackendActorRef actorRef, String meshName, String entrySpotId) {
         this.actorId = actorRef.actorId();
@@ -136,7 +138,7 @@ final class ZLinkActorContextState {
     }
 
     boolean steady() {
-        return active() && !moving;
+        return active() && !moving();
     }
 
     boolean active() {
@@ -144,31 +146,28 @@ final class ZLinkActorContextState {
     }
 
     boolean moving() {
-        return moving;
+        return !moveCompletion.get().isDone();
     }
 
     void beginMove() {
-        if (moving) {
+        CompletableFuture<Void> ended = moveCompletion.get();
+        if (!ended.isDone() || !moveCompletion.compareAndSet(ended, new CompletableFuture<>())) {
             //  Spec 15-spot-actor:374 — the Actor is already moving: Unavailable.
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE, "actor is already moving: " + actorId);
         }
-        moving = true;
-        moveCompletion = new CompletableFuture<>();
     }
 
     void endMove() {
-        moving = false;
-        moveCompletion.complete(null);
+        moveCompletion.get().complete(null);
     }
 
     void failMove(Throwable error) {
-        moving = false;
-        moveCompletion.completeExceptionally(error);
+        moveCompletion.get().completeExceptionally(error);
     }
 
     CompletionStage<Void> moveCompletion() {
-        return moveCompletion;
+        return moveCompletion.get();
     }
 
     boolean tryClaimDeferredJoin(Object claim) {
@@ -348,10 +347,8 @@ final class ZLinkActorContextState {
         spotId = null;
         spot = null;
         joined = false;
-        moving = false;
         actorRef = null;
-        moveCompletion.completeExceptionally(
-                new ZLinkConfigurationException("Actor context retired while moving: " + actorId));
+        failMove(new ZLinkConfigurationException("Actor context retired while moving: " + actorId));
     }
 
     void reopenDestroyAdmission() {
