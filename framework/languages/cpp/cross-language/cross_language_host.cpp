@@ -1206,8 +1206,8 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
                     const test_host_published_event_t &event)
     {
         const auto metadata = context.metadata.find ("spot-publish-key");
-        user_spot_event ("spot-publish-received|" + event.value + "|metadata="
-                         + (metadata ? std::string (*metadata) : "missing"));
+        user_spot_event ("spot-publish-received|" + event.value
+                         + "|metadata=" + (metadata ? std::string (*metadata) : "missing"));
     }
 
     void publish_marker (const test_host_profile_send_t &message)
