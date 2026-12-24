@@ -17,8 +17,6 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
-import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
-import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
@@ -286,26 +284,14 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                                                                     packetName,
                                                                     message,
                                                                     metadata);
-                                                    List<Message> parts;
-                                                    try {
-                                                        parts = createPacketParts(header, message);
-                                                    } catch (RuntimeException failure) {
-                                                        if (flowTracer != null) {
-                                                            flowTracer.reportFailure(
-                                                                    ZLinkDispatchErrorSurface
-                                                                            .SPOT_ACTOR,
+                                                    List<Message> parts =
+                                                            createPacketParts(
+                                                                    header,
+                                                                    packetName,
+                                                                    message,
                                                                     ZLinkDispatchMessageKind
                                                                             .ACTOR_SEND,
-                                                                    ZLinkDispatchErrorReason
-                                                                            .PAYLOAD_ENCODE_FAILED,
-                                                                    ZLinkDispatchErrorAction
-                                                                            .FAIL_CALLER,
-                                                                    packetName,
-                                                                    actorId,
-                                                                    failure);
-                                                        }
-                                                        throw failure;
-                                                    }
+                                                                    actorId);
                                                     ZLinkInternalSpotNode node = spotNode.get();
                                                     CompletionStage<Void> submission;
                                                     try {
@@ -366,7 +352,10 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                                 packetName,
                                 request,
                                 metadata),
-                        request);
+                        packetName,
+                        request,
+                        ZLinkDispatchMessageKind.ACTOR_REQUEST,
+                        actor.actor().actorId());
         try {
             node.requestToActor(
                     actor,
@@ -421,13 +410,28 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
         return ZLinkStreamHeaderCodec.encode(header);
     }
 
-    private List<Message> createPacketParts(byte[] header, Object message) {
+    private List<Message> createPacketParts(
+            byte[] header,
+            String packetName,
+            Object message,
+            ZLinkDispatchMessageKind kind,
+            String actorId) {
         Message headerPart = Message.from(header);
         try {
             return List.of(
                     headerPart, ZLinkMessagePayloads.message(ZLinkMessage.of(message), serializer));
         } catch (RuntimeException | Error failure) {
             headerPart.close();
+            if (flowTracer != null && failure instanceof RuntimeException) {
+                flowTracer.reportEncodeFailure(
+                        ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                        kind,
+                        packetName,
+                        null,
+                        null,
+                        actorId,
+                        failure);
+            }
             throw failure;
         }
     }
