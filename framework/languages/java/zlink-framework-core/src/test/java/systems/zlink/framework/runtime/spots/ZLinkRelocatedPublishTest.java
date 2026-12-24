@@ -125,7 +125,7 @@ final class ZLinkRelocatedPublishTest {
             assertEquals(List.of("message:1", "message:3"), probe.steps);
             String relocated = errors.next();
 
-            target.receive(UNHANDLED_TOPIC, body(2));
+            target.receive(UNHANDLED_TOPIC, ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE, body(2));
             String ordinary = errors.next();
 
             assertTrue(relocated.contains(" reason=no_handler"), relocated);
@@ -138,8 +138,13 @@ final class ZLinkRelocatedPublishTest {
      * Spot messaging §6.1: a failed Logical Multicast handler is recorded, and the Spot goes on.
      */
     @ParameterizedTest
-    @CsvSource({"handler_exception", "decode_error"})
-    void failedPublishIsReportedOnceAndLaterRecordsRun(String reason) throws Exception {
+    @CsvSource({
+        "handler_exception, " + ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+        "decode_error, " + ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+        "decode_error, application/x-unregistered"
+    })
+    void failedPublishIsReportedOnceAndLaterRecordsRun(String reason, String contentType)
+            throws Exception {
         boolean handlerFails = reason.equals("handler_exception");
         String topic = handlerFails ? FAILING_TOPIC : TOPIC;
         String body = handlerFails ? body(1) : "not json";
@@ -147,14 +152,15 @@ final class ZLinkRelocatedPublishTest {
         probe.publishRelease.complete(null);
         try (var target = new UserSpotTarget(ZLinkUserSpotExecutionMode.SPOT_WIDE, probe);
                 var errors = new DispatchErrors(target.spotId)) {
-            target.stage(publish(topic, body), message(target.spotId, 2));
+            target.stage(publish(topic, contentType, body), message(target.spotId, 2));
             target.commit();
             await(target.open());
             String relocated = errors.next();
+            errors.assertNoMore();
 
-            target.receive(topic, body);
+            target.receive(topic, contentType, body);
             String ordinary = errors.next();
-            target.receive(TOPIC, body(3));
+            target.receive(TOPIC, ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE, body(3));
             probe.awaitSteps();
 
             assertEquals(List.of("message:2", "publish:3"), probe.steps);
@@ -225,7 +231,13 @@ final class ZLinkRelocatedPublishTest {
     }
 
     private static WireRecord message(String spotId, int step) {
-        var parts = parts(ZLinkChannelEnvelope.KIND_COMMAND, "", null, body(step));
+        var parts =
+                parts(
+                        ZLinkChannelEnvelope.KIND_COMMAND,
+                        "",
+                        null,
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        body(step));
         try {
             return ZLinkAcceptedJournalTestRecords.spotMultipart("source-spot", spotId, 0, parts);
         } finally {
@@ -234,11 +246,11 @@ final class ZLinkRelocatedPublishTest {
     }
 
     private static WireRecord publish(String topic, int step) {
-        return publish(topic, body(step));
+        return publish(topic, ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE, body(step));
     }
 
-    private static WireRecord publish(String topic, String body) {
-        var parts = parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, body);
+    private static WireRecord publish(String topic, String contentType, String body) {
+        var parts = parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, contentType, body);
         try {
             return ZLinkAcceptedJournalTestRecords.publish(CHANNEL, topic, parts);
         } finally {
@@ -250,17 +262,12 @@ final class ZLinkRelocatedPublishTest {
         return "{\"value\":" + step + "}";
     }
 
-    private static List<Message> parts(int kind, String channelName, String topic, String body) {
+    private static List<Message> parts(
+            int kind, String channelName, String topic, String contentType, String body) {
         return List.of(
                 ZLinkChannelEnvelope.encodeHeader(
                         ZLinkChannelEnvelope.create(
-                                kind,
-                                channelName,
-                                PACKET,
-                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
-                                topic,
-                                Map.of(),
-                                null)),
+                                kind, channelName, PACKET, contentType, topic, Map.of(), null)),
                 Message.from(body));
     }
 
@@ -384,7 +391,7 @@ final class ZLinkRelocatedPublishTest {
         }
 
         /** Delivers one publish the way the opened Spot receives it from its subscription. */
-        private void receive(String topic, String body) {
+        private void receive(String topic, String contentType, String body) {
             var activation = spots.spotLifecycle().spotActivationFor(spotId);
             assertNotNull(activation);
             activation.admitTopic(
@@ -393,7 +400,12 @@ final class ZLinkRelocatedPublishTest {
                             CHANNEL,
                             topic,
                             MetadataFrame.getDefaultInstance(),
-                            parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, body)));
+                            parts(
+                                    ZLinkChannelEnvelope.KIND_PUBLISH,
+                                    CHANNEL,
+                                    topic,
+                                    contentType,
+                                    body)));
         }
 
         @Override

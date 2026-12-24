@@ -820,10 +820,10 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             .filter(handler -> handler.packetName().equals(packet.packetName()))
                             .toList();
             if (!matchingHandlers.isEmpty()) {
-                ZLinkInboundPayloadOwner payloadOwner =
-                        handlerInvoker.payloadOwner(packet.payload(), contentType);
                 Object decoded;
                 try {
+                    ZLinkInboundPayloadOwner payloadOwner =
+                            handlerInvoker.payloadOwner(packet.payload(), contentType);
                     decoded =
                             handlerInvoker.deserializeSubscription(
                                     matchingHandlers.get(0), payloadOwner);
