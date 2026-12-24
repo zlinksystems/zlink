@@ -135,6 +135,8 @@ public sealed partial class UnhandledDispatchPolicyTests
         );
         Assert.Equal(readable, error.Contains("corr=invalid-publish", StringComparison.Ordinal));
         Assert.Equal(readable, error.Contains($"flow={TestFlowId}", StringComparison.Ordinal));
+        // An unreadable header gets no flow of its own.
+        Assert.Equal(readable, error.Contains(" flow=", StringComparison.Ordinal));
     }
 
     [Fact]
