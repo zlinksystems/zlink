@@ -296,7 +296,8 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
                                             runtime::handler_entry_t before_application_handler,
                                             std::function<void ()> transfer_owner_reservation,
                                             std::size_t transferred_owner_byte_cost,
-                                            const runtime::host::receive_record_t *multicast) const
+                                            const runtime::host::receive_record_t *multicast,
+                                            std::function<void ()> on_application_export) const
 {
     using submission_t = std::optional<task_t<zlink::message_t>>;
     if (!context._state || !context._state->spot_instance) {
@@ -369,7 +370,10 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
       topic, std::type_index (typeid (void)), context._state->spot_instance.get (), nullptr,
       services, serializers, message, std::move (inbound), true, {}, {}, {},
       spot_handler_registry_t::actor_queue_dispatch_t::acquire, {},
-      std::move (transfer_owner_reservation), transferred_owner_byte_cost));
+      std::move (transfer_owner_reservation), transferred_owner_byte_cost, {}, {}, {},
+      multicast ? multicast->application_record
+                : std::shared_ptr<runtime::serial_application_record_t>{},
+      std::move (on_application_export)));
 }
 
 } // namespace zlink::framework::detail
