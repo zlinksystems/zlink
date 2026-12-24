@@ -132,7 +132,7 @@ request is delivered as an error event. The connection is kept, so other packets
 
 ## 6. A Code That Does Not Occur on Every Runtime
 
-TLS validation failure does not occur on a browser runtime, because the browser's WebSocket API does
+TLS validation failure does not occur on browser runtimes and React Native, because the platform's WebSocket API does
 not distinguish a TLS failure from an ordinary connection failure. The code stays in the set and is
 simply unused there, so a branch written per code does not change from runtime to runtime.
 

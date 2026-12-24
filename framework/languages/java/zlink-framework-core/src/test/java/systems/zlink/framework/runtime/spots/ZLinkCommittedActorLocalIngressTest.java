@@ -115,7 +115,7 @@ final class ZLinkCommittedActorLocalIngressTest {
                 var current =
                         assertInstanceOf(
                                         ZLinkActorCreateResult.Created.class,
-                                        manager.create(ACTOR, "player")
+                                        manager.getOrCreate(ACTOR, "player")
                                                 .submit()
                                                 .toCompletableFuture()
                                                 .get(WAIT_SECONDS, TimeUnit.SECONDS))

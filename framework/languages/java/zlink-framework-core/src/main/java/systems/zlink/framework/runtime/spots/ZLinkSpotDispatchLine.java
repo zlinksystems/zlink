@@ -22,7 +22,13 @@ interface SpotDispatchLine {
 
     void requireExecution();
 
+    /** The calling turn waits for this callback, so it may run inside a turn of this Spot. */
     CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation);
+
+    /** The calling turn does not wait for this callback, so it always gets its own turn. */
+    default CompletionStage<Void> postLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return enqueueLifecycle(operation);
+    }
 
     long objectGeneration();
 

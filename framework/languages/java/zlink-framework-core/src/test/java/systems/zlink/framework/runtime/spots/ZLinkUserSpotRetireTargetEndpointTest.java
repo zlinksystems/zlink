@@ -162,7 +162,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             "source",
                             1,
                             1,
-                            1);
+                            1,
+                            null);
             var failure = new IllegalStateException("replay failed");
             Runnable success =
                     () ->

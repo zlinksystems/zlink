@@ -90,6 +90,81 @@ final class ZLinkAcceptedJournalReplayerTest {
                 original.getSuppressed());
     }
 
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void publishNeverEntersTheReplyPath(boolean handlerFails) {
+        var failure = new IllegalStateException("subscription handler failed");
+        var dispatched = new ArrayList<String>();
+        var replayer =
+                new ZLinkAcceptedJournalReplayer(
+                        record -> {
+                            dispatched.add(
+                                    record.publication().channelName()
+                                            + "/"
+                                            + record.publication().topic());
+                            return handlerFails
+                                    ? CompletableFuture.failedFuture(failure)
+                                    : CompletableFuture.completedFuture(List.of());
+                        },
+                        record -> CompletableFuture.failedFuture(new AssertionError()),
+                        rejectingRelay());
+        var queued = new ZLinkQueuedWireRecord(1, publishRecord());
+        var terminal = new CompletableFuture<Void>();
+        var observed = new ArrayList<CompletionStage<Void>>();
+
+        var turns =
+                List.of(
+                        replayer.replay("spot", queued),
+                        replayer.prepareReplay("spot", queued, terminal, observed::add).get());
+        if (handlerFails) terminal.completeExceptionally(failure);
+        else terminal.complete(null);
+
+        assertEquals(List.of("events/orders", "events/orders"), dispatched);
+        var results = new ArrayList<>(turns);
+        results.addAll(observed);
+        for (var result : results) {
+            if (handlerFails) {
+                assertSame(
+                        failure,
+                        assertThrows(
+                                        CompletionException.class,
+                                        () -> result.toCompletableFuture().join())
+                                .getCause());
+            } else {
+                result.toCompletableFuture().join();
+            }
+        }
+        assertEquals(0, failure.getSuppressed().length, "the reply path must stay untouched");
+    }
+
+    private static WireRecord publishRecord() {
+        try (Message payload = Message.from("payload")) {
+            return ZLinkAcceptedJournalTestRecords.publish("events", "orders", List.of(payload));
+        }
+    }
+
+    private static ZLinkAcceptedJournalReplayer.ReplyRelay rejectingRelay() {
+        return new ZLinkAcceptedJournalReplayer.ReplyRelay() {
+            @Override
+            public CompletionStage<Void> completeSpot(
+                    ZLinkSpotAcceptedJournal.Record request,
+                    long acceptedSequence,
+                    List<byte[]> reply,
+                    Throwable failure) {
+                return CompletableFuture.failedFuture(new AssertionError("unexpected Spot reply"));
+            }
+
+            @Override
+            public CompletionStage<Void> completeActor(
+                    ZLinkActorAcceptedJournal.Record request,
+                    long acceptedSequence,
+                    Optional<byte[]> reply,
+                    Throwable failure) {
+                return CompletableFuture.failedFuture(new AssertionError("unexpected Actor reply"));
+            }
+        };
+    }
+
     @Test
     void decodesSpotRequestAndRelaysReplyAfterDispatch() {
         List<String> order = new ArrayList<>();
@@ -212,19 +287,7 @@ final class ZLinkAcceptedJournalReplayerTest {
 
         assertThrows(
                 IllegalArgumentException.class,
-                () ->
-                        replayer.prepareReplay(
-                                "actor:actor-b",
-                                new ZLinkQueuedWireRecord(1, encoded),
-                                new CompletableFuture<>(),
-                                observed -> fail("mismatched record must not attach an observer")));
-
-        assertThrows(
-                CompletionException.class,
-                () ->
-                        replayer.replay("actor:actor-b", new ZLinkQueuedWireRecord(1, encoded))
-                                .toCompletableFuture()
-                                .join());
+                () -> ZLinkAcceptedJournalReplayer.requireReplayable("actor:actor-b", encoded));
     }
 
     @org.junit.jupiter.params.ParameterizedTest

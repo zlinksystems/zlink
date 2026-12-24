@@ -13,6 +13,9 @@
 #else
 #include <pthread.h>
 #endif
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 
 static uint32_t zlink_load32_le(const uint8_t *p)
 {
@@ -135,6 +138,10 @@ static int update_chunks(EVP_CIPHER_CTX *ctx, uint8_t *out,
     return 0;
 }
 
+/* A thread that used a cipher runs destroy_cipher_ctx when it ends, which may be after the
+ * application unloads this library. The library therefore stays loaded until the process ends.
+ * ELF libraries are linked with -z nodelete: a dlopen here would wait for the loader lock, which
+ * is held while a library constructor runs. Elsewhere creating the key keeps the library loaded. */
 #ifdef _WIN32
 static DWORD cipher_ctx_key = FLS_OUT_OF_INDEXES;
 static INIT_ONCE cipher_ctx_key_once = INIT_ONCE_STATIC_INIT;
@@ -149,6 +156,10 @@ static BOOL CALLBACK create_cipher_ctx_key(PINIT_ONCE once, PVOID param, PVOID *
     (void)once;
     (void)param;
     (void)context;
+    HMODULE library;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            (LPCWSTR)&cipher_ctx_key, &library))
+        abort();
     cipher_ctx_key = FlsAlloc(destroy_cipher_ctx);
     if (cipher_ctx_key == FLS_OUT_OF_INDEXES) abort();
     return TRUE;
@@ -179,6 +190,12 @@ static void destroy_cipher_ctx(void *value)
 
 static void create_cipher_ctx_key(void)
 {
+#ifdef __APPLE__
+    /* The handle is never closed. RTLD_NODELETE would have no effect together with RTLD_NOLOAD. */
+    Dl_info library;
+    if (dladdr(&cipher_ctx_key, &library) != 0)
+        (void)dlopen(library.dli_fname, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+#endif
     if (pthread_key_create(&cipher_ctx_key, destroy_cipher_ctx) != 0) abort();
 }
 

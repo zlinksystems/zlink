@@ -3144,6 +3144,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         }
 
         @Override
+        public void requireReplayable(
+                ZLinkCanonicalRelocationProtocol.ObjectFence unit, WireRecord frozenRecord) {}
+
+        @Override
         public CompletionStage<Void> stageRelayedRecord(
                 ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
             assertEquals(

@@ -294,6 +294,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     new IllegalArgumentException(
                             "relocation payload does not match the target Spot"));
         }
+        decoded.acceptedJournal()
+                .forEach(
+                        (lane, records) ->
+                                records.forEach(
+                                        record ->
+                                                ZLinkAcceptedJournalReplayer.requireReplayable(
+                                                        lane, record.payload())));
         return stageAggregate(request, decoded, authority);
     }
 
@@ -471,6 +478,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                                                     request,
                                                                                                     target))));
                         });
+    }
+
+    @Override
+    public void requireReplayable(
+            ZLinkCanonicalRelocationProtocol.ObjectFence unit, WireRecord frozenRecord) {
+        ZLinkAcceptedJournalReplayer.requireRelayReplayable(unit, frozenRecord);
     }
 
     @Override
@@ -1405,6 +1418,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     new IllegalStateException("standalone Actor relocation target is unavailable"));
         }
         var participant = request.participants().getFirst();
+        request.payload()
+                .envelope()
+                .journal()
+                .forEach(
+                        work ->
+                                ZLinkAcceptedJournalReplayer.requireReplayable(
+                                        "actor:" + participant.objectId(), work.frozenRecord()));
         var targetRequest =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         request.fence().aggregateId(),
@@ -1806,7 +1826,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                             SpotDispatchLine context =
                                     Objects.requireNonNull(
                                             SpotDispatchLine.from(directAdmission.targetSpot()));
-                            context.enqueueLifecycle(
+                            context.postLifecycle(
                                             () ->
                                                     ZLinkSerialExecutionQueue.yieldCurrent(
                                                                     target.publishRequested())
