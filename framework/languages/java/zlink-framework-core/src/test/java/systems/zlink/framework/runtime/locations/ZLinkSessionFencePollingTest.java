@@ -7,6 +7,7 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityS
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.binding.ZLinkSessionFenceTestHost;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
@@ -476,7 +477,7 @@ final class ZLinkSessionFencePollingTest {
                                         ZLinkLocationRole.ROUTER,
                                         "inproc://session-node",
                                         1,
-                                        false,
+                                        ZLinkFrameworkRuntimeState.SERVING,
                                         -1,
                                         Map.of(),
                                         List.of(),
