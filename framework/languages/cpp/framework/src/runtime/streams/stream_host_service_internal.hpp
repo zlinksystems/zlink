@@ -322,7 +322,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void run_core_stream ();
 
   public:
-    void close_core_resources ();
+    void close_core_resources (std::optional<std::chrono::steady_clock::time_point> deadline);
 
   private:
     bool begin_actor_binding_replacement (

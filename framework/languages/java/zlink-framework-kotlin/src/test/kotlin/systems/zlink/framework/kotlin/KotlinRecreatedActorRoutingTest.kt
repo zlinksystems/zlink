@@ -84,7 +84,7 @@ class KotlinRecreatedActorRoutingTest {
                             (owner
                                     .actorManager()
                                     .kotlin()
-                                    .create(ACTOR, "player")
+                                    .getOrCreate(ACTOR, "player")
                                     .inMesh(MESH)
                                     .await() as ZLinkActorCreateResult.Created)
                                 .actor()

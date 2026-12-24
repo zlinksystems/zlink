@@ -64,6 +64,7 @@ The same Unity project uses different connectors for its native build and its we
 | Cocos | C++ connector (Axmol adapter) | TypeScript connector (Cocos Creator web) |
 | Unreal | C++ connector (plugin) | not applicable |
 | Browser web client | — | TypeScript connector |
+| React Native app (Android, iOS) | TypeScript connector | not applicable |
 | Desktop and server applications | `.NET` · Java · C++ connector | — |
 
 **A web build uses the TypeScript connector regardless of language.** No language can open an OS
@@ -84,10 +85,10 @@ The endpoint scheme decides the transport. With nothing else configured, this ma
 | `ws://` | WebSocket |
 | `wss://` | WebSocket over TLS |
 
-Browser runtimes — web, Cocos web, Unity WebGL, Godot Web — can use `ws` and `wss` only. Giving
+Browser runtimes — web, Cocos web, Unity WebGL, Godot Web — and React Native can use `ws` and `wss` only. Giving
 one of them a `tcp://` or `tls://` endpoint fails immediately as a configuration error instead of
-failing quietly at connect time. This is a platform limit, not an implementation limit. Native
-builds use every transport in the table.
+failing quietly at connect time. This is a platform limit, not an implementation limit. The
+.NET, C++, and Java connectors use every transport in the table.
 
 ## 5. The Unit of Transfer
 
@@ -118,11 +119,13 @@ a trace ID or a locale and can total up to 1024 bytes.
 | Cocos/Axmol | `zlink-axmol-connector` | source package |
 | `.NET` desktop and server, Unity native, Godot C# | `Zlink.Stream.Connector` | NuGet |
 | Java · Kotlin | `systems.zlink:zlink-stream-connector` | Maven |
-| Browser runtimes | `@zlink-systems/stream-connector` | npm |
+| Browser runtimes, React Native | `@zlink-systems/stream-connector` | npm |
 | Unity WebGL adapter | `com.zlink.stream-connector.webgl` | UPM source package |
 
 Web targets share a single npm package because browser, Cocos web, Unity WebGL, and Godot Web are
-all browser runtimes. Native engine adapters ship as source, following the convention that engine
+all browser runtimes. React Native uses the same package and needs version 0.80 or later with Hermes. Do not add a
+polyfill to the app. JavaScript timers can run late while the app is in the background, so when it returns the connection
+can be judged lost and reconnect. Native engine adapters ship as source, following the convention that engine
 build systems take adapters in as source. Unity native and Godot C# have no package of their own
 and use the `.NET` connector as it is.
 

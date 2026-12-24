@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
@@ -76,9 +77,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 final class ZLinkActorDestroyContractTest {
-    private static final String ACTOR_ID = "destroy-player";
+    static final String ACTOR_ID = "destroy-player";
     private static final String ACTOR_TYPE = "player";
-    private static final String MESH = "destroy-mesh";
+    static final String MESH = "destroy-mesh";
     private static final String ROOM = "destroy-room";
     private static volatile CompletableFuture<ZLinkActorJoinCompletion> roomJoin;
     private static CompletableFuture<Void> accepted;
@@ -148,10 +149,9 @@ final class ZLinkActorDestroyContractTest {
                                 await(repository.read(key, () -> false)));
                 assertTrue(closing.actorClosing());
                 assertAlreadyExists(manager.create(ACTOR_ID, ACTOR_TYPE).submit());
-                assertFalse(destroy.isDone());
+                assertTrue(await(destroy), "destroy returns before the record is deleted");
                 releaseDelete.complete(null);
-                assertTrue(await(destroy));
-                var created = create(runtime);
+                var created = recreate(runtime);
                 assertTrue(created.objectGeneration() > previous.objectGeneration());
                 assertEquals(created, await(manager.find(ACTOR_ID)).orElseThrow());
             } finally {
@@ -205,15 +205,11 @@ final class ZLinkActorDestroyContractTest {
     }
 
     @Test
-    void followingDestroyJoinsTerminalAfterOwnTurnReturns() throws Exception {
+    void followingDestroyReturnsWhileTheRestWaitsForTheOwnTurn() throws Exception {
         withClosingActor(
                 (runtime, actor, locations) -> {
-                    var following = runtime.actorManager().destroy(actor).toCompletableFuture();
-                    assertThrows(
-                            TimeoutException.class,
-                            () -> following.get(100, TimeUnit.MILLISECONDS));
-                    release.complete(null);
-                    assertTrue(await(following));
+                    assertTrue(await(runtime.actorManager().destroy(actor)));
+                    assertFalse(release.isDone());
                 });
     }
 
@@ -250,7 +246,7 @@ final class ZLinkActorDestroyContractTest {
                 awaitAdmittedPeers(owner, remote);
                 var manager = remote.actorManager();
                 assertTrue(await(manager.destroy(previous)));
-                var current = create(owner);
+                var current = recreate(owner);
                 var failure =
                         assertThrows(
                                 CompletionException.class,
@@ -284,45 +280,17 @@ final class ZLinkActorDestroyContractTest {
         var owner = start(locations, "destroy-owner", null, ownerConstruction);
         try {
             var actor = create(owner);
-            var observed = new CompletableFuture<ZLinkAuthoritySnapshot>();
-            var callerRepository =
-                    intercept(
-                            repository,
-                            "read",
-                            args -> {
-                                if (!key.equals(args[0])) return null;
-                                return repository
-                                        .read(key, (ZLinkStoreCancellation) args[1])
-                                        .thenApply(
-                                                read -> {
-                                                    if (read
-                                                                    instanceof
-                                                                    ZLinkAuthoritySnapshot snapshot
-                                                            && snapshot.objectGeneration()
-                                                                    == actor.objectGeneration()
-                                                            && snapshot.actorClosing()) {
-                                                        observed.complete(snapshot);
-                                                    }
-                                                    return read;
-                                                });
-                            });
-            var callerConstruction =
-                    new ZLinkFrameworkRuntimeTestAccess.Construction()
-                            .locationStores(
-                                    ZLinkRegisteredLocationStores.fromUnified(callerRepository));
             var endpoint = owner.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
-            try (var caller = start(locations, "destroy-caller", endpoint, callerConstruction)) {
+            try (var caller = start(locations, "destroy-caller", endpoint)) {
                 awaitAdmittedPeers(owner, caller);
-                var destroy = caller.actorManager().destroy(actor).toCompletableFuture();
+                var manager = caller.actorManager();
+                assertTrue(await(manager.destroy(actor)), "the owner has not deleted the record");
                 await(deleteReached);
-                var closing = await(observed);
-                assertEquals(
-                        closing.storeVersion(),
+                var closing =
                         assertInstanceOf(
-                                        ZLinkAuthoritySnapshot.class,
-                                        await(repository.read(key, () -> false)))
-                                .storeVersion());
-                assertFalse(destroy.isDone());
+                                ZLinkAuthoritySnapshot.class,
+                                await(repository.read(key, () -> false)));
+                assertTrue(closing.actorClosing());
                 var ownerToken =
                         new ZLinkLocationOwnerToken(
                                 closing.ownerId(), closing.ownerLeaseGeneration());
@@ -332,7 +300,7 @@ final class ZLinkActorDestroyContractTest {
                 assertInstanceOf(
                         ZLinkOwnerLeaseMissing.class,
                         await(repository.readOwnerLease(closing.ownerId())));
-                assertTrue(await(destroy));
+                assertTrue(await(manager.destroy(actor)));
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class, await(repository.read(key, () -> false)));
             }
@@ -570,63 +538,12 @@ final class ZLinkActorDestroyContractTest {
     }
 
     @Test
-    void destroyFailureRemainsClosingAndIsSharedWithLaterOwnerCalls() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
-        var delegate = new ZLinkProviderLocationRepository(locations);
-        String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
-        var deleteFailure = new IllegalStateException("injected Actor destroy Delete failure");
-        var repository =
-                rejectActorMutation(
-                        delegate,
-                        mutation -> mutation instanceof ZLinkAuthorityDelete,
-                        deleteFailure);
-        var construction =
-                new ZLinkFrameworkRuntimeTestAccess.Construction()
-                        .locationStores(ZLinkRegisteredLocationStores.fromUnified(repository));
-        var runtime = start(locations, "destroy-owner", null, construction);
-        boolean destroyFailureObserved = false;
-        try {
-            var actor = create(runtime);
-            var manager = runtime.actorManager();
-            var first =
-                    assertThrows(
-                            CompletionException.class,
-                            () -> manager.destroy(actor).toCompletableFuture().join());
-            var following =
-                    assertThrows(
-                            CompletionException.class,
-                            () -> manager.destroy(actor).toCompletableFuture().join());
-            assertSame(deleteFailure, first.getCause());
-            assertSame(first.getCause(), following.getCause());
-            destroyFailureObserved = true;
-            assertTrue(await(manager.find(ACTOR_ID)).isEmpty());
-            var snapshot =
-                    assertInstanceOf(
-                            ZLinkAuthoritySnapshot.class, await(delegate.read(key, () -> false)));
-            assertEquals(
-                    "CLOSING",
-                    new ZLinkActorAuthorityPayloadCodec()
-                            .decode(snapshot.payload())
-                            .orElseThrow()
-                            .state()
-                            .name());
-        } finally {
-            if (destroyFailureObserved) {
-                var shutdown = assertThrows(RuntimeException.class, runtime::close);
-                assertSame(deleteFailure, shutdown.getCause());
-            } else {
-                runtime.close();
-            }
-        }
-    }
-
-    @Test
     void previousRefCannotDestroyReplacement() throws Exception {
         try (var runtime = start(new ZLinkInMemoryLocationStore())) {
             var manager = runtime.actorManager();
             var previous = create(runtime);
             assertTrue(await(manager.destroy(previous)));
-            var current = create(runtime);
+            var current = recreate(runtime);
             var failure =
                     assertThrows(
                             CompletionException.class,
@@ -767,10 +684,18 @@ final class ZLinkActorDestroyContractTest {
         }
     }
 
-    private static ActorRef create(ZLinkFrameworkRuntime runtime) throws Exception {
+    static ActorRef create(ZLinkFrameworkRuntime runtime) throws Exception {
         return assertInstanceOf(
                         ZLinkActorCreateResult.Created.class,
                         await(runtime.actorManager().create(ACTOR_ID, ACTOR_TYPE).submit()))
+                .actor();
+    }
+
+    /** Creates the next incarnation after the running destroy has ended. */
+    static ActorRef recreate(ZLinkFrameworkRuntime runtime) throws Exception {
+        return assertInstanceOf(
+                        ZLinkActorCreateResult.Created.class,
+                        await(runtime.actorManager().getOrCreate(ACTOR_ID, ACTOR_TYPE).submit()))
                 .actor();
     }
 
@@ -792,7 +717,23 @@ final class ZLinkActorDestroyContractTest {
             String peerEndpoint,
             ZLinkFrameworkRuntimeTestAccess.Construction construction)
             throws Exception {
-        var options = new DefaultZLinkFrameworkOptions();
+        return start(
+                locations,
+                rid,
+                peerEndpoint,
+                construction,
+                new ZLinkJavaBackendAdapterFactory(),
+                new DefaultZLinkFrameworkOptions());
+    }
+
+    static ZLinkFrameworkRuntime start(
+            ZLinkInMemoryLocationStore locations,
+            String rid,
+            String peerEndpoint,
+            ZLinkFrameworkRuntimeTestAccess.Construction construction,
+            ZLinkBackendAdapterProvider backend,
+            DefaultZLinkFrameworkOptions options)
+            throws Exception {
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
         options.addRelocationStore(new InMemoryRelocationStore());
@@ -813,11 +754,7 @@ final class ZLinkActorDestroyContractTest {
         }
         var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
-                        options,
-                        new ZLinkJavaBackendAdapterFactory(),
-                        ZLinkHandlerActivator.reflection(),
-                        null,
-                        construction);
+                        options, backend, ZLinkHandlerActivator.reflection(), null, construction);
         try {
             await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
@@ -828,8 +765,7 @@ final class ZLinkActorDestroyContractTest {
         }
     }
 
-    private static void awaitAdmittedPeers(
-            ZLinkFrameworkRuntime owner, ZLinkFrameworkRuntime caller) {
+    static void awaitAdmittedPeers(ZLinkFrameworkRuntime owner, ZLinkFrameworkRuntime caller) {
         assertTimeoutPreemptively(
                 Duration.ofSeconds(10),
                 () -> {
@@ -840,7 +776,7 @@ final class ZLinkActorDestroyContractTest {
                 });
     }
 
-    private static <T> T await(CompletionStage<T> stage) throws Exception {
+    static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 

@@ -81,14 +81,16 @@ if [[ "$(uname -s)" == Darwin ]]; then
 
   while IFS= read -r binary; do
     install_name="$(otool -D "$binary" | tail -n +2 | head -n1)"
-    case "$(basename "$binary")" in
-      libzlink.*) expected_prefix="@rpath/" ;;
-      *) expected_prefix="@loader_path/" ;;
+    # A program links our libraries and finds them through its rpath. The OpenSSL libraries are
+    # only loaded by libzlink, from its own folder.
+    case "$(basename "$binary"):$install_name" in
+      libzlink*:@rpath/*|libssl.*:@loader_path/*|libcrypto.*:@loader_path/*) ;;
+      libzlink_udp_client.*:@loader_path/*) ;; # Core releases before 1.34.0
+      *)
+        echo "wrong install name in $binary: $install_name (@rpath/ for zlink libraries, @loader_path/ for OpenSSL)" >&2
+        exit 1
+        ;;
     esac
-    [[ "$install_name" == "$expected_prefix"* ]] || {
-      echo "non-relocatable install name in $binary: $install_name (expected $expected_prefix)" >&2
-      exit 1
-    }
     rpaths="$(otool -l "$binary" | macos_rpaths)"
     verify_relative_macos_rpaths "$binary" <<< "$rpaths"
     while IFS= read -r dependency; do

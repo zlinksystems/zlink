@@ -138,6 +138,21 @@ function Invoke-JsonPost {
     return Invoke-RestMethod -Method Post -Uri $Url -ContentType "application/json" -Body $Body
 }
 
+# Sends the request without waiting for the response, so that requests can overlap.
+$HttpClient = [System.Net.Http.HttpClient]::new()
+function Start-JsonPost {
+    param([string]$Url, [string]$Body)
+    return $HttpClient.PostAsync($Url, [System.Net.Http.StringContent]::new($Body, [Text.Encoding]::UTF8, "application/json"))
+}
+
+function Receive-JsonPost {
+    param([System.Threading.Tasks.Task[System.Net.Http.HttpResponseMessage]]$Request)
+    $response = $Request.GetAwaiter().GetResult()
+    $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if (-not $response.IsSuccessStatusCode) { throw "POST $($response.RequestMessage.RequestUri) failed: $content" }
+    return $content | ConvertFrom-Json
+}
+
 function Get-ClientOrder {
     param([string]$Path, [string]$Name)
     $match = Select-String -Path $Path -Pattern ("^shoppingmall-client-order name=" + $Name + " order=([^\s]+)$")
@@ -286,16 +301,32 @@ try {
         Start-Sleep -Milliseconds $WaitIntervalMilliseconds
     }
     if ($null -eq $sourceHttp) { throw "Runner could not locate the relocation source workflow." }
-    $relocation = Invoke-JsonPost "$sourceHttp/self-check/relocate" '{}'
+    Invoke-JsonPost "http://$($apiAHttp.Host):$($apiAHttp.Port)/self-check/projection/$successOrder/delete" '{}' | Out-Null
+    # Orders keep starting on both APIs while one workflow drains, 0.1 s apart until the drain ends.
+    # This cart is out of stock, so they reserve nothing.
+    $relocationRequest = Start-JsonPost "$sourceHttp/self-check/relocate" '{}'
+    $drainRequests = @(for ($number = 0; $number -lt 6; $number++) {
+        $drainApiHttp = if ($number % 2 -eq 0) { $apiAHttp } else { $apiBHttp }
+        $drainKey = $redisKeyPrefix + "runner-drain-$number"
+        Start-JsonPost "http://$($drainApiHttp.Host):$($drainApiHttp.Port)/orders/start" ("{`"cartId`":`"cart-inventory-fail`",`"shippingAddressId`":`"addr-home`",`"paymentMethodId`":`"pm-ok`",`"idempotencyKey`":`"$drainKey`"}")
+        $relocationRequest.Wait($WaitIntervalMilliseconds) | Out-Null
+    })
+    $relocation = Receive-JsonPost $relocationRequest
     if ($relocation.outcome -ne "RELOCATED") { throw "Planned relocation did not complete." }
+    # Right after the drain, api-b may still choose the drained workflow for this order.
+    $rebuilt = Invoke-JsonPost "http://$($apiBHttp.Host):$($apiBHttp.Port)/self-check/projection/$successOrder/rebuild" '{}'
+    if ($rebuilt.state.status -ne "Confirmed") { throw "Projection rebuild did not restore Confirmed." }
+    $drainOrders = @(foreach ($drainRequest in $drainRequests) { (Receive-JsonPost $drainRequest).orderId })
+    if ($drainOrders.Where({ [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) { throw "An order started during the drain has no order ID." }
+    $drainOrderIds = ($drainOrders | ForEach-Object { "`"$_`"" }) -join ","
+    # Each API logs a refused request when it requests again, so a second line means a second repeat.
+    $repeated = @(Select-String -Path (Join-Path $LogDir "api-a.log"), (Join-Path $LogDir "api-b.log") -Pattern "requested-again order=\S+ request=\S+" | Group-Object { "$($_.Filename) $($_.Matches[0].Value)" } | Where-Object { $_.Count -gt 1 })
+    if ($repeated.Count -ne 0) { throw "A refused request was repeated more than once: $($repeated.Name -join ', ')" }
 
     $resume = Invoke-JsonPost "http://$($apiBHttp.Host):$($apiBHttp.Port)/self-check/workflow/$checkpointOrder/continue" '{}'
     if ($resume.state.status -ne "Confirmed") { throw "Relocated checkpoint did not resume to Confirmed." }
 
-    Invoke-JsonPost "http://$($apiAHttp.Host):$($apiAHttp.Port)/self-check/projection/$successOrder/delete" '{}' | Out-Null
-    $rebuilt = Invoke-JsonPost "http://$($apiBHttp.Host):$($apiBHttp.Port)/self-check/projection/$successOrder/rebuild" '{}'
-    if ($rebuilt.state.status -ne "Confirmed") { throw "Projection rebuild did not restore Confirmed." }
-    $assertionBody = "{`"successfulOrderId`":`"$successOrder`",`"pendingRecoveredOrderId`":`"$pendingOrder`",`"concurrentOrderId`":`"$concurrentOrder`",`"resumedOrderId`":`"$checkpointOrder`",`"inventoryFailureOrderId`":`"$inventoryFailureOrder`",`"paymentFailureOrderId`":`"$paymentFailureOrder`",`"scaleOutOrderId`":`"$scaleOutOrder`"}"
+    $assertionBody = "{`"successfulOrderId`":`"$successOrder`",`"pendingRecoveredOrderId`":`"$pendingOrder`",`"concurrentOrderId`":`"$concurrentOrder`",`"resumedOrderId`":`"$checkpointOrder`",`"inventoryFailureOrderId`":`"$inventoryFailureOrder`",`"paymentFailureOrderId`":`"$paymentFailureOrder`",`"scaleOutOrderId`":`"$scaleOutOrder`",`"drainOrderIds`":[$drainOrderIds]}"
     $assertion = Invoke-JsonPost "http://$($apiAHttp.Host):$($apiAHttp.Port)/self-check/assert" $assertionBody
     if (-not $assertion.passed) { throw "Server evidence assertion failed." }
     Wait-LogAtLeast (Join-Path $LogDir "api-a.log") "shoppingmall-evidence order=$checkpointOrder events=" 1
