@@ -3,10 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
+      app: { description: Run the application, default: false, type: boolean }
 permissions:
   contents: read
 jobs:
   latency:
+    if: ${{ !inputs.app }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,3 +42,24 @@ jobs:
           1.34.1 2 1500 1000
           1.34.1 2 300 3000
           EOF
+  app:
+    if: ${{ inputs.app }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        version: ['1.34.1', '1.32.0']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 8.0.x }
+      - shell: bash
+        run: |
+          dotnet tool install dotnet-stack --tool-path tools-bin | tail -1
+          mkdir -p "$RUNNER_TEMP/app"; cp tools-tmp/app/* "$RUNNER_TEMP/app/"; tool="$PWD/tools-bin/dotnet-stack"; [ "$RUNNER_OS" = Windows ] && tool="$(cygpath -m "$tool").exe"
+          cd "$RUNNER_TEMP/app"; dotnet build -c Release -nologo -v q -p:ZlinkVersion=${{ matrix.version }} -o out | tail -3
+          for n in 4 16; do timeout 100 dotnet out/app.dll ${{ inputs.seconds }} $n; done
+          STACK="$tool" timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16
