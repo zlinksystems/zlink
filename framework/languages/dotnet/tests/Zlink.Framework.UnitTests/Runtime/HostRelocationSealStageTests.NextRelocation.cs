@@ -44,8 +44,7 @@ public sealed partial class HostRelocationSealStageTests
                 );
 
                 var stores = context.Source.Runtime.Registration.Locations;
-                // A host that finished its relocation admits no new peer, and a node with such a
-                // peer in its Mesh is not a ready target. The source leaves as in maintenance.
+                // The relocated source leaves before the next target starts, as in maintenance.
                 await context.Source.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));
                 await using var next = await RelocationBehaviorHost.StartAsync(
                     "next",
