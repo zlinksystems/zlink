@@ -518,13 +518,13 @@ Close에는 영향을 주지 않는다. Lifecycle turn을 다시 시작하지 �
 **Ready 전에 요청한 context Close는 Ready 뒤에 시작한다.** Ready 전에는 handler와 timer callback이
 실행되지 않으므로([Spot timer §1](10-spot-timer.ko.md#1-timer-generation과-cancel)) 이런 요청은 `Configure`·`OnCreateAsync`·
 `OnInitializeAsync` 안에서만 생긴다. 이 요청은 1단계의 Close 작업 하나로 lifecycle lane에 들어가 그 Spot이
-Ready가 된 뒤 시작한다. Message로 만든 Instance Spot(cold activation과 3단계의 `Reincarnate`)에서는 Ready만으로 부족하다. 그 incarnation이
-처음 실행할 message의 handler가 끝난 뒤에야 시작하며, 그 message가 실행되지 않고 끝났으면 그때 시작한다. 그 전에
+Ready가 된 뒤 시작한다. Message로 만든 Instance Spot(cold activation과 3단계의 `Reincarnate`)에서는 Ready만으로 부족하다. 그 incarnation의
+queue에서 첫 번째인 message가 끝난 뒤에야 시작한다. Handler가 끝났거나 handler를 실행하지 않고 끝났거나 같다. 그 전에
 시작하면 그 message가 다음 generation으로 넘어가고, 그 초기화가 다시 Close를 요청하면 끝내 실행되지 않는다. 시작한 Close는
 이 절의 membership 확인, owner·generation fence와 완료 규칙을 그대로 따른다. 미루었다고 `true`가 보장되지는
 않는다. 예를 들어 relocation target 초기화에서 요청한 Close는 member Actor가 있으면 `false`다. 요청한 callback은
 Close 완료를 기다리지 않는다 — Close는 그 callback이 끝나 Ready가 된 뒤에야 시작하므로 callback 안에서 기다리면
-완료될 수 없다. 새 User Spot 생성이나 Instance Spot cold activation이 Ready 전에 거부·실패해 끝나면 닫을 incarnation이
+완료될 수 없다. 새 User Spot 생성, Instance Spot cold activation이나 `Reincarnate`가 Ready 전에 거부·실패해 끝나면 닫을 incarnation이
 없으므로 그 Close는 idempotent `false`로 끝난다. Relocation target 초기화는 authority CAS 뒤에 실행되므로 이 규칙에
 들지 않으며, 그 실패는 [relocation 규칙](../05-location-relocation/04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)을 따른다.
 

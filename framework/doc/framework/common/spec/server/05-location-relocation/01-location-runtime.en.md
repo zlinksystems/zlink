@@ -1456,8 +1456,8 @@ a `Creating` record together with capacity. If multiple targets try at the same 
 the one that succeeds runs the factory.
 
 **The first message isn't stored.** When the factory and initialization finish, the target records `Ready` with that
-message at the head of a queue that isn't open yet, and opens the queue afterward. Messages that arrived meanwhile go
-behind the first message in arrival order. Even if the first message's call ends early through cancellation or its
+message at the head of a queue that isn't open yet. It puts the messages that arrived meanwhile behind the first message
+in arrival order, and then opens the queue. Even if the first message's call ends early through cancellation or its
 deadline, no other message runs before `Ready`. The source doesn't resend the first message.
 
 **The same operation arriving again during activation runs only once.** Until the queue opens or the
@@ -1467,14 +1467,17 @@ or is queued, and is dropped when all three match. Its content isn't compared. A
 opened is handled as a message to an existing Spot.
 
 **When the `Reserve` response isn't received, the authority is read again to decide (§10).** The target creates
-`reservationId` before the request and uses the same value when it resubmits. This decision and the resubmission run
-within that operation's deadline.
+`reservationId` before the request and uses the same value when it resubmits. Once that operation's deadline
+has passed, it doesn't submit again or start the factory.
 
-- If the re-read record's `pendingCreation.reservationId` is that value, the reservation is its own and it continues.
+- If the re-read record's `pendingCreation.reservationId` is that value, the reservation is its own. It continues when that
+  record's owner lease and target lifecycle are valid and the deadline hasn't passed. Otherwise it cleans the reservation up.
 - If the record is `Missing`, it resubmits. If the resubmission is a `Conflict` or its response isn't received either, it
   reads the authority again and decides the same way, because the earlier submission may have taken effect late.
 - If the record is another reservation or another owner's, it follows the losing-`Reserve` result below.
-- A read failure and the deadline follow the existing error and completion rules.
+- A read failure and the deadline follow the existing error and completion rules. The result of a write already submitted is
+  still confirmed after the deadline (§10), and a reservation of its own that remains is deleted on the condition of its
+  fence. If the lease or the lifecycle ends before that, the [§6.1](#61-read-and-cas) release applies.
 
 | When the target process ended | What follows |
 |---|---|

@@ -571,7 +571,7 @@ Location Store의 authority가 `Missing`이고 caller가 Instance intent를 지�
 | 형태 | Framework lifecycle process |
 | .NET 표기 | 독립 public type 없음. `InstanceSpot(...)` call과 `IZLinkInstanceSpot` lifecycle callback으로 관찰한다. |
 | 공개 구성 | Target 선택, reservation, factory·initialize, Ready commit과 최초 message 실행 단계로 구성된다. |
-| 수명 | Missing authority에서 시작하여 Ready 또는 fenced terminal failure로 끝난다. |
+| 수명 | Missing authority에서 시작하여 `Ready` 게시 뒤 queue를 열거나 fenced terminal failure로 끝난다. |
 
 각 단계의 순서, 경쟁하는 target 사이의 조정과 sequence diagram은
 [Framework API 「16. Missing object 생성 — cold activation 순서」](06-framework-api.ko.md#16-missing-object-생성--cold-activation-순서)가

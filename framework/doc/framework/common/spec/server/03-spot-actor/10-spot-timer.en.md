@@ -169,7 +169,7 @@ maps to one contract test.
   ends `true`. The same holds for an Instance Spot cold activation. For a creation that `OnCreateAsync`
   rejects or whose `OnInitializeAsync` fails, the registered timers never run a callback.
 - A context `Close` requested by the `OnInitializeAsync` of an Instance Spot created by a message starts only after the
-  handler of the first message it runs completes
+  message that is first in its queue has ended
   ([Spot address messaging §7](06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)).
 - After cancel is called, a tick from that generation onward doesn't start its callback, but a callback
   already running at the moment of cancel runs to completion.

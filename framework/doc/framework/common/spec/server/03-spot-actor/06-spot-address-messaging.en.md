@@ -618,14 +618,14 @@ joined call's result; a joined call ends only with the shared result or its own 
 before Ready ([Spot timer §1](10-spot-timer.en.md#1-timer-generation-and-cancel)), so such a request only comes from
 `Configure`, `OnCreateAsync` or `OnInitializeAsync`. The request enters the lifecycle lane as the single Close work
 item of step 1 and starts after the Spot becomes Ready. For an Instance Spot created by a message (a cold activation or
-the `Reincarnate` of step 3), Ready isn't enough: it starts only after the handler of the first message that incarnation
-runs completes, or when that message ends without running. Starting earlier would pass that message to the next
+the `Reincarnate` of step 3), Ready isn't enough: it starts only after the message that is first in that incarnation's queue
+has ended, whether its handler completed or it ended without running a handler. Starting earlier would pass that message to the next
 generation, and if that initialization requests a Close again, it would never run. Once started, the Close follows this section's
 membership check, owner and generation fences and completion rules; deferral doesn't guarantee `true`. For example, a
 Close requested during relocation target initialization ends `false` if the Spot has member Actors. The requesting
 callback doesn't wait for the Close to complete — the Close starts only after that callback returns and the Spot
-becomes Ready, so waiting inside it could never complete. If a new User Spot creation or an Instance Spot cold
-activation is rejected or fails before Ready, there is no incarnation to close and that Close ends with idempotent
+becomes Ready, so waiting inside it could never complete. If a new User Spot creation, an Instance Spot cold
+activation, or a `Reincarnate` is rejected or fails before Ready, there is no incarnation to close and that Close ends with idempotent
 `false`. Relocation target initialization runs after the authority CAS, so it is outside this rule; its failure follows
 the [relocation rules](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work).
 

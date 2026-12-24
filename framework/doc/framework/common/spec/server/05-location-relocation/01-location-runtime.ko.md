@@ -1278,7 +1278,7 @@ generation의 `Ready` owner이면 기존 queue를 사용한다. Record가 없을
 실행한다.
 
 **최초 message는 저장하지 않는다.** Target은 factory와 초기화가 끝나면 그 message를 아직 열지 않은 queue의 선두에
-둔 채 `Ready`를 기록하고, 그 뒤에 queue를 연다. 그동안 도착한 message는 최초 message 뒤에 도착한 순서로 넣는다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
+둔 채 `Ready`를 기록한다. 그동안 도착한 message를 최초 message 뒤에 도착한 순서로 넣은 다음 queue를 연다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
 Source는 최초 message를 다시 보내지 않는다.
 
 **같은 operation이 activation 중에 다시 도착하면 한 번만 실행한다.** Target은 queue를 열거나 activation이 실패로 끝날
@@ -1287,13 +1287,15 @@ queue에 넣기 전에 먼저 이 값과 견주며, 셋이 모두 같으면 버�
 message는 이미 있는 Spot에 온 message로 다룬다.
 
 **`Reserve`의 응답을 받지 못하면 authority를 다시 읽어 판정한다(§10).** Target은 `reservationId`를 요청하기 전에
-만들고, 다시 제출할 때 같은 값을 쓴다. 이 판정과 재제출은 그 operation의 deadline 안에서 한다.
+만들고, 다시 제출할 때 같은 값을 쓴다. 그 operation의 deadline이 지나면 새로 제출하거나 factory를 시작하지 않는다.
 
-- 다시 읽은 record의 `pendingCreation.reservationId`가 그 값이면 자기 예약이므로 이어 간다.
+- 다시 읽은 record의 `pendingCreation.reservationId`가 그 값이면 자기 예약이다. 그 record의 owner lease와 target
+  lifecycle이 유효하고 deadline 안이면 이어 간다. 아니면 그 예약을 정리한다.
 - `Missing`이면 다시 제출한다. 재제출이 `Conflict`이거나 다시 응답을 받지 못하면 authority를 또 읽어 같은 판정을 한다.
   앞의 제출이 늦게 반영됐을 수 있기 때문이다.
 - 다른 예약이나 다른 owner의 record이면 아래의 `Reserve` 패배 결과를 따른다.
-- 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다.
+- 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다. 이미 제출한 쓰기의 결과는 deadline 뒤에도 확인하고(§10),
+  자기 예약으로 남았으면 fence를 조건으로 지운다. 지우기 전에 lease나 lifecycle이 끝나면 [§6.1](#61-read와-cas)의 해제를 따른다.
 
 | Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|

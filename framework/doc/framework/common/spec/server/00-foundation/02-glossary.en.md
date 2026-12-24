@@ -612,7 +612,7 @@ specified Instance intent.
 | Shape | Framework lifecycle process |
 | .NET notation | No independent public type. Observed through the `InstanceSpot(...)` call and `IZLinkInstanceSpot` lifecycle callbacks. |
 | Public composition | Made up of the stages: target selection, reservation, factory/initialize, Ready commit, and running the first message. |
-| Lifetime | Starts from Missing authority and ends in Ready or a fenced terminal failure. |
+| Lifetime | Starts from Missing authority and ends when the queue opens after `Ready` is published, or in a fenced terminal failure. |
 
 The order of each stage, the coordination among competing targets, and the sequence
 diagram are owned by
