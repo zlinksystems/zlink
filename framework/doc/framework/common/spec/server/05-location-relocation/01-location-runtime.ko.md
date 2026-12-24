@@ -708,7 +708,11 @@ Store 응답 시각으로 계산하는 일반 새 작업 수용 기한을
 
 ```text
 max(renew interval, renew timeout) + renew timeout < owner lease TTL - owner lease fencing margin
+0.0005 × (owner lease TTL + 5 × owner lease fencing margin) + 1초 <= owner lease fencing margin
 ```
+
+둘째 식은 Store 시각이 실제보다 빨리 갈 수 있는 양이 fencing margin 안에 드는지 본다. 0.0005와 1초는 [etcd provider §4.1](07-location-store-etcd.ko.md#41-store-시각이-지키는-성질)이
+정한 상한이며, 직접 구현한 Location Store에도 같은 식을 쓴다. 기본 margin 5초에서는 owner lease TTL이 약 2시간 13분을 넘을 수 없다.
 
 | 설정(host 하나 기준) | 기본값 |
 |---|---:|

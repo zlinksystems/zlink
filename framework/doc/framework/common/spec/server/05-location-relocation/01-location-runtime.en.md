@@ -790,7 +790,14 @@ regardless of the routing ID allocation method.
 
 ```text
 max(renew interval, renew timeout) + renew timeout < owner lease TTL - owner lease fencing margin
+0.0005 × (owner lease TTL + 5 × owner lease fencing margin) + 1 s <= owner lease fencing margin
 ```
+
+The second formula checks that the amount by which Store time can run ahead of real time stays within the
+fencing margin. 0.0005 and 1 s are the bounds set by
+[etcd provider §4.1](07-location-store-etcd.en.md#41-properties-of-store-time), and the same formula applies to a
+Location Store that you implement yourself. With the default margin of 5 s, the owner lease TTL can't exceed
+about 2 hours 13 minutes.
 
 | Setting (per host) | Default |
 |---|---:|

@@ -494,7 +494,8 @@ handler가 함께 받는 publish context에는 도착한 topic도 들어 있으�
 ### 6.1 Location Store — 누가 어디 있는지 적어 두는 곳
 
 앞의 표에 계속 나오는 **Location Store**는 Framework 밖에 두는 저장소다. 시스템의 구성 요소
-하나이며, 실행 중인 process들이 서로를 찾는 데 사용한다. ZLink가 제공하는 Location 서버가 이 저장소다.
+하나이며, 실행 중인 process들이 서로를 찾는 데 사용한다. ZLink가 제공하는 Location 서버를 권장하며, 직접 구현한 저장소를 등록할
+수도 있다.
 
 <iframe class="zlink-diagram" src="/common/diagrams/30-location-store.html" title="Location Store — 누가 어디 있는지 적어 두는 곳" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/30-location-store.html" target="_blank">↗ 크게 보기</a></p>
@@ -527,7 +528,7 @@ Store에서 읽어 결정하기 때문이다. channel 메시징만 사용하고 
 등록하면 socket을 열기 전에 설정 오류로 끝난다. Store가 없을 때 Framework가 process 안에 대체 Store를 만들어 주지 않는다 —
 **단일 node로 조용히 동작하지 않고 실패한다.**
 
-이동 뒤에 완료되는 요청의 결과도 이 Store에 남는다. 옮겨 가는 상태와 queue와 timer 자체는 Store를 거치지 않는다 —
+옮기기 전에 받아 둔 요청이 이동 뒤에 끝나면, 그 답을 전하는 데 필요한 기록도 이 Store에 둔다. 옮겨 가는 상태와 queue와 timer 자체는 Store를 거치지 않는다 —
 [Relocation](37-relocation.ko.md#1-옮겨도-그대로-남는-것)이 그 경로를 다룬다.
 
 Store를 등록한 뒤 application이 provider 동작을 직접 호출하거나 정리하지 않는다 — Framework가 Store의 수명과 호출
