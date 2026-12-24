@@ -431,6 +431,7 @@ owns physical pipe selection and replacement.
 - Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the one-part record of kind `0x02`, head `ChannelHeader`, then the payload ([§2](#record-layout)) — all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections. The first part of the application payload carried by RouteMesh `channelSend`(18)/`channelRequest`(19) and `spotSend`(21)/`spotRequest`(22) is the same `ChannelHeader`.
 - [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract) defines the internal wire representation of ClientServer application metadata.
 - RouteMesh `channelSend` (18), `channelRequest` (19), `spotSend` (21), and `spotRequest` (22) carry application metadata only in the metadata field (field 13) of the `ChannelHeader` that is the first part of the application payload; value validation, ordering, and the 1,024-byte calculation follow [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract). The `metadata` field does not exist in these four command messages, and there is no separate metadata or choice between header and metadata. The `.proto` expresses this prohibition. This rule does not change the metadata representation of other application commands.
+- The application payload of `logicalMulticast` (23) is the [Framework multipart application profile](#framework-multipart-application-profile) with two parts. Part 0 is the `ChannelHeader`, and part 1 is the payload made with that header's codec. Application metadata travels only in this command's `MetadataFrame` field. The receiver decodes part 0 only as a `ChannelHeader`; a message that doesn't have two parts or fails to decode is handled as an invalid frame.
 - Reusing a [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) record — where multiple nodes find each other by name — for a ClientServer connection, or the reverse, is a protocol error.
 
 ## 5. Service Liveness
@@ -746,6 +747,9 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   creates no per-record ACK or numeric high-water. The application payload of
   such a record travels like any other command, as the raw bytes after the head, and its packet name and content type are carried by
   the frozen record's `payload_descriptor` (`payload-descriptor-frame`, [07 §8](07-service-wire-schema.en.md#8-the-generated-validator)).
+  `object` names the unit being moved, the same as in command 40 and command 34 of that relocation. When a User Spot and
+  a member Actor move as one unit, the member Actor's record also names the Spot, and the frozen record's target identifies the Actor. The target
+  rejects a record whose `object` isn't that unit as a protocol error.
 - Source inserts command 34, `relocationCutover`, as `[send]` after the current
   ingress-hold relay prefix. Its body adds `boundary_record_count` and
   `boundary_checksum_crc32c`, describing the precise relayed-record batch the boundary closes

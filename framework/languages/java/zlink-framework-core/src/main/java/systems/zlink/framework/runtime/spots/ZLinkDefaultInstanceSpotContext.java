@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
@@ -146,9 +147,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     }
 
     CompletionStage<Void> completeRecoveredPreparation(
-            Throwable failure, Supplier<CompletionStage<Void>> discard) {
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure,
+            Supplier<CompletionStage<Void>> discard) {
         return (failure == null && execution != null
-                        ? execution.ready()
+                        ? execution.ready(committed)
                         : CompletableFuture.<Void>completedFuture(null))
                 .thenCompose(
                         ignored ->
@@ -160,10 +163,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .InstanceSpotMessage
                     message,
+            ZLinkAuthoritySnapshot committed,
             Throwable failure,
             Supplier<CompletionStage<Void>> discard) {
         return (failure == null && execution != null
-                        ? execution.ready()
+                        ? execution.ready(committed)
                         : CompletableFuture.<Void>completedFuture(null))
                 .thenCompose(
                         ignored ->
@@ -218,8 +222,10 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                         envelope, name -> DefaultSpotContext.loadTimerHandler(loader, name)));
     }
 
-    CompletionStage<Void> confirmReady() {
-        return execution == null ? CompletableFuture.completedFuture(null) : execution.ready();
+    CompletionStage<Void> confirmReady(ZLinkAuthoritySnapshot committed) {
+        return execution == null
+                ? CompletableFuture.completedFuture(null)
+                : execution.ready(committed);
     }
 
     CompletionStage<Void> finishActivationPreparation() {
