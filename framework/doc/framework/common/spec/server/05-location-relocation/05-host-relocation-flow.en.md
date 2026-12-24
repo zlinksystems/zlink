@@ -82,12 +82,7 @@ and location, is defined by
 [Location Store (Redis)](02-location-store-redis.en.md). The application state and
 unexecuted queue/timer payload being moved doesn't pass through a store — it's sent
 directly from source memory to the target, and that transfer contract is owned by
-[Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md). The provider
-contract for the responsibilities remaining in the
-[Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) — the store that
-keeps the record made when an Instance Spot is newly created by its first message, and
-the terminal result of a pending request completing after relocation — is defined by
-[Relocation Store (Redis)](03-relocation-store-redis.en.md). This document doesn't
+[Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md). This document doesn't
 repeat the transfer format — it only defines the public order of host operations.
 
 ## 2. Operations the Application Chooses
@@ -282,7 +277,7 @@ The period during which a host keeps current owner eligibility is called an
 |---|---|
 | Concurrently in-progress work | If there's new object creation, join, Instance placement, session binding, or inbound relocation, the work to finish first is confirmed. |
 | Local workload | Checks every MeshNode's Actors, Spots, timers, sessions, and in-progress infrastructure operations. |
-| Store | The Location Store's current location record and the target descriptor's owner lease must be usable. Because the payload being moved is sent directly from source memory, Relocation Store readiness isn't a handoff condition — it's checked only in deployments that need the remaining responsibilities: the record made when an Instance Spot is newly created by its first message, and the terminal record of a pending request completing after relocation. |
+| Store | The Location Store's current location record and the target descriptor's owner lease must be usable. The payload being moved is sent directly from source memory. |
 | Unit compatibility | The relocation policy and state adapter used by an explicitly application-created User Spot, an Instance Spot created on demand by its first message, and the Actors within them, are all compatible with the target [factory](../00-foundation/02-glossary.en.md#factory) and capacity. |
 | Topology | Every service topology the host uses finds remote endpoints via Store descriptors. This method is called [automatic discovery](../00-foundation/02-glossary.en.md#automatic-discovery). |
 
@@ -567,7 +562,6 @@ what values it changes together, and which callbacks it calls or doesn't call, i
 | Source runtime | Finishes currently running work and stops application dispatch. Fixes application state and the not-yet-executed queue/timers as a payload in source memory and sends it directly to the target, and relays to the target only messages that arrive at the old address after capture. It doesn't change the Location Store. |
 | Target runtime | Assembles the received chunks and verifies the checksum, then creates an Actor or Spot using the same ID and restores state and existing work. After verifying the complete relay and cutover under [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover), it CASes the Location Store from source to target and opens the queue only if that succeeds. |
 | Location Store | Records which node currently processes an Actor or Spot. When multiple values must change together, changes all or none. |
-| Relocation Store | Holds no handoff payload. Its only remaining responsibilities are recording when an Instance Spot is newly created by its first message and recording the terminal result of a pending request completing after relocation. |
 
 `RelocationCutoverWaitTimeout` (the wait time from the relay-ready reply until cutover
 arrives, **default 1,000 ms**) is owned by
@@ -807,7 +801,7 @@ accepted, cleanup proceeds for a fixed maximum time, and it ends as
 
 ## 14. The Race Between Shutdown and Relocate
 
-`Shutdown` isn't blocked by an absent target, policy, capacity, or Relocation Store. The
+`Shutdown` isn't blocked by an absent target, policy, or capacity. The
 action that changes state to stop accepting new application work is called
 [admission seal](../00-foundation/02-glossary.en.md#admission-seal). Shutdown first applies an
 admission seal to the whole host. It doesn't guarantee stateful workload continuity and
