@@ -80,10 +80,9 @@ TEST_F (InstanceSpotHostRelocation, RelocatingSourceKeepsTheTargetMeshReady)
     ASSERT_TRUE (native);
     const auto peer = native->transport ().topology ().peer (source_id.to_bytes ());
     EXPECT_TRUE (peer && peer->ready);
-    // The target may still hold the location record from before the relocation.
-    const auto state = source_state_in_ready_mesh (target.app);
-    ASSERT_TRUE (state);
-    EXPECT_TRUE (*state == fw::peer_state_t::ready || *state == fw::peer_state_t::draining);
+    // The target reads the source's new location record at its next refresh.
+    EXPECT_TRUE (observe (
+      [&] { return source_state_in_ready_mesh (target.app) == fw::peer_state_t::draining; }));
 
     release.run ();
     const auto moved = moving.result ();
