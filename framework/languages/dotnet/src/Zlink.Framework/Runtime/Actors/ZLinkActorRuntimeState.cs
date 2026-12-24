@@ -1852,15 +1852,18 @@ internal sealed class ZLinkActorRuntimeState(
         }
     }
 
+    /// <summary>
+    /// The one path that moves this Actor between Spots of a node: the Store decides, then memory
+    /// follows. A null <paramref name="activation"/> is the Entry Spot.
+    /// </summary>
     internal async ValueTask<ZLinkSpotActivation?> CommitSpotMembershipAsync(
-        ZLinkSpotActivation activation,
+        ZLinkSpotActivation? activation,
         Func<CancellationToken, ValueTask> commitAuthority,
-        Action publishTargetMembership,
+        Action? publishTargetMembership,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(commitAuthority);
-        ArgumentNullException.ThrowIfNull(publishTargetMembership);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1871,8 +1874,13 @@ internal sealed class ZLinkActorRuntimeState(
             await _lane
                 .RunAsync(() =>
                 {
-                    JoinSpot(activation);
-                    publishTargetMembership();
+                    if (activation is null)
+                        LeaveSpotIfCurrent(previousActivation!);
+                    else
+                        JoinSpot(activation);
+                    if (Actor is { } actor)
+                        previousActivation?.RemoveDepartedActor(actor);
+                    publishTargetMembership?.Invoke();
                 })
                 .ConfigureAwait(false);
             return previousActivation;

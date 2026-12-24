@@ -217,82 +217,153 @@ public sealed partial class EntrySpotActorDispatchTests
             var entry = Assert.IsType<DisconnectCleanupEntrySpot>(
                 runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!.EntrySpot
             );
-            var sessionRid = RoutingId.From("cleanup-session");
-            const string bindingToken = "cleanup-binding";
-            runtime.BindActorSession(
-                actorRef.ActorId,
-                actorRef.NodeRid,
-                sessionRid,
-                bindingToken,
-                bindingGeneration: 7,
-                objectGeneration: actorRef.Generation,
-                authorityOwnerGeneration: 1,
-                meshName: "entry",
-                targetNodeGeneration: 1,
-                ownerLeaseGeneration: 1,
-                sessionOwnerNodeGeneration: 11
-            );
+            BindCleanupSession(runtime, actorRef);
             runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
-            bool? callbackReply = null;
-            var header = new ZlinkStreamHeader(
-                request ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
-                ZlinkStreamCodec.Raw,
-                request ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
-                request ? new ZlinkStreamRequestSeq(1) : null,
-                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
-                ZlinkStreamMetadata.Empty
-            );
-            using var frames = new ZLinkSpotActorFrameBatch([
-                new ZLinkSpotActorFrame(
-                    ZLinkApplicationJobOrigin.Remote,
-                    actorRef,
-                    actorRef,
-                    actorRef.NodeRid,
-                    sessionRid,
-                    request ? 1UL : 0UL,
-                    request ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind : 0,
-                    default,
-                    header,
-                    Message.From(
-                        ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
-                            actorRef.NodeRid,
-                            11,
-                            7
-                        )
-                    ),
-                    requestSource: AcceptedRequestSource(actorRef.NodeRid),
-                    directReply: parts =>
-                    {
-                        Assert.True(
-                            ZLinkStreamFrameCodec.TryDecode(
-                                Assert.Single(parts).AsReadOnlySpan(),
-                                out var replyHeader,
-                                out var replyBody
-                            )
-                        );
-                        Assert.Equal(
-                            ZlinkStreamMessageKind.Response,
-                            ZLinkStreamProtocolDefaults.DecodeHeader(replyHeader.ToArray()).Kind
-                        );
-                        Assert.Empty(replyBody.ToArray());
-                        callbackReply = true;
-                        return SubmitResult.Ok;
-                    }
-                ),
-            ]);
-            await new ZLinkActorInboundPipeline(
-                runtime,
-                new ZLinkEntrySpotActorInboundEndpoint(runtime),
-                "entry"
-            ).DispatchAsync(frames, CancellationToken.None);
+            var reply = await DispatchSessionDisconnectedAsync(runtime, actorRef, request);
             Assert.Equal(1, entry.DisconnectCount);
-            Assert.Equal(request ? true : (bool?)null, callbackReply);
+            Assert.Equal(
+                request ? ZlinkStreamMessageKind.Response : (ZlinkStreamMessageKind?)null,
+                reply?.Kind
+            );
+            Assert.Empty(reply?.Body ?? []);
             Assert.False(runtime.TryGetActorBoundSession(actor.ActorId, out _));
         }
         finally
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    // While the host stops, a refused or canceled notification ends with the stop.
+    [InlineData(true, "canceled", "shutting_down")]
+    [InlineData(true, "refused", "shutting_down")]
+    [InlineData(true, "handler", "internal_failure")]
+    // Without a stop the refusal belongs to a relocation seal.
+    [InlineData(false, "canceled", "internal_failure")]
+    [InlineData(false, "refused", "rejected")]
+    public async Task Disconnect_ended_by_the_host_stop_replies_shutting_down(
+        bool stopping,
+        string failure,
+        string code
+    )
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            entrySpotType: typeof(DisconnectCleanupEntrySpot)
+        );
+        try
+        {
+            _ = RegisterProbeActor(runtime, actorRef);
+            var entry = Assert.IsType<DisconnectCleanupEntrySpot>(
+                runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!.EntrySpot
+            );
+            entry.DisconnectFailure = failure switch
+            {
+                "canceled" => new TaskCanceledException(),
+                "refused" => new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "SPOT application admission is sealed."
+                ),
+                _ => new InvalidOperationException("application failure"),
+            };
+            var reported = new List<Exception>();
+            runtime.ErrorSink.UnhandledCallbackException += reported.Add;
+            BindCleanupSession(runtime, actorRef);
+            if (stopping)
+                runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
+
+            var reply = await DispatchSessionDisconnectedAsync(runtime, actorRef, request: true);
+
+            Assert.Equal(ZlinkStreamMessageKind.Error, reply?.Kind);
+            using var error = System.Text.Json.JsonDocument.Parse(reply!.Value.Body);
+            Assert.Equal(code, error.RootElement.GetProperty("code").GetString());
+            if (code == "shutting_down")
+                Assert.Empty(reported);
+            else
+                Assert.Same(entry.DisconnectFailure, Assert.Single(reported));
+            Assert.False(runtime.TryGetActorBoundSession(actorRef.ActorId, out _));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static void BindCleanupSession(
+        ZLinkFrameworkRuntime runtime,
+        ZLinkBackendActorRef actorRef
+    ) =>
+        runtime.BindActorSession(
+            actorRef.ActorId,
+            actorRef.NodeRid,
+            RoutingId.From("cleanup-session"),
+            "cleanup-binding",
+            bindingGeneration: 7,
+            objectGeneration: actorRef.Generation,
+            authorityOwnerGeneration: 1,
+            meshName: "entry",
+            targetNodeGeneration: 1,
+            ownerLeaseGeneration: 1,
+            sessionOwnerNodeGeneration: 11
+        );
+
+    private static async Task<(
+        ZlinkStreamMessageKind? Kind,
+        byte[] Body
+    )?> DispatchSessionDisconnectedAsync(
+        ZLinkFrameworkRuntime runtime,
+        ZLinkBackendActorRef actorRef,
+        bool request
+    )
+    {
+        (ZlinkStreamMessageKind? Kind, byte[] Body)? reply = null;
+        var header = new ZlinkStreamHeader(
+            request ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Raw,
+            request ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
+            request ? new ZlinkStreamRequestSeq(1) : null,
+            ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+            ZlinkStreamMetadata.Empty
+        );
+        using var frames = new ZLinkSpotActorFrameBatch([
+            new ZLinkSpotActorFrame(
+                ZLinkApplicationJobOrigin.Remote,
+                actorRef,
+                actorRef,
+                actorRef.NodeRid,
+                RoutingId.From("cleanup-session"),
+                request ? 1UL : 0UL,
+                request ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind : 0,
+                default,
+                header,
+                Message.From(
+                    ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(actorRef.NodeRid, 11, 7)
+                ),
+                requestSource: AcceptedRequestSource(actorRef.NodeRid),
+                directReply: parts =>
+                {
+                    Assert.True(
+                        ZLinkStreamFrameCodec.TryDecode(
+                            Assert.Single(parts).AsReadOnlySpan(),
+                            out var replyHeader,
+                            out var replyBody
+                        )
+                    );
+                    reply = (
+                        ZLinkStreamProtocolDefaults.DecodeHeader(replyHeader.ToArray()).Kind,
+                        replyBody.ToArray()
+                    );
+                    return SubmitResult.Ok;
+                }
+            ),
+        ]);
+        await new ZLinkActorInboundPipeline(
+            runtime,
+            new ZLinkEntrySpotActorInboundEndpoint(runtime),
+            "entry"
+        ).DispatchAsync(frames, CancellationToken.None);
+        return reply;
     }
 
     [Theory]
@@ -479,6 +550,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public IZLinkEntrySpotContext Context { get; } = context;
         public int DisconnectCount { get; private set; }
+        public Exception? DisconnectFailure { get; set; }
 
         public void Configure() { }
 
@@ -496,7 +568,9 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             DisconnectCount++;
-            return ValueTask.CompletedTask;
+            return DisconnectFailure is { } failure
+                ? ValueTask.FromException(failure)
+                : ValueTask.CompletedTask;
         }
     }
 }
