@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -786,6 +787,153 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         );
     }
 
+    [Theory]
+    [InlineData(ZLinkFrameworkRuntimeState.Relocating)]
+    [InlineData(ZLinkFrameworkRuntimeState.Relocated)]
+    [InlineData(ZLinkFrameworkRuntimeState.Draining)]
+    public async Task DescriptorPeerReportsDraining(ZLinkFrameworkRuntimeState state)
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        var rid = RoutingId.From("aa-required-server");
+        await fixture.PublishDescriptorAsync(rid, ZLinkMeshNodeObjectRole.Server, state);
+        var status = await WaitForStatusAsync(
+            fixture.Runtime,
+            candidate => candidate.Peers.Any(peer => peer.NodeRid == rid)
+        );
+        var peer = Assert.Single(status.Peers);
+        Assert.Equal(ZLinkPeerState.Draining, peer.State);
+        Assert.Equal(ZLinkTopologyReason.Draining, peer.UnavailableReason);
+        Assert.Equal(ZLinkTopologyState.Ready, status.State);
+        Assert.True(status.IsReady);
+        Assert.Equal(0, status.ReadyPeerCount);
+    }
+
+    [Theory]
+    [InlineData(ZLinkFrameworkRuntimeState.Relocating)]
+    [InlineData(ZLinkFrameworkRuntimeState.Relocated)]
+    [InlineData(ZLinkFrameworkRuntimeState.Draining)]
+    public async Task AdmittedPeerReportsDraining(ZLinkFrameworkRuntimeState state)
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            var rid = RoutingId.From("physical-peer");
+            var channels = new Dictionary<string, uint>();
+            await node._lane.RunAsync(() =>
+                RuntimeFixture.AddAdmittedPeerOnLane(node, rid, 1, channels)
+            );
+            var initial = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            await node._lane.RunAsync(() =>
+            {
+                var peer = node._peersByRid[rid];
+                peer.Admission = new ZLinkServiceWireCodec.AdmissionRecord(
+                    RuntimeFixture.MeshName,
+                    ZLinkTransportSecurityIdentity.Plaintext,
+                    string.Empty,
+                    1,
+                    1,
+                    channels,
+                    state,
+                    0,
+                    (byte)ZLinkMeshNodeObjectRole.Server,
+                    100,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null
+                );
+                if (state == ZLinkFrameworkRuntimeState.Draining)
+                    peer.State = MeshPeerState.Draining;
+            });
+            var status = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            var peer = Assert.Single(status.Peers);
+            Assert.Equal(ZLinkPeerState.Draining, peer.State);
+            Assert.Equal(ZLinkTopologyReason.Draining, peer.UnavailableReason);
+            Assert.Equal(ZLinkTopologyState.Ready, status.State);
+            Assert.True(status.IsReady);
+            Assert.Equal(0, status.ReadyPeerCount);
+            Assert.Equal(initial.Sequence + 1, status.Sequence);
+            Assert.Equal(
+                status.Sequence,
+                fixture.Runtime.GetStatus(RuntimeFixture.MeshName).Sequence
+            );
+            await node._lane.RunAsync(() =>
+            {
+                var replacement = node._peersByRid[rid];
+                replacement.LifecycleGeneration++;
+                replacement.State = MeshPeerState.Admitted;
+            });
+            var next = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(ZLinkPeerState.Ready, Assert.Single(next.Peers).State);
+            Assert.Equal(1, next.ReadyPeerCount);
+        });
+    }
+
+    [Fact]
+    public async Task AdmittedPeerReportsDrainingOnlyForMatchingDescriptorGeneration()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        var rid = RoutingId.From("aa-required-server");
+        await fixture.PublishDescriptorAsync(
+            rid,
+            ZLinkMeshNodeObjectRole.Server,
+            ZLinkFrameworkRuntimeState.Relocated
+        );
+        await WaitForStatusAsync(
+            fixture.Runtime,
+            status => status.Peers.Any(peer => peer.NodeRid == rid)
+        );
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            await node._lane.RunAsync(() =>
+                RuntimeFixture.AddAdmittedPeerOnLane(node, rid, 1, new Dictionary<string, uint>())
+            );
+            var current = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(ZLinkPeerState.Draining, Assert.Single(current.Peers).State);
+            Assert.True(current.IsReady);
+            Assert.Equal(0, current.ReadyPeerCount);
+            await node._lane.RunAsync(() => node._peersByRid[rid].LifecycleGeneration++);
+            var replacement = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(ZLinkPeerState.Ready, Assert.Single(replacement.Peers).State);
+            Assert.Equal(1, replacement.ReadyPeerCount);
+        });
+    }
+
+    [Fact]
+    public async Task DescriptorPeerReportsDrainingOnceToObserver()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        var rid = RoutingId.From("aa-required-server");
+        await fixture.PublishDescriptorAsync(rid, ZLinkMeshNodeObjectRole.Server);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var observer = fixture
+            .Runtime.ObserveAsync(RuntimeFixture.MeshName, timeout.Token)
+            .GetAsyncEnumerator(timeout.Token);
+        await MoveUntilAsync(observer, item => item.Status.Peers.Any(peer => peer.NodeRid == rid));
+        var initial = observer.Current.Status;
+        Assert.Equal(ZLinkPeerState.NotConnected, Assert.Single(initial.Peers).State);
+        Assert.Equal(ZLinkTopologyState.Degraded, initial.State);
+        var descriptor = Assert.Single(
+            (await fixture.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new())).Items,
+            row => row.Rid == rid
+        );
+        await fixture.Store.UpdateMeshNodeAsync(
+            descriptor with
+            {
+                State = ZLinkFrameworkRuntimeState.Relocated,
+                DescriptorRevision = descriptor.DescriptorRevision + 1,
+            },
+            ZLinkLocationWriteIntent.Renew
+        );
+        Assert.True(await observer.MoveNextAsync());
+        var changed = observer.Current.Status;
+        Assert.Equal(initial.Sequence + 1, changed.Sequence);
+        Assert.Equal(ZLinkPeerState.Draining, Assert.Single(changed.Peers).State);
+        Assert.True(changed.IsReady);
+        Assert.Equal(changed.Sequence, fixture.Runtime.GetStatus(RuntimeFixture.MeshName).Sequence);
+    }
+
     [Fact]
     public async Task Missing_Required_Descriptor_Peer_Degrades_Topology()
     {
@@ -1251,13 +1399,17 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         );
     }
 
-    [Fact]
-    public async Task Missing_ObjectClient_Descriptor_Is_NotRequired_And_Remains_Ready()
+    [Theory]
+    [InlineData(ZLinkFrameworkRuntimeState.Serving)]
+    [InlineData(ZLinkFrameworkRuntimeState.Relocated)]
+    public async Task Missing_ObjectClient_Descriptor_Is_NotRequired_And_Remains_Ready(
+        ZLinkFrameworkRuntimeState state
+    )
     {
         await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Client);
         var remoteRid = RoutingId.From("aa-client");
 
-        await fixture.PublishDescriptorAsync(remoteRid, ZLinkMeshNodeObjectRole.Client);
+        await fixture.PublishDescriptorAsync(remoteRid, ZLinkMeshNodeObjectRole.Client, state);
 
         var status = await WaitForStatusAsync(
             fixture.Runtime,
@@ -1902,7 +2054,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
 
         internal async Task PublishDescriptorAsync(
             RoutingId rid,
-            ZLinkMeshNodeObjectRole objectRole
+            ZLinkMeshNodeObjectRole objectRole,
+            ZLinkFrameworkRuntimeState state = ZLinkFrameworkRuntimeState.Serving
         )
         {
             var result = await _locations.WriteDescriptorAsync(
@@ -1920,7 +2073,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 )
                 {
                     ObjectRole = objectRole,
-                    State = ZLinkFrameworkRuntimeState.Serving,
+                    State = state,
                     EntrySpotId =
                         objectRole == ZLinkMeshNodeObjectRole.Server
                             ? $"{rid.ToHex()}-entry"
