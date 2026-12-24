@@ -17,16 +17,22 @@ import java.util.List;
 public final class ChildJvm {
     private ChildJvm() {}
 
-    /** Runs the fixture with TLAB and escape analysis disabled, so allocation counts are exact. */
-    public static void runInAllocationJvm(Class<?> fixture) throws Exception {
+    /**
+     * Runs the fixture with TLAB disabled, so each allocation is one event and counts are exact.
+     *
+     * <p>The JVM only interprets. Before it compiles a method it creates every string constant of
+     * the class on the calling thread, which a recording attributes to the measured code.
+     */
+    public static void runInAllocationJvm(Class<?> fixture, String... args) throws Exception {
         runInJvm(
                 fixture,
                 List.of(
                         "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
+                        "-Xint",
                         "-XX:-UseTLAB",
-                        "-XX:-DoEscapeAnalysis",
                         "-XX:ActiveProcessorCount=2",
-                        "-XX:FlightRecorderOptions=stackdepth=128"));
+                        "-XX:FlightRecorderOptions=stackdepth=128"),
+                args);
     }
 
     public static String runInJvm(Class<?> fixture, List<String> jvmOptions, String... args)
