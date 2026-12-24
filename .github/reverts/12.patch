@@ -1,0 +1,18 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+index 355a506..82714c8 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+@@ -213,8 +213,11 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
+             // The owner node joins its own operation only to record the calling turn.
+             if (node && !(released && released.value ())) {
+                 auto spots = node->actor_spot_runtime ();
+-                (void) co_await await_result (
+-                  spots.open_actor_destroy (local_actor (), std::nullopt, snapshot->store_version));
++                const auto joined = co_await spots.open_actor_destroy (
++                  local_actor (), std::nullopt, snapshot->store_version);
++                if (!joined)
++                    co_return detail::propagate_failure<bool> (joined, "Actor destroy was rejected");
++                co_return static_cast<bool> (joined.value ());
+             }
+             co_return true;
+         }

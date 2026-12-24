@@ -1,0 +1,14 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
+index d98bed6..85661c4 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_operations.cpp
+@@ -50,7 +50,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
+     for (const auto &registration : _registrations) {
+         if (!registration || !registration->spot_state)
+             continue;
+-        if (co_await detail::spot_node_runtime_t (registration->spot_state)
++        if (exclusive
++            && co_await detail::spot_node_runtime_t (registration->spot_state)
+               .destroy_accepted_in_current_turn (stable_type, actor_id))
+             co_return result_t<actor_create_result_t>::failure (
+               exclusive ? framework_error_kind_t::already_exists

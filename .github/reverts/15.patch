@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
+index 2a2f5ef..81f9be0 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.cpp
+@@ -323,7 +323,7 @@ void report_actor_control_terminal (const std::shared_ptr<detail::spot_node_buil
+         return;
+     report_spot_dispatch_error (
+       node, dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,
+-      detail::dispatch_reason_from_error (terminal.error ()), dispatch_error_action_t::drop,
++      detail::dispatch_reason_from_error (terminal.error_kind ()), dispatch_error_action_t::drop,
+       std::nullopt, std::nullopt, std::move (spot_id), std::move (actor_id), terminal.exception ());
+ }
+ 

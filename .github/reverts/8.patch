@@ -1,0 +1,15 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+index 1258f0a..ced31ff 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+@@ -249,10 +249,6 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
+             const auto *current = std::get_if<authority_snapshot_t> (&observed);
+             if (!current || current->object_generation > actor.object_generation ())
+                 co_return true;
+-            if (current->object_generation == actor.object_generation ()
+-                && read_actor_authority_payload (current->payload, actor.actor_id ().value ()).state
+-                     == actor_authority_state_t::closing)
+-                co_return true;
+             co_await detail::delay (_services->get_required<detail::delay_owner_t> (),
+                                     std::chrono::milliseconds (1));
+         }

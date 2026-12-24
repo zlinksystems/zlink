@@ -1,0 +1,16 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+index eb5ce9b..683d5f4 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+@@ -481,11 +481,6 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
+                       end);
+                 });
+             };
+-            if (selection.in_turn)
+-                proceed = [turn, start, remaining = std::move (proceed)] {
+-                    start (
+-                      [&] { runtime::serial_execution_queue_t::run_after_turn (turn, remaining); });
+-                };
+             // An abandoned caller leaves no runtime object behind this coroutine.
+             auto accepting = spot_node_runtime_t (state).accept_actor_destroy (
+               std::move (actor), selection.operation, std::move (expected_store_version));

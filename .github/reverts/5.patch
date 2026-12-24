@@ -1,0 +1,14 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+index 355a506..9e3550e 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+@@ -216,7 +216,8 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
+                 (void) co_await await_result (
+                   spots.open_actor_destroy (local_actor (), std::nullopt, snapshot->store_version));
+             }
+-            co_return true;
++            if (node || (released && released.value ()))
++                co_return true;
+         }
+         if (node) {
+             auto spots = node->actor_spot_runtime ();

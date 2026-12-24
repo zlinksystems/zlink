@@ -1,0 +1,16 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+index eb5ce9b..0a4e6b5 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+@@ -478,7 +478,10 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
+                                 complete ([end, result] { end (result); });
+                             });
+                       },
+-                      end);
++                      [end] (const result_t<void> &) {
++                          end (result_t<void>::failure (framework_error_kind_t::shutting_down,
++                                                        "Actor destroy queue is closed"));
++                      });
+                 });
+             };
+             if (selection.in_turn)

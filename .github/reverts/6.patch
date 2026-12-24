@@ -1,0 +1,14 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+index 355a506..9eb5f69 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
+@@ -223,9 +223,6 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
+             co_return co_await spots.destroy_actor (local_actor (), std::nullopt,
+                                                     snapshot->store_version);
+         }
+-        if (!co_await live_location_reader_t (*_location_store).owner_available (snapshot->owner))
+-            co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
+-                                               "Actor owner lease is not valid");
+ 
+         const auto source = std::find_if (_nodes.begin (), _nodes.end (), [&] (const auto &entry) {
+             return entry && entry->mesh_name () == target.mesh_name;

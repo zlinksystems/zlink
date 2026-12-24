@@ -1,0 +1,18 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+index 843eae3..f5ebb99 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+@@ -320,12 +320,7 @@ bool spot_node_builder_state_t::actor_destroy_t::join (const std::shared_ptr<ser
+     };
+     if (!runs_in (spot_queue) && !runs_in (actor_queue))
+         return false;
+-    std::erase_if (accepted_turns, [] (const auto &accepted) {
+-        const auto joined = accepted.lock ();
+-        return !joined || joined->released ();
+-    });
+-    if (!joined_by (turn))
+-        accepted_turns.push_back (turn);
++    accepted_turns.push_back (turn);
+     return true;
+ }
+ 
