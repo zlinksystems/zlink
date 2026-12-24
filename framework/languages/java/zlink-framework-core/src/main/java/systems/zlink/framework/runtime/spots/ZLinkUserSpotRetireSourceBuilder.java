@@ -1414,16 +1414,15 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                             new IllegalStateException(
                                                                     "source relocation barrier was"
                                                                             + " lost"));
-                                    installExpectedRelocationForwards();
                                     return stateLane
                                             .runAsync(
                                                     () -> {
                                                         relocationCommit = established;
-                                                        relocationCommitClaim = null;
-                                                        return relocationCommit;
+                                                        return established;
                                                     })
                                             .thenCompose(
                                                     published -> {
+                                                        installExpectedRelocationForwards();
                                                         claim.completion()
                                                                 .completeAsync(
                                                                         () -> published,
@@ -1654,142 +1653,173 @@ final class ZLinkUserSpotRetireSourceBuilder {
             return stateLane
                     .runNowOrQueue(
                             () -> {
-                                if (terminal || sourceCommitted) {
-                                    throw new IllegalStateException(
-                                            "source relocation is already settled");
-                                }
+                                requireUnsettled();
                                 terminal = true;
-                                return relocationCommitClaim == null
-                                        ? CompletableFuture.completedFuture(relocationCommit)
-                                        : relocationCommitClaim;
+                                return null;
                             })
-                    .thenCompose(stage -> stage)
-                    .thenCompose(
-                            retained ->
-                                    retained.capture().thenCompose(ignored -> retained.complete()));
+                    .thenCompose(ignored -> discardRetained());
         }
 
-        CompletionStage<Void> abortPrecommit() {
-            try {
-                inStateLane(
-                        () -> {
-                            if (terminal || sourceCommitted) {
-                                throw new IllegalStateException(
-                                        "committed source relocation cannot be aborted");
-                            }
-                            return null;
-                        });
-            } catch (RuntimeException failure) {
-                return failed(failure);
-            }
-            // The Aborted fence precedes source restoration. Command 44 and
-            // timer resume precede progress removal (Location Runtime §9.4).
-            var spot = captured.inventory().spot();
-            var source = spot.snapshot();
-            var primary =
-                    new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
-                            spot.key(),
-                            source.objectGeneration(),
-                            source.authorityOwnerGeneration());
-            return coordinator
-                    .abortSource(
-                            primary,
-                            ZLinkAggregateFence.markerlessRelocation(
-                                    stageRequest.fence().aggregateId()),
-                            source.ownerId(),
-                            source.ownerLeaseGeneration(),
-                            () -> false)
+        /** The commit the relay retained, or null when the relay ended before it retained one. */
+        private CompletionStage<ZLinkUserSpotRelocationBarrier.RelocationCommit> retained() {
+            return stateLane
+                    .runNowOrQueue(
+                            () ->
+                                    relocationCommitClaim == null
+                                            ? CompletableFuture.<Void>completedFuture(null)
+                                            : relocationCommitClaim.<Void>handle(
+                                                    (commit, failure) -> null))
+                    .thenCompose(claimEnded -> claimEnded)
+                    .thenCompose(ignored -> stateLane.runNowOrQueue(() -> relocationCommit));
+        }
+
+        private CompletionStage<Void> discardRetained() {
+            return retained()
                     .thenCompose(
-                            ignored -> {
-                                Map<String, Long> targetOwnerGenerations = Map.of();
+                            retained ->
+                                    retained != null ? retained.discard() : barrier.discard(seal));
+        }
+
+        private void requireUnsettled() {
+            if (terminal || sourceCommitted) {
+                throw new IllegalStateException("source relocation is already settled");
+            }
+        }
+
+        /** Ends a unit before relay readiness: the Aborted record precedes source restoration. */
+        CompletionStage<Void> abortPrecommit() {
+            return checkUnsettled()
+                    .thenCompose(ignored -> abortRecord())
+                    .thenCompose(ignored -> restoreSource())
+                    .thenCompose(ignored -> clearRecord());
+        }
+
+        /**
+         * Resumes the source whose {@code Preserve} fence won (spec 28 §4.4). The fence already
+         * decided the owner, so removing the record follows and cannot stop the source.
+         */
+        CompletionStage<Void> resumePreserved() {
+            return checkUnsettled()
+                    .thenCompose(ignored -> restoreSource())
+                    .thenCompose(
+                            ignored ->
+                                    ZLinkRelocationHandOff.removePreservedRecord(
+                                            metrics.telemetryHost(),
+                                            captured.inventory().spot().id(),
+                                            () ->
+                                                    abortRecord()
+                                                            .thenCompose(
+                                                                    aborted -> clearRecord())));
+        }
+
+        private CompletionStage<Void> checkUnsettled() {
+            return stateLane.runNowOrQueue(
+                    () -> {
+                        requireUnsettled();
+                        return null;
+                    });
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary() {
+            var spot = captured.inventory().spot();
+            return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                    spot.key(),
+                    spot.snapshot().objectGeneration(),
+                    spot.snapshot().authorityOwnerGeneration());
+        }
+
+        private CompletionStage<Void> abortRecord() {
+            var source = captured.inventory().spot().snapshot();
+            return coordinator.abortSource(
+                    primary(),
+                    ZLinkAggregateFence.markerlessRelocation(stageRequest.fence().aggregateId()),
+                    source.ownerId(),
+                    source.ownerLeaseGeneration(),
+                    () -> false);
+        }
+
+        private CompletionStage<Void> clearRecord() {
+            var source = captured.inventory().spot().snapshot();
+            return coordinator.clearSourceProgress(
+                    primary(),
+                    ZLinkAggregateFence.markerlessRelocation(stageRequest.fence().aggregateId()),
+                    source.ownerId(),
+                    source.ownerLeaseGeneration(),
+                    () -> false);
+        }
+
+        /** Returns the sealed work to the source, then sends command 44 (Location Runtime §9.4). */
+        private CompletionStage<Void> restoreSource() {
+            return retained()
+                    .thenCompose(
+                            retained -> {
                                 for (Owned actor : captured.inventory().actors()) {
                                     actors.abortRelocationMessageFollow(
-                                            actorRoute(actor, false, targetOwnerGenerations));
+                                            actorRoute(actor, false, Map.of()));
                                 }
-                                ZLinkUserSpotRelocationBarrier.RelocationCommit retained;
-                                retained = inStateLane(() -> relocationCommit);
-                                if (retained != null) {
-                                    return retained.abort()
-                                            .thenCompose(
-                                                    restored -> {
-                                                        if (!restored) {
-                                                            return failed(
-                                                                    new IllegalStateException(
-                                                                            "source relocation"
-                                                                                    + " retained queue"
-                                                                                    + " cannot be"
-                                                                                    + " restored"));
-                                                        }
-                                                        var target =
-                                                                inStateLane(
-                                                                        () -> {
-                                                                            terminal = true;
-                                                                            var bound =
-                                                                                    capturedReplyFence;
-                                                                            capturedReplyFence =
-                                                                                    null;
-                                                                            return bound;
-                                                                        });
-                                                        return target == null
-                                                                ? CompletableFuture
-                                                                        .<Void>completedFuture(null)
-                                                                : relocationReplies
-                                                                        .clearRelocationRepliesAsync(
-                                                                                target);
-                                                    })
-                                            .thenRun(
-                                                    () -> {
-                                                        forgetUnresolved(unresolved, seal);
-                                                        if (relocationReplies != null) {
-                                                            captured.inventory()
-                                                                    .actorIds()
-                                                                    .forEach(
-                                                                            relocationReplies
-                                                                                    ::resumeActorTimersAfterRelocationAbort);
-                                                        }
-                                                    });
+                                return restoreQueues(retained);
+                            })
+                    .thenRun(
+                            () -> {
+                                forgetUnresolved(unresolved, seal);
+                                if (relocationReplies != null) {
+                                    captured.inventory()
+                                            .actorIds()
+                                            .forEach(
+                                                    relocationReplies
+                                                            ::resumeActorTimersAfterRelocationAbort);
                                 }
-                                return barrier.abortAsync(
-                                                seal,
-                                                () -> {
-                                                    inStateLane(
-                                                            () -> {
-                                                                terminal = true;
-                                                                return null;
-                                                            });
-                                                    forgetUnresolved(unresolved, seal);
-                                                })
-                                        .thenAccept(
-                                                aborted -> {
-                                                    if (!aborted) {
-                                                        throw new IllegalStateException(
-                                                                "source relocation barrier was lost"
-                                                                        + " during abort");
-                                                    }
-                                                    if (relocationReplies != null) {
-                                                        captured.inventory()
-                                                                .actorIds()
-                                                                .forEach(
-                                                                        relocationReplies
-                                                                                ::resumeActorTimersAfterRelocationAbort);
-                                                    }
-                                                });
                             })
                     .thenCompose(
                             ignored ->
                                     abortSessionRoutes(
                                             metrics.telemetryHost(),
                                             sessionSealer,
-                                            sealedSessionRoutes))
+                                            sealedSessionRoutes));
+        }
+
+        private CompletionStage<Void> restoreQueues(
+                ZLinkUserSpotRelocationBarrier.RelocationCommit retained) {
+            if (retained == null) {
+                return barrier.abortAsync(
+                                seal,
+                                () -> {
+                                    inStateLane(
+                                            () -> {
+                                                terminal = true;
+                                                return null;
+                                            });
+                                    forgetUnresolved(unresolved, seal);
+                                })
+                        .thenAccept(
+                                aborted -> {
+                                    if (!aborted) {
+                                        throw new IllegalStateException(
+                                                "source relocation barrier was lost during abort");
+                                    }
+                                });
+            }
+            return retained.abort()
                     .thenCompose(
-                            ignored ->
-                                    coordinator.clearSourceProgress(
-                                            primary,
-                                            ZLinkAggregateFence.markerlessRelocation(
-                                                    stageRequest.fence().aggregateId()),
-                                            source.ownerId(),
-                                            source.ownerLeaseGeneration(),
-                                            () -> false));
+                            restored -> {
+                                if (!restored) {
+                                    return failed(
+                                            new IllegalStateException(
+                                                    "source relocation retained queue cannot be"
+                                                            + " restored"));
+                                }
+                                var target =
+                                        inStateLane(
+                                                () -> {
+                                                    terminal = true;
+                                                    var bound = capturedReplyFence;
+                                                    capturedReplyFence = null;
+                                                    return bound;
+                                                });
+                                return target == null
+                                        ? CompletableFuture.<Void>completedFuture(null)
+                                        : relocationReplies.clearRelocationRepliesAsync(target);
+                            });
         }
 
         CompletionStage<Void> discardInitialAfterCommit() {
@@ -1816,18 +1846,13 @@ final class ZLinkUserSpotRetireSourceBuilder {
          */
         CompletionStage<Void> discardAfterSourceLeaseExpiry(
                 ZLinkUserSpotRetireScheduler.SourceCleanup cleanup) {
-            ZLinkUserSpotRelocationBarrier.RelocationCommit retained;
             try {
-                retained =
-                        inStateLane(
-                                () -> {
-                                    if (terminal || sourceCommitted) {
-                                        throw new IllegalStateException(
-                                                "source relocation is already settled");
-                                    }
-                                    sourceCommitted = true;
-                                    return relocationCommit;
-                                });
+                inStateLane(
+                        () -> {
+                            requireUnsettled();
+                            sourceCommitted = true;
+                            return null;
+                        });
             } catch (RuntimeException failure) {
                 return failed(failure);
             }
@@ -1840,11 +1865,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                 actors.abortRelocationMessageFollow(
                         actorRoute(actor, false, targetOwnerGenerations));
             }
-            CompletionStage<Void> queueCompleted =
-                    retained != null
-                            ? retained.complete()
-                            : barrier.commit(seal).thenApply(committed -> null);
-            CompletionStage<Void> unavailable = queueCompleted;
+            CompletionStage<Void> unavailable = discardRetained();
             if (relocationReplies != null) {
                 Owned spot = captured.inventory().spot();
                 unavailable =

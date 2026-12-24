@@ -583,19 +583,17 @@ final class ZLinkUserSpotRelocationBarrier {
                         });
     }
 
-    CompletionStage<Optional<Committed>> commit(Seal seal) {
+    /** Ends the seal of a source that may not run its work, and frees that work. */
+    CompletionStage<Void> discard(Seal seal) {
         return retainCommit(seal)
                 .thenCompose(
                         retained ->
-                                retained.isEmpty()
-                                        ? CompletableFuture.completedFuture(Optional.empty())
-                                        : retained.orElseThrow()
-                                                .complete()
-                                                .thenApply(
-                                                        ignored ->
-                                                                retained.map(
-                                                                        RelocationCommit
-                                                                                ::committed)));
+                                retained.orElseThrow(
+                                                () ->
+                                                        new IllegalStateException(
+                                                                "source relocation barrier was"
+                                                                        + " lost"))
+                                        .discard());
     }
 
     CompletionStage<Optional<RelocationCommit>> retainCommit(Seal seal) {
@@ -639,14 +637,6 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                                 .<RelocationCommit>
                                                                                         empty();
                                                                     }
-                                                                    LinkedHashMap<
-                                                                                    String,
-                                                                                    List<
-                                                                                            ZLinkQueuedWireRecord>>
-                                                                            heldIngress =
-                                                                                    new LinkedHashMap<>(
-                                                                                            committed
-                                                                                                    .records());
                                                                     return Optional.of(
                                                                             new RelocationCommit(
                                                                                     new Committed(
@@ -656,10 +646,10 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                                                     .timerEnvelope(),
                                                                                             seal
                                                                                                     .participantActorIds(),
-                                                                                            heldIngress),
+                                                                                            Map
+                                                                                                    .of()),
                                                                                     committed,
-                                                                                    participant
-                                                                                            ::resumeTimers));
+                                                                                    participant));
                                                                 });
                                             })
                                     .exceptionallyCompose(
@@ -891,16 +881,15 @@ final class ZLinkUserSpotRelocationBarrier {
     static final class RelocationCommit {
         private final Committed committed;
         private final ZLinkCompositeRelocationBarrier.RelocationCommit retained;
-        private final Runnable resumeTimers;
-        private CompletionStage<Cut> captured;
+        private final Participant participant;
 
         private RelocationCommit(
                 Committed committed,
                 ZLinkCompositeRelocationBarrier.RelocationCommit retained,
-                Runnable resumeTimers) {
+                Participant participant) {
             this.committed = committed;
             this.retained = retained;
-            this.resumeTimers = resumeTimers;
+            this.participant = participant;
         }
 
         Committed committed() {
@@ -911,10 +900,8 @@ final class ZLinkUserSpotRelocationBarrier {
             return retained.cut().thenApply(this::cutFromRetained);
         }
 
-        /** Detaches the retained entries once; every caller receives that cut. */
-        synchronized CompletionStage<Cut> capture() {
-            if (captured == null) captured = retained.capture().thenApply(this::cutFromRetained);
-            return captured;
+        CompletionStage<Cut> capture() {
+            return retained.capture().thenApply(this::cutFromRetained);
         }
 
         private Cut cutFromRetained(ZLinkCompositeRelocationBarrier.RelocationCommit.Cut cut) {
@@ -945,15 +932,21 @@ final class ZLinkUserSpotRelocationBarrier {
         /** Returns the retained work to the source queues, then resumes the frozen timers. */
         CompletionStage<Boolean> abort() {
             return retained.abort()
-                    .thenApply(
+                    .thenCompose(
                             restored -> {
-                                if (restored) resumeTimers.run();
-                                return restored;
+                                if (!restored) return CompletableFuture.completedFuture(false);
+                                participant.resumeTimers();
+                                return participant.resumeTimerQueues().thenApply(ignored -> true);
                             });
         }
 
         CompletionStage<Void> complete() {
-            return retained.complete();
+            return retained.complete().thenCompose(ignored -> participant.resumeTimerQueues());
+        }
+
+        /** Frees the retained work without running it. It needs no completed capture. */
+        CompletionStage<Void> discard() {
+            return retained.discard().thenCompose(ignored -> participant.resumeTimerQueues());
         }
 
         static final class Cut {

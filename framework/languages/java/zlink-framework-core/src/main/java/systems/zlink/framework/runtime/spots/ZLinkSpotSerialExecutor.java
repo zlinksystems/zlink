@@ -563,35 +563,45 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> executeLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return executeLifecycle(operation, () -> spotQueue.enqueueLifecycleBarrier(operation));
+    }
+
+    /** Runs OnClosing after the accepted turns and after a relocation that seals this Spot. */
+    CompletionStage<Void> executeClosing(Supplier<CompletionStage<Void>> operation) {
+        return executeLifecycle(
+                operation, () -> ZLinkSpotCloseCallAccess.enqueueClosing(spotQueue, operation));
+    }
+
+    private CompletionStage<Void> executeLifecycle(
+            Supplier<CompletionStage<Void>> operation, Supplier<CompletionStage<Void>> enqueue) {
         if (spotQueue.isCurrent()) {
             return ZLinkHandlerStages.fromStageSupplier(operation);
         }
         boolean ownsDependencyTurn =
                 !sharedSpotGate && ZLinkSerialExecutionQueue.isCurrentTimerOf(spotQueue);
-        CompletionStage<Void> lifecycle = requestLifecycle(operation);
+        CompletionStage<Void> lifecycle = awaitTimerTurns().thenCompose(ignored -> enqueue.get());
         return ownsDependencyTurn ? ZLinkSerialExecutionQueue.yieldCurrent(lifecycle) : lifecycle;
     }
 
-    CompletionStage<Void> requestLifecycle(Supplier<CompletionStage<Void>> operation) {
+    private CompletionStage<Void> awaitTimerTurns() {
         CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
                 sharedSpotGate
                         ? CompletableFuture.completedFuture(List.of())
                         : stateLane.runNowOrQueue(() -> List.copyOf(timerQueues.values()));
         return timers.thenCompose(
-                        snapshot ->
-                                CompletableFuture.allOf(
-                                        snapshot.stream()
-                                                .map(
-                                                        queue ->
-                                                                queue.enqueue(
-                                                                                () ->
-                                                                                        CompletableFuture
-                                                                                                .completedFuture(
-                                                                                                        null),
-                                                                                null)
-                                                                        .toCompletableFuture())
-                                                .toArray(CompletableFuture[]::new)))
-                .thenCompose(ignored -> spotQueue.enqueueLifecycleBarrier(operation));
+                snapshot ->
+                        CompletableFuture.allOf(
+                                snapshot.stream()
+                                        .map(
+                                                queue ->
+                                                        queue.enqueue(
+                                                                        () ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null),
+                                                                        null)
+                                                                .toCompletableFuture())
+                                        .toArray(CompletableFuture[]::new)));
     }
 
     CompletionStage<Void> executeAcceptedSpot(

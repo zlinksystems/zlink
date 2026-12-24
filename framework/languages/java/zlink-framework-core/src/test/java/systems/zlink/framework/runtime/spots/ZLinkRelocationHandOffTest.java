@@ -266,6 +266,9 @@ final class ZLinkRelocationHandOffTest {
             Supplier<CompletionStage<Void>> relay,
             Duration timeout,
             Instant restoreDeadline) {
+        var outcome =
+                new java.util.concurrent.atomic.AtomicReference<
+                        ZLinkRelocationTransitionClient.Settlement>();
         return ZLinkRelocationHandOff.run(
                 client,
                 request,
@@ -276,9 +279,12 @@ final class ZLinkRelocationHandOffTest {
                 null,
                 null,
                 CompletableFuture::failedFuture,
-                settlement ->
-                        settlement.thenApply(
-                                ZLinkRelocationTransitionClient.AuthoritySettlement::outcome));
+                () -> CompletableFuture.completedFuture(null),
+                settlement -> {
+                    outcome.set(settlement.outcome());
+                    return CompletableFuture.completedFuture(null);
+                },
+                settled -> settled.thenApply(ignored -> outcome.get()));
     }
 
     private static ZLinkRelocationTransitionClient client(AtomicInteger settleCalls) {

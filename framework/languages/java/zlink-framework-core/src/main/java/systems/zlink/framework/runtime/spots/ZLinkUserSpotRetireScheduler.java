@@ -45,7 +45,7 @@ final class ZLinkUserSpotRetireScheduler {
                                 source::discardInitialAfterCommit));
             }
             case SOURCE_PRESERVED ->
-                    source.abortPrecommit()
+                    source.resumePreserved()
                             .whenComplete(
                                     (ignored, failure) ->
                                             source.metrics.complete(

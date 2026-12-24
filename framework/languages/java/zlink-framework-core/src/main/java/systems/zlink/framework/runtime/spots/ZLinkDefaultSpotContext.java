@@ -958,6 +958,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.executeLifecycle(() -> runLifecycleExecution(operation));
     }
 
+    CompletionStage<Void> runClosing(Supplier<CompletionStage<Void>> operation) {
+        return serials.executeClosing(() -> runLifecycleExecution(operation));
+    }
+
     CompletionStage<Void> enqueueJoinLifecycle(Supplier<CompletionStage<Void>> operation) {
         return serials.enqueueSpotLifecycleAdmission(
                 () -> {

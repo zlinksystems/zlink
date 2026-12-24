@@ -5,12 +5,14 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -25,6 +27,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /** A relocation between two hosts whose target commit and source reads a test orders by signal. */
 final class ZLinkRelocatedWorkFixture {
@@ -45,12 +48,32 @@ final class ZLinkRelocatedWorkFixture {
     static ZLinkFrameworkRuntime start(
             DefaultZLinkFrameworkOptions options,
             ZLinkFrameworkRuntimeTestAccess.Construction construction) {
+        return start(options, construction, node -> node);
+    }
+
+    static ZLinkFrameworkRuntime start(
+            DefaultZLinkFrameworkOptions options,
+            ZLinkFrameworkRuntimeTestAccess.Construction construction,
+            UnaryOperator<ZLinkInternalMeshNode> node) {
         return ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                 options,
-                new ZLinkJavaBackendAdapterFactory(),
+                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                        new ZLinkJavaBackendAdapterFactory(), node),
                 ZLinkHandlerActivator.reflection(),
                 null,
                 construction);
+    }
+
+    /** A mesh node whose peers are never admitted as relocation targets. */
+    static ZLinkInternalMeshNode withoutAdmittedTargets(ZLinkInternalMeshNode node) {
+        return (ZLinkInternalMeshNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalMeshNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                        (proxy, method, arguments) ->
+                                method.getName().equals("isCanonicalRelocationTargetAdmitted")
+                                        ? false
+                                        : invoke(node, method, arguments));
     }
 
     static ZLinkUserSpotRetireRuntime settlements(ZLinkFrameworkRuntime host) {
@@ -121,6 +144,7 @@ final class ZLinkRelocatedWorkFixture {
         private final ZLinkLocationStore delegate;
         private final String object;
         private final CompletableFuture<Void> released = new CompletableFuture<>();
+        private volatile Runnable afterWrite = () -> {};
         private volatile Function<
                         Supplier<CompletionStage<ZLinkStoreReadResult>>,
                         CompletionStage<ZLinkStoreReadResult>>
@@ -138,6 +162,14 @@ final class ZLinkRelocatedWorkFixture {
         /** Answers new reads and keeps the held ones. */
         void answerReads() {
             reads = Supplier::get;
+        }
+
+        void failReadsAfterTheNextWrite() {
+            afterWrite =
+                    () -> {
+                        afterWrite = () -> {};
+                        failReads();
+                    };
         }
 
         void failReads() {
@@ -165,7 +197,13 @@ final class ZLinkRelocatedWorkFixture {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return delegate.write(request, cancellation);
+            Runnable next = afterWrite;
+            return delegate.write(request, cancellation)
+                    .thenApply(
+                            result -> {
+                                if (result instanceof ZLinkStoreWriteApplied) next.run();
+                                return result;
+                            });
         }
 
         @Override

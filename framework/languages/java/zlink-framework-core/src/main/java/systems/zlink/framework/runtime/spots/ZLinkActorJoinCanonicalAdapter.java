@@ -226,22 +226,16 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 failure -> reportStopDeadline(goal, request, failure),
                 receipt,
                 failure ->
-                        this.<Submission>abortSource(attempt, failure, null)
+                        this.<Submission>restoreSource(
+                                        attempt, attempt.prepared()::abort, failure, null)
                                 .exceptionallyCompose(
                                         cause -> releaseFailedSettlement(attempt, unwrap(cause))),
-                settlement -> {
+                prepared::releaseUnsettled,
+                settlement -> settleSource(attempt, settlement.outcome(), lane.sourceClock()),
+                settled -> {
                     CompletionStage<Void> cleanup =
-                            settlement
-                                    .thenCompose(
-                                            settled ->
-                                                    settleSource(
-                                                            attempt,
-                                                            settled.outcome(),
-                                                            lane.sourceClock()))
-                                    .exceptionallyCompose(
-                                            cause ->
-                                                    releaseFailedSettlement(
-                                                            attempt, unwrap(cause)));
+                            settled.exceptionallyCompose(
+                                    cause -> releaseFailedSettlement(attempt, unwrap(cause)));
                     return CompletableFuture.completedFuture(
                             new Submission(
                                     new ZLinkBackendActorRef(
@@ -308,8 +302,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
             case SOURCE_PRESERVED ->
-                    abortSource(
+                    restoreSource(
                             attempt,
+                            prepared::resumePreserved,
                             new ZLinkFrameworkException(
                                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                                     "Actor Join target commit was not confirmed before its"
@@ -371,12 +366,12 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     /** Restores the source: a failure before relay readiness or a won Preserve fence. */
-    private <T> CompletionStage<T> abortSource(
+    private <T> CompletionStage<T> restoreSource(
             SourceAttempt attempt,
+            Supplier<CompletionStage<Void>> restore,
             Throwable cause,
             ZLinkRelocationTransitionClient.Settlement settlement) {
-        return attempt.prepared()
-                .abort()
+        return restore.get()
                 .handle(
                         (ignored, abortFailure) -> {
                             if (abortFailure != null) {

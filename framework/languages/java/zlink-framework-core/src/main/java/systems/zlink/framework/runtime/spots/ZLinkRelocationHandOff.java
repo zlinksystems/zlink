@@ -50,10 +50,31 @@ final class ZLinkRelocationHandOff {
     }
 
     /**
+     * Removes the Store record of a unit whose source already resumed. A failure leaves the {@code
+     * aborted} record and does not change the owner.
+     */
+    static CompletionStage<Void> removePreservedRecord(
+            ZLinkTelemetryOwner.Host telemetryHost,
+            String objectId,
+            Supplier<CompletionStage<Void>> removal) {
+        return ZLinkHandlerStages.fromStageSupplier(removal)
+                .exceptionally(
+                        failure -> {
+                            ZLinkTelemetryOwner.log(
+                                    telemetryHost,
+                                    LOGGER,
+                                    Level.WARNING,
+                                    () ->
+                                            "Aborted relocation record remains in the Store: "
+                                                    + objectId,
+                                    unwrap(failure));
+                            return null;
+                        });
+    }
+
+    /**
      * Runs one host relocation unit. A failure before relay readiness aborts the target's attempt
-     * and then restores the source. Relay readiness gives the unit to the authority settlement:
-     * only {@code settle} may return the retained work. A settlement that ends without an authority
-     * runs {@code releaseSource}, which frees the retained copies behind the seal (spec 28 §4.4).
+     * and then restores the source.
      */
     static CompletionStage<Void> relocate(
             ZLinkRelocationTransitionClient client,
@@ -80,20 +101,13 @@ final class ZLinkRelocationHandOff {
                                 client.abort(request.targetNodeRid(), request.fence(), timeout)
                                         .thenCompose(ignored -> abortSource.get()),
                                 failure),
-                settlement ->
-                        settlement
-                                .handle(
-                                        (settled, failure) ->
-                                                failure == null
-                                                        ? settle.apply(settled)
-                                                        : failAfter(
-                                                                releaseSource.get(),
-                                                                unwrap(failure)))
-                                .thenCompose(outcome -> outcome));
+                releaseSource,
+                settle,
+                settled -> settled);
     }
 
-    private static CompletionStage<Void> failAfter(
-            CompletionStage<Void> cleanup, Throwable failure) {
+    /** Fails with {@code failure} after {@code cleanup} ends. */
+    static <T> CompletionStage<T> failAfter(CompletionStage<Void> cleanup, Throwable failure) {
         return cleanup.handle(
                 (ignored, cleanupFailure) -> {
                     if (cleanupFailure != null) failure.addSuppressed(unwrap(cleanupFailure));
@@ -102,10 +116,13 @@ final class ZLinkRelocationHandOff {
     }
 
     /**
-     * Runs one unit and separates its two outcomes: {@code beforeReady} receives a failure before
-     * relay readiness, and {@code afterReady} receives the authority settlement. {@code timeout}
-     * bounds each control request; {@code restoreDeadline} is the unit's Restore absolute deadline,
-     * from which the source settles with its {@code Preserve} fence (spec 01 §10).
+     * Runs one unit and separates its two outcomes. {@code beforeReady} receives a failure before
+     * relay readiness. Relay readiness gives the unit to the authority settlement: only {@code
+     * settle} may return the retained work, and a settlement that ends without an authority runs
+     * {@code releaseSource}, which frees the retained copies behind the seal (spec 28 §4.4). {@code
+     * afterReady} receives the end of either step. {@code timeout} bounds each control request;
+     * {@code restoreDeadline} is the unit's Restore absolute deadline, from which the source
+     * settles with its {@code Preserve} fence (spec 01 §10).
      */
     static <T> CompletionStage<T> run(
             ZLinkRelocationTransitionClient client,
@@ -118,7 +135,9 @@ final class ZLinkRelocationHandOff {
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
             Function<Throwable, CompletionStage<T>> beforeReady,
-            Function<CompletionStage<AuthoritySettlement>, CompletionStage<T>> afterReady) {
+            Supplier<CompletionStage<Void>> releaseSource,
+            Function<AuthoritySettlement, CompletionStage<Void>> settle,
+            Function<CompletionStage<Void>, CompletionStage<T>> afterReady) {
         return runToAuthorityReady(
                         client,
                         request,
@@ -131,8 +150,23 @@ final class ZLinkRelocationHandOff {
                 .handle(
                         (settlement, failure) ->
                                 failure == null
-                                        ? afterReady.apply(settlement)
+                                        ? afterReady.apply(
+                                                settleOrRelease(settlement, settle, releaseSource))
                                         : beforeReady.apply(unwrap(failure)))
+                .thenCompose(outcome -> outcome);
+    }
+
+    private static CompletionStage<Void> settleOrRelease(
+            CompletionStage<AuthoritySettlement> settlement,
+            Function<AuthoritySettlement, CompletionStage<Void>> settle,
+            Supplier<CompletionStage<Void>> releaseSource) {
+        return settlement
+                .handle(
+                        (settled, failure) ->
+                                failure == null
+                                        ? settle.apply(settled)
+                                        : ZLinkRelocationHandOff.<Void>failAfter(
+                                                releaseSource.get(), unwrap(failure)))
                 .thenCompose(outcome -> outcome);
     }
 

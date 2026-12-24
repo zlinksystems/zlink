@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.spots;
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpoint.OPEN;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -891,10 +890,11 @@ public final class ZLinkUserSpotRetireRuntime {
                                 return CompletableFuture.completedFuture(false);
                             }
                             var source = prepared.orElseThrow();
-                            requireExactCoreReady(
-                                    lane.node(),
-                                    source.stageRequest().targetNodeRid(),
-                                    source.stageRequest().targetNodeGeneration());
+                            var blocked = targetUnavailable(lane.node(), source.stageRequest());
+                            if (blocked.isPresent()) {
+                                return ZLinkRelocationHandOff.failAfter(
+                                        source.abortPrecommit(), blocked.get());
+                            }
                             return lane.scheduler()
                                     .executeRemote(
                                             new ZLinkUserSpotRetireScheduler.RemoteRequest(
@@ -931,10 +931,11 @@ public final class ZLinkUserSpotRetireRuntime {
                 .thenCompose(admitted -> lane.source().prepare(actorId, targetPolicy, cancellation))
                 .thenCompose(
                         source -> {
-                            requireExactCoreReady(
-                                    lane.node(),
-                                    source.stageRequest().targetNodeRid(),
-                                    source.stageRequest().targetNodeGeneration());
+                            var blocked = targetUnavailable(lane.node(), source.stageRequest());
+                            if (blocked.isPresent()) {
+                                return ZLinkRelocationHandOff.failAfter(
+                                        source.abort(), blocked.get());
+                            }
                             return lane.scheduler()
                                     .executeRemote(
                                             source,
@@ -971,14 +972,15 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
-    private static void requireExactCoreReady(
-            ZLinkInternalMeshNode node, RoutingId targetRid, long targetGeneration) {
-        boolean ready = node.isCanonicalRelocationTargetAdmitted(targetRid, targetGeneration);
-        if (!ready) {
-            throw new RelocationBlockedException(
-                    ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE,
-                    "Relocation target is not Core-ready: " + targetRid);
-        }
+    private static Optional<RelocationBlockedException> targetUnavailable(
+            ZLinkInternalMeshNode node, ZLinkSpotRetireControl.StageRequest request) {
+        return node.isCanonicalRelocationTargetAdmitted(
+                        request.targetNodeRid(), request.targetNodeGeneration())
+                ? Optional.empty()
+                : Optional.of(
+                        new RelocationBlockedException(
+                                ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE,
+                                "Relocation target is not Core-ready: " + request.targetNodeRid()));
     }
 
     record RelocationPlan<S>(

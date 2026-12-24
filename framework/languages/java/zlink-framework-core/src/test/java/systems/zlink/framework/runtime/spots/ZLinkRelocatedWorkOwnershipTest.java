@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -68,7 +69,25 @@ final class ZLinkRelocatedWorkOwnershipTest {
     enum Authority {
         TARGET_COMMITTED,
         SOURCE_PRESERVED,
-        UNREADABLE
+        /** The source cannot read the Store after its Preserve fence won. */
+        SOURCE_PRESERVED_THEN_UNREADABLE,
+        UNREADABLE;
+
+        boolean keepsSource() {
+            return this == SOURCE_PRESERVED || this == SOURCE_PRESERVED_THEN_UNREADABLE;
+        }
+    }
+
+    enum ClosingSpot {
+        SPOT_WIDE,
+        PER_ACTOR,
+        INSTANCE
+    }
+
+    enum SealEnd {
+        QUEUE_RESTORED,
+        QUEUE_COMMITTED,
+        AUTHORITY_UNDECIDED
     }
 
     private static final Map<String, List<String>> RUNS = new ConcurrentHashMap<>();
@@ -160,7 +179,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
                             sourceStore.answerReads();
                             await(settlements(source).closeSourceSettlements());
                         }
-                        case SOURCE_PRESERVED -> {
+                        case SOURCE_PRESERVED, SOURCE_PRESERVED_THEN_UNREADABLE -> {
+                            if (authority == Authority.SOURCE_PRESERVED_THEN_UNREADABLE)
+                                sourceStore.failReadsAfterTheNextWrite();
                             sourceDrains.sealAll();
                             sourceStore.releaseReads();
                         }
@@ -173,7 +194,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                             .handle((result, failure) -> null)
                             .toCompletableFuture()
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-                    if (authority == Authority.SOURCE_PRESERVED) {
+                    if (authority.keepsSource()) {
                         var resumed = nextTick(SOURCE);
                         awaitRun(SOURCE, "held");
                         assertDoesNotThrow(
@@ -184,9 +205,21 @@ final class ZLinkRelocatedWorkOwnershipTest {
                     }
                     targetCommit.release.complete(null);
                     await(targetCommit.settled);
-                    if (authority != Authority.SOURCE_PRESERVED) awaitRun(TARGET, "held");
+                    if (!authority.keepsSource()) {
+                        awaitRun(TARGET, "held");
+                        assertDoesNotThrow(
+                                () -> await(lane.awaitQuiescence()),
+                                "a source that lost its object keeps no accepted work");
+                        assertEquals(
+                                0,
+                                source.status()
+                                        .capacity()
+                                        .applicationJobQueue()
+                                        .queuedApplicationJobs(),
+                                "a source that lost its object keeps no permit");
+                    }
 
-                    String owner = authority == Authority.SOURCE_PRESERVED ? SOURCE : TARGET;
+                    String owner = authority.keepsSource() ? SOURCE : TARGET;
                     assertEquals(
                             List.of(owner),
                             nodesThatRan("held"),
@@ -198,13 +231,68 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                             nodes.size(),
                                             item + " runs once, but ran on " + nodes));
                     assertEquals(
-                            authority == Authority.SOURCE_PRESERVED,
+                            authority.keepsSource(),
                             lane.steady(),
                             "only the owner keeps an open queue");
                 } finally {
                     targetCommit.release.complete(null);
                     sourceStore.releaseReads();
                 }
+            }
+        }
+    }
+
+    /** Relocation §4.2: a unit that ends before relay readiness returns its work to the source. */
+    @ParameterizedTest
+    @EnumSource(Moved.class)
+    @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void unavailableTargetReturnsTheSealedWork(Moved moved) throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        try (var source =
+                start(
+                        options(
+                                SOURCE,
+                                locations,
+                                relocations,
+                                null,
+                                ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                        new ZLinkFrameworkRuntimeTestAccess.Construction(),
+                        ZLinkRelocatedWorkFixture::withoutAdmittedTargets)) {
+            serve(source);
+            create(source, moved);
+            await(request(source, moved, "before the seal"));
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                    start(
+                            options(
+                                    TARGET,
+                                    locations,
+                                    relocations,
+                                    endpoint,
+                                    ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                            new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+                serve(target);
+                ZLinkStatusAwait.matching(
+                                source.routeMeshRuntime().observe(MESH, 8),
+                                status -> status.isReady() && status.readyPeerCount() > 0)
+                        .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var lane = lane(source, moved);
+                var relocation =
+                        source.relocate(
+                                new ZLinkFrameworkRelocationOptions(
+                                        ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                        null,
+                                        Duration.ofMinutes(1)));
+                await(captured);
+                var held = request(source, moved, "held");
+                await(held.admitted());
+                releaseCapture.complete(null);
+                await(relocation.handle((result, failure) -> null));
+
+                assertTrue(lane.steady(), "the owner keeps an open queue");
+                assertEquals(SOURCE, await(held));
+                assertEquals(List.of(SOURCE), nodesThatRan("held"));
             }
         }
     }
@@ -264,10 +352,20 @@ final class ZLinkRelocatedWorkOwnershipTest {
         }
     }
 
-    /** Host relocation §14: a source that keeps its Spot runs OnClosing once when it closes. */
-    @Test
+    static Stream<Arguments> closings() {
+        return Arrays.stream(ClosingSpot.values())
+                .flatMap(
+                        spot ->
+                                Arrays.stream(SealEnd.values())
+                                        .map(end -> Arguments.of(spot, end)));
+    }
+
+    /** Host relocation §14: every seal end is followed by OnClosing of a Spot that closes. */
+    @ParameterizedTest
+    @MethodSource("closings")
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    void closingFollowsTheEndOfTheSeal() throws Exception {
+    void closingFollowsTheEndOfTheSeal(ClosingSpot spot, SealEnd end) throws Exception {
+        var moved = spot == ClosingSpot.INSTANCE ? Moved.INSTANCE_SPOT : Moved.USER_SPOT;
         try (var host =
                 start(
                         options(
@@ -275,23 +373,47 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                 new ZLinkInMemoryLocationStore(),
                                 new InMemoryRelocationStore(),
                                 null,
-                                ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                                room -> {
+                                    if (spot == ClosingSpot.PER_ACTOR) {
+                                        room.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                                        room.recreateOnRelocation();
+                                    } else movesWithItsState(room);
+                                }),
                         new ZLinkFrameworkRuntimeTestAccess.Construction())) {
             serve(host);
-            await(request(host, Moved.INSTANCE_SPOT, "before the seal"));
+            create(host, moved);
+            await(request(host, moved, "start"));
+            awaitRun(SOURCE, "tick");
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(host);
-            var activation = spots.instanceSpotActivations.get(OBJECT);
-            var barrier = activation.context.relocationBarrier();
+            var deadline = Instant.now().plus(WAIT);
+            ZLinkUserSpotRelocationBarrier barrier;
+            Supplier<CompletionStage<Void>> close;
+            if (moved == Moved.USER_SPOT) {
+                var activation = spots.spotLifecycle().spotActivationFor(OBJECT);
+                barrier = activation.relocationBarrier(spots.actorSessions());
+                close = () -> activation.closingStage(ZLinkSpotCloseReason.HOST_SHUTDOWN, deadline);
+            } else {
+                var activation = spots.instanceSpotActivations.get(OBJECT);
+                barrier = activation.relocationBarrier(spots.actorSessions());
+                close = () -> activation.closingStage(ZLinkSpotCloseReason.HOST_SHUTDOWN, deadline);
+            }
             var seal =
                     await(barrier.sealAtTurnBoundary(preview -> true, () -> false)).orElseThrow();
 
-            var closing =
-                    activation.closingStage(
-                            ZLinkSpotCloseReason.HOST_SHUTDOWN, Instant.now().plus(WAIT));
+            var closing = close.get();
             assertEquals(List.of(), nodesThatRan("closing"), "a sealed queue runs no callback");
-            assertTrue(await(barrier.abortAsync(seal)));
+            switch (end) {
+                case QUEUE_RESTORED -> assertTrue(await(barrier.abortAsync(seal)));
+                case QUEUE_COMMITTED -> {
+                    var retained = await(barrier.retainCommit(seal)).orElseThrow();
+                    await(retained.capture());
+                    await(retained.complete());
+                }
+                case AUTHORITY_UNDECIDED ->
+                        await(await(barrier.retainCommit(seal)).orElseThrow().discard());
+            }
             assertDoesNotThrow(() -> await(closing), "closing follows the end of the seal");
-            assertEquals(List.of(SOURCE), nodesThatRan("closing"));
+            assertEquals(List.of(SOURCE), nodesThatRan("closing"), "OnClosing runs once");
         }
     }
 
@@ -530,6 +652,12 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public void configure() {
             context.handlers().addHandler(RoomWork.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
+            ran(context.nodeRid(), "closing");
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override

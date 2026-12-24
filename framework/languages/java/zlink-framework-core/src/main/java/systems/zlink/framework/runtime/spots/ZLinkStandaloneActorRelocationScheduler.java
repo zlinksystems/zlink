@@ -60,7 +60,7 @@ final class ZLinkStandaloneActorRelocationScheduler {
                                 source::discardInitialAfterCommit));
             }
             case SOURCE_PRESERVED ->
-                    source.abort()
+                    source.resumePreserved()
                             .whenComplete(
                                     (ignored, failure) ->
                                             source.metrics.complete(
