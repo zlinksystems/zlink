@@ -276,7 +276,7 @@ impl CompletionEntry {
     }
 
     pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
-        // Only the admission Future can fail or cancel this stage.
+        // Only the single request driver can fail or cancel this stage.
         assert!(self.admission_failure.put(error));
         loop {
             let phase = self.phase.load(SeqCst);
@@ -291,6 +291,18 @@ impl CompletionEntry {
                 return !matches!(phase, WAIT_WRITABLE | WAIT_REPLY);
             }
         }
+    }
+
+    /// Wakes the reply Future to continue admission. Returns false when that
+    /// Future was dropped.
+    pub(crate) fn wake_reply(&self) -> bool {
+        if self.reply_detached.load(SeqCst) {
+            return false;
+        }
+        if let Some(waker) = self.request_waker.take() {
+            waker.wake();
+        }
+        true
     }
 
     pub(crate) fn detach_reply(&self) -> bool {
@@ -932,6 +944,13 @@ impl CompletionOwner {
             Arc::increment_strong_count(raw);
             Some(Arc::from_raw(raw))
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_count(&self) -> usize {
+        let mut count = 0;
+        self.for_each_live(|_, _| count += 1);
+        count
     }
 
     fn try_drain(&self, owner: usize) -> Option<Drain<'_>> {
