@@ -107,7 +107,7 @@ mesh node가 Object Server 역할을 한 번 고르고, 그 위에 Spot factory�
     이 절의 코드는 방을 만들고 **호출하는** 다른 process에 들어간다. 앞 절과 짝을 이룬다.
 
 호출하는 node는 Spot을 실행하지 않으므로 factory를 등록하지 않는다. 대신 그 mesh에서
-client 역할을 고르고, 위치를 읽을 Location Store를 같은 prefix로 등록한다.
+client 역할을 고르고, 위치를 읽을 Location Store를 같은 namespace로 등록한다.
 
 ```typescript
 --8<-- "framework/languages/node/tutorial/Client/main.ts:location-store-client"
