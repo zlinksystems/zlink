@@ -45,6 +45,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.stream.Stream;
@@ -261,7 +262,13 @@ final class ZLinkUserSpotRetireSourceBuilder {
             ZLinkSpotRelocationUnit unit,
             ZLinkRelocationTargetPolicy targetPolicy,
             ZLinkStoreCancellation cancellation) {
-        return settleCloseRace(unit, cancellation, admit(unit, targetPolicy, cancellation))
+        return reconcileUnresolvedPreparations()
+                .thenCompose(
+                        ignored ->
+                                settleCloseRace(
+                                        unit,
+                                        cancellation,
+                                        admit(unit, targetPolicy, cancellation)))
                 .thenApply(ignored -> null);
     }
 
@@ -354,7 +361,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
     }
 
     CompletionStage<Void> reconcileUnresolvedPreparations() {
-        List<UnresolvedPreparation> pending = unresolved.snapshot();
+        return unresolved.reconcile(this::restorePreparations);
+    }
+
+    private CompletionStage<Void> restorePreparations(List<UnresolvedPreparation> pending) {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (UnresolvedPreparation context : pending) {
             chain =
@@ -1996,13 +2006,48 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private static final class UnresolvedPreparations {
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         private final List<UnresolvedPreparation> entries = new ArrayList<>();
+        private CompletableFuture<Void> recovery;
+
+        private record RecoveryTurn(
+                CompletableFuture<Void> stage, List<UnresolvedPreparation> pending) {}
 
         int count() {
             return inStateLane(entries::size);
         }
 
-        List<UnresolvedPreparation> snapshot() {
-            return inStateLane(() -> List.copyOf(entries));
+        CompletionStage<Void> reconcile(
+                Function<List<UnresolvedPreparation>, CompletionStage<Void>> restore) {
+            var created = new CompletableFuture<Void>();
+            var turn =
+                    inStateLane(
+                            () -> {
+                                if (recovery != null) {
+                                    return new RecoveryTurn(recovery, List.of());
+                                }
+                                if (entries.isEmpty()) {
+                                    return null;
+                                }
+                                recovery = created;
+                                return new RecoveryTurn(created, List.copyOf(entries));
+                            });
+            if (turn == null) {
+                return CompletableFuture.completedFuture(null);
+            }
+            if (turn.stage() != created) {
+                return turn.stage().thenCompose(ignored -> reconcile(restore));
+            }
+            ZLinkHandlerStages.fromStageSupplier(() -> restore.apply(turn.pending()))
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                inStateLane(
+                                        () -> {
+                                            recovery = null;
+                                            return null;
+                                        });
+                                if (failure == null) created.complete(null);
+                                else created.completeExceptionally(failure);
+                            });
+            return created;
         }
 
         void remove(UnresolvedPreparation context) {

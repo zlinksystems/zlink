@@ -1232,7 +1232,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure == null) {
-                                if (attempt.publication() == null) attempt.ready().complete(null);
+                                attempt.completePreparation();
                             } else {
                                 TargetPreparationFailure preparationFailure =
                                         targetPreparationFailure(failure);
@@ -1475,14 +1475,15 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(
             Fence fence, TargetAttempt attempt) {
         return attempt.ready()
-                .handle(
+                .handleAsync(
                         (ignored, failure) -> {
                             if (failure != null) {
                                 return encodeFailed(attempt.prepare(), failure);
                             }
                             scheduleCutoverWarning(fence, attempt);
                             return encodeReady(attempt.prepare());
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private static ServiceWireV1.ServiceRecord prepareMismatchReply(
@@ -1727,6 +1728,12 @@ final class ZLinkCanonicalRelocationStateMachine
     private void discardTarget(Fence fence, TargetAttempt attempt, Throwable cause) {
         CompletableFuture<Void> created = new CompletableFuture<>();
         if (!attempt.claimPublication(created, null, null).owner()) {
+            if (attempt.receivedCutover() != null) {
+                // Only CUTOVER leaves PREPARE open for this attempt to answer after terminal.
+                attempt.terminal()
+                        .whenComplete(
+                                (ignored, failure) -> attempt.ready().completeExceptionally(cause));
+            }
             return;
         }
         settleTargetTerminal(fence, attempt, created, failed(cause));
@@ -3276,6 +3283,14 @@ final class ZLinkCanonicalRelocationStateMachine
 
         CompletionStage<Void> publication() {
             return inStateLane(() -> publication);
+        }
+
+        void completePreparation() {
+            inStateLane(
+                    () -> {
+                        if (publication == null || receivedCutover != null) ready.complete(null);
+                        return null;
+                    });
         }
 
         PublicationClaim claimPublication(

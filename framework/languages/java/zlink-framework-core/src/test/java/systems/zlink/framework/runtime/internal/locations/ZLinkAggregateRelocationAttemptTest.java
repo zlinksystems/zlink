@@ -202,7 +202,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(
-            strings = {"same relocation", "removed", "new owner"})
+            strings = {"same relocation", "removed", "new owner", "unchanged version"})
     void sourceCleanupRechecksTheAuthorityAfterAWriteConflict(String concurrentChange) {
         var store = new ZLinkInMemoryLocationStore();
         var conflict = new java.util.concurrent.atomic.AtomicBoolean();
@@ -221,7 +221,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                                                         store.read(PRIMARY, OPEN)
                                                                 .toCompletableFuture()
                                                                 .join();
-                                        if (!concurrentChange.equals("new owner")) {
+                                        if (!concurrentChange.equals("unchanged version")) {
                                             var relocation =
                                                     concurrentChange.equals("removed")
                                                             ? null
@@ -239,7 +239,11 @@ final class ZLinkAggregateRelocationAttemptTest {
                                                     .join();
                                         }
                                         return CompletableFuture.completedFuture(
-                                                new ZLinkAuthorityConflict(fixtureAuthority));
+                                                new ZLinkAuthorityConflict(
+                                                        (ZLinkAuthoritySnapshot)
+                                                                store.read(PRIMARY, OPEN)
+                                                                        .toCompletableFuture()
+                                                                        .join()));
                                     }
                                     if (conflict.get()
                                             && writes.get() == 1
@@ -274,21 +278,181 @@ final class ZLinkAggregateRelocationAttemptTest {
         var fixture = new Fixture(storeWithConflict);
         abortSource(fixture).join();
         conflict.set(true);
-        fixture.coordinator
-                .clearStandaloneSourceProgress(
-                        primary(fixture),
-                        FENCE.aggregateId(),
-                        fixture.owner.ownerId(),
-                        fixture.owner.leaseGeneration(),
-                        OPEN)
-                .toCompletableFuture()
-                .join();
+        var cleanup =
+                fixture.coordinator
+                        .clearStandaloneSourceProgress(
+                                primary(fixture),
+                                FENCE.aggregateId(),
+                                fixture.owner.ownerId(),
+                                fixture.owner.leaseGeneration(),
+                                OPEN)
+                        .toCompletableFuture();
+        if (concurrentChange.equals("unchanged version")) {
+            var failure = assertThrows(CompletionException.class, cleanup::join);
+            assertInstanceOf(
+                    ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                    failure.getCause());
+            assertEquals(1, writes.get());
+            assertTrue(fixture.read(fixture.primary).relocation().aborted());
+            return;
+        }
+        cleanup.join();
         assertEquals(
                 concurrentChange.equals("same relocation") ? 2 : 1, writes.get(), concurrentChange);
         var current =
                 (ZLinkAuthoritySnapshot) store.read(PRIMARY, OPEN).toCompletableFuture().join();
         if (concurrentChange.equals("new owner")) assertTrue(current.relocation().aborted());
         else assertEquals(null, current.relocation());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "inMemory, clear",
+        "inMemory, abort",
+        "provider, clear",
+        "provider, abort"
+    })
+    void expiredOwnerStopsSourceTerminalAfterOneWrite(String storeKind, String operation) {
+        var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.now());
+        var clock =
+                new java.time.Clock() {
+                    @Override
+                    public java.time.ZoneId getZone() {
+                        return java.time.ZoneOffset.UTC;
+                    }
+
+                    @Override
+                    public java.time.Clock withZone(java.time.ZoneId zone) {
+                        return this;
+                    }
+
+                    @Override
+                    public Instant instant() {
+                        return now.get();
+                    }
+                };
+        ZLinkLocationRepository store =
+                storeKind.equals("inMemory")
+                        ? new ZLinkInMemoryLocationStore(clock)
+                        : new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore(clock));
+        var expired = new java.util.concurrent.atomic.AtomicBoolean();
+        var writes = new java.util.concurrent.atomic.AtomicInteger();
+        var tracked =
+                (ZLinkLocationRepository)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (expired.get()
+                                            && method.getName().equals("compareExchange")
+                                            && writes.incrementAndGet() > 1) {
+                                        return CompletableFuture.failedFuture(
+                                                new AssertionError(
+                                                        "source terminal repeated a write for the"
+                                                                + " same authority version"));
+                                    }
+                                    try {
+                                        return method.invoke(store, args);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var fixture = new Fixture(tracked);
+        if (operation.equals("clear")) abortSource(fixture).join();
+        now.set(now.get().plus(Duration.ofHours(2)));
+        expired.set(true);
+        var terminal =
+                (operation.equals("clear")
+                                ? fixture.coordinator.clearStandaloneSourceProgress(
+                                        primary(fixture),
+                                        FENCE.aggregateId(),
+                                        fixture.owner.ownerId(),
+                                        fixture.owner.leaseGeneration(),
+                                        OPEN)
+                                : fixture.coordinator.abortSourceProgress(
+                                        primary(fixture),
+                                        FENCE.aggregateId(),
+                                        fixture.owner.ownerId(),
+                                        fixture.owner.leaseGeneration(),
+                                        OPEN))
+                        .toCompletableFuture();
+        var failure = assertThrows(CompletionException.class, terminal::join);
+        var conflict =
+                assertInstanceOf(
+                        ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                        failure.getCause());
+        var rejected = assertInstanceOf(ZLinkAuthorityConflict.class, conflict.result());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                rejected.membershipFailure());
+        assertEquals(1, writes.get());
+        assertEquals(
+                operation.equals("clear"), fixture.read(fixture.primary).relocation().aborted());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"clear", "abort"})
+    void missingRecordConflictFollowsFirstDecision(String operation) {
+        var store = new ZLinkInMemoryLocationStore();
+        var inject = new java.util.concurrent.atomic.AtomicBoolean();
+        var missing = new java.util.concurrent.atomic.AtomicBoolean();
+        var writes = new java.util.concurrent.atomic.AtomicInteger();
+        var tracked =
+                (ZLinkLocationRepository)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (inject.get()
+                                            && method.getName().equals("compareExchange")
+                                            && writes.incrementAndGet() == 1) {
+                                        missing.set(true);
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthorityConflict(
+                                                        new ZLinkAuthorityMissing(Instant.now())));
+                                    }
+                                    if (missing.get()
+                                            && method.getName().equals("read")
+                                            && PRIMARY.equals(args[0])) {
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkAuthorityMissing(Instant.now()));
+                                    }
+                                    try {
+                                        return method.invoke(store, args);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var fixture = new Fixture(tracked);
+        if (operation.equals("clear")) abortSource(fixture).join();
+        inject.set(true);
+        var terminal =
+                (operation.equals("clear")
+                                ? fixture.coordinator.clearStandaloneSourceProgress(
+                                        primary(fixture),
+                                        FENCE.aggregateId(),
+                                        fixture.owner.ownerId(),
+                                        fixture.owner.leaseGeneration(),
+                                        OPEN)
+                                : fixture.coordinator.abortSourceProgress(
+                                        primary(fixture),
+                                        FENCE.aggregateId(),
+                                        fixture.owner.ownerId(),
+                                        fixture.owner.leaseGeneration(),
+                                        OPEN))
+                        .toCompletableFuture();
+        if (operation.equals("clear")) {
+            terminal.join();
+        } else {
+            var failure = assertThrows(CompletionException.class, terminal::join);
+            var conflict =
+                    assertInstanceOf(
+                            ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                            failure.getCause());
+            assertInstanceOf(ZLinkAuthorityMissing.class, conflict.result());
+        }
+        assertEquals(1, writes.get());
     }
 
     private static ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary(

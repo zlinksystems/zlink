@@ -1014,7 +1014,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 instanceof
                                                                 AuthorityConflictException conflict
                                                         && conflict.result()
-                                                                instanceof ZLinkAuthorityConflict) {
+                                                                instanceof
+                                                                ZLinkAuthorityConflict rejected
+                                                        && !sameVersion(
+                                                                snapshot, rejected.current())) {
                                                     return sourceTerminal(
                                                             primary,
                                                             relocationId,
@@ -1026,6 +1029,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                 return failed(cause);
                                             });
                         });
+    }
+
+    private static boolean sameVersion(
+            ZLinkAuthoritySnapshot expected, ZLinkAuthorityReadResult current) {
+        return current instanceof ZLinkAuthoritySnapshot snapshot
+                && expected.storeVersion().equals(snapshot.storeVersion());
     }
 
     private CompletionStage<ZLinkAuthoritySnapshot> writePhase(
