@@ -2501,9 +2501,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     let ownSession: SourceActorSession | undefined;
     // Host relocation §10.2: the last Actor to leave a relocated Spot also ends its source Spot.
     const retireSourceActor = async (sourceSpotId: RoutingId | undefined): Promise<void> => {
-      await this.requireActorManager().completeRelocationSource(state);
-      if (meshName !== undefined && sourceSpotId !== undefined)
-        this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
+      try {
+        await this.requireActorManager().completeRelocationSource(state);
+      } finally {
+        if (meshName !== undefined && sourceSpotId !== undefined)
+          this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
+      }
     };
     return {
       authorityKey: encodeAuthorityKey('actor', state.actorId).value,
