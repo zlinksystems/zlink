@@ -600,10 +600,14 @@ func TestTheServerEndsWhenEtcdCannotWrite(t *testing.T) {
 	}
 }
 
+// fillLimit is the most fill writes, in MiB. etcd checks the quota against the size of its last
+// flush, so a fast computer writes far more than the quota before the first refusal.
+const fillLimit = 100
+
 // fill writes records of 1 MiB until the store refuses one.
 func fill(t *testing.T, client *clientv3.Client, key func(int) string) {
 	t.Helper()
-	for i := range 100 {
+	for i := range fillLimit {
 		_, err := client.Put(deadline(t), key(i), strings.Repeat("v", 1<<20))
 		if isFull(err) {
 			return
@@ -743,7 +747,7 @@ func TestAStoreWithTooManyRecordsStaysFull(t *testing.T) {
 	}
 	s.kill()
 
-	startWith(40 << 20)
+	startWith(2 * fillLimit << 20)
 	if _, err := client.Put(deadline(t), "after", "value"); err != nil {
 		t.Errorf("writing after quotaBytes was increased: %v", err)
 	}
