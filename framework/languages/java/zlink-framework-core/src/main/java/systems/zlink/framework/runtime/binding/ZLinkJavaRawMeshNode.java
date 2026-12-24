@@ -281,6 +281,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // Written once in the descriptor lane, retained until the exchange ends.
         private ZLinkServiceNodeDescriptor snapshot;
         CompletableFuture<Void> admitSubmission;
+        // Owned by the transport lane: this route's HELLO was given to Core.
+        private boolean helloSubmitted;
 
         HelloExchange(
                 RoutingId target,
@@ -1624,6 +1626,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (router != null && disconnectEndpoint) {
             router.disconnect(removed.endpoint());
         }
+        // Core reports the removal later. A request that starts now must not wait on this intent.
+        port.stateLane()
+                .runNowOrQueue(
+                        () -> {
+                            connectionAttempts =
+                                    connectionAttempts.stream()
+                                            .filter(
+                                                    attempt ->
+                                                            !attempt.endpoint()
+                                                                    .equals(removed.endpoint()))
+                                            .toList();
+                            return null;
+                        });
         retireUnownedPeer(target);
     }
 
@@ -9097,6 +9112,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             };
         }
         notRequiredPeers.remove(sourceRid);
+        if (command == CommandCase.ADMIT
+                && admitsWithoutHello(sourceRid, inbound.routeGeneration())) {
+            return () -> finishSelectedRouteObservation(routeChanges);
+        }
         // The record passed the selected-route fence, so its route
         // generation is the route Core selected for this RID (Core
         // ROUTER §10.1). That route is the admission's connection.
@@ -9241,6 +9260,31 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             return exchange;
                         })
                 .snapshot;
+    }
+
+    private CompletionStage<Void> sendHello(HelloExchange exchange) {
+        var hello =
+                wire.encodeAdmission(
+                        CommandCase.HELLO.getNumber(),
+                        admissionSnapshot(exchange.target, exchange.routeGeneration()));
+        return port.inStateLane(
+                () -> {
+                    exchange.helloSubmitted = true;
+                    return trySendAdmissionControl(exchange.target, List.of(hello));
+                });
+    }
+
+    /**
+     * An ADMIT for a HELLO of an ended route can arrive on the route that replaced it. The peer has
+     * not admitted that route yet and would refuse a request sent on it (MeshNode §7.1). Requests
+     * follow this route's own HELLO on the same connection.
+     */
+    private boolean admitsWithoutHello(RoutingId peerRid, long generation) {
+        if (topology.isRouteReady(peerRid, routeConnectionId(generation))) return false;
+        var exchange = helloExchanges.get(peerRid);
+        return exchange == null
+                || exchange.routeGeneration() != generation
+                || !exchange.helloSubmitted;
     }
 
     private CompletionStage<Void> trySendAdmissionControl(RoutingId target, List<byte[]> frames) {
@@ -9488,7 +9532,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         generation,
                                         new CompletableFuture<>(),
                                         sameRoute ? current.snapshot : null);
-                        if (sameRoute) exchange.admitSubmission = current.admitSubmission;
+                        if (sameRoute) {
+                            exchange.admitSubmission = current.admitSubmission;
+                            exchange.helloSubmitted = current.helloSubmitted;
+                        }
                         submissions.add(exchange);
                         return exchange;
                     });
@@ -9548,14 +9595,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     if (peerAdmissionSealed.getAsBoolean()
                                             || helloExchanges.get(exchange.target) != exchange)
                                         return CompletableFuture.<Void>completedStage(null);
-                                    return trySendAdmissionControl(
-                                            exchange.target,
-                                            List.of(
-                                                    wire.encodeAdmission(
-                                                            CommandCase.HELLO.getNumber(),
-                                                            admissionSnapshot(
-                                                                    exchange.target,
-                                                                    exchange.routeGeneration()))));
+                                    return sendHello(exchange);
                                 })
                         .thenCompose(stage -> stage)
                         .whenComplete(
@@ -9846,7 +9886,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 requestAdmission);
     }
 
-    // Written only by this socket's existing receive observer on the transport owner lane.
+    // Read from Core only by this socket's receive observer. Owned by the transport lane.
     private List<ConnectionAttempt> connectionAttempts = List.of();
 
     private List<ConnectionAttempt> connectionAttemptsFor(RoutingId target) {
