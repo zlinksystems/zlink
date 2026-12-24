@@ -134,6 +134,7 @@ test('a RouteMesh pair survives 20 seconds of full job memory and every message 
 test('a fanout subscriber survives 20 seconds of a full combined count and every message arrives', async (t) => {
   const clock = fixedRidHostClock(t);
   const received = [];
+  let subscribed = false;
   const publisherRegistration = framework.createFrameworkRegistration({
     channels: { events: { publisher: { bind: ANY_LOOPBACK_PORT } } }
   });
@@ -149,7 +150,16 @@ test('a fanout subscriber survives 20 seconds of a full combined count and every
   });
   options.applicationJobQueue = { maxQueuedApplicationJobs: 1n };
   options.channels.events.publishHandlers = [
-    { packetName: 'Event', handler: { handle: (message) => void received.push(message.id) } }
+    {
+      packetName: 'Event',
+      handler: {
+        handle(message) {
+          // A warm-up message may still arrive after the first one was handled.
+          if (message.id === 'warm-up') subscribed = true;
+          else received.push(message.id);
+        }
+      }
+    }
   ];
   const subscriber = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration(options)
@@ -162,14 +172,13 @@ test('a fanout subscriber survives 20 seconds of a full combined count and every
   );
   const publish = (id) => fanout.publish('events', 'topic', typedPacket('Event', { id })).submit();
   // Publishing before the subscription reaches the publisher is lost by contract.
-  for (let attempt = 0; received.length === 0; attempt += 1) {
+  for (let attempt = 0; !subscribed; attempt += 1) {
     assert.ok(attempt < 1_000, 'the subscriber never received a message');
     await publish('warm-up');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const queue = subscriber.applicationJobQueue;
   await until(() => queue.snapshot().permitsInUse === 0n, 'the warm-up messages ending');
-  received.length = 0;
   const closed = t.mock.method(
     ZLinkChannelSocketRegistry.prototype,
     'closeFanoutSubscriberConnection'
@@ -187,7 +196,7 @@ test('a fanout subscriber survives 20 seconds of a full combined count and every
   assert.equal(queue.unpausableCount, 0);
 });
 
-test('a ClientServer Server receives past the maximum and a paused Client still gets its reply', async (t) => {
+test('a ClientServer Server receives while its handlers wait and a paused Client still gets its reply', async (t) => {
   const release = deferred();
   const handled = [];
   let counted = 0;

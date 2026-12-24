@@ -233,6 +233,12 @@ test('a RouteMesh peer survives 20 seconds of full job memory and its records al
     assert.deepEqual(node.disconnected, []);
     memory.releaseBeforeHandler();
     await turn();
+    // The permit alone does not end the pause, because nothing was read yet.
+    assert.equal(queue.snapshot().capacityWaiters, 0n);
+    clock.advance(10_000);
+    await node.runtime.pumpBatch(false);
+    assert.equal(node.records.length, 3);
+    assert.deepEqual(node.disconnected, []);
     await node.runtime.pumpBatch();
     assert.equal(node.records.length, 0);
     assert.equal(queue.snapshot().queuedApplicationJobs, 3n);
@@ -663,6 +669,32 @@ test('a full combined count stops fanout while RouteMesh keeps receiving', async
   } finally {
     await fanout.close();
     node.runtime.close();
+  }
+});
+
+test('closing a fanout source that waits for the combined count lets the next one receive', async (t) => {
+  fakeClock(t);
+  const queue = jobQueue(1n);
+  const closing = fanoutSubscriber(queue);
+  const next = fanoutSubscriber(queue);
+  try {
+    const held = queue.takeResident('unpausable');
+    closing.deliver('closed');
+    await closing.settle();
+    next.deliver('event');
+    await next.settle();
+    assert.equal(queue.snapshot().capacityWaiters, 2n);
+    await closing.close();
+    assert.equal(queue.snapshot().capacityWaiters, 1n);
+    held.releaseAfterInternalProcessing();
+    await next.settle();
+    assert.deepEqual(closing.received, []);
+    assert.deepEqual(next.received, ['event']);
+    assert.equal(queue.snapshot().capacityWaiters, 0n);
+    assert.equal(queue.unpausableCount, 0);
+  } finally {
+    await closing.close();
+    await next.close();
   }
 });
 
