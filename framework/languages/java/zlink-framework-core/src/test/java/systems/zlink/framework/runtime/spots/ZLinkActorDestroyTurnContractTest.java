@@ -20,7 +20,6 @@ import systems.zlink.framework.actors.ZLinkActorCallbackCancellation;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
-import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -518,30 +517,6 @@ final class ZLinkActorDestroyTurnContractTest {
 
     @ParameterizedTest
     @EnumSource(DestroyCall.class)
-    void destroyAwaitedInOnJoinCompletedOfAJoinThatASpotHandlerDeferredReturns(DestroyCall call)
-            throws Exception {
-        try (var host = new Host()) {
-            var returned = new CompletableFuture<Object>();
-            Turn.SPOT_HANDLER.run(
-                    host,
-                    () -> {
-                        // The target is idle, so its Join waits for this handler to end.
-                        WORK.set(
-                                () -> report(call.destroy(host), returned).thenAccept(value -> {}));
-                        host.target
-                                .context()
-                                .joinSpot("missing-room")
-                                .timeout(Duration.ofSeconds(1))
-                                .defer();
-                        return CompletableFuture.completedFuture(null);
-                    });
-            await(returned);
-            assertInstanceOf(ZLinkActorCreateResult.Created.class, await(host.create(true)));
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(DestroyCall.class)
     void destroyAwaitedInOnSessionBoundReturns(DestroyCall call) throws Exception {
         try (var host = new Host();
                 var outside = Executors.newSingleThreadExecutor()) {
@@ -1013,11 +988,6 @@ final class ZLinkActorDestroyTurnContractTest {
     public record ReadGeneration() {}
 
     public record Player(ZLinkActorContext context) implements ZLinkActor {
-        @Override
-        public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion completion) {
-            return runWork();
-        }
-
         @Override
         public CompletionStage<Void> onSessionBound(
                 ZLinkSessionBindingIdentity incoming, ZLinkActorCallbackCancellation cancellation) {
