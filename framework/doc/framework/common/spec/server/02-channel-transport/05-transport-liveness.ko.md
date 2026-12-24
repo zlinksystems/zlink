@@ -112,8 +112,13 @@ Probe는 application traffic이 있어도 5초마다 그대로 보낸다.
 **현재 admitted connection에서 record를 받을 때마다 deadline을 다시 15초로 설정한다.** Record는
 probe·ACK, request·reply·error reply와 일반 application message를 모두 포함하고,
 pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 receive한 시점에 갱신하며,
-receive-flow `PAUSED`로 읽지 않은 record는 갱신하지 않는다. 그래서 application backpressure로 한
-lane을 읽지 못하는 동안에도 다른 수신이 이어지면 정상인 상대를 끊지 않는다.
+읽지 않은 record는 갱신하지 않는다.
+
+<a id="receive-wait-deadline"></a>
+**이 host가 permit을 기다리며 읽지 않은 동안에는 deadline이 가지 않는다.** [Job memory나 합한 수가 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에
+닿으면 host가 스스로 읽기를 멈추고, probe와 ACK도 같은 connection에 쌓인다. 그 침묵은 상대의 상태를 말해 주지 않는다. 다시 읽기
+시작하면 그때부터 15초를 새로 잰다. 기다리는 동안에도 자기 probe는 5초마다 보내므로 상대의 deadline은 이어진다. Disconnect event와
+선택 route의 변화는 기다리는 동안에도 바로 처리한다. 그동안 event 없이 멈춘 상대는 다시 읽기 시작한 뒤에 알게 된다.
 
 | 받은 입력 | 현재 connection에 미치는 영향 |
 |---|---|
@@ -122,7 +127,7 @@ lane을 읽지 못하는 동안에도 다른 수신이 이어지면 정상인 �
 | 다른 admitted pair 또는 이전 connection lifetime의 record | 현재 connection의 증거로 사용하지 않는다. |
 | Request·reply·error reply·일반 application message | deadline을 다시 15초로 설정한다. |
 
-현재 admitted connection에서 15초 동안 아무 record도 받지 못하면 해당 connection을 not-ready로
+현재 admitted connection을 읽고 있는데 15초 동안 아무 record도 받지 못하면 해당 connection을 not-ready로
 바꾸고 닫는다. 판정 범위는 다음과 같다.
 
 - 한쪽 방향이 끊겨 그 방향의 수신 쪽이 같은 admitted connection의 다른 경로로도 record를 받지
@@ -219,14 +224,13 @@ ready로 표시한다.
 
 이후 둘 중 하나를 받을 때마다 마지막 수신 시각을 갱신한다. 15초 동안 아무것도 받지
 못하면 해당 publisher만 not-ready로 바꾸고 전용 socket을 닫는다. 현재 연결 설정에 따라
-새 socket으로 다시 연결한다.
+새 socket으로 다시 연결한다. **Permit을 기다리며 읽지 않은 동안에는 이 15초가 가지 않고, 다시 읽기 시작한 때부터 새로
+잰다**([§3](#receive-wait-deadline)과 같은 규칙). Socket을 새로 만들면 옛 socket에 도착해 있던 record를 잃기 때문이다.
 
 Beacon은 application record와 같은 PUB socket을 사용하므로 그 socket의 Classic fanout 손실
 규칙([Channel messaging](02-channel-messaging.ko.md))을 함께 따른다. 기본값에서는 subscriber의
-수신 queue가 가득 찬 동안 발행된 beacon은 버려지고 나중에 다시 도착하지 않는다. 따라서 host가
-15초 넘게 포화 상태를 유지하면서 fanout application traffic이 계속 queue를 채우면 해당
-publisher는 not-ready가 된다. 이 판정은 오탐이 아니다. 그 시간 동안 subscriber는 application
-record를 처리하지 못하는 상태다.
+수신 queue가 가득 찬 동안 발행된 beacon은 버려지고 나중에 다시 도착하지 않는다. Queue에 남은 record를
+받으면 마지막 수신 시각이 갱신되므로, 버려진 beacon만으로 publisher가 not-ready가 되지는 않는다.
 
 Publisher가 `NoDrop`을 켠 socket에서는 beacon topic과 일치하는 pipe 하나라도 준비되지 않은
 주기의 beacon은 어느 subscriber에도 전달되지 않는다. 그 beacon을 포함해 15초 동안 beacon과
@@ -283,7 +287,7 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 - ClientServer·Fanout connection에서 transport 오류 또는 disconnect event를 받았다. RouteMesh의
   disconnect event는 snapshot을 다시 조회하는 계기이며, 판정은 아래 선택 route 조건으로 한다.
 - RouteMesh peer deadline을 넘겼다.
-- Fanout publisher가 15초 동안 아무 record도 보내지 않았다.
+- Fanout publisher의 socket을 읽고 있는데 15초 동안 아무 record도 받지 못했다.
 - Identity, 같은 RID를 사용한 서로 다른 process 실행을 구분하는
   [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation) 또는 security 확인에
   실패했다.
@@ -432,6 +436,8 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 - RouteMesh에서 한쪽 node의 Application connection이 `PAUSED`여도, 그 node가 같은 pair의
   Completion connection으로 reply를 받고 상대가 그 node의 request를 받으며 각 수신 간격이 15초
   미만이면 양쪽 모두 연결을 유지한다.
+- Handler를 막아 job memory를 상한에 둔 채 20초를 지낸 뒤 풀면, 그동안 RouteMesh connection이 닫히지 않고 기다리던
+  record가 모두 한 번씩 처리된다. 상한에 있는 동안 상대 process를 끝내면 disconnect event로 바로 제외된다.
 
 **ClientServer**
 
@@ -443,6 +449,7 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 
 **Fanout**
 
+- 합한 수를 상한에 둔 채 20초를 지낸 뒤 풀면, 그동안 SUB socket을 새로 만들지 않고 도착해 있던 record를 모두 받는다.
 - Publisher마다 전용 SUB socket을 사용한다. 첫 정상 application record나 beacon 뒤에만
   ready가 된다.
 - Beacon은 정확한 topic·payload·2-frame 형식을 사용하고 ACK, application dispatch, trace와
