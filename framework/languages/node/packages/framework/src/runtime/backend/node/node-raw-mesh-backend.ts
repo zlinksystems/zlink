@@ -1013,7 +1013,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           !visit(
             index,
             rid,
-            peer.state,
+            monitoredPeerState(peer.state, topology?.knownPeerState(rid)),
             topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration)
           )
         ) {
@@ -1089,7 +1089,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           rank += disconnectedRanks.get(intentId) ?? 0;
         }
         const position = first + rank < end ? first + rank : -1;
-        const state = this.routeMeshPeerState(rid, source, descriptor);
+        const state = monitoredPeerState(
+          this.routeMeshPeerState(rid, source, descriptor),
+          descriptor?.state ?? topology?.knownPeerState(rid)
+        );
         const channels =
           state === MeshPeerRuntimeState.Serving && descriptor !== undefined
             ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
@@ -3322,6 +3325,16 @@ function stateCode(state: ServiceNodeDescriptor['state']): MeshNodeRuntimeState 
     case 'error':
       return MeshNodeRuntimeState.Error;
   }
+}
+
+function monitoredPeerState(
+  connection: MeshPeerEntry['state'],
+  advertised: ServiceNodeDescriptor['state'] | undefined
+): MeshPeerEntry['state'] {
+  if (connection === MeshPeerRuntimeState.NotRequired) return connection;
+  return advertised === 'retiring' || advertised === 'draining'
+    ? MeshPeerRuntimeState.Draining
+    : connection;
 }
 
 function peerStateCode(state: ServiceNodeDescriptor['state']): number {
