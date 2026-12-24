@@ -198,7 +198,7 @@ test('submitRequest uses remaining timeout after encode, skips submit when expir
   );
   assert.equal(submitCalls, 0);
 
-  // (c) Post-submit throw in onAdmitted (Ok) and in remainingRequestTimeout (Backpressured)
+  // (c) Post-submit throw in onAdmitted (Ok) and a deadline that passed during submit (Backpressured)
   // must consume submission.admitted and submission.reply without unhandledRejection and close late reply.
   const unhandled = [];
   const onUnhandled = (reason) => unhandled.push(reason);
@@ -212,6 +212,7 @@ test('submitRequest uses remaining timeout after encode, skips submit when expir
     const lateBp = createReplyMessages({ late: 2 });
 
     let mode = 'ok';
+    let withdrawals = 0;
     const outbound2 = new ZLinkChannelOutboundOperations(
       {
         clientDealerForOutbound: () => ({
@@ -220,12 +221,13 @@ test('submitRequest uses remaining timeout after encode, skips submit when expir
             if (mode === 'ok') {
               return { result: SubmitResult.Ok, admitted: okAdmitted.promise, reply: okReply.promise };
             }
-            // Advance clock past deadline during submitRequest so remainingRequestTimeout throws after submit.
+            // The deadline passes during submitRequest.
             now += 200;
             return {
               result: SubmitResult.Backpressured,
               admitted: bpAdmitted.promise,
-              reply: bpReply.promise
+              reply: bpReply.promise,
+              [Symbol.for('@zlink-systems/zlink/withdraw-request')]: () => (withdrawals += 1) > 0
             };
           }
         })
@@ -252,6 +254,7 @@ test('submitRequest uses remaining timeout after encode, skips submit when expir
         err instanceof framework.ZLinkFrameworkException &&
         err.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
     );
+    assert.equal(withdrawals, 1, 'a request that waits for room is withdrawn at its deadline');
     bpAdmitted.reject(new Error('late bp admitted error'));
     bpReply.resolve(lateBp.parts);
 
