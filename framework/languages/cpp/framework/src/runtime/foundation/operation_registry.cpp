@@ -49,20 +49,22 @@ result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &
     return std::move (payload).take_frame ();
 }
 
+std::exception_ptr admission_failure (operation_terminal_t terminal)
+{
+    if (terminal == operation_terminal_t::cancelled)
+        return detail::make_cancellation_exception ("request was cancelled");
+    return std::make_exception_ptr (detail::make_boundary_exception (
+      terminal == operation_terminal_t::timed_out  ? detail::boundary_error_t::timed_out
+      : terminal == operation_terminal_t::shutdown ? detail::boundary_error_t::shutdown
+                                                   : detail::boundary_error_t::disconnected,
+      "request ended before admission"));
+}
+
 void completion_sink_t::operator() (operation_terminal_t terminal,
                                     completion_payload_t payload) const
 {
-    if (_admitted && terminal != operation_terminal_t::completed) {
-        if (terminal == operation_terminal_t::cancelled)
-            _admitted->complete (detail::result_access_t::failure<void> (
-              detail::make_cancellation_exception ("request was cancelled")));
-        else
-            _admitted->complete (detail::boundary_failure<void> (
-              terminal == operation_terminal_t::timed_out  ? detail::boundary_error_t::timed_out
-              : terminal == operation_terminal_t::shutdown ? detail::boundary_error_t::shutdown
-                                                           : detail::boundary_error_t::disconnected,
-              "request ended before admission"));
-    }
+    if (_admitted && terminal != operation_terminal_t::completed)
+        _admitted->complete (detail::result_access_t::failure<void> (admission_failure (terminal)));
     if (const auto *frame = std::get_if<frame_callback_t> (&_complete)) {
         auto result = take_frame (terminal, std::move (payload));
         (*frame) (terminal, std::move (result));
@@ -108,6 +110,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id);
+    bool retain_waiting (const call_id_t &id, std::unique_ptr<waiting_submission_t> &waiting);
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
@@ -262,6 +265,7 @@ struct operation_completion_item_t
     std::optional<completion_payload_t> payload;
     completion_item_ptr_t next;
     mesh_request_metric_t request_metric;
+    std::unique_ptr<waiting_submission_t> waiting;
 };
 
 static_assert (sizeof (operation_completion_item_t)
@@ -307,8 +311,14 @@ void post_completions (operation_completion_chain_t completions) noexcept
 {
     // Stop subscriptions before any callback can release the registry owner.
     // Destroying a stop callback may join it, so this runs outside C1's mutex.
-    for (auto *item = completions.head.get (); item; item = item->next.get ())
+    // A submission still waiting for admission is withdrawn here as well, so no
+    // caller observes a failure while its request can still go out.
+    for (auto *item = completions.head.get (); item; item = item->next.get ()) {
         item->cancellation.reset ();
+        const auto waiting = std::move (item->waiting);
+        if (waiting && item->terminal != operation_terminal_t::completed)
+            waiting->withdraw (admission_failure (item->terminal));
+    }
     while (completions.head) {
         auto completion = std::move (completions.head);
         completions.head = std::move (completion->next);
@@ -716,6 +726,18 @@ bool operation_registry_state_t::continue_operation (call_id_t id,
     return false;
 }
 
+bool operation_registry_state_t::retain_waiting (const call_id_t &id,
+                                                 std::unique_ptr<waiting_submission_t> &waiting)
+{
+    std::unique_ptr<waiting_submission_t> settled;
+    std::lock_guard lock (_mutex);
+    const auto entry = find_pending (_entries, id);
+    if (entry == _entries.end ())
+        return false;
+    settled = std::exchange (entry->second.completion->waiting, std::move (waiting));
+    return true;
+}
+
 std::optional<operation_registry_state_t::clock_t::time_point>
 operation_registry_state_t::deadline (const call_id_t &id) const
 {
@@ -954,6 +976,12 @@ bool operation_registry_t::continue_operation (call_id_t id,
                                                std::vector<std::uint8_t> target_routing_id)
 {
     return _state->continue_operation (id, std::move (callback), std::move (target_routing_id));
+}
+
+bool operation_registry_t::retain_waiting (const call_id_t &id,
+                                           std::unique_ptr<waiting_submission_t> &waiting)
+{
+    return _state->retain_waiting (id, waiting);
 }
 
 std::optional<operation_registry_t::clock_t::time_point>

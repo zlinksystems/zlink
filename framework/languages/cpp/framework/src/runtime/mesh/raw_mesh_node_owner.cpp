@@ -198,6 +198,8 @@ void observe_infrastructure_request (
 
 template <typename Parts>
 bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_port_t> &port,
+                             foundation::operation_registry_t &operations,
+                             const foundation::call_id_t &operation,
                              const admitted_peer_t *peer,
                              std::span<const std::uint8_t> target_routing_id,
                              Parts &request_parts,
@@ -211,8 +213,15 @@ bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_po
       deadline - foundation::operation_registry_t::clock_t::now ());
     if (remaining <= std::chrono::milliseconds::zero ())
         return false;
-    port->request (target_routing_id, std::move (request_parts), remaining, std::move (completion),
-                   peer->liveness, admitted);
+    auto waiting = port->request (target_routing_id, std::move (request_parts), remaining,
+                                  std::move (completion), peer->liveness, admitted);
+    // The registry decides deadline, cancellation and shutdown. A terminal taken
+    // during this submission had no submission to withdraw, so it ends here.
+    if (waiting && !operations.retain_waiting (operation, waiting))
+        waiting->withdraw (foundation::admission_failure (
+          foundation::operation_registry_t::clock_t::now () >= deadline
+            ? foundation::operation_terminal_t::timed_out
+            : foundation::operation_terminal_t::cancelled));
     return true;
 }
 
@@ -311,8 +320,8 @@ task_t<void> run_request_admission (
                                     observe_infrastructure_request (std::move (result), operations,
                                                                     operation, decode_reply);
                                 };
-        if (start_admitted_request (port, peer, target_routing_id, request_parts, deadline,
-                                    admitted, std::move (finish)))
+        if (start_admitted_request (port, *operations, operation, peer, target_routing_id,
+                                    request_parts, deadline, admitted, std::move (finish)))
             co_return;
         if (foundation::operation_registry_t::clock_t::now () >= deadline) {
             deliver_request_terminal (operations, operation,
@@ -996,8 +1005,9 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                       observe_request (operations, operation, correlation, std::move (result),
                                        request_command, receiver);
                   };
-                  if (!start_admitted_request (port, peer, target_routing_id, wire, deadline,
-                                               value.admitted, finish)) {
+                  if (!start_admitted_request (port, *operations, value.operation, peer,
+                                               target_routing_id, wire, deadline, value.admitted,
+                                               finish)) {
                       std::vector<std::uint8_t> target_owner (target_routing_id.begin (),
                                                               target_routing_id.end ());
                       auto peer_observer = observe_request_peer_on_lane (target_owner);

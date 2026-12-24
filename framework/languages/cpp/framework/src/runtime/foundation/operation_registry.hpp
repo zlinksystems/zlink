@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -123,6 +124,9 @@ struct completion_payload_t
     std::variant<frame_t, protocol::operation_reply_t, sealed_t> _value;
 };
 
+// The failure an admission waiter observes when its operation ends first.
+std::exception_ptr admission_failure (operation_terminal_t terminal);
+
 // The pending entry carries the receiver and its admission phase together.
 // Copies share receiver ownership; synchronous codec projections add no task state.
 class completion_sink_t
@@ -219,6 +223,10 @@ class operation_registry_t
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id = {});
+    // Keeps the waiting submission with its pending entry. The one terminal take
+    // withdraws it before the terminal is reported. Returns false, and leaves the
+    // submission to the caller, when that terminal is already taken.
+    bool retain_waiting (const call_id_t &id, std::unique_ptr<waiting_submission_t> &waiting);
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
