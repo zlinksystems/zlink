@@ -154,6 +154,89 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
     }
 
+    // #866, #880: the next relocation can start after command 44 was sent and before the previous
+    // relocation finished with it. It must still seal the binding and carry it on.
+    [Fact]
+    public async Task Next_relocation_seals_the_binding_that_the_previous_one_has_not_finished()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var records = new ZLinkManagedMeshNode(context, "seal-next-records");
+        var node = new EarlySealFailureNode(records, null, false, bindingAbsent: false);
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            userSpotType: typeof(SourceLeaveProbeSpot)
+        );
+        try
+        {
+            var created = await runtime.GetOrCreateAsync<SourceLeaveProbeSpot>("seal-next-spot");
+            var activation = GetSpotActivation(runtime, created.Spot.SpotId);
+            var actor = RegisterProbeActor(runtime, actorRef);
+            Assert.True(
+                (await activation.JoinActorAsync(actor, ZLinkMessage.Empty, default)).Accepted
+            );
+            var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            var sessionOwner = RoutingId.From("remote-session-owner");
+            ZLinkSessionRelocationContext Relocation() =>
+                ZLinkSessionRelocationContext.Create(
+                    Guid.NewGuid(),
+                    "source-owner",
+                    ownerLeaseGeneration: 1,
+                    node.RoutingId,
+                    sourceNodeGeneration: 1,
+                    "store-version"
+                );
+            state.StageRelocationSessionRoute(
+                "previous",
+                new ZLinkRemoteActorBoundSessionRoute(
+                    sessionOwner,
+                    RoutingId.From("session"),
+                    "relocated",
+                    BindingGeneration: 7,
+                    ObjectGeneration: actorRef.Generation,
+                    AuthorityOwnerGeneration: 1,
+                    MeshName: "entry",
+                    TargetNodeGeneration: 1,
+                    OwnerLeaseGeneration: 1,
+                    SessionOwnerNodeGeneration: 2,
+                    AcceptedHighWater: 0,
+                    SessionOwnerId: "remote-session-owner",
+                    SessionOwnerLeaseGeneration: 1
+                ),
+                Relocation()
+            );
+            state.MarkRelocationSessionAuthorityCommitted(
+                "previous",
+                actorRef,
+                targetAuthorityOwnerGeneration: 2,
+                targetMeshName: Zlink.Framework.Runtime.Identifiers.ZLinkMeshName.FromBoundary(
+                    "entry",
+                    "mesh"
+                ),
+                targetNodeGeneration: 1,
+                targetOwnerLeaseGeneration: 1
+            );
+            _ = state.CreateRelocationSessionRoute("previous");
+
+            var sealedRoute = await activation.SealActorBoundSessionRouteForRetireAsync(
+                actorRef.ActorId,
+                Relocation(),
+                RoutingId.From("next-node"),
+                targetNodeGeneration: 1,
+                CancellationToken.None
+            );
+
+            Assert.Equal("relocated", sealedRoute.BindingToken);
+            Assert.Equal(2UL, sealedRoute.AuthorityOwnerGeneration);
+            var seal = Assert.Single(node.Seals);
+            Assert.Equal(sessionOwner, seal.Session.SessionOwnerNodeRid);
+            Assert.Equal(7UL, seal.Session.BindingGeneration);
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
     private sealed class EarlySealFailureNode(
         ZLinkManagedMeshNode records,
         CancellationTokenSource? cancelSourceSeal,
@@ -163,6 +246,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         internal int PublishedReplies { get; private set; }
         internal int AbortCalls { get; private set; }
+        internal List<ZLinkServiceWireCodec.SessionRelocationSealRecord> Seals { get; } = [];
         internal int TerminalCount => records._sessionRelocationSealReplyTerminals.Count;
 
         public void SetSessionRelocationBarrierTarget(ISessionRelocationBarrierTarget target) { }
@@ -205,6 +289,8 @@ public sealed partial class EntrySpotActorDispatchTests
             // production CompleteSessionRelocation owns its actual removal.
             Assert.True(records._sessionRelocationSealReplyTerminals.TryAdd(key, terminal));
             PublishedReplies++;
+            lock (Seals)
+                Seals.Add(seal);
             Assert.Equal(PublishedReplies, TerminalCount);
             cancelSourceSeal?.Cancel();
             return ValueTask.FromResult(reply);

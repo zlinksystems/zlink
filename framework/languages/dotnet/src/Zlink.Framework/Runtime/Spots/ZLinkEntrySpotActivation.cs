@@ -296,37 +296,22 @@ internal sealed partial class ZLinkEntrySpotActivation
     {
         ArgumentNullException.ThrowIfNull(actor);
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (
-            ZLinkBoundSessionDispatchScope.TryDefer(
-                actor.Context.ActorId,
-                ct => DestroyActorCoreAsync(actor, ct)
-            )
-        )
-            return ValueTask.CompletedTask;
-
-        if (ZLinkSerialTurn.Current is { } turn)
-        {
-            return turn.YieldFrameworkCallAsync(
-                ct => DestroyActorCoreAsync(actor, ct),
-                cancellationToken
-            );
-        }
-
-        return DestroyActorCoreAsync(actor, cancellationToken);
+        return _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken);
     }
+
+    /// <summary>
+    /// The running Spot turn that the current call runs in, when it belongs to the Entry Spot of
+    /// <paramref name="nodeRid"/>. An Actor handler of that Entry Spot runs outside a Spot turn.
+    /// </summary>
+    internal static ZLinkSerialTurn? CurrentTurnOf(RoutingId nodeRid) =>
+        Current.Value is { } activation
+        && activation.NodeRid == nodeRid
+        && ZLinkSerialTurn.Current is { Item.Completion.IsCompleted: false } turn
+            ? turn
+            : null;
 
     internal void ForgetDiscardedActorMembership(IZLinkActor actor) =>
         _actors.RemoveIfCurrent(actor);
-
-    private async ValueTask DestroyActorCoreAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        await _runtime.DestroyActorAsync(NodeRid, actor, cancellationToken).ConfigureAwait(false);
-        _actors.RemoveIfCurrent(actor);
-    }
 
     public IZLinkWorkerCall<TResult> RunCpuWorker<TResult>(Func<CancellationToken, TResult> work)
     {
@@ -540,6 +525,56 @@ internal sealed partial class ZLinkEntrySpotActivation
             );
     }
 
+    /// <summary>Runs OnJoinedActor of a committed move as one item of this Spot.</summary>
+    public async ValueTask InvokeActorJoinedAsync(
+        ZLinkSpotActorLifecycleDescriptor descriptor,
+        IZLinkActor actor,
+        ZLinkDispatchErrorSurface surface,
+        CancellationToken stopToken
+    )
+    {
+        var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
+        await ExecuteAsync(
+                static async (activation, state, ct) =>
+                {
+                    using var flow = ZLinkFlowContext.Enter(
+                        null,
+                        null,
+                        activation._runtime.Flow.CaptureEnabled,
+                        ZLinkFlowOrigin.Lifecycle
+                    );
+                    await activation
+                        ._runtime.NotifyCommittedJoinAsync(
+                            state.Actor,
+                            activation.SpotId,
+                            state.Surface,
+                            token =>
+                                InvokeActorLifecycleOnOwnedTurnAsync(
+                                    activation,
+                                    state.ActorState,
+                                    state.ActorTurn,
+                                    state.Descriptor,
+                                    state.Actor,
+                                    request: null,
+                                    token
+                                ),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                },
+                (
+                    Descriptor: descriptor,
+                    Actor: actor,
+                    Surface: surface,
+                    ActorState: actorState,
+                    // The Spot queue does not carry the caller's context.
+                    ActorTurn: actorState.CurrentDispatch
+                ),
+                stopToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public async ValueTask InvokeActorLifecycleAsync(
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
@@ -560,6 +595,7 @@ internal sealed partial class ZLinkEntrySpotActivation
                     await InvokeActorLifecycleOnOwnedTurnAsync(
                             activation,
                             state.ActorState,
+                            state.ActorTurn,
                             state.Descriptor,
                             state.Actor,
                             state.Request,
@@ -567,7 +603,14 @@ internal sealed partial class ZLinkEntrySpotActivation
                         )
                         .ConfigureAwait(false);
                 },
-                (Descriptor: descriptor, Actor: actor, Request: request, ActorState: actorState),
+                (
+                    Descriptor: descriptor,
+                    Actor: actor,
+                    Request: request,
+                    ActorState: actorState,
+                    // The Spot queue does not carry the caller's context.
+                    ActorTurn: actorState.CurrentDispatch
+                ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -576,13 +619,14 @@ internal sealed partial class ZLinkEntrySpotActivation
     private static async ValueTask InvokeActorLifecycleOnOwnedTurnAsync(
         ZLinkEntrySpotActivation activation,
         ZLinkActorRuntimeState actorState,
+        ZLinkActorRuntimeState.DispatchOwnership? actorTurn,
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
         ZLinkMessage? request,
         CancellationToken cancellationToken
     )
     {
-        using var dispatch = actorState.EnterDeferredJoinExecution();
+        using var dispatch = actorState.EnterDeferredJoinExecution(actorTurn);
         await activation
             ._invoker.InvokeActorLifecycleAsync(descriptor, actor, request, cancellationToken)
             .ConfigureAwait(false);

@@ -182,16 +182,18 @@ test('ZLJR keeps absent reply metadata with a deferred completion operation', ()
   assert.equal(recovery.reply.byteLength, 0);
 });
 
-test('ZLJR preserves the fixed outer profile for a typed Join reply', () => {
-  const input = {
-    ...goldenRecoveryRequest(),
-    replyContentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-  };
-  const recovery = roundTripRecovery(input);
-  assert.ok(recovery);
-  assert.equal(recovery.replyContentType, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
-  assert.deepEqual(recovery.reply, input.reply);
-});
+for (const reply of [Buffer.from('[]'), Buffer.alloc(0)]) {
+  test(`ZLJR preserves the fixed outer profile for a ${reply.byteLength}-byte Join reply`, () => {
+    const recovery = roundTripRecovery({
+      ...goldenRecoveryRequest(),
+      replyContentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+      reply
+    });
+    assert.ok(recovery);
+    assert.equal(recovery.replyContentType, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
+    assert.deepEqual(recovery.reply, reply);
+  });
+}
 
 test('deferred Actor Join recovery matches the case-15 v2 golden', () => {
   const entry = golden('zljr').canonical[0]!;

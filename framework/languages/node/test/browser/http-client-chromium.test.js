@@ -22,15 +22,23 @@ let browserServer;
 let browser;
 let context;
 let page;
+let jsonRequests = 0;
 
 test.before(async () => {
   const bundle = fs.readFileSync(
     path.join(workspaceRoot, 'packages/http-client/dist/browser/index.mjs')
   );
+  const protobufBundle = fs.readFileSync(require.resolve('protobufjs/dist/protobuf.js'));
   server = http.createServer((request, response) => {
     if (request.url === '/bundle.mjs') {
       response.writeHead(200, { 'Content-Type': 'text/javascript' });
       response.end(bundle);
+    } else if (request.url === '/protobuf.js') {
+      response.writeHead(200, { 'Content-Type': 'text/javascript' });
+      response.end(protobufBundle);
+    } else if (request.url === '/json') {
+      jsonRequests += 1;
+      request.pipe(response);
     } else if (request.url === '/timeout') {
       request.resume();
     } else if (request.url === '/reset') {
@@ -103,6 +111,39 @@ for (const errorType of ['Error', 'TypeError']) {
     });
   }
 }
+
+test('native Chromium HTTP typed body refuses a Protobuf message and keeps ordinary JSON', async () => {
+  await page.addScriptTag({ url: '/protobuf.js' });
+  const result = await page.evaluate(async () => {
+    const { ZLinkHttpClient } = await import('/bundle.mjs');
+    const Probe = window.protobuf
+      .parse('syntax = "proto3"; message Probe { string text = 1; }')
+      .root.lookupType('Probe').ctor;
+    const message = new Probe({ text: 'example' });
+    const client = ZLinkHttpClient.create(location.origin).build();
+    const refused = [];
+    try {
+      for (const value of [message, { body: message }, [message], { toJSON: () => message }]) {
+        try {
+          await client.post('/json').body(value).submitRaw();
+          refused.push(undefined);
+        } catch (error) {
+          refused.push(error.kind);
+        }
+      }
+      const ordinary = { date: new Date(0), items: [undefined, { text: 'example' }] };
+      const { body } = await client.post('/json').body(ordinary).submitRaw();
+      return { refused, unchanged: body === JSON.stringify(ordinary) };
+    } finally {
+      await client.close();
+    }
+  });
+  assert.deepEqual(result, {
+    refused: Array(4).fill(ZLinkFrameworkErrorKind.ProtocolError),
+    unchanged: true
+  });
+  assert.equal(jsonRequests, 1);
+});
 
 test('native Chromium HTTP response reset remains Unavailable', async () => {
   const kind = await page.evaluate(async () => {
