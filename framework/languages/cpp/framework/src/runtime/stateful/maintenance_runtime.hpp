@@ -248,11 +248,11 @@ class authority_relocation_port_t
                               bool preserve,
                               location_store_cancellation_t cancellation = {}) = 0;
     /* True/false when the Store confirmed the lease state; nullopt when the
-     * read is indeterminate. */
+     * read is indeterminate. An authority without leases never ends one. */
     virtual std::optional<bool> owner_lease_live (const location_owner_token_t &,
                                                   location_store_cancellation_t = {})
     {
-        return std::nullopt;
+        return true;
     }
     /* Enumerates every live authority row (the repository scans the
      * "authority\0…" preimage prefix). The target reconstructs the

@@ -470,7 +470,8 @@ void verify_original_transfer (host::public_host_runtime_t &target)
     require (claim && claim->claimed_messages == 1, "transfer fixture claim failed");
     require (first && !claim->records[0]->application && !mailbox.take ({claim, 0}),
              "local original remained present after transfer");
-    auto cut = mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] {});
+    auto cut =
+      mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] { return true; });
     require (cut && cut->size () == 1 && cut->front ().size () == 1,
              "relocation cut included an already transferred original");
     require (!cut->front ().front ().transferred, "unclaimed cut minted claim credit");
@@ -662,7 +663,8 @@ void verify_cut_permit ()
     require (record.application_permit.has_value (), "cut permit reservation failed");
     record.application_permit->mark_queued ();
     require (mailbox.try_enqueue (std::move (record)), "cut permit publication failed");
-    auto cut = mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] {});
+    auto cut =
+      mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] { return true; });
     require (cut && cut->front ().size () == 1, "unclaimed cut lost original");
     auto &original = cut->front ().front ();
     require (original.application_permit && *original.application_permit
@@ -839,7 +841,8 @@ void verify_retained_local_original ()
     require (mailbox.try_enqueue (std::move (original)), "retained original publication failed");
     auto claim = mailbox.try_claim_owner (domain, "actor:promotion", 1,
                                           runtime::dispatch_limits::receive_batch_bytes);
-    auto cut = mailbox.cut_owners ({"actor:promotion"}, [] (const auto &) { return true; }, [] {});
+    auto cut = mailbox.cut_owners (
+      {"actor:promotion"}, [] (const auto &) { return true; }, [] { return true; });
     require (cut && cut->front ().size () == 1,
              "retained original was not transferred by relocation cut");
     auto &moved = cut->front ().front ();

@@ -540,15 +540,19 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover 
   std::span<const object_ref_t> before_capture)
 {
     auto resumed = stateful_error_t::none;
-    // §9.4 allows dispatch to reopen before clearing progress on an exact
-    // pre-ready cancellation. After Ready, Preserve still fences the target.
+    // Location runtime §9.4: a cancellation before Ready was accepted neither reads nor writes
+    // the Store to reopen the source. After Ready, Preserve still fences the target, and only a
+    // source whose lease is live reopens (relocation flow §4.4).
     if (before_ready) {
         resumed =
           co_await _objects.abort_relocation_before_cutover (state->seal_attempt.seal.token);
         if (state->context.abort_session_routes)
             co_await state->context.abort_session_routes ();
     }
-    if (!co_await _authority->cancel_source_capture (state->source, source_fence (*state))) {
+    const auto fence = source_fence (*state);
+    const bool cancelled = co_await _authority->cancel_source_capture (state->source, fence);
+    if (!cancelled
+        || (!before_ready && !_authority->owner_lease_live (fence.source_owner).value_or (false))) {
         std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
         for (const auto &sealed : state->seal_attempt.seal.participants)
             participants.push_back (sealed.owner);

@@ -1916,7 +1916,7 @@ bool serial_execution_queue_t::relocation_sealed () const noexcept
     return static_cast<bool> (std::atomic_load (&(owner ? owner : this)->_relocation_seal));
 }
 
-bool serial_execution_queue_t::application_can_leave_owned ()
+bool serial_execution_queue_t::holds_bound_application_locked () const
 {
     // A continuation belongs to a started handler, and an Actor head stands for its own queue.
     const auto stays = [] (const work_item_t &item) {
@@ -1924,26 +1924,26 @@ bool serial_execution_queue_t::application_can_leave_owned ()
                && !item.turn->withdraw () && !item.turn->relocatable () && !item.actor_mailbox
                && !item.turn->accepted_continuation ();
     };
-    {
-        std::lock_guard lock (_mutex);
-        if (std::ranges::any_of (_application.queue, stays))
-            return false;
-        if (owns_shared_gate ())
-            for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
-                 node = node->next.load (std::memory_order_acquire))
-                if (node->item && stays (*node->item))
-                    return false;
-    }
-    // An Actor producer takes its own mutex before the gate's, so the gate's is released here.
-    return std::ranges::all_of (
-      gate_actors (), [] (const auto &actor) { return actor->application_can_leave_owned (); });
+    const auto queued = [&stays] (const serial_execution_queue_t &queue) {
+        return std::ranges::any_of (queue._application.queue, stays);
+    };
+    if (queued (*this))
+        return true;
+    if (owns_shared_gate ())
+        for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
+             node = node->next.load (std::memory_order_acquire))
+            if (node->item && stays (*node->item))
+                return true;
+    // The gate's owner imported its Actors' publications before this step and alone changes
+    // their queues.
+    return std::ranges::any_of (gate_actors_locked (),
+                                [&queued] (const auto &actor) { return queued (*actor); });
 }
 
 std::vector<std::shared_ptr<serial_execution_queue_t>>
-serial_execution_queue_t::gate_actors () const
+serial_execution_queue_t::gate_actors_locked () const
 {
     std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
-    std::lock_guard lock (_mutex);
     for (const auto &child : _execution_children)
         if (auto actor = child.lock (); actor && actor->shared_spot_gate () == this)
             actors.push_back (std::move (actor));
@@ -1966,8 +1966,16 @@ serial_execution_queue_t::take_application_suffix (
           // Each keeps its place in the suffix until the boundary has passed.
           std::vector<std::pair<std::size_t, std::shared_ptr<relocatable_work_t>>> leaving;
           std::vector<work_item_t> withdrawn;
-          if (binding && !application_can_leave_owned ())
-              return suffix;
+          if (binding && _lane_policy.owns_spot_gate ()) {
+              // An Actor producer takes its own mutex before the gate's.
+              std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
+              {
+                  std::lock_guard lock (_mutex);
+                  actors = gate_actors_locked ();
+              }
+              for (const auto &actor : actors)
+                  actor->import_publications ();
+          }
           const auto collect = [&] (work_item_t &item) {
               const auto bytes = item.byte_cost;
               if (item.application_record)
@@ -1982,13 +1990,16 @@ serial_execution_queue_t::take_application_suffix (
               retire_work_locked (_application, 1, bytes);
               return true;
           };
-          const auto take = [&] {
+          const auto take = [&] () -> bool {
               if (shared_spot_gate () && seal)
                   seal ();
               std::unique_lock lock (_mutex, std::defer_lock);
               if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
                   lock.lock ();
-              if (binding)
+              if (binding && holds_bound_application_locked ())
+                  return false;
+              // The gate's seal stops the Actors that share it.
+              if (binding && !shared_spot_gate ())
                   std::atomic_store (&_relocation_seal, binding);
               if (!shared_spot_gate () && seal)
                   seal ();
@@ -1998,7 +2009,7 @@ serial_execution_queue_t::take_application_suffix (
                       it = collect (*it) ? _application.queue.erase (it) : std::next (it);
               });
               if (!shared_spot_gate () && (!producer_cut || !owns_shared_gate ()))
-                  return;
+                  return true;
               // Published before the cut but not imported: the node keeps its control and
               // cursor; only its record leaves, so a later import finds nothing to queue.
               for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
@@ -2010,27 +2021,36 @@ serial_execution_queue_t::take_application_suffix (
               // Every accepted record left, published or imported: no tail remains.
               if (shared_spot_gate ())
                   _application_tail.fetch_and (~std::uint64_t (1), std::memory_order_acq_rel);
+              return true;
           };
           if (producer_cut) {
               if (!producer_cut (take))
                   return suffix;
           } else {
-              take ();
+              (void) take ();
           }
-          // Ownership changes and callbacks follow the producer boundary.
+          // Ownership changes and callbacks follow the producer boundary. The caller receives
+          // what the step took even when one of them fails.
+          constexpr auto step_name = "relocation-cut";
+          std::exception_ptr failure;
           for (const auto &item : withdrawn)
-              (*item.turn->withdraw ()) ();
+              settle_application_owned (step_name, failure, *item.turn->withdraw ());
           withdrawn.clear ();
-          for (const auto &[index, work] : leaving)
-              suffix[index] = work->leave ();
+          for (const auto &work : leaving)
+              settle_application_owned (step_name, failure,
+                                        [&] { suffix[work.first] = work.second->leave (); });
+          std::erase (suffix, nullptr);
           for (auto &record : suffix) {
-              record->take_over ();
+              settle_application_owned (step_name, failure, [&] { record->take_over (); });
               auto &owned =
                 std::get<serial_application_admission_t::durable_t> (record->admission.reservation);
               owned.supply.emplace<serial_application_admission_t::initial_t> ();
               if (auto retire = std::exchange (record->retire_invocation, {}))
-                  retire (result_t<void>::success ());
+                  settle_application_owned (step_name, failure,
+                                            [&] { retire (result_t<void>::success ()); });
           }
+          if (failure)
+              report_deferred_error (step_name, failure);
           if (shared_spot_gate ())
               (void) submit_control (
                 [actor = shared_from_this ()] { actor->_spot_gate->disconnect_actor_head (actor); },
@@ -2128,17 +2148,19 @@ task_t<bool> serial_execution_queue_t::release_relocation_seal (
             lock.lock ();
         if (_relocation_seal != binding)
             return false;
+        std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
         {
             std::unique_lock producer (_mutex, std::defer_lock);
             if (!lock.owns_lock ())
                 producer.lock ();
             std::atomic_store (&_relocation_seal,
                                std::shared_ptr<stateful::relocation_seal_binding_t>{});
+            if (_lane_policy.owns_spot_gate ())
+                actors = gate_actors_locked ();
         }
         // A sealed Actor had no start to place in the gate's order.
-        if (_lane_policy.owns_spot_gate ())
-            for (const auto &actor : gate_actors ())
-                connect_actor_head (actor);
+        for (const auto &actor : actors)
+            connect_actor_head (actor);
         return schedule_drain_locked ({});
     });
 }
@@ -3195,17 +3217,19 @@ void serial_execution_queue_t::run_shared_gate ()
             break;
         if (prepared)
             continue;
-        if (_active == 0 && has_ready_locked ()) {
+        std::optional<work_item_t> item;
+        if (_active == 0)
+            item = take_next_locked ();
+        if (item) {
             if (!_claim_started_at)
                 _claim_started_at = std::chrono::steady_clock::now ();
-            auto item = take_next_locked ();
             ++_active;
-            _active_lane = item.lane;
-            _active_bytes = item.byte_cost;
-            if (item.actor_mailbox)
-                execute_actor_head (std::move (item));
+            _active_lane = item->lane;
+            _active_bytes = item->byte_cost;
+            if (item->actor_mailbox)
+                execute_actor_head (std::move (*item));
             else
-                execute_item (std::move (item));
+                execute_item (std::move (*item));
             if (current_shared_gate != this)
                 break;
             continue;
@@ -3257,12 +3281,10 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                                std::function<void ()> resume)
 {
     auto *const starting = std::get_if<new_handler_t> (&origin);
-    // The caller holds this queue's mutex, which every change of its own seal takes.
-    const auto sealed = [this] {
-        return shared_spot_gate () ? relocation_sealed () : bool (_relocation_seal);
-    };
+    // The caller holds this queue's mutex, which every change of its own seal takes. Work
+    // returned to a sealed queue arrives as its record; no other work goes ahead of it.
     if (options.lane == serial_work_lane_t::application && starting
-        && (execution_paused () || ((options.withdraw || options.relocatable) && sealed ())))
+        && (execution_paused () || (_relocation_seal && !options.application_record)))
         return false;
     if (starting) {
         starting->withdraw = std::move (options.withdraw);
@@ -3595,9 +3617,9 @@ void serial_execution_queue_t::activate_turn_locked (work_item_t &item) noexcept
     item.cancel = {};
 }
 
-serial_work_lane_t serial_execution_queue_t::select_next_lane_locked () noexcept
+serial_work_lane_t
+serial_execution_queue_t::select_next_lane_locked (bool application_ready) noexcept
 {
-    const bool application_ready = next_application_locked ().ready;
     const auto lifecycle_next = next_lifecycle_locked ();
     const bool lifecycle_ready =
       _suspended_lifecycle
@@ -3616,21 +3638,27 @@ serial_work_lane_t serial_execution_queue_t::select_next_lane_locked () noexcept
     return selected_lane;
 }
 
-serial_execution_queue_t::work_item_t
+std::optional<serial_execution_queue_t::work_item_t>
 serial_execution_queue_t::take_next_locked (std::optional<serial_work_lane_t> forced_lane)
 {
-    const auto selected_lane = forced_lane.value_or (select_next_lane_locked ());
-    const bool application_ready = next_application_locked ().ready;
+    const auto application = next_application_locked ();
+    const auto selected_lane = forced_lane.value_or (select_next_lane_locked (application.ready));
     const auto lifecycle_next = next_lifecycle_locked ();
+    const bool ready =
+      selected_lane == serial_work_lane_t::application ? application.ready
+      : _suspended_lifecycle
+        ? bool (_suspended_lifecycle->work) || bool (_suspended_lifecycle->suspended_completion)
+        : lifecycle_next != _lifecycle.queue.end ();
+    if (!ready)
+        return std::nullopt;
     work_item_t item;
     if (selected_lane == serial_work_lane_t::lifecycle && _suspended_lifecycle) {
         item = std::move (*_suspended_lifecycle);
         _suspended_lifecycle.reset ();
     } else {
         auto &queue = lane_locked (selected_lane).queue;
-        const auto next = selected_lane == serial_work_lane_t::lifecycle
-                            ? lifecycle_next
-                            : next_application_locked ().next;
+        const auto next =
+          selected_lane == serial_work_lane_t::lifecycle ? lifecycle_next : application.next;
         mutate_fifo_locked (
           lane_locked (selected_lane),
           [&] {
@@ -3642,7 +3670,7 @@ serial_execution_queue_t::take_next_locked (std::optional<serial_work_lane_t> fo
     activate_turn_locked (item);
     if (selected_lane == serial_work_lane_t::lifecycle) {
         ++_lifecycle_streak;
-        if (application_ready && _lifecycle_streak >= _options.lifecycle_burst_limit)
+        if (application.ready && _lifecycle_streak >= _options.lifecycle_burst_limit)
             _lifecycle_debt = true;
     } else {
         _lifecycle_streak = 0;
@@ -3660,7 +3688,7 @@ void serial_execution_queue_t::connect_actor_head (
         || (!actor->has_ready_locked ()
             && actor->next_application_locked ().next == actor->_application.queue.end ()))
         return;
-    const auto lane = actor->select_next_lane_locked ();
+    const auto lane = actor->select_next_lane_locked (actor->next_application_locked ().ready);
     const auto already_queued = [&actor] (const lane_state_t &ready_lane) {
         return std::find_if (
                  ready_lane.queue.begin (), ready_lane.queue.end (),
@@ -3714,11 +3742,16 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
             spot_complete ([] {});
             return;
         }
-        if (actor->select_next_lane_locked () != lane) {
+        if (actor->select_next_lane_locked (actor->next_application_locked ().ready) != lane) {
             spot_complete ([this, actor] { connect_actor_head (actor); });
             return;
         }
-        auto actor_item = std::make_shared<work_item_t> (actor->take_next_locked (lane));
+        auto taken = actor->take_next_locked (lane);
+        if (!taken) {
+            spot_complete ([] {});
+            return;
+        }
+        auto actor_item = std::make_shared<work_item_t> (std::move (*taken));
         actor_item->completion = {};
         ++actor->_active;
         actor->_active_lane = actor_item->lane;
@@ -3790,7 +3823,8 @@ void serial_execution_queue_t::drain_loop ()
             _draining = true;
             return;
         }
-        if (!has_ready_locked ()) {
+        auto next = take_next_locked ();
+        if (!next) {
             _draining = false;
             _claim_started_at.reset ();
             if (_active == 0)
@@ -3798,7 +3832,7 @@ void serial_execution_queue_t::drain_loop ()
             return;
         }
         _draining = true;
-        item = take_next_locked ();
+        item = std::move (*next);
         ++_active;
         _active_lane = item.lane;
         _active_bytes = item.byte_cost;
@@ -4023,20 +4057,22 @@ void serial_execution_queue_t::complete_one (std::string name,
         const bool claim_expired =
           _options.owner_time_budget.count () != 0 && _claim_started_at
           && std::chrono::steady_clock::now () - *_claim_started_at >= _options.owner_time_budget;
-        if (has_ready_locked ()) {
-            if (allow_inline_claim && !claim_expired) {
-                _draining = true;
-                next_item = take_next_locked ();
-                ++_active;
-                _active_lane = next_item.lane;
-                _active_bytes = next_item.byte_cost;
-                execute_next = true;
-            } else {
-                _draining = false;
-                if (claim_expired)
-                    _claim_started_at.reset ();
-                schedule_drain_locked ({});
-            }
+        const bool inline_claim = allow_inline_claim && !claim_expired;
+        std::optional<work_item_t> next;
+        if (inline_claim)
+            next = take_next_locked ();
+        if (next) {
+            _draining = true;
+            next_item = std::move (*next);
+            ++_active;
+            _active_lane = next_item.lane;
+            _active_bytes = next_item.byte_cost;
+            execute_next = true;
+        } else if (!inline_claim && has_ready_locked ()) {
+            _draining = false;
+            if (claim_expired)
+                _claim_started_at.reset ();
+            schedule_drain_locked ({});
         } else {
             _draining = false;
             _claim_started_at.reset ();

@@ -1124,6 +1124,12 @@ raw_stateful_dispatch_t::claim_turn (const object_ref_t &owner,
     // Claim copies that summary; commit already removed its payload bytes.
     auto frozen = pending->second.frozen;
     auto accepted_owner = std::exchange (turn.accepted_owner, {});
+    // Work that its queue gave to a relocation and got back is still in its accepted form.
+    if (accepted_owner && !turn.application_record && !turn.frozen_record && turn.payload.empty ())
+        if (auto &returned = accepted_owner->payload ()) {
+            turn = std::move (*returned);
+            returned.reset ();
+        }
     auto &transport = pending->second.transport;
     if (transport.application_permit
         && (*transport.application_permit

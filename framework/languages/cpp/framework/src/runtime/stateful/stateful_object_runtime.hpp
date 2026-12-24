@@ -355,12 +355,16 @@ class stateful_object_runtime_t
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
     // Relocation flow §4.2 cut S of the participants' actual execution owner. In one producer
     // step it binds the attempt and takes the accepted, unstarted originals; it returns after
-    // those originals entered their source FIFOs ahead of later ingress. The result holds the
-    // owner's exported native suffix per participant, merged like the Actor suffix, or nullopt
-    // when the attempt did not bind. Without a configured owner the attempt binds on the lane.
+    // those originals entered their source FIFOs ahead of later ingress. The last argument
+    // receives the owner's exported native suffix per participant, merged like the Actor suffix.
+    // The seal attempt owns it from the moment a queue gives it up, also when the cut fails.
+    // Returns false when accepted work stays behind. Without a configured owner the attempt
+    // binds on the lane.
     using relocation_source_cut_t =
-      std::function<task_t<std::optional<std::vector<std::vector<turn_record_t>>>> (
-        std::vector<object_ref_t>, std::shared_ptr<relocation_seal_binding_t>, std::stop_token)>;
+      std::function<task_t<bool> (std::vector<object_ref_t>,
+                                  std::shared_ptr<relocation_seal_binding_t>,
+                                  std::stop_token,
+                                  std::vector<std::vector<turn_record_t>> &)>;
 
     stateful_object_runtime_t ();
     const std::shared_ptr<detail::actor_transfer_coordinator_t> &actor_transfers () const noexcept

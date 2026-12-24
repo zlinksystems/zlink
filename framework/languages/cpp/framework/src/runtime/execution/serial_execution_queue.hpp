@@ -209,10 +209,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // the producer boundary. A relocation cut (relocation flow §4.2) passes producer_cut,
     // which encloses that step in its own producer boundary (mailbox before this queue's
     // producer mutex) and returns false when it does not run it; published records not yet
-    // imported are taken from their nodes too. binding seals this queue. The cut does not run
-    // while this queue or an Actor queue on its gate holds unstarted application work that
-    // cannot leave with the relocation.
-    using producer_cut_t = std::function<bool (const std::function<void ()> &)>;
+    // imported are taken from their nodes too. binding seals this queue, or marks the cut of an
+    // Actor that its Spot's seal already stops. While the queue, or an Actor queue on its gate,
+    // holds unstarted application work that cannot leave with the relocation, the step takes
+    // nothing, seals nothing and returns false.
+    using producer_cut_t = std::function<bool (const std::function<bool ()> &)>;
     task_t<std::vector<std::shared_ptr<serial_application_record_t>>>
     take_application_suffix (std::function<void ()> seal = {},
                              producer_cut_t producer_cut = {},
@@ -453,9 +454,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     bool resume_suspended_owned (const std::shared_ptr<serial_turn_handle_impl_t> &turn,
                                  std::function<void ()> work);
     bool prepare_application_head_owned ();
-    bool application_can_leave_owned ();
+    // Whether this queue or an Actor queue on its gate holds unstarted application work that
+    // cannot leave with a relocation. The execution owner asks it under _mutex.
+    bool holds_bound_application_locked () const;
     // The Actor queues whose application work runs through this gate.
-    std::vector<std::shared_ptr<serial_execution_queue_t>> gate_actors () const;
+    std::vector<std::shared_ptr<serial_execution_queue_t>> gate_actors_locked () const;
     std::pair<runtime::handler_entry_t, std::function<void ()>>
     accept_application_locked (work_item_t &item, bool tail_blocks) noexcept;
     bool application_tail_blocks () const noexcept;
@@ -526,8 +529,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
         bool ready;
     };
     application_selection_t next_application_locked () noexcept;
-    work_item_t take_next_locked (std::optional<serial_work_lane_t> forced_lane = {});
-    serial_work_lane_t select_next_lane_locked () noexcept;
+    // Asks once what may start and takes that item, or none. Execution, readiness and another
+    // queue's seal can change between two questions.
+    std::optional<work_item_t>
+    take_next_locked (std::optional<serial_work_lane_t> forced_lane = {});
+    serial_work_lane_t select_next_lane_locked (bool application_ready) noexcept;
     template <typename Callback>
     void settle_application_owned (const std::string &name,
                                    std::exception_ptr &primary,

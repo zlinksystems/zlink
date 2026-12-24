@@ -1020,9 +1020,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     // Relocation flow §4.2 cut S of a source seal (stateful_object_runtime_t
     // relocation_source_cut_t). It runs in the queue that seals the unit, the Spot's or the
     // lone Actor's, and takes from every participant's queue.
-    task_t<std::optional<std::vector<std::vector<stateful::turn_record_t>>>>
+    task_t<bool>
     cut_relocation_source (std::vector<stateful::object_ref_t> participants,
-                           std::shared_ptr<stateful::relocation_seal_binding_t> binding);
+                           std::shared_ptr<stateful::relocation_seal_binding_t> binding,
+                           std::vector<std::vector<stateful::turn_record_t>> &exported);
     // Opens the participants' seal and returns their restored work to their queues in order.
     static task_t<void>
     reopen_relocation_source (public_host_runtime_t *self,
@@ -1587,7 +1588,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     accepted_publish (receive_record_t record,
                       std::vector<zlink::message_t> parts,
                       handler_entry_t admission) const;
-    void name_publish_source (stateful::turn_record_t &turn) const;
+    void name_publish_source (serial_application_record_t &publish) const;
     task_t<void> ingest_cut_original (stateful::object_ref_t owner,
                                       mesh::service_mailbox_record_t original);
     // dispatch is the query of the shared original application, which stays read-only until

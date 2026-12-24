@@ -185,31 +185,104 @@ TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_l
         };
         gate->set_application_start_policy ([] (const auto &) { return false; });
         ASSERT_TRUE (post (*gate, 1, true));
-        ASSERT_TRUE (post (on_actor ? *actor : *gate, 2, false));
+        if (on_actor)
+            ASSERT_TRUE (post (*actor, 2, false));
         ASSERT_TRUE (post (*gate, 3, true));
         worker.run_all ();
         auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
         bool cut_ran = false;
         auto cut = gate->take_application_suffix (
           [&] { binding->bound.store (true, std::memory_order_release); },
-          [&] (const std::function<void ()> &step) {
+          [&] (const std::function<bool ()> &step) {
               cut_ran = true;
-              step ();
-              return true;
+              // Work accepted until the step runs is part of its decision.
+              if (!on_actor)
+                  EXPECT_TRUE (post (*gate, 2, false));
+              return step ();
           },
           binding);
         worker.run_until (cut);
         EXPECT_TRUE (cut.result ().value ().empty ());
-        EXPECT_FALSE (cut_ran);
+        EXPECT_TRUE (cut_ran);
         EXPECT_FALSE (binding->bound.load (std::memory_order_acquire));
         EXPECT_FALSE (gate->relocation_sealed ());
         gate->set_application_start_policy ({});
         worker.run_all ();
-        EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
+        EXPECT_EQ (ran, on_actor ? (std::vector<int>{1, 2, 3}) : (std::vector<int>{1, 3, 2}));
         gate->drain ();
         actor.reset ();
         worker.run_all ();
     }
+}
+
+// Relocation flow §4.2: a member Actor behind its Spot's seal gives up all of its work or none.
+TEST (FrameworkRelocationSealContract, relocation_member_keeps_work_it_cannot_give_up_whole)
+{
+    using namespace zlink::framework::runtime;
+    zlink::framework::test::manual_internal_scheduler_t worker;
+    auto gate = std::make_shared<serial_execution_queue_t> (
+      worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+      serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<serial_execution_queue_t> (worker);
+    actor->attach_spot_gate (gate);
+    auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+    auto sealing = gate->take_application_suffix (
+      [&] { binding->bound.store (true, std::memory_order_release); }, {}, binding);
+    worker.run_until (sealing);
+    ASSERT_TRUE (gate->relocation_sealed ());
+
+    std::vector<int> ran;
+    for (const int item : {1, 2, 3}) {
+        serial_work_options_t options;
+        if (item != 2) {
+            options.application_record = std::make_shared<serial_application_record_t> ();
+            options.application_record->payload ().emplace ();
+        }
+        ASSERT_TRUE (
+          actor->try_post ("item", [&ran, item] { ran.push_back (item); }, std::move (options)));
+    }
+    bool complete = true;
+    auto cut = actor->take_application_suffix (
+      {}, [&] (const std::function<bool ()> &step) { return complete = step (); }, binding);
+    worker.run_until (cut);
+    EXPECT_FALSE (complete);
+    EXPECT_TRUE (cut.result ().value ().empty ());
+    auto released = gate->release_relocation_seal (binding);
+    worker.run_until (released);
+    ASSERT_TRUE (released.result ().value ());
+    worker.run_all ();
+    EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
+    gate->drain ();
+    actor.reset ();
+    worker.run_all ();
+}
+
+// Handler turn and execution gate: a queue starts the item it selected. Whether an item may start
+// can change at any time, so the queue does not ask again before it takes the item.
+TEST (FrameworkRelocationSealContract, queue_starts_the_item_it_selected)
+{
+    using namespace zlink::framework::runtime;
+    for (const bool shared : {false, true})
+        for (int allowed = 0; allowed != 8; ++allowed) {
+            SCOPED_TRACE (testing::Message () << "shared=" << shared << " allowed=" << allowed);
+            zlink::framework::test::manual_internal_scheduler_t worker;
+            auto queue = std::make_shared<serial_execution_queue_t> (
+              worker, serial_execution_queue_options_t{},
+              serial_execution_queue_t::error_handler_t{},
+              shared ? serial_lane_policy_t::spot_wide ()
+                     : serial_lane_policy_t::per_actor_spot ());
+            int asked = 0, ran = 0;
+            queue->set_application_start_policy ([&] (const auto &) { return ++asked <= allowed; });
+            worker.run_all ();
+            ASSERT_TRUE (queue->try_post ("item", [&ran] { ++ran; }));
+            worker.run_all ();
+            queue->set_application_start_policy ({});
+            worker.run_all ();
+            EXPECT_EQ (ran, 1);
+            EXPECT_EQ (queue->pending_count (), 0u);
+            queue->drain ();
+            worker.run_all ();
+        }
 }
 
 // Relocation flow §4.4: a publish that waits in the Spot's queue leaves in its place, and a sealed
@@ -328,6 +401,78 @@ TEST (FrameworkRelocationSealContract, relocation_cut_takes_mailbox_publishes_in
     }
     EXPECT_EQ (saved, (std::vector<std::string>{"first", "message", "last"}));
     mailbox.bind_application_dispatch ({}, {});
+    ASSERT_EQ (
+      host->objects ().abort_relocation_before_cutover (sealed.seal.token).result ().value (),
+      stateful::stateful_error_t::none);
+    host->close ();
+}
+
+// Relocation flow §4.2, §4.4: the mailbox accepted a publish that its consumer still carries to
+// the Spot's queue. The cut waits for it, and it precedes the later publishes.
+TEST (FrameworkRelocationSealContract, relocation_cut_waits_for_a_publish_on_its_way_to_the_queue)
+{
+    using namespace zlink::framework::runtime;
+    using access_t = host::public_host_runtime_test_access_t;
+    auto host = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = test_descriptor ("\x01"),
+        .runtime_failures = std::make_shared<runtime_failure_collector_t> ()}});
+    const auto lease = std::make_shared<const location_owner_token_t> (
+      location_owner_token_t{"relocating-owner", 3});
+    host->configure_stateful_dispatch ([lease] { return lease; });
+    const std::vector<stateful::object_ref_t> participants{
+      {stateful::object_kind_t::user_spot, "publish-spot", 1, 1, "mesh", "source"}};
+    const auto &spot = participants.front ();
+    const auto created = begin_reserved_object (host->objects (), spot, "room", {});
+    ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
+    std::vector<mesh::service_mailbox_record_t> publishes;
+    for (const char *topic : {"first", "last"}) {
+        host::local_application_dispatch_t dispatch;
+        dispatch.owner.owner_kind = host::owner_kind_t::spot;
+        dispatch.owner.spot_id = spot.key;
+        dispatch.record.kind = host::record_kind_t::spot_multicast;
+        dispatch.record.channel_name = "events";
+        dispatch.record.topic = topic;
+        dispatch.record.spot_route = protocol::spot_route_fence_t{spot.key, 1, {1}, 1, 1, 3};
+        dispatch.parts.push_back (zlink::message_t::from ("published"));
+        publishes.emplace_back ().application.emplace (std::move (dispatch));
+    }
+    const auto claim = zlink::framework::test::publish_stateful_claims (host->transport (), spot,
+                                                                        std::move (publishes));
+
+    std::promise<void> entered, release;
+    auto carrying = entered.get_future ();
+    auto released = release.get_future ();
+    const mesh::service_mailbox_t::application_dispatch_t carry =
+      [&] (const auto &, host::receive_record_t &record, std::vector<zlink::message_t> parts,
+           auto) {
+          entered.set_value ();
+          released.wait ();
+          // The Spot's queue was sealed meanwhile and refuses the publish.
+          record.application_record = std::make_shared<serial_application_record_t> ();
+          record.application_record->payload () = stateful::accepted_publish_turn (
+            record.channel_name, record.topic, {},
+            protocol::application_payload_t::from_parts (std::move (parts)));
+      };
+    auto dispatching = std::async (std::launch::async, [&] {
+        return access_t::dispatch_claim (*host, claim, carry).result ().value ();
+    });
+    carrying.wait ();
+    auto sealing = host->objects ().try_seal_relocation_aggregate (participants);
+    EXPECT_TRUE (eventually ([&] { return claim->cut_awaits_handover (); }));
+    EXPECT_FALSE (sealing.await_ready ());
+    release.set_value ();
+    EXPECT_EQ (dispatching.get (), 1u);
+
+    const auto sealed = sealing.result ().value ();
+    ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
+    std::vector<std::string> saved;
+    for (const auto &turn : sealed.seal.participants.front ().pending_application) {
+        ASSERT_TRUE (turn.frozen_record);
+        saved.push_back (protocol::project_saved_record (*turn.frozen_record).topic);
+    }
+    EXPECT_EQ (saved, (std::vector<std::string>{"first", "last"}));
+    EXPECT_EQ (claim->outstanding (), 0u) << "the mailbox gets every credit back";
     ASSERT_EQ (
       host->objects ().abort_relocation_before_cutover (sealed.seal.token).result ().value (),
       stateful::stateful_error_t::none);
@@ -524,12 +669,13 @@ TEST (FrameworkRelocationSealContract, cut_exception_preserves_cause_after_abort
       stateful::object_kind_t::user_spot, "spot", 1, 1, "mesh", "source"};
     const auto created = begin_reserved_object (objects, spot, "room", {});
     ASSERT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
-    objects.configure_relocation_cut (
-      [] (auto, auto,
-          auto) -> task_t<std::optional<std::vector<std::vector<stateful::turn_record_t>>>> {
-          throw std::runtime_error ("source cut failed");
-          co_return std::nullopt;
-      });
+    objects.configure_relocation_cut ([] (auto, auto, auto, auto &exported) -> task_t<bool> {
+        // The queue gave this item up before the cut failed.
+        auto &turn = exported.front ().emplace_back ();
+        turn.accepted_owner = std::make_shared<runtime::serial_application_record_t> ();
+        throw std::runtime_error ("source cut failed");
+        co_return false;
+    });
     const auto failed = objects.try_seal_relocation_aggregate ({spot}).result ();
     ASSERT_FALSE (failed.has_value ());
     try {
@@ -540,6 +686,8 @@ TEST (FrameworkRelocationSealContract, cut_exception_preserves_cause_after_abort
         EXPECT_STREQ (error.what (), "source cut failed");
     }
     EXPECT_TRUE (objects.find (spot.kind, spot.key, stateful::object_state_t::ready));
+    EXPECT_EQ (objects.pending (spot, stateful::turn_domain_t::application), 1u)
+      << "the source keeps what its queue gave up";
 }
 
 TEST (FrameworkRelocationSealContract, cut_local_exception_reports_original_cause)

@@ -1482,10 +1482,10 @@ task_t<void> public_host_runtime_t::reopen_relocation_source (
             (void) co_await self->dispatch_stateful_owner (participant, resume);
 }
 
-task_t<std::optional<std::vector<std::vector<stateful::turn_record_t>>>>
-public_host_runtime_t::cut_relocation_source (
+task_t<bool> public_host_runtime_t::cut_relocation_source (
   std::vector<stateful::object_ref_t> participants,
-  std::shared_ptr<stateful::relocation_seal_binding_t> binding)
+  std::shared_ptr<stateful::relocation_seal_binding_t> binding,
+  std::vector<std::vector<stateful::turn_record_t>> &exported)
 {
     const auto [locate, resume] = co_await _lifecycle_configuration_lane.run_task (
       [this] { return std::pair{_relocation_gate, _relocation_resume}; });
@@ -1535,89 +1535,109 @@ public_host_runtime_t::cut_relocation_source (
         }
     };
     std::optional<std::vector<std::vector<mesh::service_mailbox_record_t>>> taken;
+    std::vector<task_t<void>> handovers;
     const auto bind = [&binding] { binding->bound.store (true, std::memory_order_release); };
     // Producer order: the mailbox, then the owner's own producer boundary inside step.
-    const auto cut = [&] (const std::function<void ()> &step) {
-        taken = _transport->mailbox ().cut_owners (owners, admits, step);
+    const auto cut = [&] (const std::function<bool ()> &step) {
+        taken = _transport->mailbox ().cut_owners (owners, admits, step, &handovers);
         return taken.has_value ();
     };
-    std::vector<std::vector<std::shared_ptr<runtime::serial_application_record_t>>> suffixes (
-      participants.size ());
+    using suffix_t = std::vector<std::shared_ptr<runtime::serial_application_record_t>>;
+    // An exported turn holds its accepted owner. The seal freezes it, or the source claims it
+    // back, so a failed conversion never leaves it without an owner.
+    const auto give = [&] (std::size_t index, suffix_t suffix) {
+        const bool actor = participants[index].kind == stateful::object_kind_t::actor;
+        exported[index].reserve (suffix.size ());
+        for (auto &record : suffix) {
+            name_publish_source (*record);
+            auto &turn = exported[index].emplace_back ();
+            const auto *identity = record->identity ();
+            const auto *invocation = record->invocation ();
+            if (identity)
+                turn.application_payload_bytes = identity->application_payload_bytes;
+            if (!turn.application_payload_bytes && invocation)
+                turn.application_payload_bytes = invocation->first.size ();
+            if (actor && identity) {
+                // An Actor's ingress sequence orders its suffix among the turns not claimed yet.
+                turn.sequence = identity->sequence;
+                turn.actor_admitted_at = identity->actor_admitted_at;
+            }
+            turn.accepted_owner = std::move (record);
+        }
+    };
     const auto &owner = participants[gate_index];
     if (gate && owner.kind != stateful::object_kind_t::actor)
-        suffixes[gate_index] = co_await gate->take_application_suffix (bind, cut, binding);
+        give (gate_index, co_await gate->take_application_suffix (bind, cut, binding));
     else
-        (void) cut (bind);
+        (void) cut ([&bind] {
+            bind ();
+            return true;
+        });
     // A lone Actor's queue returns mailbox credit under its own mutex, so its seal follows the
     // mailbox cut. Its ingress enters through the source FIFO, which the cut already bound.
     if (gate && taken && owner.kind == stateful::object_kind_t::actor)
-        suffixes[gate_index] = co_await gate->take_application_suffix ({}, {}, binding);
-    // Originals accepted before the cut enter their source FIFOs in mailbox order, ahead of
-    // the ingress held after it; each keeps its reply route and mailbox credit.
-    if (taken)
+        give (gate_index, co_await gate->take_application_suffix ({}, {}, binding));
+    bool complete = taken && (!gate || gate->relocation_sealed ());
+    if (taken) {
+        // A publish on its way from the mailbox to the queue precedes the originals taken here.
+        for (auto &handover : handovers)
+            co_await handover;
+        // Originals accepted before the cut enter their source FIFOs in mailbox order, ahead of
+        // the ingress held after it; each keeps its reply route and mailbox credit.
         for (std::size_t index = 0; index != participants.size (); ++index)
             for (auto &original : (*taken)[index])
                 co_await ingest_cut_original (participants[index], std::move (original));
-    if (!taken || (gate && !gate->relocation_sealed ())) {
-        // The host result carries no cause, so the host log keeps it.
+    }
+    // The seal stops the member Actors too, so their queues give up their work behind it.
+    for (std::size_t index = 0; complete && index != participants.size (); ++index) {
+        if (!queues[index] || queues[index] == gate)
+            continue;
+        const auto step = [&complete] (const std::function<bool ()> &take) {
+            complete = take ();
+            return complete;
+        };
+        give (index, co_await queues[index]->take_application_suffix ({}, step, binding));
+    }
+    // The host result carries no cause, so the host log keeps it.
+    if (!complete)
         _options.mesh.runtime_failures->report_diagnostic (std::make_exception_ptr (
           std::runtime_error ("Relocation source '" + owner.key
                               + "' holds accepted work that cannot leave with it")));
-        co_return std::nullopt;
-    }
-    // The seal stops the member Actors too, so their queues give up their work behind it.
-    for (std::size_t index = 0; index != participants.size (); ++index)
-        if (queues[index] && queues[index] != gate)
-            suffixes[index] = co_await queues[index]->take_application_suffix ();
-    // Each exported record keeps its accepted owner.
-    std::vector<std::vector<stateful::turn_record_t>> exported (participants.size ());
-    for (std::size_t index = 0; index != participants.size (); ++index) {
-        // An Actor's ingress sequence orders its suffix among the turns not claimed yet.
-        const bool actor = participants[index].kind == stateful::object_kind_t::actor;
-        for (auto &record : suffixes[index]) {
-            stateful::turn_record_t turn;
-            if (record->invocation () && !actor)
-                turn.application_payload_bytes = record->invocation ()->first.size ();
-            else if (record->payload ()) {
-                turn = std::move (*record->payload ());
-                record->payload ().reset ();
-                name_publish_source (turn);
-            }
-            turn.accepted_owner = std::move (record);
-            exported[index].push_back (std::move (turn));
-        }
-    }
-    co_return exported;
+    co_return complete;
 }
 
 task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t owner,
                                                          mesh::service_mailbox_record_t original)
 {
-    if (!original.application) {
-        auto retained = co_await _objects.retained_relocation_source (owner);
-        (void) co_await _stateful_dispatch->ingest_claimed (std::move (owner), std::move (original),
-                                                            std::move (retained));
-        co_return;
-    }
-    if (is_unqueued_publish (original.application->record)) {
-        const auto credit = std::exchange (original.transferred, {});
-        auto publish = std::move (*original.application);
-        handler_entry_t admission (std::move (original.before_application_handler),
-                                   original.application_permit
-                                     ? std::move (*original.application_permit)
-                                     : std::move (publish.application_permit));
-        co_await hold_publish (std::move (owner),
-                               accepted_publish (std::move (publish.record),
-                                                 std::move (publish.parts), std::move (admission)),
-                               true);
-        if (credit)
-            (void) credit ();
-        co_return;
-    }
     std::optional<mesh::service_mailbox_record_t> taken;
     std::optional<messaging::request_wire_failure_t> failure;
+    // A credit settles once, whoever returns it.
+    const auto credit = original.transferred;
     taken.emplace (std::move (original));
     try {
+        if (!taken->application) {
+            auto retained = co_await _objects.retained_relocation_source (owner);
+            auto moving = std::move (*taken);
+            taken.reset ();
+            (void) co_await _stateful_dispatch->ingest_claimed (
+              std::move (owner), std::move (moving), std::move (retained));
+            co_return;
+        }
+        if (is_unqueued_publish (taken->application->record)) {
+            auto &publish = *taken->application;
+            handler_entry_t admission (std::move (taken->before_application_handler),
+                                       taken->application_permit
+                                         ? std::move (*taken->application_permit)
+                                         : std::move (publish.application_permit));
+            co_await hold_publish (std::move (owner),
+                                   accepted_publish (std::move (publish.record),
+                                                     std::move (publish.parts),
+                                                     std::move (admission)),
+                                   true);
+            if (credit)
+                (void) credit ();
+            co_return;
+        }
         auto query = local_application_query (*taken->application);
         auto application = taken->application.retain ();
         auto source = taken->source_original;
@@ -1642,10 +1662,7 @@ task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t 
           framework_error_kind_t::internal_failure);
     }
     // A rejected original is answered once from the record this ingress still owns.
-    if (!taken)
-        co_return;
-    const auto credit = std::exchange (taken->transferred, {});
-    if (failure && !taken->source_routing_id.empty () && taken->correlation)
+    if (taken && failure && !taken->source_routing_id.empty () && taken->correlation)
         (void) _transport->reply_failure (*taken, failure->terminal_result, failure->failure_code);
     if (credit)
         (void) credit ();

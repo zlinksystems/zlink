@@ -163,23 +163,24 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
     // Relocation flow §4.2 cut S: the actual execution owner binds the attempt in the step
     // that takes the participants' accepted, unstarted originals.
     if (plan.cut) {
-        std::optional<std::vector<std::vector<turn_record_t>>> exported;
+        std::vector<std::vector<turn_record_t>> exported (plan.keys.size ());
+        bool complete = false;
         std::exception_ptr cut_error;
         try {
-            exported = co_await plan.cut (plan.sources, plan.binding, cancellation);
+            complete = co_await plan.cut (plan.sources, plan.binding, cancellation, exported);
         }
         catch (...) {
             cut_error = std::current_exception ();
         }
+        // Whatever left a queue is in its source FIFO before the attempt goes on or aborts.
+        for (std::size_t index = 0; index != exported.size (); ++index)
+            co_await adopt_suffix (index, exported[index]);
         if (cut_error) {
             (void) co_await conflict ();
             std::rethrow_exception (cut_error);
         }
-        if (!exported || !plan.binding->bound.load (std::memory_order_acquire))
+        if (!complete || !plan.binding->bound.load (std::memory_order_acquire))
             co_return co_await conflict ();
-        for (std::size_t index = 0; index != exported->size () && index != plan.keys.size ();
-             ++index)
-            co_await adopt_suffix (index, (*exported)[index]);
     } else {
         plan.binding->bound.store (true, std::memory_order_release);
     }

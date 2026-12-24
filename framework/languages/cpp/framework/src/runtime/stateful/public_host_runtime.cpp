@@ -281,6 +281,22 @@ protocol::spot_message_header_t local_spot_header (const local_application_dispa
 }
 } // namespace
 
+// Ends the handover of the original that the dispatcher took from its claim, on every path.
+struct handover_guard_t
+{
+    handover_guard_t () = default;
+    handover_guard_t (handover_guard_t &&) noexcept = default;
+    ~handover_guard_t () { end (); }
+
+    void end () noexcept
+    {
+        if (const auto owned = std::exchange (claim, {}))
+            owned->end_handover ();
+    }
+
+    std::shared_ptr<mesh::service_mailbox_claim_t> claim;
+};
+
 // Dispatcher storage of one claim: taken originals keep request reply tokens alive
 // without another allocation; retained marks a downstream owner of the credit.
 struct application_claim_batch_t
@@ -547,8 +563,9 @@ void public_host_runtime_t::configure_stateful_dispatch (
     // The source seal cut takes accepted originals through this stateful dispatch.
     _objects.configure_relocation_cut (
       [this] (std::vector<stateful::object_ref_t> participants,
-              std::shared_ptr<stateful::relocation_seal_binding_t> binding, std::stop_token) {
-          return cut_relocation_source (std::move (participants), std::move (binding));
+              std::shared_ptr<stateful::relocation_seal_binding_t> binding, std::stop_token,
+              std::vector<std::vector<stateful::turn_record_t>> &exported) {
+          return cut_relocation_source (std::move (participants), std::move (binding), exported);
       });
 }
 
@@ -1882,8 +1899,11 @@ public_host_runtime_t::dispatch_application_claim (
                 return ingress_owner (shared_from_this (), batch,
                                       std::get<stateful::claimed_ingress_t> (std::move (*kept)));
             }
-            if (auto *taken = std::get_if<mesh::service_mailbox_record_t> (&step))
+            handover_guard_t handover;
+            if (auto *taken = std::get_if<mesh::service_mailbox_record_t> (&step)) {
+                handover.claim = claim;
                 entry.original.emplace (std::move (*taken));
+            }
             if (!entry.original)
                 continue;
             auto &mailbox_record = *entry.original;
@@ -1908,25 +1928,30 @@ public_host_runtime_t::dispatch_application_claim (
                 if (publish && application.record.application_record) {
                     // The Spot's queue is sealed. The claim goes on after the publish is held,
                     // so a later publish of this owner stays behind it.
-                    const auto hold =
-                      [] (
-                        std::shared_ptr<public_host_runtime_t> self,
-                        std::shared_ptr<application_claim_batch_t> batch,
-                        stateful::object_ref_t spot,
-                        std::shared_ptr<serial_application_record_t> held) -> task_t<std::size_t> {
+                    const auto hold = [] (std::shared_ptr<public_host_runtime_t> self,
+                                          std::shared_ptr<application_claim_batch_t> batch,
+                                          stateful::object_ref_t spot,
+                                          std::shared_ptr<serial_application_record_t> held,
+                                          handover_guard_t handover) -> task_t<std::size_t> {
+                        // A cut that found this publish between the mailbox and the queue waits
+                        // for it, and it joins the saved work.
+                        const bool before_cut =
+                          handover.claim && handover.claim->cut_awaits_handover ();
                         try {
-                            co_await self->hold_publish (std::move (spot), std::move (held));
+                            co_await self->hold_publish (std::move (spot), std::move (held),
+                                                         before_cut);
                         }
                         catch (...) {
                             self->_options.mesh.runtime_failures->report (
                               std::current_exception ());
                         }
+                        handover.end ();
                         ++batch->index;
                         co_return co_await self->continue_application_claim (batch, nullptr);
                     };
-                    return hold (shared_from_this (), batch,
-                                 publish_target (*application.record.spot_route),
-                                 std::move (application.record.application_record));
+                    return hold (
+                      shared_from_this (), batch, publish_target (*application.record.spot_route),
+                      std::move (application.record.application_record), std::move (handover));
                 }
                 continue;
             }
@@ -2439,12 +2464,16 @@ public_host_runtime_t::publish_target (const protocol::spot_route_fence_t &route
             zlink::routing_id_t::from (route.target_node_routing_id).to_string ()};
 }
 
-void public_host_runtime_t::name_publish_source (stateful::turn_record_t &turn) const
+void public_host_runtime_t::name_publish_source (serial_application_record_t &publish) const
 {
-    if (!turn.application_record
-        || turn.application_record->kind != protocol::frozen_record_kind_t::spot_multicast)
+    // A record that already carries an invocation was saved with its source.
+    if (publish.invocation ())
         return;
-    auto &source = turn.application_record->source;
+    auto &turn = publish.payload ();
+    if (!turn || !turn->application_record
+        || turn->application_record->kind != protocol::frozen_record_kind_t::spot_multicast)
+        return;
+    auto &source = turn->application_record->source;
     source.node_routing_id = _options.mesh.descriptor.node_routing_id;
     source.node_generation = _options.mesh.descriptor.lifecycle_generation;
     if (const auto lease = _local_lease_observation ? _local_lease_observation () : nullptr) {
@@ -2472,9 +2501,9 @@ public_host_runtime_t::hold_publish (stateful::object_ref_t spot,
 {
     // The relocation owns the publish from here, so its job permit returns.
     publish->take_over ();
+    name_publish_source (*publish);
     auto turn = std::move (*publish->payload ());
     publish->payload ().reset ();
-    name_publish_source (turn);
     turn.accepted_owner = std::move (publish);
     const bool held = co_await _objects.accept_publish_async (spot, std::move (turn), before_cut);
     // The Spot may have opened meanwhile. Its queue then takes the publish behind its own work.

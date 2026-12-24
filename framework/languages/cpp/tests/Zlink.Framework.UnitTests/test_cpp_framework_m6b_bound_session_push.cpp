@@ -394,7 +394,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             assert (pump () == mesh::raw_mesh_pump_result_t::application);
             auto &mailbox = target->transport ().mailbox ();
             auto received = mailbox.cut_owners (
-              {"bound-session:actor-a"}, [] (const auto &) { return true; }, [] {});
+              {"bound-session:actor-a"}, [] (const auto &) { return true; }, [] { return true; });
             assert (received && received->front ().size () == 1);
             auto &record = received->front ().front ();
             assert (record.parts ().size () == 2);

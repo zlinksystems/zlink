@@ -282,7 +282,10 @@ TEST (FrameworkRelocationSealContract, native_spot_commit_keeps_source_gate_seal
     ASSERT_EQ (host->objects ().finalize_relocation_cutover (sealed.seal.token).result ().value (),
                stateful::stateful_error_t::none);
     int executed = 0;
-    ASSERT_TRUE (gate->try_post ("ordinary-after-commit", [&] { ++executed; }));
+    ASSERT_FALSE (gate->try_post ("ordinary-after-commit", [&] { ++executed; }));
+    serial_work_options_t options;
+    options.application_record = std::make_shared<serial_application_record_t> ();
+    ASSERT_TRUE (gate->try_post ("record-after-commit", [&] { ++executed; }, std::move (options)));
     std::promise<void> observed;
     auto completed = observed.get_future ();
     ASSERT_TRUE (worker.try_submit_internal ([&] { observed.set_value (); }));

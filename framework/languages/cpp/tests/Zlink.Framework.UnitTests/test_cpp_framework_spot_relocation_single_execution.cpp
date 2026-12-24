@@ -12,6 +12,7 @@
 #include "../support/state_lane_test_access.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -1220,18 +1221,20 @@ TEST (SpotRelocationSealedSource, CloseEndsWhatTheQueueStillHolds)
     auto moving = hosts.relocate ();
     ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
 
-    // The item arrives at the sealed queue and has nothing that could carry it to the target.
+    // A sealed queue takes no work but the records that a relocation returns to it.
     const auto queue = hosts.gate.lock ();
     ASSERT_TRUE (queue);
     constexpr int bound = 9;
+    ASSERT_FALSE (queue->try_post ("bound", [&] { scenario.record (bound, node_t::source); }));
     std::atomic_int refused{0};
     fw::runtime::serial_work_options_t options;
+    options.application_record = std::make_shared<fw::runtime::serial_application_record_t> ();
     options.completion = [&refused] (fw::result_t<void> ended) {
         if (!ended)
             ++refused;
     };
     ASSERT_TRUE (queue->try_post (
-      "bound", [&] { scenario.record (bound, node_t::source); }, std::move (options)));
+      "returned", [&] { scenario.record (bound, node_t::source); }, std::move (options)));
     scenario_t::raise (scenario.capture_release);
     scenario_t::raise (scenario.locations->release);
     ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
