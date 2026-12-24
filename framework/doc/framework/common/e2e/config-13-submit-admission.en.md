@@ -369,13 +369,16 @@ Actor relay use the same wait, Shutdown, and non-replay rule?
     Actor owner for an Actor relay.
   - A local bound Session send is submitted to the STREAM connection, so neither
     the number nor the memory of jobs stops it. As in SA-E2E-16, the server send
-    HWM is set small and the server send gate is kept closed. After the normal
-    send, more are sent one at a time until one stays pending.
+    HWM is set small and the server send gate is closed, and then sends are
+    submitted one at a time. The first send that stays pending is the send
+    under test.
   - A local Session Actor relay doesn't wait for room for a packet already
     received, so it has no pending variant.
-- Procedure: Run a normal send once for each of the four combinations.
-  A separate pending send keeps the gate closed for 3 seconds, and then
-  the source host is shut down.
+- Procedure: With the gate open, run a normal send once for each of the
+  four combinations and confirm that it was received. The pending variants
+  use separate connections. The one send under test is observed for 3
+  seconds with the gate closed, and then the source host is shut down while
+  the connection is kept.
 - Verification: Normal sends complete with no result payload, and
   target evidence appears once each. Pending sends have no terminal at
   3 seconds, end with `ShuttingDown` after Shutdown, and don't replay

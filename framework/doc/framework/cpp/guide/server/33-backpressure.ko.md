@@ -215,7 +215,7 @@ remote handler의 실행은 취소되거나 되돌려지지 않는다.
 | `SendHighWaterMark` | 상대별로 **보내려고** 보관할 수 있는 byte. `0`은 무제한 | `configure_router_socket()` |
 | `ReceiveHighWaterMark` | 상대별로 **받아서** 보관할 수 있는 byte. `0`은 무제한 | `configure_router_socket()` |
 | `core_hwm_memory_limit_bytes` · `core_hwm_budget_bytes` · `CoreHwmProfile` | Core context의 ordinary queue byte budget | root inbound-dispatch 설정 |
-| `ApplicationJobQueueProfile` · `max_queued_application_jobs` · pause/resume threshold | 상대에게 그만 보내라고 알리는 job 수의 경계. STREAM·PUB/SUB·Classic fanout에는 새로 받기를 멈추는 수 | root inbound-dispatch 설정 |
+| `ApplicationJobQueueProfile` · `max_queued_application_jobs` · pause/resume threshold | Profile이나 manual 값이 job 수를 정하고, 두 비율은 그 수에서 상대에게 알리는 경계를 계산한다. STREAM·PUB/SUB·Classic fanout은 비율이 아니라 그 수 자체에 닿으면 새로 받지 않는다 | root inbound-dispatch 설정 |
 
 Send·reply·relay와 commit된 Logical Multicast의 target별 제출에는 시간 상한과 caller cancellation이 없다.
 Route resolve와 ClientServer ready 대기도 같은 계약을 따른다. Request timeout은 outbound admission과

@@ -251,7 +251,7 @@ isn't cancelled or rolled back.
 | `SendHighWaterMark` | Bytes that can be held **to send**, per peer. `0` means unlimited | `ConfigureRouterSocket()` |
 | `ReceiveHighWaterMark` | Bytes that can be held **after receiving**, per peer. `0` means unlimited | `ConfigureRouterSocket()` |
 | `CoreHwmMemoryLimitBytes` · `CoreHwmBudgetBytes` · `CoreHwmProfile` | The Core context's ordinary-queue byte budget | root inbound-dispatch configuration |
-| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume thresholds | The number of jobs at which peers are told to stop sending. For STREAM, PUB/SUB, and Classic fanout, also the number at which they stop receiving | root inbound-dispatch configuration |
+| `ApplicationJobQueueProfile` · `MaxQueuedApplicationJobs` · pause/resume thresholds | The profile or the manual value sets a number of jobs, and the two percentages turn it into the thresholds at which peers are told. STREAM, PUB/SUB, and Classic fanout stop receiving at that number itself, not at a percentage of it | root inbound-dispatch configuration |
 
 Send, reply, relay, and each target submission of a committed Logical Multicast have no time limit
 or caller cancellation. Route resolution and ClientServer ready waits follow the same contract.

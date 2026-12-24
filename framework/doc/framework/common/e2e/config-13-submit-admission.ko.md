@@ -283,10 +283,10 @@ Session owner와 Actor owner가 local인지 remote인지에 따라 one-way termi
   - Remote 둘은 받는 host를 §3의 방법으로 `paused`로 만든다. Bound Session send에서는 Session owner가, Actor relay에서는 Actor owner가
     받는 host다.
   - Local bound Session send는 STREAM connection에 제출하므로 job의 수나 memory로 멈추지 않는다. SA-E2E-16처럼 server send HWM을 작게
-    정하고 server send gate를 닫은 채, 정상 send를 마친 뒤 하나씩 더 보내 pending으로 남는 것을 확인한다.
+    정하고 server send gate를 닫은 뒤 하나씩 제출한다. 처음으로 pending으로 남은 send가 시험할 send다.
   - Local Session Actor relay는 이미 받은 packet의 자리를 기다리지 않으므로 pending 변형이 없다.
-- 절차: 네 조합에서 정상 send를 한 번 실행한다. 별도 pending send는 3초 동안 gate를 열지 않은 뒤 source
-  host를 Shutdown한다.
+- 절차: 네 조합에서 gate를 연 채 정상 send를 한 번 실행하고 받은 것을 확인한다. Pending 변형은 별도 연결에서 한다. 시험할 send 하나를
+  3초 동안 gate를 열지 않고 관찰한 뒤, 연결을 유지한 채 source host를 Shutdown한다.
 - 검증: 정상 sends는 결과 payload 없이 완료하고 target evidence가 한 번씩 나타난다. Pending sends는 3초
   시점에 terminal이 없고 Shutdown 뒤 `ShuttingDown`으로 끝나며 이후 capacity 복구 뒤 replay되지 않는다.
 - 세부 동작: [One-way submit](../spec/server/01-execution/README.ko.md),

@@ -445,7 +445,7 @@ Actor handler가 `Yield`한 continuation도 같은 Actor turn의 일부다. Relo
 
 우선순위: `P0`
 
-`SpotWide` relocation은 durable ordered backlog 전체의 자리를 미리 확보하지 않고 옮긴다. Compatible target은 `EffectiveMaxQueuedApplicationJobs`보다 큰 backlog도 보관한 채 owner
+`SpotWide` relocation은 durable ordered backlog 전체가 동시에 들어갈 자리가 target에 없어도 옮길 수 있다. Compatible target은 `EffectiveMaxQueuedApplicationJobs`보다 큰 backlog도 보관한 채 owner
 전환을 완료하고, target CAS 뒤 dispatch가 가능해지면 실행할 차례가 된 record부터 자리를 기다리지 않고
 차례로 실행한다. Ordinary placement eligibility와 resource 제한은 유지하지만 relocation을 위해 별도로
 복제한 Spot·Actor·stable-type slot이나 record·byte capacity blocker는 없다.

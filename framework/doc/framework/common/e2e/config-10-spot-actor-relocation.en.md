@@ -540,8 +540,8 @@ relocation, observed serially?
 
 Priority: `P0`
 
-A `SpotWide` relocation moves its durable ordered backlog without reserving room for all of it in
-advance. A compatible target can hold a backlog larger than
+A `SpotWide` relocation can complete even when the target has no room for the whole durable ordered
+backlog at once. A compatible target can hold a backlog larger than
 `EffectiveMaxQueuedApplicationJobs`, complete the owner transition, and, once target CAS makes
 dispatch runnable, run each record in order as its turn comes, without waiting for room. There
 is no relocation-only duplicate of a Spot, Actor, or stable-type slot, record, or byte capacity
