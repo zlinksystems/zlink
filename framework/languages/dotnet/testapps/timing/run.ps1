@@ -3,7 +3,8 @@ $ErrorActionPreference = "Stop"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = 1; $env:DOTNET_NOLOGO = 1
 $out = Join-Path $env:RUNNER_TEMP "timing"; $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 Write-Host "cpus $env:NUMBER_OF_PROCESSORS, debugger $(Test-Path $cdb)"
-dotnet build $PSScriptRoot -c Release "-p:ZV=$Version" -o $out -v q; if ($LASTEXITCODE -ne 0) { exit 1 }
+$src = Join-Path $env:RUNNER_TEMP "src"; New-Item -ItemType Directory $src | Out-Null; Copy-Item "$PSScriptRoot/*" $src  # outside the repository: its build settings do not apply
+dotnet build "$src/timing.csproj" -c Release "-p:ZV=$Version" -o $out -v q; if ($LASTEXITCODE -ne 0) { exit 1 }
 if ($Core) { Copy-Item "$Core/*" "$out/runtimes/win-x64/native/" -Force }
 $symbols = "$out\runtimes\win-x64\native"; $env:COUNT = 10000; $env:STACKS = 2; $end = (Get-Date).AddMinutes($Minutes); $n = 0
 while ((Get-Date) -lt $end) {
