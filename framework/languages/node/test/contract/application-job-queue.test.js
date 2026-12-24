@@ -479,6 +479,9 @@ test('application job queue pressure transitions use permits in use and reset on
   });
   const permits = [];
   for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  assert.equal(queue.snapshot().pressureState, 'running');
+  assert.deepEqual(states, []);
+  for (const permit of permits) permit.markApplicationQueued();
   assert.equal(queue.snapshot().pressureState, 'paused');
   assert.deepEqual(states, [{ state: 'paused', sequence: 1n }]);
 
@@ -531,6 +534,7 @@ test('one application job queue controller owns channel and raw receive-flow tar
   assert.deepEqual(states, ['channel:running', 'raw:running']);
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued();
   assert.deepEqual(states, ['channel:running', 'raw:running', 'channel:paused', 'raw:paused']);
 
   queue.unregisterReceiveFlowTarget(channel);
@@ -564,6 +568,7 @@ test('receive-flow target may unregister reentrantly during a queue transition',
   });
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued();
   permit.releaseAfterInternalProcessing();
   assert.deepEqual(states, ['running', 'paused']);
 });

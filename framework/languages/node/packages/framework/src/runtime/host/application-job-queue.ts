@@ -507,6 +507,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     this.permitCounts[QueuePermitCount.Reserved] =
       this.permitCounts[QueuePermitCount.Reserved]! - 1;
     this.permitCounts[QueuePermitCount.Queued] = this.permitCounts[QueuePermitCount.Queued]! + 1;
+    this.evaluatePressure();
   }
 
   releasePermit(permit: ApplicationJobQueuePermit): void {
@@ -541,19 +542,18 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     );
   }
 
-  private reserveSupply(count: number, evaluatePressure = true): void {
+  private reserveSupply(count: number): void {
     this.permitCounts[QueuePermitCount.Reserved] =
       this.permitCounts[QueuePermitCount.Reserved]! + count;
     this.permitCounts[QueuePermitCount.Peak] = Math.max(
       this.permitCounts[QueuePermitCount.Peak]!,
       this.permitsInUse()
     );
-    if (evaluatePressure) this.evaluatePressure();
   }
 
-  private reserveCount(requested: number, evaluatePressure = true): number {
+  private reserveCount(requested: number): number {
     const count = Math.min(requested, this.limitCount - this.permitsInUse());
-    this.reserveSupply(count, evaluatePressure);
+    this.reserveSupply(count);
     return count;
   }
 
@@ -564,7 +564,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
       waiter.active = false;
       waiter.signal?.removeEventListener('abort', waiter.abort);
       this.recordCompletedWait(waiter);
-      waiter.resolve(this.reserveCount(waiter.requested, false));
+      waiter.resolve(this.reserveCount(waiter.requested));
     }
   }
 
@@ -620,10 +620,10 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
   evaluatePressure(): void {
     const next =
       this.pressureStateValue === 'running'
-        ? this.permitsInUse() >= this.pauseCount
+        ? this.permitCounts[QueuePermitCount.Queued]! >= this.pauseCount
           ? 'paused'
           : 'running'
-        : this.permitsInUse() <= this.resumeCount
+        : this.permitCounts[QueuePermitCount.Queued]! <= this.resumeCount
           ? 'running'
           : 'paused';
     if (next === this.pressureStateValue) return;
