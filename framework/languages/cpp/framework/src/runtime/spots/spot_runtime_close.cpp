@@ -562,7 +562,8 @@ void spot_context_state_t::run_serial_task_async (
   std::function<void (bool)> cancellation_observed,
   std::function<void ()> transfer_owner_reservation,
   std::size_t transferred_owner_byte_cost,
-  std::shared_ptr<serial_turn_t> accepted_turn)
+  std::shared_ptr<serial_turn_t> accepted_turn,
+  bool preclaimed)
 {
     transferred_owner_reservation_guard_t owner_reservation (
       std::move (transfer_owner_reservation));
@@ -574,7 +575,7 @@ void spot_context_state_t::run_serial_task_async (
         return;
     }
 
-    if (!accepted_turn && !admit ()) {
+    if (!preclaimed && !accepted_turn && !admit ()) {
         completion (detail::result_access_t::failure<void> (admission_error ()));
         return;
     }

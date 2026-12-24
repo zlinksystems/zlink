@@ -933,7 +933,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       std::function<void (bool)> cancellation_observed = {},
       std::function<void ()> transfer_owner_reservation = {},
       std::size_t transferred_owner_byte_cost = 0,
-      std::shared_ptr<serial_turn_t> accepted_turn = {});
+      std::shared_ptr<serial_turn_t> accepted_turn = {},
+      bool preclaimed = false);
     /* The lifecycle item completes the task. A caller that holds this Spot's turn
      * runs the work inline, so its task is already complete. */
     task_t<void> run_serial_task (std::string name, std::function<task_t<void> ()> work);
@@ -2030,7 +2031,8 @@ class spot_node_runtime_t
       const zlink::message_t &create_request,
       std::string operation_id,
       bool &authority_committed,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::optional<spot_id_t> source = std::nullopt);
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
     task_t<actor_ref_t>
