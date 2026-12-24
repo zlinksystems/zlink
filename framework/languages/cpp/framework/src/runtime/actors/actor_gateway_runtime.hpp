@@ -48,8 +48,6 @@ class public_host_runtime_t;
 namespace zlink::framework::detail
 {
 
-class stream_reply_submission_t;
-
 inline constexpr char actor_message_channel_name[] = "actor";
 
 runtime::messaging::message_parts_t
