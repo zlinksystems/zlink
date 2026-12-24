@@ -1,0 +1,12 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
+@@ -1608,9 +1608,6 @@
+             );
+         }
+ 
+-        if (publishClosing && _dispatchMailbox.IsDisposed)
+-            throw RuntimeGenerationStopped();
+-
+         var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
+         if (!closingPending)
+             FenceTeardownExecution();

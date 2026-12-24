@@ -439,6 +439,37 @@ public sealed class ActorDestroyAcceptanceTests
         Assert.Equal("missing", await host.AuthorityAsync());
     }
 
+    [Fact]
+    public async Task Destroy_in_a_retiring_generation_preserves_Ready()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        Assert.True(host.Runtime.TryGetActorState(DestroyHost.Target, out var state));
+        var closing = host.Store.Closing = new StoreStep();
+        closing.Release.SetResult();
+        Task? stop = null;
+
+        await state.ExecuteDispatchAsync(
+            async _ =>
+            {
+                stop = state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask();
+                Assert.False(stop.IsCompleted);
+                var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    Bounded(host.DestroyAsync("context", target))
+                );
+                Assert.Equal(
+                    $"Actor '{DestroyHost.Target}' belongs to a stopped framework runtime generation.",
+                    failure.Message
+                );
+            },
+            CancellationToken.None
+        );
+
+        await Bounded(stop!);
+        Assert.False(closing.Started.Task.IsCompleted);
+        Assert.Equal("ready", await host.AuthorityAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -450,6 +481,8 @@ public sealed class ActorDestroyAcceptanceTests
 
         Task? invalidation = null;
         Task<Exception?>? closing = null;
+        Task<Exception?>? terminal = null;
+        var calls = 0;
         await state.ExecuteDispatchAsync(
             async _ =>
             {
@@ -462,6 +495,7 @@ public sealed class ActorDestroyAcceptanceTests
                     CancellationToken.None
                 );
                 closing = operation.Closing;
+                terminal = operation.Completion;
                 if (stopFirst)
                     invalidation = state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask();
 
@@ -470,7 +504,11 @@ public sealed class ActorDestroyAcceptanceTests
                         state.FinishClosingOnLane(
                             operation,
                             null,
-                            () => ValueTask.FromResult<Exception?>(null)
+                            () =>
+                            {
+                                Interlocked.Increment(ref calls);
+                                return ValueTask.FromResult<Exception?>(null);
+                            }
                         ),
                     CancellationToken.None
                 );
@@ -484,8 +522,11 @@ public sealed class ActorDestroyAcceptanceTests
 
         await Bounded(invalidation!);
         var failure = await closing!.WaitAsync(DestroyHost.Limit);
+        Assert.Equal(stopFirst ? 0 : 1, Volatile.Read(ref calls));
+        var result = await terminal!.WaitAsync(DestroyHost.Limit);
+        Assert.IsType<InvalidOperationException>(result);
         if (stopFirst)
-            Assert.IsType<InvalidOperationException>(failure);
+            Assert.Same(result, failure);
         else
             Assert.Null(failure);
     }
