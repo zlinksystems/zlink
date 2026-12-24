@@ -209,7 +209,7 @@ TEST (RelocationPublishRecord, MatchesTheBytesOfAnIndependentEncoder)
     EXPECT_EQ (fw::tests::encode_saved_turn_fixture (typed), bytes);
 }
 
-TEST (RelocationPublishRecord, OnlyASpotParticipantTakesIt)
+TEST (RelocationPublishRecord, OnlyAUserSpotParticipantTakesIt)
 {
     std::vector<zlink::message_t> parts;
     parts.push_back (publish_frame (1));
@@ -217,6 +217,9 @@ TEST (RelocationPublishRecord, OnlyASpotParticipantTakesIt)
       publish_record ({"source-owner", source_lease, {'s'}, 7}, topic, std::move (parts), "abc"));
     EXPECT_TRUE (sf::frozen_matches_relocation_participant (stored.record, room_object ()));
     EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, member_object ()));
+    const wire::relocation_object_t instance{wire::relocation_object_kind_t::instance_spot,
+                                             room_type, room_id, 1, 1};
+    EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, instance));
 }
 
 struct room_t
