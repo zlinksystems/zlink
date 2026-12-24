@@ -1,3 +1,6 @@
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -29,6 +32,34 @@ internal sealed class Program
 
     private static async Task Main(string[] args)
     {
+        if (args is ["actor-reply-fixtures", var directory])
+        {
+            var header = new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Request,
+                ZlinkStreamCodec.Json,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                new ZlinkStreamRequestSeq(1),
+                "Probe",
+                ZlinkStreamMetadata.Empty
+            );
+            var defaults = ZLinkSpotActorReplyOptionsSnapshot.Default;
+            foreach (var (name, snapshot) in new[] {
+                ("default", defaults),
+                ("forced", defaults with { CompressPayload = true })
+            })
+            {
+                var reply = ZLinkActorReply.FromPayload(
+                    ZlinkStreamCodec.Json,
+                    JsonSerializer.SerializeToUtf8Bytes(new { value = new string('a', 256) }),
+                    snapshot,
+                    new ZLinkLz4StreamCompressionCodec()
+                );
+                Console.WriteLine($"{name} flags={reply.Flags} bytes={reply.Payload.Length}");
+                File.WriteAllBytes(Path.Combine(directory, name + ".bin"), reply.ToFrame(header));
+            }
+            return;
+        }
+
         var options = TestHostOptions.Parse(args);
         if (options.Mode == "login-admission-queue-connector")
         {
