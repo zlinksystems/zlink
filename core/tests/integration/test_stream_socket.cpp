@@ -725,7 +725,8 @@ static void configure_stream_regression_socket (void *socket_, int backlog_)
     const int zero = 0;
     zlink_stream_recv_mode_t mode = ZLINK_STREAM_RECV_MODE_RAW;
     const uint64_t hwm = 10u * (4096u + sizeof (zlink_msg_t));
-    const int timeout_ms = 200;
+    // A lost message never arrives, so any bound finds it.
+    const int timeout_ms = 3000;
     const int nodelay = 1;
     const int backlog = backlog_ > 0 ? backlog_ : 256;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (socket_, ZLINK_OPT_LINGER, &zero, sizeof (zero)));

@@ -61,6 +61,9 @@ The following is outside the scope of this contract.
   expresses it. The pull path without a Core callback does not remove the Framework's public
   session lifecycle, packet, or error callbacks or change their call path. Those callbacks run
   behind the managed queue and serial execution gate.
+- **The framework opens the address only after it is ready to receive connection events.** It opens that socket's
+  monitor before the first bind, so it also receives the events of a connection made the moment the address opens. In
+  the opposite order, a connection made in between is established but never gets a session.
 - **The framework does not start a packet pull before it acquires a managed queue permit.**
   Draining Core packets without a permit would prevent the Core receive pipe HWM from acting as
   the backpressure boundary. This is an internal condition that the per-packet pull order in
@@ -386,6 +389,8 @@ and the inter-node wire records. Each item leads to one contract test.
 
 **Connection and dispatch**
 
+- A client that connects the moment the address opens and sends a request at once also gets a session and receives
+  exactly one reply. When opening the monitor is delayed, the address opens only after it.
 - A packet a client sends with no slot or with a slot that is a current
   binding reaches the session callback as a dispatch context holding packet
   name, metadata, payload and, when it has an Actor slot, that bound Actor.

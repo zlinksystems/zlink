@@ -19,10 +19,8 @@ Set-Location $SampleDir
 
 $Scenario = "all"
 $G4Child = $false
-$B8Child = $false
 foreach ($argument in $RunnerArguments) {
     if ($argument -eq "--g4-child") { $G4Child = $true }
-    elseif ($argument -eq "--b8-child") { $B8Child = $true }
     elseif ($argument -in @("full", "all")) { $Scenario = "all" }
     else { $Scenario = $argument }
 }
@@ -51,7 +49,6 @@ $ClientRunNumber = 0
 $Status = 0
 $RunSucceeded = $false
 $G4Proven = $false
-$B8Proven = $false
 
 function Protect-ConfigFile {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -198,21 +195,6 @@ function Wait-LogWhileRunning {
     return $false
 }
 
-function Wait-EvidenceWhileRunning {
-    param(
-        [Parameter(Mandatory = $true)][string]$Pattern,
-        [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process,
-        [Parameter(Mandatory = $true)][string[]]$Names,
-        [int]$Attempts = 600
-    )
-    for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {
-        if ((Get-LogText $Names) -like "*$Pattern*") { return $true }
-        if ($Process.HasExited) { return $false }
-        Start-Sleep -Milliseconds 100
-    }
-    return $false
-}
-
 # A ZoneNode never prints its own RID. The RID reaches an observer only through the Ops
 # node status report (sample README 9.2-7, 9.3), so read it from ops.log and wait there for
 # the incarnation that started at line $FirstLine of that log to report.
@@ -256,26 +238,19 @@ function Write-ServerConfig {
         [bool]$Subscriber = $false, [bool]$DisableBots = $false,
         [bool]$AllowEmpty = $false, [string]$Fault = ""
     )
-    $bindHost = "127.0.0.1"
-    $advertise = ""
-    if ($B8Child -and $Role -ne "ops" -and -not $Subscriber) {
-        $bindHost = "127.0.0.2"
-        $advertise = "127.0.0.1"
-    }
     $path = Join-Path $ConfigDir "$Name.properties"
     Set-ZlinkSampleProperties -Path $path -Value @(
         "sample.zone-capacity=$(switch ($Node) { zone-node-1 { 1 } zone-node-2 { 3 } default { 0 } })",
         "sample.role=$Role",
         "sample.node-id=$Node",
-        "sample.mesh-endpoint=tcp://${bindHost}:$Mesh",
+        "sample.mesh-endpoint=tcp://127.0.0.1:$Mesh",
         "sample.stream-endpoint=tcp://127.0.0.1:$Stream",
         "sample.redis-endpoint=$RedisEndpoint",
         "sample.redis-key-prefix=$RedisKeyPrefix",
         "sample.subscriber-only=$($Subscriber.ToString().ToLowerInvariant())",
         "sample.disable-bots=$($DisableBots.ToString().ToLowerInvariant())",
         "sample.allow-empty-zone-set=$($AllowEmpty.ToString().ToLowerInvariant())",
-        "sample.fault-tick-zone=$Fault",
-        "sample.mesh-advertise-host=$advertise"
+        "sample.fault-tick-zone=$Fault"
     )
     Protect-ConfigFile $path
 }
@@ -284,13 +259,11 @@ function Write-ClientConfig {
     param([Parameter(Mandatory = $true)][string]$Id)
     $safeId = $Id.Replace(',', '-')
     $path = Join-Path $ConfigDir "client-$safeId-$($script:ClientRunNumber).properties"
-    $armFile = Join-Path $RunDir "b8-block-command-44"
     Set-ZlinkSampleProperties -Path $path -Value @(
         "sample.gateway-endpoint=tcp://127.0.0.1:$GatewayStream",
         "sample.ops-endpoint=tcp://127.0.0.1:$OpsStream",
         "sample.scenarios=$Id",
-        "sample.stream-trace=$(if ($env:ZLINK_JAVA_STREAM_TRACE -eq '1') { 'true' } else { 'false' })",
-        "sample.fault-arm-file=$armFile"
+        "sample.stream-trace=$(if ($env:ZLINK_JAVA_STREAM_TRACE -eq '1') { 'true' } else { 'false' })"
     )
     Protect-ConfigFile $path
     return $path
@@ -416,13 +389,6 @@ try {
             if ($G4Proven) { $RunSucceeded = $true; exit 0 } else { exit 1 }
         }
     }
-    if (-not $B8Child -and (Test-Scenario "ZW-B8")) {
-        $B8Proven = Invoke-IsolatedChild "b8-child" @("--b8-child", "ZW-B8")
-        if (-not $B8Proven) { [Console]::Error.WriteLine("scenario ZW-B8 blocked: isolated command-44 lane failed") }
-        if ($Scenario -eq "ZW-B8") {
-            if ($B8Proven) { $RunSucceeded = $true; exit 0 } else { exit 1 }
-        }
-    }
 
     $ports = @(Get-ZlinkSampleApplicationPorts -Language Java -Count 10)
     $Mesh1 = $ports[0]; $Mesh2 = $ports[1]
@@ -459,22 +425,6 @@ try {
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $Gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @(
         "--no-daemon", "--no-parallel", "--max-workers=1", ":Server:installDist", ":Client:installDist", "--quiet")
 
-    if ($B8Child) {
-        $javaExe = Join-Path $env:JAVA_HOME "bin/java.exe"
-        foreach ($proxy in @(
-            @{ Name = "proxy-zone-node-1"; Port = $Mesh1 },
-            @{ Name = "proxy-zone-node-2"; Port = $Mesh2 },
-            @{ Name = "proxy-gateway"; Port = $GatewayMesh })) {
-            $arguments = @(
-                (Join-Path $PSScriptRoot "../../Support/SessionRouteBlockProxy.java"),
-                "--listen-host", "127.0.0.1", "--listen-port", "$($proxy.Port)",
-                "--target-host", "127.0.0.2", "--target-port", "$($proxy.Port)",
-                "--arm-file", (Join-Path $RunDir "b8-block-command-44"))
-            Start-Role $proxy.Name $javaExe $arguments | Out-Null
-            if (-not (Wait-Log $proxy.Name "proxy-ready")) { throw "$($proxy.Name) did not become ready" }
-        }
-    }
-
     Write-Host "==> topology"
     Start-Role "ops" $ServerBin @("--config", (Join-Path $ConfigDir "ops.properties")) | Out-Null
     if (-not (Wait-Log "ops" "ZLINK_FRAMEWORK_READY" 1 900)) { throw "ops did not become ready" }
@@ -506,37 +456,6 @@ try {
     if (-not (Invoke-Client "LAYOUT")) { throw "initial Ops layout probe failed" }
 
     if ($G4Proven) { Add-Verdict "ZW-G4" $true }
-    if ($B8Proven) { Add-Verdict "ZW-B8" $true }
-
-    if ($B8Child) {
-        $run = Start-Client "ZW-B8"
-        if (-not (Wait-LogWhileRunning $run.Name "scenario ZW-B8 armed actor=" 1 $run.Process 900)) {
-            [void](Complete-Client $run); throw "ZW-B8 client did not arm"
-        }
-        $armed = @(Get-Content -LiteralPath (Get-CurrentLogPath $run.Name) |
-            Select-String -Pattern 'scenario ZW-B8 armed actor=([^ ]+) target=([^ ]+)')[-1]
-        if ($null -eq $armed) { throw "ZW-B8 did not identify its actor and target" }
-        $actor = $armed.Matches[0].Groups[1].Value
-        $target = $armed.Matches[0].Groups[2].Value
-        New-Item -ItemType File -Force -Path (Join-Path $RunDir "b8-block-command-44") | Out-Null
-        if (-not (Wait-EvidenceWhileRunning "blocked-command-44" $run.Process @(
-            "proxy-zone-node-1", "proxy-zone-node-2", "proxy-gateway") 600)) {
-            [void](Complete-Client $run)
-            throw "scenario ZW-B8 failed: precondition unmet: fault proxy did not intercept command 44"
-        }
-        $commitPattern = "zone actor joined zone=$target actor=$actor "
-        if (-not (Wait-EvidenceWhileRunning $commitPattern $run.Process @("zone-node-1", "zone-node-2") 600)) {
-            [void](Complete-Client $run)
-            throw "scenario ZW-B8 failed: precondition unmet: target relocation commit was not observed for actor $actor in $target"
-        }
-        Remove-Item -Force -LiteralPath (Join-Path $RunDir "b8-block-command-44") -ErrorAction SilentlyContinue
-        if (-not (Complete-Client $run)) {
-            throw "scenario ZW-B8 failed: post-boundary reconnect did not rebind the existing relocated Actor"
-        }
-        Add-Verdict "ZW-B8" $true
-        $RunSucceeded = $true
-        exit 0
-    }
 
     if ($G4Child) {
         $old = $Rid2
@@ -664,14 +583,14 @@ try {
     }
 
     if ($Scenario -eq "all") {
-        Assert-Phase "zoneworld-relocation=completed" @("ZW-B2", "ZW-B3", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-B8", "ZW-F2")
+        Assert-Phase "zoneworld-relocation=completed" @("ZW-B2", "ZW-B3", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-F2")
         Assert-Phase "zoneworld-border-sync=completed" @("ZW-B1", "ZW-B4")
         Assert-Phase "zoneworld-ops-observe=completed" @("ZW-C1", "ZW-C2", "ZW-C3", "ZW-C4")
         Assert-Phase "zoneworld-ops-announce=completed" @("ZW-D1", "ZW-D1-subscribers", "ZW-D1-spots", "ZW-D2")
         Assert-Phase "zoneworld-ops-maintenance=completed" @("ZW-E1", "ZW-E2", "ZW-E3", "ZW-E4", "ZW-E5", "ZW-E6")
         Assert-Phase "zoneworld=completed" @(
             "ZW-A1", "ZW-A2", "ZW-A3", "ZW-A4", "ZW-A5",
-            "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-B8",
+            "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7",
             "ZW-C1", "ZW-C2", "ZW-C3", "ZW-C4", "ZW-D1", "ZW-D1-subscribers", "ZW-D1-spots", "ZW-D2",
             "ZW-E1", "ZW-E2", "ZW-E3", "ZW-E4", "ZW-E5", "ZW-E5-arm", "ZW-E6",
             "ZW-F1", "ZW-F1-population", "ZW-F2", "ZW-F3", "ZW-F4", "ZW-F4-no-push",

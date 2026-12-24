@@ -11,7 +11,8 @@
 
 ## 전제 조건
 
-bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+예제 스크립트는 macOS에서 확인하지 않았다.
 
 - **.NET SDK 8.0** — `dotnet --version`이 `8.0.x` SDK를 보고해야 하고 PATH에 있어야
   한다.
@@ -38,7 +39,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 `run_sample.sh`/`run_sample.ps1` 각각이 실행 전에 그 샘플을 스스로 빌드하므로
 별도의 빌드 단계는 없다. sample 하나만 직접 빌드하여 컴파일만 확인하려면 다음 명령을 사용한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 dotnet build TicTacToe/TicTacToe.sln
@@ -75,7 +76,7 @@ sample 하나가 실행된다.
 root)에서 실행한다. 러너가 자기 Redis 컨테이너를 Docker로 직접 띄우므로 따로
 손으로 띄우지 않는다. 실행 결과는 다음 절이 읽을 파일에 남긴다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 set -o pipefail
@@ -117,7 +118,7 @@ sample의 완료 마커를 기록하고 종료 코드 `0`으로 끝난다.
 TicTacToe는 위 "실행"에서 만든 `tictactoe-run.log`의 마지막 줄이
 `tictactoe-placement=completed`인지 확인한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 grep -q 'tictactoe-placement=completed' tictactoe-run.log

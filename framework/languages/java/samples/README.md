@@ -18,7 +18,8 @@ Kotlin samples are under `kotlin/`.
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **JDK 25.** Gradle toolchain is pinned to 25
   (`gradle/zlink-jvm-baseline.settings.gradle.kts`). No Gradle toolchain
@@ -36,10 +37,9 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
   running first.
 
 No Python is required. The Linux port-reservation helper
-(`runner-common.sh`'s `zlink_sample_reserve_ports_in_range`) and the Windows
-ZoneWorld ZW-B8 fault proxy (`Support/SessionRouteBlockProxy.java`)
-both run as JDK single-file source programs (`java <file>.java ...`), so the
-JDK 25 above is the only runtime either one needs.
+(`runner-common.sh`'s `zlink_sample_reserve_ports_in_range`) runs as a JDK
+single-file source program (`java <file>.java ...`), so the JDK 25 above is the
+only runtime it needs.
 
 ## Download and install
 
@@ -64,7 +64,7 @@ The run scripts (see "Run" below) build as part of running, so a separate
 build step isn't required. To check the IDE-importable Gradle build without
 running any scenario:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./gradlew projects
@@ -89,7 +89,7 @@ own container (see "Prerequisites" — Docker is the only requirement).
 
 Linux/WSL:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 <!-- zlink-lang: java -->
 ```bash title="linux"

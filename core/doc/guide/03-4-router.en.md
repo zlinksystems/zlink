@@ -184,8 +184,8 @@ zlink_multipart_close(parts, part_count);
 
 A reply to a DEALER peer shares that DEALER-ROUTER Application connection's FIFO, HWM, and PAUSED
 state, so it can report `ZLINK_SUBMIT_BACKPRESSURED`. A reply to a ROUTER peer uses the
-ROUTER-ROUTER Completion lane. Only a successful reply submission consumes the token; a failed
-attempt can be retried while the request lifecycle remains valid.
+ROUTER-ROUTER Completion lane. A successful submission consumes the token, which also
+ends with the connection pair that carried the REQUEST; until then a failed attempt can be retried with the complete reply.
 
 > Reference: `core/tests/integration/test_zmp_request_reply.cpp` and
 > `core/tests/integration/test_zmp_request_reply_router_recv_surface.cpp`

@@ -735,7 +735,7 @@ itself because its leave callback gives the turn back with `Yield` while it repo
 
 The Entry Spot's joined callback checks the mark and calls destroy. Destroy cleans up the Actor
 object, the registry and the session binding, and does not invoke the leave callback again. A destroy called in an Entry Spot callback returns once the
-Actor is confirmed as being destroyed, and the cleanup continues after the callback ends, so do not create an Actor with
+Actor is recorded as being destroyed, and the cleanup continues after the callback ends, so do not create an Actor with
 the same ID again in that callback
 ([Activation and Lifetime §3.2](34-activation-lifetime.en.md#32-actor-creation-and-destruction-happen-in-the-entry-spot)).
 
