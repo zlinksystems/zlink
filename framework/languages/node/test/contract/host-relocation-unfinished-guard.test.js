@@ -176,58 +176,7 @@ test(
       }
     });
 
-    class Room {
-      onCreate() {
-        return { accepted: true };
-      }
-    }
-    class App {}
-    Injectable()(Room);
-
-    const hostClock = fixedRidHostClock(t);
-    async function start(rid) {
-      const builder = nest
-        .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
-      builder
-        .configureLocations()
-        .pollingIntervalMs(20)
-        .ownerLeaseRenewIntervalMs(100)
-        .ownerLeaseTtlMs(5000)
-        .ownerLeaseFencingMarginMs(500)
-        .ownerLeaseRenewTimeoutMs(500);
-      const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
-      route.channel(mesh).server();
-      route
-        .objects()
-        .server()
-        .addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
-      Module({ imports: [nest.ZLinkModule.forRoot(builder.build())], providers: [Room] })(App);
-      const app = await NestFactory.createApplicationContext(App, {
-        logger: false,
-        abortOnError: false
-      });
-      apps.push(app);
-      hostClock.passRidRelease(500);
-      const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
-      const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
-      const descriptor = await until(async () =>
-        (await query.listMeshNodeDescriptors(mesh)).items.find(
-          (item) => String(item.rid) === rid && item.state === 1
-        )
-      );
-      return { app, host, descriptor };
-    }
-
-    async function until(predicate) {
-      for (let attempt = 0; attempt < 500; attempt++) {
-        const found = await predicate();
-        if (found) return found;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      assert.fail('Expected runtime transition did not occur.');
-    }
+    const start = createHostStarter(t, mesh, provider, relocationStore, apps);
     async function waitForPeer(app, peerRid) {
       const routeMesh = app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
       for await (const event of routeMesh.observe(mesh, 64, AbortSignal.timeout(10_000))) {
@@ -293,3 +242,123 @@ test(
     assert.equal(afterRelease.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
   }
 );
+
+function createHostStarter(t, mesh, provider, relocationStore, apps) {
+  class Room {
+    onCreate() {
+      return { accepted: true };
+    }
+  }
+  class App {}
+  Injectable()(Room);
+
+  const hostClock = fixedRidHostClock(t);
+  return async function start(rid) {
+    const builder = nest
+      .zlinkFramework()
+      .addLocationStore(provider)
+      .addRelocationStore(relocationStore);
+    builder
+      .configureLocations()
+      .pollingIntervalMs(20)
+      .ownerLeaseRenewIntervalMs(100)
+      .ownerLeaseTtlMs(5000)
+      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseRenewTimeoutMs(500);
+    const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
+    route.channel(mesh).server();
+    route
+      .objects()
+      .server()
+      .addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+    Module({ imports: [nest.ZLinkModule.forRoot(builder.build())], providers: [Room] })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    apps.push(app);
+    hostClock.passRidRelease(500);
+    const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+    const descriptor = await until(async () =>
+      (await query.listMeshNodeDescriptors(mesh)).items.find(
+        (item) => String(item.rid) === rid && item.state === 1
+      )
+    );
+    return { app, host, descriptor };
+  };
+}
+
+async function until(predicate) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const found = await predicate();
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('Expected runtime transition did not occur.');
+}
+
+test('RouteMesh draining peer keeps the target and a new host ready after relocation', { timeout: 45000 }, async (t) => {
+  const nonce = `${process.pid}-${Date.now()}`;
+  const mesh = `mesh-${nonce}`;
+  const sourceRid = `source-${nonce}`;
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const relocationStore = new MemoryRelocationStore();
+  const apps = [];
+  t.after(async () => {
+    for (const app of apps.reverse()) await app.close();
+  });
+  const start = createHostStarter(t, mesh, provider, relocationStore, apps);
+  const source = await start(sourceRid);
+  const target = await start(`target-${nonce}`);
+  const targetMesh = target.app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
+  await until(() => targetMesh.snapshot(mesh).peers.some(
+    (peer) => String(peer.nodeRid) === sourceRid && peer.state === framework.ZLinkPeerState.Ready
+  ));
+
+  const before = targetMesh.snapshot(mesh);
+  const changes = targetMesh.observe(mesh, 64, AbortSignal.timeout(20000));
+  const result = await source.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 15000
+  });
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  let observed;
+  for await (const event of changes) {
+    if (event.status.peers.some((peer) => String(peer.nodeRid) === sourceRid &&
+      peer.state === framework.ZLinkPeerState.Draining)) {
+      observed = event.status;
+      break;
+    }
+  }
+  assert.ok(observed);
+  assert.ok(observed.sequence > before.sequence);
+  assert.equal(observed.readyPeerCount, 0);
+  assert.equal(observed.isReady, true);
+  assert.equal(observed.state, framework.ZLinkTopologyState.Ready);
+  const observer = await start(`observer-${nonce}`);
+  const query = observer.app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+  const old = await until(async () =>
+    (await query.listMeshNodeDescriptors(mesh)).items.find(
+      (item) => String(item.rid) === sourceRid &&
+        item.lifecycleGeneration === source.descriptor.lifecycleGeneration &&
+        item.state === framework.ZLinkFrameworkRuntimeState.Relocated
+    )
+  );
+  assert.equal(old.ownerId, source.descriptor.ownerId);
+
+  const runtime = observer.app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
+  const status = await until(() => {
+    const current = runtime.snapshot(mesh);
+    return current.peers.some((peer) => String(peer.nodeRid) === String(target.descriptor.rid) &&
+      peer.state === framework.ZLinkPeerState.Ready) && current;
+  });
+  const sourcePeer = status.peers.find((peer) => String(peer.nodeRid) === sourceRid);
+  if (sourcePeer !== undefined) {
+    assert.equal(sourcePeer.state, framework.ZLinkPeerState.Draining);
+    assert.equal(sourcePeer.unavailableReason, framework.ZLinkTopologyReason.Draining);
+  }
+  assert.equal(status.readyPeerCount, 1);
+  assert.equal(status.state, framework.ZLinkTopologyState.Ready);
+  assert.equal(status.isReady, true);
+});
