@@ -45,56 +45,30 @@ lookup.**
 ## 2. The Store Requirement on a Node That Looks Up
 
 A lookup reads the Store, so the process doing the lookup has to have that Store registered
-**under the same prefix**. See [Store plugin setup](#store-setup) for registration.
+**under the same namespace**. Nodes that run Spots and Actors and nodes that only call them register the
+same single Store. See [The Location server and Store registration](#store-setup) for the code.
 
-A node that runs neither Spots nor Actors and only calls them needs the Location Store alone.
-The Relocation Store is required only on a node that registers an Instance Spot factory or any
-factory using `RecreateOnRelocation` or `PreserveStateWith`. A node with no Instance Spot factory
-where every factory uses `DisableRelocation` may omit it.
+### 2.1 The Location Server and Store Registration {#store-setup}
 
-### 2.1 Store Plugin Setup {#store-setup}
+The Location Store is one program that ZLink provides, the **Location server** `zlink-location`. Start the
+server, and register its address in the application.
 
-Choose **Redis** or **Redis with etcd**. Register each of the two Stores once with the existing APIs.
+**Start the server.** For development and for a small service, this one command is enough.
 
-| Plugin | Location Store | Relocation Store | Use when |
-| --- | --- | --- | --- |
-| Redis | Redis | Redis (same server) | Deployments meeting the [Redis durability condition](../../../common/spec/server/05-location-relocation/02-location-store.en.md#1-scope-and-audience). |
-| Redis with etcd | etcd (3 voters) | Redis | Deployments needing automatic failover. |
-
-Run the registration code in the server's Framework configuration callback. Place `using`, `import` and `#include` declarations at file scope. Processes share the Location prefix or etcd namespace; the two Redis Stores use distinct key prefixes.
-
-#### Redis
-
-Production Redis must meet the [durability condition that successful changes never roll back](../../../common/spec/server/05-location-relocation/02-location-store.en.md#1-scope-and-audience). Both Stores use the same Redis server.
-
-Use the same version as Framework core. Kotlin installs the same Java packages.
-
-```kotlin
-implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
+```sh
+zlink-location --data ./location-data
 ```
 
-```java
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
+It listens on `127.0.0.1:2379`, and its namespace is `zlink`. Records stay in the `--data` folder and
+continue after the server restarts.
 
-options.addLocationStore(new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions()
-    .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:location:")));
-options.addRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions()
-    .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")));
-```
+**Register it in the application.** Run the registration code in the server's Framework configuration
+callback. Place `using`, `import` and `#include` declarations at file scope. All processes that have to find
+each other use the same address and the same namespace.
 
-The Framework owns Store lifetime after registration.
-
-#### Redis with etcd
-
-Use this choice for deployments needing automatic failover. Place the Location Store on three etcd voters on separate physical hosts and the Relocation Store on Redis. Install the Redis package as well. Initialize the namespace before use and run the Store management process as described in the [etcd operations requirements](../../../common/spec/server/05-location-relocation/07-location-store-etcd.en.md). The HTTP endpoints below assume a trusted development network; configure production TLS and authentication through the options in that document.
-
-Use the same version as Framework core. Kotlin installs the same Java packages.
+Use the same version as Framework core. Kotlin installs the same Java package.
 
 ```kotlin
-implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
 implementation("systems.zlink:zlink-framework-locations-etcd:$zlinkFrameworkVersion")
 ```
 
@@ -102,17 +76,25 @@ implementation("systems.zlink:zlink-framework-locations-etcd:$zlinkFrameworkVers
 import java.util.List;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 
 options.addLocationStore(new ZLinkEtcdLocationStore(new ZLinkEtcdLocationOptions()
-    .setEndpoints(List.of("http://etcd-1:2379", "http://etcd-2:2379", "http://etcd-3:2379"))
-    .setNamespace("game")));
-options.addRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions()
-    .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")));
+    .setEndpoints(List.of("http://127.0.0.1:2379"))
+    .setNamespace("zlink")));
 ```
 
-The Framework owns Store lifetime after registration.
+After registration, the Framework manages the Store's lifetime.
+
+**In production, add the following.**
+
+- When applications connect from other computers, configure the server's listen address and TLS certificates,
+  and give the applications the `https://` address and the same CA.
+- When the service must survive the loss of one computer, run three servers on different computers and
+  register all three addresses in the applications.
+- Keep the `--data` folder on a disk that survives a power loss. If the folder is lost, stop every
+  application before starting with a new folder.
+
+The meaning and conditions of each option are defined by the
+[etcd Location Store](../../../common/spec/server/05-location-relocation/07-location-store-etcd.en.md#11-public-options).
 
 ## 3. Asking Where an Id Is
 

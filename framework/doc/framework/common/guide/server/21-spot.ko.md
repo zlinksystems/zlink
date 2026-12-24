@@ -32,7 +32,7 @@ Spot은 id를 가진다. 같은 id로 보낸 메시지는 언제나 같은 Spot�
 Spot은 host가 아니라 id로 호출된다. 그래서 **지금 어느 node에 있는지를 적어 둘 곳**이
 필요하다. 그것이 Location Store이고, Spot을 하나라도 등록하면 반드시 있어야 한다.
 
-[Location의 Store plugin 설정](25-location.ko.md#store-setup)에서 Redis 또는 Redis with etcd를 선택하고 필요한 Store를 등록한다. 이 장의 tutorial은 Redis 구성을 사용한다. Instance Spot factory가 있거나 `RecreateOnRelocation`·`PreserveStateWith` policy를 쓰는 factory가 하나라도 있는 node는 Relocation Store를 등록해야 한다. Instance Spot factory가 없고 모든 factory가 `DisableRelocation`이면 Relocation Store를 생략할 수 있다.
+[Location 서버와 Store 등록](25-location.ko.md#store-setup)대로 서버를 켜고 Store를 등록한다. Spot을 실행하는 node와 호출만 하는 node가 같은 Store 하나를 쓴다.
 
 호출만 하는 node에는 Location Store만 있으면 된다 —
 [호출하는 쪽 — Spot을 호출하는 node](#4-호출하는-쪽--spot을-호출하는-node).
