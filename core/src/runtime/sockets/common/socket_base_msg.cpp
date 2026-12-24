@@ -434,7 +434,9 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
 
     int rc = 0;
     if (!commands_already_processed_) {
-        rc = process_commands (0, true);
+        rc = send_scope.sync_locked ()
+               ? process_throttled_commands_with_api_turn ()
+               : process_commands (0, true);
         if (unlikely (rc != 0)) {
             if (manage_public_send_recovery_)
                 dispatch_runtime ().clear_send_recovery_pending ();

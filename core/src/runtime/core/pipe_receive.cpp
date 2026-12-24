@@ -518,11 +518,13 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         //  waiter transition only when credit recovery actually changes the
         //  writer state; rewriting the shared marker for every decoded frame
         //  creates avoidable reader-side cache traffic.
-        bool expected = false;
-        if (_out_active.compare_exchange_strong (
-              expected, true, std::memory_order_acq_rel,
-              std::memory_order_acquire)) {
-            discard_credit_wait_unlocked ();
+        if (unlikely (!_out_active.load (std::memory_order_relaxed))) {
+            bool expected = false;
+            if (_out_active.compare_exchange_strong (
+                  expected, true, std::memory_order_acq_rel,
+                  std::memory_order_acquire)) {
+                discard_credit_wait_unlocked ();
+            }
         }
         return 0;
     }

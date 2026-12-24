@@ -1434,6 +1434,7 @@ class socket_base_t : public own_t,
                           bool primary_poller_drain_ = false,
                           bool defer_to_async_executor_ = false,
                           const uint64_t *observed_receive_epoch_ = NULL);
+    int process_throttled_commands_with_api_turn ();
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
