@@ -742,6 +742,15 @@ class location_repository_t
     {
         std::atomic_store (&_access, std::move (access));
     }
+    // Location runtime §5, §5.1: new work that needs the Store while admission is closed ends here,
+    // before the Store is read. The operational queries of §7.4 read the rows without this check.
+    void require_admission () const
+    {
+        const auto access = std::atomic_load (&_access);
+        if (access && access->admit && !access->admit ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Location admission is closed");
+    }
     virtual ~location_repository_t () = default;
 
     task_t<std::optional<std::vector<std::byte>>>
@@ -817,12 +826,27 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        return read_admitted_authority (std::move (key), cancellation,
-                                        framework_error_kind_t::unavailable);
+        try {
+            require_admission ();
+            return read_stored_authority (std::move (key), std::move (cancellation));
+        }
+        catch (...) {
+            return task_t<authority_read_result_t> (
+              detail::current_exception_result<authority_read_result_t> ());
+        }
     }
-    task_t<authority_read_result_t> read_actor_creation_authority (authority_key_t key)
+    task_t<authority_read_result_t>
+    read_stored_authority (authority_key_t key, location_store_cancellation_t cancellation = {})
     {
-        return read_admitted_authority (std::move (key), {}, framework_error_kind_t::shutting_down);
+        auto result = co_await read_authority_core (key, cancellation);
+        const auto access = std::atomic_load (&_access);
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
+        if (access && access->observe_route)
+            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                 : std::nullopt);
+        if (access && access->observe && snapshot)
+            access->observe (std::move (key), *snapshot);
+        co_return result;
     }
     virtual task_t<authority_read_result_t>
     read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
@@ -863,6 +887,21 @@ class location_repository_t
     virtual task_t<std::optional<creation_terminal_record_t>>
     read_creation_terminal (creation_operation_identity_t operation,
                             std::stop_token cancellation = {}) = 0;
+    // The first read of a creation request that a target received. A retained result answers a
+    // repeated request also while admission is closed; a failed read then ends the new work with
+    // ShuttingDown (Location runtime §5.1).
+    task_t<std::optional<creation_terminal_record_t>>
+    read_creation_terminal_for_new_work (creation_operation_identity_t operation,
+                                         std::stop_token cancellation = {})
+    {
+        try {
+            co_return co_await read_creation_terminal (std::move (operation), cancellation);
+        }
+        catch (...) {
+            require_admission ();
+            throw;
+        }
+    }
     virtual task_t<bool>
     release_ended_reservation (authority_key_t key,
                                std::string expected_store_version,
@@ -1033,30 +1072,6 @@ class location_repository_t
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
-    void
-    require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
-    {
-        const auto access = std::atomic_load (&_access);
-        if (access && access->admit && !access->admit ())
-            throw framework_exception_t (closed, "Location admission is closed");
-    }
-
-    task_t<authority_read_result_t>
-    read_admitted_authority (authority_key_t key,
-                             location_store_cancellation_t cancellation,
-                             framework_error_kind_t closed)
-    {
-        require_admission (closed);
-        auto result = co_await read_authority_core (key, cancellation);
-        const auto access = std::atomic_load (&_access);
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
-        co_return result;
-    }
 
   protected:
     // An invalid authority owner token keeps its first observation for this repository.

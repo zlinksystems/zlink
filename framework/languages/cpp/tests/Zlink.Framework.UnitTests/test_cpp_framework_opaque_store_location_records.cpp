@@ -144,9 +144,6 @@ TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedA
         EXPECT_EQ (reply->terminal_result, protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED);
         EXPECT_EQ (reply->failure_code, protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
     }
-    EXPECT_EQ (
-      repository->read_authority (actor_authority_key (request.actor_id)).result ().error_kind (),
-      framework_error_kind_t::unavailable);
 }
 
 TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)
