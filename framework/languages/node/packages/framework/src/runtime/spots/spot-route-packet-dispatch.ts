@@ -186,7 +186,7 @@ export class ZLinkSpotRoutePacketDispatch {
         submitRouteReply(
           appendRouteReplyParts(
             received.reply(),
-            encodeChannelReplyParts(envelope.header, response)
+            encodeChannelReplyParts(envelope.header, response, this.channelCodecs())
           )
         );
       }
