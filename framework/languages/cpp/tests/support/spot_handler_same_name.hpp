@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <exception>
 #include <string>
 #include <string_view>
@@ -50,9 +51,14 @@ void expect_handlers_of_file (const spot_handler_registry_t &handlers, std::stri
       handlers.invoke_actor_packet ("actor-request", spot, guest, provider, serializers, message));
     EXPECT_EQ (file, spot.actor_request_file);
 
-    const auto registered = handlers.descriptors ();
-    EXPECT_EQ (4u, registered.size ());
-    for (const auto &handler : registered)
+    // Registering an Actor type also adds the handlers of the Framework, which belong to no Spot.
+    std::size_t registered = 0;
+    for (const auto &handler : handlers.descriptors ()) {
+        if (handler.handler_type == std::type_index (typeid (void)))
+            continue;
+        ++registered;
         EXPECT_EQ (std::type_index (typeid (TSpot)), handler.handler_type) << handler.packet_name;
+    }
+    EXPECT_EQ (4u, registered);
 }
 } // namespace zlink::framework::test::spot_handler_same_name
