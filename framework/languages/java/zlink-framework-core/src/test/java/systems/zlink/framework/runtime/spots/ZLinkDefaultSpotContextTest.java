@@ -438,6 +438,35 @@ final class ZLinkDefaultSpotContextTest {
         assertTrue(lifecycleYieldAllowed(ZLinkUserSpotExecutionMode.PER_ACTOR, true));
     }
 
+    /** Only a callback that the calling turn waits for may join that turn. */
+    @Test
+    void postedLifecycleRunsAfterTheCallingTurn() throws Exception {
+        DefaultSpotContext context =
+                new TestHost().userContext(ZLinkUserSpotExecutionMode.SPOT_WIDE);
+        List<String> events = new CopyOnWriteArrayList<>();
+        CompletableFuture<Void> posted = new CompletableFuture<>();
+
+        context.enqueueDispatch(
+                () -> {
+                    context.postLifecycle(
+                            () -> {
+                                events.add("posted");
+                                posted.complete(null);
+                                return CompletableFuture.completedFuture(null);
+                            });
+                    context.enqueueLifecycle(
+                            () -> {
+                                events.add("awaited");
+                                return CompletableFuture.completedFuture(null);
+                            });
+                    events.add("turn-end");
+                    return CompletableFuture.completedFuture(null);
+                });
+
+        posted.get(CLOSE_ADMISSION_WAIT_SECONDS, TimeUnit.SECONDS);
+        assertEquals(List.of("awaited", "turn-end", "posted"), events);
+    }
+
     @Test
     void lifecycleRelocationReadyFollowsSpotFactoryPolicy() {
         assertTrue(

@@ -108,7 +108,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                                 }));
         try {
             destroyAccepted.get(5, TimeUnit.SECONDS);
-            var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+            var destroyed = destroyToItsEnd(actors, ref).toCompletableFuture();
             assertFalse(destroyed.isDone());
             assertEquals(0, closeRequests.get(), "close must wait for the Actor turn to finish");
 
@@ -185,7 +185,7 @@ final class ZLinkBoundSessionSendCallContractTest {
 
         // Retire the owner's record while the context still holds the session facade.
         available.set(hasCurrentBinding);
-        var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+        var destroyed = destroyToItsEnd(actors, ref).toCompletableFuture();
         if (hasCurrentBinding) {
             closeStarted.get(5, TimeUnit.SECONDS);
             assertFalse(destroyed.isDone(), "destroy must await the current binding's close");
@@ -591,9 +591,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                             ZLinkStreamCodec.RAW,
                             ZLinkRelayMetadataPolicy.EMPTY);
 
-            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            destroyToItsEnd(actors, ref).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertTrue(actors.localActor(ref.actorId()).isEmpty());
 
             assertAll(
@@ -653,9 +651,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                             ZLinkStreamCodec.RAW,
                             ZLinkRelayMetadataPolicy.EMPTY);
 
-            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            destroyToItsEnd(actors, ref).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertAll(
                     () -> assertDisconnectNotFound(nativeSession),
                     () -> assertDisconnectNotFound(localSession),
@@ -695,9 +691,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             var original = createAndBindActor(actors, node, actorId);
             var originalRef = actors.currentRef(original);
             var oldHandle = original.context().boundSession();
-            actors.destroyFromEntrySpot(originalRef.nodeRid(), original)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            destroyToItsEnd(actors, originalRef).toCompletableFuture().get(5, TimeUnit.SECONDS);
 
             var replacement = createAndBindActor(actors, node, actorId);
             var replacementRef = actors.currentRef(replacement);
@@ -729,6 +723,15 @@ final class ZLinkBoundSessionSendCallContractTest {
         } finally {
             actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /** Destroys the Actor and waits for the steps after the Closing CAS too. */
+    private static CompletionStage<Void> destroyToItsEnd(
+            ZLinkActorRuntime actors, ZLinkBackendActorRef ref) {
+        return actors.destroy(ZLinkActorRuntime.toPublicActorRef(ref, actors.meshName()))
+                .thenCompose(
+                        accepted ->
+                                ZLinkActorRuntimeTestAccess.awaitTeardown(actors, ref.actorId()));
     }
 
     private static ZLinkActor createAndBindActor(
@@ -789,7 +792,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             var session = actor.context().boundSession();
             var teardown =
                     destroy
-                            ? actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                            ? destroyToItsEnd(actors, ref)
                             : actors.deactivateActorOnOwnershipLoss(actorId);
             try {
                 closeStarted.get(5, TimeUnit.SECONDS);

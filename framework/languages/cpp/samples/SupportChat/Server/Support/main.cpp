@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <syncstream>
 #include <vector>
 
 namespace zlink::samples::supportchat
@@ -394,8 +395,8 @@ class conversation_spot_t : public spot_t<support_user_actor_t>
         _conversation = conversation_t (
           _context.spot_id (), create.subject, create.customer_actor_id);
         const auto state = _conversation->snapshot ();
-        std::cout << "supportchat-conversation created conversation=" << state.conversation_id
-                  << std::endl;
+        std::osyncstream (std::cout)
+          << "supportchat-conversation created conversation=" << state.conversation_id << std::endl;
         report_status (state);
         co_return spot_create_response_t::accept (conversation_create_res_t{state});
     }
@@ -519,8 +520,8 @@ class conversation_spot_t : public spot_t<support_user_actor_t>
   private:
     static void report_status (const conversation_state_t &state)
     {
-        std::cout << "supportchat-conversation status=" << state.status
-                  << " conversation=" << state.conversation_id << std::endl;
+        std::osyncstream (std::cout) << "supportchat-conversation status=" << state.status
+                                     << " conversation=" << state.conversation_id << std::endl;
     }
 
     task_t<join_conversation_res_t> join_actor (support_user_actor_t &actor)
@@ -531,8 +532,9 @@ class conversation_spot_t : public spot_t<support_user_actor_t>
         if (actor.role == role_t::agent) {
             auto joined = require_conversation ().join_agent (actor.participant_id,
                                                               actor.display_name);
-            std::cout << "supportchat-conversation agent-joined conversation="
-                      << joined.conversation_id << " agent=" << actor.participant_id << std::endl;
+            std::osyncstream (std::cout)
+              << "supportchat-conversation agent-joined conversation=" << joined.conversation_id
+              << " agent=" << actor.participant_id << std::endl;
             report_status (joined.state);
             co_await broadcast (
               participant_joined_notify_t{

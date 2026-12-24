@@ -27,11 +27,13 @@ import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -223,6 +225,11 @@ final class SessionActorsRuntimeIntegrationTest {
                                     .toCompletableFuture()
                                     .get(3, TimeUnit.SECONDS)
                                     .isEmpty());
+                    ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                    ZLinkFrameworkRuntimeTestAccess.actors(owner),
+                                    "destroy-unbound")
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
                     assertFalse(
                             owner.actorManager()
                                     .destroy(created.actor())

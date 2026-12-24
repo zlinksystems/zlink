@@ -7,6 +7,7 @@ const { NestFactory } = require('@nestjs/core');
 const { createClient } = require('redis');
 const n = require('../../packages/nestjs/dist');
 const locations = require('../../packages/framework-locations-redis/dist');
+const { destroyTerminal } = require('../helpers/actor-destroy-terminal');
 const connector = require('../../packages/stream-connector/dist');
 const telemetry = require('./helpers/telemetry-log-capture');
 const framework = require('../../packages/framework/dist');
@@ -509,7 +510,9 @@ test(
         () => completions.length > joinsBeforeDestroy && completions.at(-1).status === 'accepted',
         'Actor did not rejoin the Entry Spot before destroy'
       );
-      assert.equal(await target.get(n.ZLINK_ACTOR_MANAGER).destroy(ref), true);
+      const targetActors = target.get(n.ZLINK_ACTOR_MANAGER);
+      assert.equal(await targetActors.destroy(ref), true);
+      await destroyTerminal(targetActors, actorId);
       releaseSend.resolve();
       await telemetry.observed();
       await until(
