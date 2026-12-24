@@ -13,7 +13,8 @@ public static class OrderStatuses
 
 public static class SampleTimings
 {
-    public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(20);
+    // Allow two 30-second workflow requests and the 1.5-second retry delay.
+    public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(70);
     public static readonly TimeSpan WorkflowTimeout = TimeSpan.FromSeconds(8);
 }
 

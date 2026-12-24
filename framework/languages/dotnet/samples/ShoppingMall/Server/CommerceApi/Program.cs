@@ -325,6 +325,26 @@ internal static class Program
             }
         );
 
+        app.MapPost(
+            "/self-check/assert-drain",
+            async (
+                string[] orderIds,
+                RedisCommerceStores stores,
+                CancellationToken cancellationToken
+            ) =>
+            {
+                var evidence = await stores.EvidenceAsync(orderIds, cancellationToken);
+                var passed =
+                    orderIds.Length == 6
+                    && orderIds.All(orderId =>
+                        evidence
+                            .EventsByOrder[orderId]
+                            .Count(name => name == nameof(OrderStartedEvent)) == 1
+                    );
+                return Results.Ok(new { passed, evidence.EventsByOrder });
+            }
+        );
+
         await app.RunAsync();
     }
 
