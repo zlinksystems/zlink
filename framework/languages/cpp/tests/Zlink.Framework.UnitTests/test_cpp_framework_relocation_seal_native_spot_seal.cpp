@@ -252,7 +252,7 @@ TEST (FrameworkRelocationSealContract, per_actor_spot_abort_restores_originals_b
     verify_native_spot_seal (true, true);
 }
 
-TEST (FrameworkRelocationSealContract, native_spot_commit_releases_source_gate)
+TEST (FrameworkRelocationSealContract, native_spot_commit_keeps_source_gate_sealed)
 {
     using namespace zlink::framework::runtime;
     auto host = std::make_shared<host::public_host_runtime_t> (
@@ -287,10 +287,15 @@ TEST (FrameworkRelocationSealContract, native_spot_commit_releases_source_gate)
     auto completed = observed.get_future ();
     ASSERT_TRUE (worker.try_submit_internal ([&] { observed.set_value (); }));
     completed.get ();
-    EXPECT_EQ (executed, 1);
+    // Relocation flow §4.2, §10: the committed source starts no application work, and the
+    // owner that closes it ends what its queue still holds.
+    EXPECT_EQ (executed, 0);
+    EXPECT_TRUE (gate->relocation_sealed ());
+    EXPECT_EQ (gate->pending_count (), 1u);
     gate->cancel_pending ();
-    gate->close ();
     gate->drain ();
+    EXPECT_EQ (executed, 0);
+    EXPECT_EQ (gate->pending_count (), 0u);
     worker.request_stop ();
     worker.drain ();
     host->close ();

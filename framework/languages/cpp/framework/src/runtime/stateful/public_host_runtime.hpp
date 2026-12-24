@@ -996,7 +996,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     resolve_actor_async (const actor_ref_t &actor) const;
     task_t<std::optional<stateful::object_ref_t>> resolve_spot_async (std::string spot_id) const;
     // Relocation flow §4.2: the execution queue that owns a participant's application turns,
-    // where its source seal cut runs; without it the cut runs at the mailbox alone.
+    // where its source seal cut runs; without it the cut runs at the mailbox alone. reopened
+    // follows each Spot seal that opens and starts what the Spot kept meanwhile.
     using relocation_gate_t =
       std::function<task_t<std::shared_ptr<runtime::serial_execution_queue_t>> (
         const stateful::object_ref_t &)>;
@@ -1005,7 +1006,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::string, std::optional<protocol::spot_route_fence_t>)>;
     void configure_relocation_gate (relocation_gate_t gate,
                                     native_spot_target_t target = {},
-                                    mesh::service_mailbox_t::application_dispatch_t resume = {});
+                                    mesh::service_mailbox_t::application_dispatch_t resume = {},
+                                    std::function<void (const std::string &)> reopened = {});
 
   private:
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
@@ -1016,10 +1018,19 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                               std::string security_identity) const;
 
     // Relocation flow §4.2 cut S of a source seal (stateful_object_runtime_t
-    // relocation_source_cut_t), run in the first participant's execution queue.
+    // relocation_source_cut_t). It runs in the queue that seals the unit, the Spot's or the
+    // lone Actor's, and takes from every participant's queue.
     task_t<std::optional<std::vector<std::vector<stateful::turn_record_t>>>>
     cut_relocation_source (std::vector<stateful::object_ref_t> participants,
                            std::shared_ptr<stateful::relocation_seal_binding_t> binding);
+    // Opens the participants' seal and returns their restored work to their queues in order.
+    static task_t<void>
+    reopen_relocation_source (public_host_runtime_t *self,
+                              std::vector<stateful::object_ref_t> participants,
+                              std::size_t gate_index,
+                              std::weak_ptr<runtime::serial_execution_queue_t> weak_gate,
+                              std::weak_ptr<stateful::relocation_seal_binding_t> weak_binding,
+                              mesh::service_mailbox_t::application_dispatch_t resume);
     task_t<std::optional<stateful::object_ref_t>> resolve_actor_async (std::string actor_id) const;
     void attach_relocation_terminals (stateful::maintenance_runtime_t &maintenance);
 
@@ -1563,6 +1574,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     relocation_gate_t _relocation_gate;
     native_spot_target_t _native_spot_target;
     mesh::service_mailbox_t::application_dispatch_t _relocation_resume;
+    std::function<void (const std::string &)> _relocation_reopened;
     void publish_local_application (mesh::service_mailbox_application_t dispatch);
     task_t<void> ingest_cut_original (stateful::object_ref_t owner,
                                       mesh::service_mailbox_record_t original);

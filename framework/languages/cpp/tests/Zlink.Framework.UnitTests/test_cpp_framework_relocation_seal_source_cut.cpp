@@ -98,6 +98,120 @@ TEST (FrameworkRelocationSealContract, sealed_scheduled_timer_keeps_pending_coun
     EXPECT_TRUE (timer->failure_events.empty ());
 }
 
+// Relocation flow §4.2: a due fire is application work of the Spot. The sealed queue holds none,
+// the timer keeps the count, and the source that keeps its owner delivers it.
+TEST (FrameworkRelocationSealContract, relocation_seal_returns_due_fires_to_their_timer)
+{
+    using runtime::serial_work_lane_t;
+    auto context = std::make_shared<spot_context_state_t> ();
+    context->node = zlink::framework::test::runtime_failure_fixture<spot_node_builder_state_t> (
+      "relocating-timer-node");
+    auto executor = std::make_shared<runtime::offload_executor_t> (1);
+    context->serial_executor = executor;
+    context->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+      *executor, runtime::serial_execution_queue_options_t{});
+    serializer_registry_t serializers;
+    context->channel_runtime = std::make_shared<channel_runtime_state_t> ();
+    context->channel_runtime->serializers = &serializers;
+    context->spot_instance = std::make_shared<int> (1);
+    auto timer = std::make_shared<timer_state_t> ();
+    timer->name = "relocating-tick";
+    timer->period = std::chrono::milliseconds (1);
+    auto handler = std::make_shared<int> (1);
+    timer->handler_instance = handler;
+    std::vector<timer_tick_t> delivered;
+    timer->handler_invoker = [&] (void *, void *, serializer_registry_t &,
+                                  const timer_tick_t &tick) -> task_t<zlink::message_t> {
+        delivered.push_back (tick);
+        co_return zlink::message_t{};
+    };
+    (void) context->timers.push_back (timer);
+    const auto &queue = context->serial_queue;
+    queue->set_application_start_policy ([] (const auto &) { return false; });
+    timer_runtime_t::post_fire_count (context, timer, {}, 1);
+    ASSERT_EQ (queue->pending_count (serial_work_lane_t::application), 1u);
+    ASSERT_TRUE (context->has_active_callback ());
+
+    auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+    const auto suffix =
+      queue
+        ->take_application_suffix ([&] { binding->bound.store (true, std::memory_order_release); },
+                                   {}, binding)
+        .result ()
+        .value ();
+    EXPECT_TRUE (suffix.empty ());
+    EXPECT_TRUE (binding->bound.load (std::memory_order_acquire));
+    queue->set_application_start_policy ({});
+    timer_runtime_t::post_fire_count (context, timer, {}, 1);
+    context->drain_serial ();
+    EXPECT_TRUE (delivered.empty ());
+    EXPECT_EQ (queue->pending_count (), 0u);
+    EXPECT_EQ (timer->pending_fire_count, 2u);
+    EXPECT_FALSE (timer->pending_fire);
+    EXPECT_FALSE (context->has_active_callback ()) << "a returned fire must hold no claim";
+
+    ASSERT_TRUE (queue->release_relocation_seal (binding).result ().value ());
+    timer_runtime_t::post_pending (context);
+    context->drain_serial ();
+    ASSERT_EQ (delivered.size (), 1u);
+    EXPECT_EQ (delivered.front ().delivery_index, 1u);
+    EXPECT_EQ (delivered.front ().scheduled_index, 2u);
+    EXPECT_EQ (timer->pending_fire_count, 0u);
+    EXPECT_TRUE (timer->failure_events.empty ());
+}
+
+// Relocation flow §4.2: every accepted item leaves with the cut. The cut does not run while the
+// Spot or one of its Actors holds an item that cannot leave, and that item keeps its place.
+TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_leave)
+{
+    using namespace zlink::framework::runtime;
+    for (const bool on_actor : {false, true}) {
+        SCOPED_TRACE (on_actor);
+        zlink::framework::test::manual_internal_scheduler_t worker;
+        auto gate = std::make_shared<serial_execution_queue_t> (
+          worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+          serial_lane_policy_t::spot_wide ());
+        auto actor = std::make_shared<serial_execution_queue_t> (worker);
+        actor->attach_spot_gate (gate);
+        std::vector<int> ran;
+        const auto post = [&] (serial_execution_queue_t &queue, int item, bool movable) {
+            serial_work_options_t options;
+            if (movable) {
+                options.application_record = std::make_shared<serial_application_record_t> ();
+                options.application_record->payload ().emplace ();
+            }
+            return queue.try_post (
+              "item", [&ran, item] { ran.push_back (item); }, std::move (options));
+        };
+        gate->set_application_start_policy ([] (const auto &) { return false; });
+        ASSERT_TRUE (post (*gate, 1, true));
+        ASSERT_TRUE (post (on_actor ? *actor : *gate, 2, false));
+        ASSERT_TRUE (post (*gate, 3, true));
+        worker.run_all ();
+        auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
+        bool cut_ran = false;
+        auto cut = gate->take_application_suffix (
+          [&] { binding->bound.store (true, std::memory_order_release); },
+          [&] (const std::function<void ()> &step) {
+              cut_ran = true;
+              step ();
+              return true;
+          },
+          binding);
+        worker.run_until (cut);
+        EXPECT_TRUE (cut.result ().value ().empty ());
+        EXPECT_FALSE (cut_ran);
+        EXPECT_FALSE (binding->bound.load (std::memory_order_acquire));
+        EXPECT_FALSE (gate->relocation_sealed ());
+        gate->set_application_start_policy ({});
+        worker.run_all ();
+        EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
+        gate->drain ();
+        actor.reset ();
+        worker.run_all ();
+    }
+}
+
 TEST (FrameworkRelocationSealContract, relocation_callbacks_are_immutable_after_transport_start)
 {
     auto host = std::make_shared<host::public_host_runtime_t> (

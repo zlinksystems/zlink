@@ -366,9 +366,24 @@ void timer_runtime_t::post_fire_count (
           });
     };
     const auto queue_name = "spot-timer:" + state->name;
-    const bool posted = admitted
-                        && (queue ? queue->try_post_async (queue_name, std::move (work))
-                                  : context->try_post_serial_async (queue_name, std::move (work)));
+    runtime::serial_work_options_t options;
+    // The timer keeps its due count, so a sealed Spot returns only the claim (relocation flow
+    // §4.2). A relocation that keeps the Spot here submits the count again.
+    options.withdraw = [state, queued = std::weak_ptr (admission)] {
+        const auto admission = queued.lock ();
+        timer_callback_admission_t claimed;
+        std::lock_guard lock (state->mutex);
+        if (!admission || !state->pending_fire
+            || state->pending_fire->lock ().get () != admission.get ())
+            return;
+        claimed.context = std::move (admission->context);
+        state->pending_fire.reset ();
+    };
+    const bool posted =
+      admitted
+      && (queue
+            ? queue->try_post_async (queue_name, std::move (work), std::move (options))
+            : context->try_post_serial_async (queue_name, std::move (work), std::move (options)));
     if (posted)
         (void) rollback_pending.release ();
 }
@@ -649,6 +664,20 @@ task_t<timer_tick_t> timer_runtime_t::dispatch_fire_count_async (
         reset_running ();
         co_return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                    "unknown timer handler failure");
+    }
+}
+
+void timer_runtime_t::post_pending (const std::shared_ptr<spot_context_state_t> &context)
+{
+    for (const auto &timer : context->timers) {
+        bool pending;
+        {
+            std::lock_guard lock (timer->mutex);
+            pending = !timer->disposed && !timer->pending_fire && !timer->running
+                      && timer->pending_fire_count != 0;
+        }
+        if (pending)
+            post_fire_count (context, timer, timer->serial_queue, 0);
     }
 }
 

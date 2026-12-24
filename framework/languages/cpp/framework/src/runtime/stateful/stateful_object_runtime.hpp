@@ -291,12 +291,14 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 
 // Relocation flow §4.2: the existing seal attempt as the actual execution owner binds it.
 // Preparing the attempt does not activate it; the owner sets bound in the producer cut that
-// takes the participants' accepted, unstarted originals. Abort clears it on the state lane.
+// takes the participants' accepted, unstarted originals. Abort clears it on the state lane; a
+// source that lost its owner stays bound until its Close (§10).
 struct relocation_seal_binding_t
 {
     std::atomic_bool bound{false};
-    // The Kernel invokes this outside StateLane after restoring or committing the source.
-    std::function<task_t<void> (bool)> finish;
+    // The Kernel invokes this outside StateLane after restoring the source. It returns the saved
+    // work to its queues and opens the seal; nothing else opens it.
+    std::function<task_t<void> ()> reopen;
 };
 
 struct stateful_object_runtime_test_access_t;

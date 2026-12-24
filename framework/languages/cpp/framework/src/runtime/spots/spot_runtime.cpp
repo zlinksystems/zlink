@@ -435,12 +435,13 @@ bool spot_context_state_t::idle_quiescent () const
 
 bool spot_context_state_t::admit_core (bool claim,
                                        const instance_spot_retained_message_t *retained_record,
-                                       std::string_view actor_request_packet_name) noexcept
+                                       std::string_view actor_request_packet_name,
+                                       bool returned) noexcept
 {
     // Host relocation §14 waits for the session barrier before closing Spots.
     if ((claim && node
          && (node->stopping.load (std::memory_order_acquire)
-             || (node->host_draining ()
+             || (node->host_draining () && !returned
                  && actor_request_packet_name
                       != runtime::protocol::session_disconnected_packet_name)))
         || admission_sealed || (closed && claim && !retained_record))
@@ -452,10 +453,11 @@ bool spot_context_state_t::admit_core (bool claim,
 
 bool spot_context_state_t::admit (bool claim,
                                   const instance_spot_retained_message_t *retained_record,
-                                  std::string_view actor_request_packet_name)
+                                  std::string_view actor_request_packet_name,
+                                  bool returned)
 {
-    return state_sync ([this, claim, retained_record, actor_request_packet_name] {
-        return admit_core (claim, retained_record, actor_request_packet_name);
+    return state_sync ([this, claim, retained_record, actor_request_packet_name, returned] {
+        return admit_core (claim, retained_record, actor_request_packet_name, returned);
     });
 }
 
@@ -738,8 +740,15 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     // Preparation policy cleanup still uses the node lane after the Close
     // continuation releases its activation and node references.
     auto terminal = barrier->terminal ();
-    detail::observe_task_terminal (terminal,
-                                   [owner = state_lane_owner ()] (const result_t<void> &) {});
+    detail::observe_task_terminal (terminal, [owner = state_lane_owner (), weak = weak_from_this (),
+                                              queue,
+                                              id = std::string (spot_id)] (const result_t<void> &) {
+        // A Close that left the Spot open keeps its queue.
+        if (const auto self = weak.lock (); self && !self->closed)
+            return;
+        auto ended = cancel_sealed_application (owner, queue, id);
+        detail::observe_task_terminal (ended, [] (const result_t<void> &) {});
+    });
     auto executing = std::make_shared<task_t<void>> (barrier->run ([run, coordinator, barrier] {
         const auto operation = coordinator->begin_preparation (barrier);
         auto completion = std::make_shared<task_completion_source_t<void>> ();
@@ -1186,6 +1195,17 @@ spot_serial_executor_t::preparation_policy (const std::shared_ptr<preparation_t>
     };
 }
 
+spot_serial_executor_t::queue_t::application_start_policy_t
+spot_serial_executor_t::timer_start_policy (const std::shared_ptr<preparation_t> &preparation) const
+{
+    // A timer with its own queue is still application work of its Spot, whose queue holds the
+    // one relocation seal.
+    return [spot = _spot_queue, prepared = preparation_policy (preparation)] (
+             const std::shared_ptr<const void> &message) {
+        return !(spot && spot->relocation_sealed ()) && (!prepared || prepared (message));
+    };
+}
+
 void spot_serial_executor_t::update_preparation_policy (std::shared_ptr<preparation_t> preparation)
 {
     _spot_queue->set_application_start_policy (preparation_policy (preparation));
@@ -1193,7 +1213,7 @@ void spot_serial_executor_t::update_preparation_policy (std::shared_ptr<preparat
         for (const auto &[_, executor] : self->_actor_executors)
             executor->queue ()->set_application_start_policy (preparation_policy (preparation));
         for (const auto &[_, queue] : self->_timer_queues)
-            queue->set_application_start_policy (preparation_policy (preparation));
+            queue->set_application_start_policy (self->timer_start_policy (preparation));
     };
     if (!_state_lane || _state_lane->is_on_lane ())
         update ();
@@ -1249,7 +1269,7 @@ spot_serial_executor_t::timer_queue_on_lane (const std::string &timer_name)
         queue = std::make_shared<queue_t> (
           *_worker_executor, runtime::serial_execution_queue_options_t{},
           queue_t::error_handler_t{}, runtime::serial_lane_policy_t::actor_delivery ());
-        queue->set_application_start_policy (preparation_policy (std::atomic_load (&_preparation)));
+        queue->set_application_start_policy (timer_start_policy (std::atomic_load (&_preparation)));
         if (_execution_admission)
             queue->set_execution_policy (
               [spot = _spot_queue] (const queue_t &) { return spot->execution_status (); });

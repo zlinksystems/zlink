@@ -40,7 +40,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
   bool *terminal_deferred,
   runtime::handler_entry_t before_application_handler,
   runtime::serial_execution_queue_t::async_completion_t application_completed,
-  runtime::application_dispatch_terminal_owner_t *local_terminal)
+  runtime::application_dispatch_terminal_owner_t *local_terminal,
+  bool returned)
 {
     std::shared_ptr<runtime::application_dispatch_terminal_owner_t> promoted_terminal;
     const auto defer_terminal = [&] () -> std::function<void ()> {
@@ -360,7 +361,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             auto target = record.application_record ? record.application_record->target : nullptr;
             if (!target) {
                 const auto prepared =
-                  prepare_spot_dispatch (owner.spot_id, record.spot_route).result ();
+                  prepare_spot_dispatch (owner.spot_id, record.spot_route, returned).result ();
                 if (!prepared) {
                     reply_error (prepared.error ()
                                    ? *prepared.error ()
@@ -582,7 +583,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     snapshot.admission_token = std::make_shared<actor_dispatch_admission_token_t> (
                       _state, snapshot.actor_key,
                       _state->actor_destroy_rejection (snapshot.actor_key),
-                      std::move (token_authority_fence), snapshot.actor_message_follow_relay);
+                      std::move (token_authority_fence), snapshot.actor_message_follow_relay,
+                      returned);
                     return snapshot;
                 })
                 .get ();

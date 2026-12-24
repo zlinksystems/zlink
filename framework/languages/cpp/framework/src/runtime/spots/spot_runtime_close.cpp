@@ -508,6 +508,23 @@ void report_spot_close_diagnostic (const std::shared_ptr<spot_node_builder_state
     }
 }
 
+task_t<void>
+cancel_sealed_application (const std::shared_ptr<spot_node_builder_state_t> &owner,
+                           const std::shared_ptr<runtime::serial_execution_queue_t> &queue,
+                           std::string_view spot_id)
+{
+    if (!queue || !queue->relocation_sealed ())
+        return task_t<void> (result_t<void>::success ());
+    if (const auto pending = queue->pending_count (runtime::serial_work_lane_t::application))
+        report_spot_close_diagnostic (
+          owner, spot_id, "sealed_application_cancelled",
+          std::make_exception_ptr (detail::make_framework_origin_exception (
+            framework_error_kind_t::unavailable, "Relocation source ended with "
+                                                   + std::to_string (pending)
+                                                   + " application items in its queue")));
+    return queue->cancel_pending_async ();
+}
+
 bool spot_context_state_t::is_current_callback_thread () const
 {
     return current_callback_context == this;
@@ -1014,11 +1031,11 @@ spot_node_runtime_t::spot_execution_queue (std::string spot_key) const
 
 task_t<std::shared_ptr<runtime::serial_application_target_t>>
 spot_node_runtime_t::prepare_spot_dispatch (
-  std::string key, std::optional<runtime::protocol::spot_route_fence_t> route) const
+  std::string key, std::optional<runtime::protocol::spot_route_fence_t> route, bool returned) const
 {
     auto state = _state;
     co_return co_await state->lane.run_task ([state, key = std::move (key),
-                                              route = std::move (route)] {
+                                              route = std::move (route), returned] {
         const auto found = state->spot_contexts_by_id.find (key);
         const auto context = found == state->spot_contexts_by_id.end ()
                                ? nullptr
@@ -1038,7 +1055,7 @@ spot_node_runtime_t::prepare_spot_dispatch (
         }
         (void) context->ensure_spot_serial_executor ();
         auto target = std::make_shared<runtime::serial_application_target_t> ();
-        if (!context->admit (true))
+        if (!context->admit (true, nullptr, {}, returned))
             throw context->admission_error ();
         target->queue = context->serial_queue;
         target->context = context;

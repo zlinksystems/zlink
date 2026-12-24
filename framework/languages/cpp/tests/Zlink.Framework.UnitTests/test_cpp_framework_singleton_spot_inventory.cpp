@@ -163,9 +163,23 @@ TEST_F (SingletonSpotInventory, AbortedSourceCaptureRemovesInventory)
     const auto digest = inventory_digest ();
     ASSERT_TRUE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
 
-    EXPECT_TRUE (authority.cancel_source_capture (fence).result ().value ());
+    EXPECT_TRUE (authority.cancel_source_capture (source, fence).result ().value ());
     EXPECT_EQ (store.snapshot->owner.owner_id, source_owner.owner_id);
     EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+}
+
+TEST_F (SingletonSpotInventory, SourceThatLostItsOwnerCannotCancelTheRelocation)
+{
+    ASSERT_TRUE (capture ());
+    ASSERT_TRUE (authority.record_target_prepared (source, prepare).result ().value ());
+    const object_creation_target_t placement{"play", node_rid_t::from_string ("target"), 3,
+                                             target_owner};
+    const auto published = authority.publish (source, target, target_owner, placement, "ref", 0, {},
+                                              "1", relocation, source_owner, &prepare);
+    ASSERT_EQ (published.status, authority_publish_status_t::published);
+
+    EXPECT_FALSE (authority.cancel_source_capture (source, fence).result ().value ());
+    EXPECT_EQ (store.snapshot->owner.owner_id, target_owner.owner_id);
 }
 
 TEST_F (SingletonSpotInventory, CancelResumesSourceBeforeStoreCleanupAndKeepsShutdownPending)

@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 // Relocation flow §4.2, §4.4, §5.2 and §10 on two hosts: every message and request accepted for
-// one Spot runs once on the relocation target in accepted order, each request is answered to its
-// sender, and the source starts none of them after the Location Store holds the target's commit.
-// Both relocation coordination modes follow the same rule.
+// a Spot and its Actors runs once in accepted order, each request is answered to its sender, and
+// the source starts no application work after the Location Store holds the target's commit. Both
+// relocation coordination modes and both execution modes follow the same rule. A source that
+// keeps its owner runs what it accepted, also while it stops (Host relocation §14).
 
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/state_lane_test_access.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -30,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -59,6 +63,11 @@ struct asked_t
     static constexpr const char *packet_name = "single-execution-asked";
     int item = 0;
 };
+struct actor_sent_t
+{
+    static constexpr const char *packet_name = "single-execution-actor-sent";
+    int item = 0;
+};
 }
 
 template <> struct zlink::json::dto_traits<enter_t>
@@ -77,6 +86,10 @@ template <> struct zlink::json::dto_traits<asked_t>
 {
     static constexpr auto fields = std::tuple{zlink::json::field ("item", &asked_t::item)};
 };
+template <> struct zlink::json::dto_traits<actor_sent_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("item", &actor_sent_t::item)};
+};
 
 namespace
 {
@@ -86,22 +99,29 @@ using fw::runtime::serial_work_lane_t;
 using fw::test::spot_host_relocation::host_t;
 using fw::test::spot_host_relocation::observe;
 using coordination_t = fw::spot_relocation_coordination_mode_t;
+using execution_t = fw::user_spot_execution_mode_t;
 
 constexpr auto mesh_name = "single-execution";
 constexpr auto room_type = "room";
 constexpr auto room_id = "single-execution-room";
 constexpr auto actor_type = "member";
-constexpr auto member_id = "single-execution-member";
+constexpr const char *member_ids[] = {"single-execution-member", "single-execution-member-b"};
 constexpr auto source_rid = "single-execution-source";
 constexpr auto target_rid = "single-execution-target";
+// How long the source is observed between the commit and the close of its Spot.
+constexpr auto observation_budget = 1s;
 constexpr auto relocation_budget = 30s;
-// The fence follows every other item.
+constexpr auto stop_budget = 15s;
+// Timer ticks are unnumbered. The fence follows every other item of its queue.
+constexpr int tick = 0;
 constexpr int fence = 1000;
 
 enum class kind_t
 {
     spot_send,
-    spot_request
+    spot_request,
+    actor_send,
+    timer_tick
 };
 
 enum class node_t
@@ -117,10 +137,10 @@ class executions_t
     {
         std::lock_guard lock (_mutex);
         auto &counts = _items[item];
-        if (node == node_t::target) {
+        (node == node_t::target ? _target_order : _source_order).push_back (item);
+        if (node == node_t::target)
             ++counts.target;
-            _target_order.push_back (item);
-        } else if (committed)
+        else if (committed)
             ++counts.source_after_commit;
         else
             ++counts.source_before_commit;
@@ -143,17 +163,29 @@ class executions_t
         return found == _items.end () ? 0 : found->second.target;
     }
 
-    std::vector<int> target_order () const
+    int on_source_after_commit () const
     {
         std::lock_guard lock (_mutex);
-        return _target_order;
+        int count = 0;
+        for (const auto &entry : _items)
+            count += entry.second.source_after_commit;
+        return count;
+    }
+
+    // The runs of the given items on one node, in the order they ran.
+    std::vector<int> order_of (const std::vector<int> &items, node_t node) const
+    {
+        std::lock_guard lock (_mutex);
+        auto order = node == node_t::target ? _target_order : _source_order;
+        std::erase_if (order, [&] (int item) { return std::ranges::count (items, item) == 0; });
+        return order;
     }
 
     std::string describe () const
     {
         std::lock_guard lock (_mutex);
         std::ostringstream text;
-        text << "executions per item (" << fence << " is the fence):";
+        text << "executions per item (0 is the timer, " << fence << " is the fence):";
         for (const auto &[item, counts] : _items)
             text << "\n  item " << item << ": source before commit=" << counts.source_before_commit
                  << ", source after commit=" << counts.source_after_commit
@@ -170,7 +202,46 @@ class executions_t
     };
     mutable std::mutex _mutex;
     std::map<int, counts_t> _items;
-    std::vector<int> _target_order;
+    std::vector<int> _source_order, _target_order;
+};
+
+// The source host's view of the shared Location Store. Only its reads can be refused.
+class source_store_view_t final : public fw::location_store_t
+{
+  public:
+    explicit source_store_view_t (std::shared_ptr<fw::location_store_t> inner) :
+        _inner (std::move (inner))
+    {
+    }
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        if (unreadable) {
+            if (key.value.starts_with (std::string_view ("authority\0", 10)))
+                ++refused_authorities;
+            return refusal<fw::store_read_result_t> ();
+        }
+        return _inner->read (std::move (key));
+    }
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        if (unreadable)
+            return refusal<fw::store_scan_result_t> ();
+        return _inner->scan (std::move (request));
+    }
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        return _inner->write (std::move (request));
+    }
+    std::atomic_bool unreadable{false};
+    std::atomic_size_t refused_authorities{0};
+
+  private:
+    template <typename T> static fw::task_t<T> refusal ()
+    {
+        return fw::task_t<T> (fw::result_t<T>::failure (fw::framework_error_kind_t::unavailable,
+                                                        "Location Store read is unavailable"));
+    }
+    std::shared_ptr<fw::location_store_t> _inner;
 };
 
 // Everything the two hosts' application objects share with the test.
@@ -192,11 +263,22 @@ struct scenario_t
     fw::runtime::in_memory_location_store_t store;
     std::shared_ptr<fw::test::paused_aggregate_commit_store_t> locations =
       std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
+    std::shared_ptr<source_store_view_t> source_view =
+      std::make_shared<source_store_view_t> (locations);
     executions_t executions;
+    std::size_t members = 1;
+    // Members stay in the Entry Spot unless they join the room.
+    bool members_join = true;
+    execution_t execution = execution_t::spot_wide;
+    bool timer = false;
+    // The source's capture fails, so the relocation ends before the target owns anything.
+    bool capture_fails = false;
     std::atomic_int accepted_joins{0};
     std::atomic_bool source_closed_after_commit{false};
+    std::atomic_bool sealed_work_reported{false};
     signal_t ready_entered, ready_release;
     signal_t capturing, capture_release;
+    std::atomic<std::size_t> lifecycle_turns{0};
     // Runs in the source turn that declares readiness, just before it does.
     std::function<void ()> before_defer;
 };
@@ -239,10 +321,21 @@ class member_factory_t final : public fw::actor_factory_t<member_t>
 class entry_t final : public fw::entry_spot_t<member_t>
 {
   public:
-    explicit entry_t (fw::entry_spot_context_t context) : _context (std::move (context)) {}
+    entry_t (fw::entry_spot_context_t context, scenario_t &scenario, node_t node) :
+        _context (std::move (context)), _scenario (scenario), _node (node)
+    {
+    }
     fw::entry_spot_context_t &context () noexcept override { return _context; }
     const fw::entry_spot_context_t &context () const noexcept override { return _context; }
-    void configure () override { _context.handlers ().add_actor_send<&entry_t::enter> (); }
+    void configure () override
+    {
+        _context.handlers ().add_actor_send<&entry_t::enter> ();
+        _context.handlers ().add_actor_send<&entry_t::actor_sent> ();
+    }
+    void actor_sent (member_t &, fw::message_context_t &, const actor_sent_t &message)
+    {
+        _scenario.record (message.item, _node);
+    }
     void enter (member_t &actor, fw::message_context_t &, const enter_t &request)
     {
         actor.context ().join_spot (fw::spot_id_t (request.spot)).defer ();
@@ -257,11 +350,21 @@ class entry_t final : public fw::entry_spot_t<member_t>
 
   private:
     fw::entry_spot_context_t _context;
+    scenario_t &_scenario;
+    const node_t _node;
 };
 
 class room_t final : public fw::spot_t<member_t>
 {
   public:
+    struct pulse_t
+    {
+        void handle (room_t &room, const fw::timer_tick_t &)
+        {
+            room.scenario.record (tick, room.node);
+        }
+    };
+
     room_t (fw::spot_context_t context, scenario_t &shared, node_t host) :
         scenario (shared), node (host), _context (std::move (context))
     {
@@ -273,6 +376,7 @@ class room_t final : public fw::spot_t<member_t>
         _context.handlers ().add_handler<&room_t::ready> ();
         _context.handlers ().add_handler<&room_t::sent> ();
         _context.handlers ().add_handler<&room_t::asked> ();
+        _context.handlers ().add_actor_send<&room_t::actor_sent> ();
     }
 
     fw::task_t<void> ready (const ready_t &)
@@ -288,12 +392,21 @@ class room_t final : public fw::spot_t<member_t>
         scenario.record (request.item, node);
         return request;
     }
+    void actor_sent (member_t &, fw::message_context_t &, const actor_sent_t &message)
+    {
+        scenario.record (message.item, node);
+    }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
         co_return fw::spot_create_response_t::accept ();
     }
-    fw::task_t<void> on_initialize () override { co_return; }
+    fw::task_t<void> on_initialize () override
+    {
+        if (scenario.timer)
+            (void) _context.add_timer<pulse_t> ("pulse", 5ms);
+        co_return;
+    }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &context,
                                  std::stop_token) override
     {
@@ -324,6 +437,8 @@ class room_adapter_t final : public fw::spot_relocation_adapter_t<room_t>
     {
         scenario_t::raise (room.scenario.capturing);
         co_await room.scenario.capture_release.task ();
+        if (room.scenario.capture_fails)
+            throw std::runtime_error ("intentional source capture failure");
         co_return std::vector<std::byte>{};
     }
     fw::task_t<void> restore (room_t &, std::vector<std::byte>, std::stop_token) override
@@ -332,7 +447,7 @@ class room_adapter_t final : public fw::spot_relocation_adapter_t<room_t>
     }
 };
 
-// Two hosts of one mesh. The source owns the Spot and its one member when start () returns.
+// Two hosts of one mesh. The source owns the Spot and its members when start () returns.
 class two_hosts_t
 {
   public:
@@ -343,7 +458,7 @@ class two_hosts_t
 
     void start ()
     {
-        configure (source, source_rid, node_t::source);
+        configure (source, source_rid, node_t::source, _scenario.source_view);
         ASSERT_TRUE (source.start (mesh_name));
         auto services = source.app.advanced ().services ().build_provider ();
         const auto created = services.get_required<fw::spot_manager_t> ()
@@ -354,17 +469,23 @@ class two_hosts_t
         ASSERT_EQ (created.value ().spot.node_rid ().value (), source_rid);
         _generation = created.value ().spot.object_generation ();
         // A member makes the unit an aggregate, whose commit the store fixture can hold.
-        ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
-                       .get_or_create (fw::actor_id_t (member_id), actor_type)
-                       .async ()
-                       .result ());
-        ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
-                       .send (fw::actor_id_t (member_id), enter_t{room_id})
-                       .async ()
-                       .result ());
-        ASSERT_TRUE (observe ([&] { return _scenario.accepted_joins.load () == 1; }));
+        for (std::size_t member = 0; member != _scenario.members; ++member) {
+            const fw::actor_id_t id (member_ids[member]);
+            ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (id, actor_type)
+                           .async ()
+                           .result ());
+            if (!_scenario.members_join)
+                continue;
+            ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
+                           .send (id, enter_t{room_id})
+                           .async ()
+                           .result ());
+            ASSERT_TRUE (observe (
+              [&] { return _scenario.accepted_joins.load () == static_cast<int> (member) + 1; }));
+        }
 
-        configure (target, target_rid, node_t::target);
+        configure (target, target_rid, node_t::target, _scenario.locations);
         ASSERT_TRUE (target.start (mesh_name));
         target_services.emplace (target.app.advanced ().services ().build_provider ());
         for (auto *provider : {&services, &*target_services})
@@ -386,20 +507,46 @@ class two_hosts_t
         spots = state;
         gate = runtime.spot_execution_queue (room_id).result ().value ();
         ASSERT_FALSE (gate.expired ());
+        for (std::size_t member = 0; member != _scenario.members; ++member) {
+            member_queues.push_back (
+              runtime.actor_application_queue (member_ids[member]).result ().value ());
+            ASSERT_FALSE (member_queues.back ().expired ());
+        }
         _native = state->lane.run ([&] { return state->native_node.lock (); }).get ();
         ASSERT_FALSE (_native.expired ());
     }
 
+    // A SpotWide member starts through the Spot's queue. Any other Actor has only its own.
     void start_items (bool allowed) const
     {
-        if (const auto queue = gate.lock ())
-            queue->set_application_start_policy ([allowed] (const auto &) { return allowed; });
+        const auto apply = [allowed] (const auto &owner) {
+            if (const auto queue = owner.lock ())
+                queue->set_application_start_policy ([allowed] (const auto &) { return allowed; });
+        };
+        apply (gate);
+        if (_scenario.execution == execution_t::per_actor || !_scenario.members_join)
+            std::ranges::for_each (member_queues, apply);
     }
 
     bool send (int item)
     {
         return static_cast<bool> (
           route->send_to_spot (fw::spot_id_t (room_id), sent_t{item}).async ().result ());
+    }
+
+    bool send_to_member (std::size_t member, int item)
+    {
+        return static_cast<bool> (target_services->get_required<fw::actor_client_t> ()
+                                    .send (fw::actor_id_t (member_ids[member]), actor_sent_t{item})
+                                    .async ()
+                                    .result ());
+    }
+
+    // Application work the source holds unstarted for the Spot and for its members.
+    std::size_t waiting_in_spot () const { return waiting_in (gate); }
+    std::size_t waiting_in_member (std::size_t member) const
+    {
+        return waiting_in (member_queues[member]);
     }
 
     auto relocate ()
@@ -423,22 +570,42 @@ class two_hosts_t
     // The source host alone decides how long its own objects live.
     std::weak_ptr<fw::detail::spot_node_builder_state_t> spots;
     std::weak_ptr<fw::runtime::serial_execution_queue_t> gate;
+    std::vector<std::weak_ptr<fw::runtime::serial_execution_queue_t>> member_queues;
 
   private:
-    void configure (host_t &host, const char *rid, node_t node)
+    static std::size_t
+    waiting_in (const std::weak_ptr<fw::runtime::serial_execution_queue_t> &owner)
+    {
+        const auto queue = owner.lock ();
+        return queue ? queue->pending_count (serial_work_lane_t::application) : 0;
+    }
+
+    void configure (host_t &host,
+                    const char *rid,
+                    node_t node,
+                    std::shared_ptr<fw::location_store_t> locations)
     {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
-        options.add_location_store (_scenario.locations);
+        options.add_location_store (std::move (locations));
         options.add_relocation_store (_relocations);
+        options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        if (node == node_t::source)
+            fw::detail::dispatch_options_access_t::set_observer_for_tests (
+              options.configure_dispatch (),
+              [&reported = _scenario.sealed_work_reported] (const fw::message_flow_event_t &event) {
+                  if (event.detail_result == "sealed_application_cancelled")
+                      reported = true;
+              });
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
-              return std::make_shared<entry_t> (std::move (context));
-          })
+          .add_entry_spot<entry_t> (
+            [&scenario = _scenario, node] (fw::entry_spot_context_t context) {
+                return std::make_shared<entry_t> (std::move (context), scenario, node);
+            })
           .add_actor_factory<member_t, member_factory_t> (
             actor_type, std::make_shared<member_factory_t> (_scenario),
             [] (auto &factory) { factory.recreate_on_relocation (); })
@@ -447,10 +614,13 @@ class two_hosts_t
             [&scenario = _scenario, node] (fw::spot_context_t context) {
                 return std::make_shared<room_t> (std::move (context), scenario, node);
             },
-            [coordination = _coordination] (auto &factory) {
-                factory.set_execution_mode (fw::user_spot_execution_mode_t::spot_wide);
+            [coordination = _coordination, execution = _scenario.execution] (auto &factory) {
+                factory.set_execution_mode (execution);
                 factory.set_relocation_coordination_mode (coordination);
-                factory.template preserve_state_with<room_adapter_t> ();
+                if (execution == execution_t::per_actor)
+                    factory.recreate_on_relocation ();
+                else
+                    factory.template preserve_state_with<room_adapter_t> ();
             });
     }
 
@@ -465,6 +635,7 @@ class two_hosts_t
 // Ends every wait of the scenario, so that a failed assertion leaves no host behind.
 void release_steps_of (scenario_t &scenario)
 {
+    scenario.source_view->unreadable = false;
     scenario_t::raise (scenario.ready_release);
     scenario_t::raise (scenario.capture_release);
     scenario_t::raise (scenario.locations->release);
@@ -480,7 +651,10 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     const auto [coordination, kind] = GetParam ();
     const bool signaled = coordination == coordination_t::application_signaled;
     const bool requested = kind == kind_t::spot_request;
+    const bool to_member = kind == kind_t::actor_send;
+    const bool ticking = kind == kind_t::timer_tick;
     scenario_t scenario;
+    scenario.timer = ticking;
     two_hosts_t hosts (scenario, coordination);
     fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
     ASSERT_NO_FATAL_FAILURE (hosts.start ());
@@ -493,7 +667,8 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     const auto submit = [&] (int item) {
         items.push_back (item);
         if (!requested) {
-            ASSERT_TRUE (hosts.send (item)) << "item " << item;
+            ASSERT_TRUE (to_member ? hosts.send_to_member (0, item) : hosts.send (item))
+              << "item " << item;
             return;
         }
         requests.emplace (item,
@@ -507,24 +682,44 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
             (void) observe ([&] { return entry.second.await_ready (); });
     });
 
-    // Step 1: items 1 and 2 are accepted by the source queue and not started.
+    // Step 1: items 1 and 2, or a due tick, are accepted by the source queue and not started.
     if (signaled) {
-        // The declaring turn holds the Spot's queue until the items are in it.
-        scenario.before_defer = [&hosts] { hosts.start_items (false); };
+        // The declaring turn holds the Spot's queue until the items are in it. After the
+        // lifecycle turns the queue prefers application work, so an open source would start an
+        // item between its readiness boundary and its close.
+        scenario.before_defer = [&scenario, &hosts, owner = std::weak_ptr (gate)] {
+            hosts.start_items (false);
+            const auto queue = owner.lock ();
+            for (std::size_t turn = 1;
+                 queue && turn != fw::runtime::dispatch_limits::lifecycle_burst_limit; ++turn) {
+                fw::runtime::serial_work_options_t options;
+                options.lane = serial_work_lane_t::lifecycle;
+                if (!queue->try_post (
+                      "lifecycle-turn", [&scenario] { ++scenario.lifecycle_turns; },
+                      std::move (options)))
+                    throw std::runtime_error ("lifecycle turn was not accepted");
+            }
+        };
         ASSERT_TRUE (
           hosts.route->send_to_spot (fw::spot_id_t (room_id), ready_t{}).async ().result ());
         ASSERT_TRUE (observe ([&] { return scenario.ready_entered.task ().await_ready (); }));
     } else {
         hosts.start_items (false);
     }
-    // The queue also counts the declaring turn while that turn runs.
-    const std::size_t running = signaled ? 1 : 0;
-    for (const int item : {1, 2}) {
-        ASSERT_NO_FATAL_FAILURE (submit (item));
-        ASSERT_TRUE (observe ([&] {
-            return gate->pending_count (serial_work_lane_t::application) == running + items.size ();
-        }))
-          << "the source queue must accept item " << item;
+    // The Spot's queue also counts the declaring turn while that turn runs.
+    const std::size_t running = signaled && !to_member ? 1 : 0;
+    const auto waiting = [&] {
+        return to_member ? hosts.waiting_in_member (0) : hosts.waiting_in_spot ();
+    };
+    if (ticking) {
+        ASSERT_TRUE (observe ([&] { return waiting () == running + 1; }))
+          << "a due tick must wait in the source queue";
+    } else {
+        for (const int item : {1, 2}) {
+            ASSERT_NO_FATAL_FAILURE (submit (item));
+            ASSERT_TRUE (observe ([&] { return waiting () == running + items.size (); }))
+              << "the source queue must accept item " << item;
+        }
     }
     auto moving = hosts.relocate ();
     if (signaled) {
@@ -543,20 +738,22 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
           << "item " << item << " must be unstarted when the source is sealed\n"
           << scenario.executions.describe ();
     hosts.start_items (true);
-    ASSERT_NO_FATAL_FAILURE (submit (3));
+    if (!ticking)
+        ASSERT_NO_FATAL_FAILURE (submit (3));
     scenario_t::raise (scenario.capture_release);
 
     // Step 3: the target is prepared and its commit waits at the Location Store.
     ASSERT_TRUE (
       observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }))
       << scenario.executions.describe ();
-    if (!requested)
+    if (!requested && !ticking)
         ASSERT_NO_FATAL_FAILURE (submit (4));
     ASSERT_FALSE (scenario.committed ());
 
     // Step 4: the commit is final and the source Spot is not closed yet. Its cleanup needs the
     // node's state lane, so holding the lane keeps a framework-managed source in that interval.
-    // An application-signaled source needs the lane to complete its boundary first.
+    // An application-signaled source needs the lane to complete its boundary first; the
+    // lifecycle turns above fix the order of its next turn instead.
     std::optional<std::promise<void>> held_lane;
     fw::test::scope_exit_t release_lane ([&] {
         if (held_lane)
@@ -571,9 +768,13 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
           << "the source must observe the target's commit";
         ASSERT_FALSE (scenario.source_closed_after_commit.load ());
         ASSERT_FALSE (gate->closed ());
+        ASSERT_TRUE (gate->relocation_sealed ());
     }
-    if (!requested)
+    if (!requested && !ticking)
         ASSERT_NO_FATAL_FAILURE (submit (5));
+    if (!signaled && (to_member || ticking))
+        (void) fw::test::host_lifecycle::wait_until (
+          [&] { return scenario.executions.on_source_after_commit () != 0; }, observation_budget);
     release_lane.run ();
 
     ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
@@ -586,6 +787,9 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
       << "reason=" << static_cast<int> (moved.value ().reason);
     ASSERT_TRUE (scenario.source_closed_after_commit.load ())
       << "the source Spot must close after the commit";
+    if (signaled)
+        ASSERT_EQ (scenario.lifecycle_turns.load (),
+                   fw::runtime::dispatch_limits::lifecycle_burst_limit - 1);
 
     // The source Spot is closed, so only the target can still run an item. The fence follows
     // the items in the target's queue; a second execution there precedes it.
@@ -596,6 +800,10 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     ASSERT_NO_FATAL_FAILURE (submit (fence));
     ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (fence) != 0; }))
       << scenario.executions.describe ();
+    if (ticking)
+        EXPECT_TRUE (observe ([&] { return scenario.executions.on_target (tick) != 0; }))
+          << "the timer must continue on the target\n"
+          << scenario.executions.describe ();
     for (const int item : items) {
         EXPECT_EQ (scenario.executions.total (item), 1)
           << "item " << item << " must run exactly once\n"
@@ -604,10 +812,13 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
           << "item " << item << " must run on the target\n"
           << scenario.executions.describe ();
     }
+    EXPECT_EQ (scenario.executions.on_source_after_commit (), 0)
+      << "the source must start no item after the commit\n"
+      << scenario.executions.describe ();
     // The saved queue precedes the items the source held while it was sealed.
-    auto order = scenario.executions.target_order ();
-    std::erase_if (order, [] (int item) { return item > 3; });
-    EXPECT_EQ (order, (std::vector<int>{1, 2, 3}));
+    if (!ticking)
+        EXPECT_EQ (scenario.executions.order_of ({1, 2, 3}, node_t::target),
+                   (std::vector<int>{1, 2, 3}));
     for (auto &entry : requests) {
         const int item = entry.first;
         ASSERT_TRUE (observe ([&] { return entry.second.await_ready (); }))
@@ -624,7 +835,10 @@ std::string case_name (const testing::TestParamInfo<std::tuple<coordination_t, k
     const auto [coordination, kind] = info.param;
     return std::string (coordination == coordination_t::application_signaled ? "ApplicationSignaled"
                                                                              : "FrameworkManaged")
-           + (kind == kind_t::spot_send ? "SpotSend" : "SpotRequest");
+           + (kind == kind_t::spot_send      ? "SpotSend"
+              : kind == kind_t::spot_request ? "SpotRequest"
+              : kind == kind_t::actor_send   ? "ActorSend"
+                                             : "TimerTick");
 }
 
 INSTANTIATE_TEST_SUITE_P (Modes,
@@ -632,6 +846,376 @@ INSTANTIATE_TEST_SUITE_P (Modes,
                           testing::Combine (testing::Values (coordination_t::framework_managed,
                                                              coordination_t::application_signaled),
                                             testing::Values (kind_t::spot_send,
-                                                             kind_t::spot_request)),
+                                                             kind_t::spot_request,
+                                                             kind_t::actor_send,
+                                                             kind_t::timer_tick)),
                           case_name);
+
+// The items of one Spot and of two Actors. The first two of each wait in the source queue when
+// the source is sealed, and the third arrives while the source captures.
+const std::vector<int> spot_items{1, 2, 3};
+const std::vector<std::vector<int>> member_items{{11, 12, 13}, {21, 22, 23}};
+
+void send_round (two_hosts_t &hosts, std::size_t round)
+{
+    ASSERT_TRUE (hosts.send (spot_items[round]));
+    for (std::size_t member = 0; member != member_items.size (); ++member)
+        ASSERT_TRUE (hosts.send_to_member (member, member_items[member][round]));
+}
+
+// Each owner runs its own items once and in accepted order. Items of different owners have no
+// common order (Spot model §3.1).
+void expect_each_item_once (const scenario_t &scenario, node_t node, std::size_t rounds)
+{
+    const auto expect = [&] (std::vector<int> items) {
+        items.resize (rounds);
+        (void) observe ([&] {
+            return std::ranges::all_of (
+              items, [&] (int item) { return scenario.executions.total (item) != 0; });
+        });
+        for (const int item : items)
+            EXPECT_EQ (scenario.executions.total (item), 1)
+              << "item " << item << " must run exactly once\n"
+              << scenario.executions.describe ();
+        EXPECT_EQ (scenario.executions.order_of (items, node), items)
+          << scenario.executions.describe ();
+    };
+    expect (spot_items);
+    for (const auto &items : member_items)
+        expect (items);
+}
+
+class SpotRelocationMixedItems : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P (SpotRelocationMixedItems, OwnerRunsItsItemsOnceInOrder)
+{
+    const bool moves = GetParam ();
+    scenario_t scenario;
+    scenario.members = member_items.size ();
+    scenario.timer = true;
+    scenario.capture_fails = !moves;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+
+    hosts.start_items (false);
+    ASSERT_TRUE (observe ([&] { return hosts.waiting_in_spot () == 1; }))
+      << "a due tick must wait in the source queue";
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 0));
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 1));
+    // The Spot's queue holds the tick, two items and one place for each Actor.
+    ASSERT_TRUE (observe ([&] {
+        return hosts.waiting_in_spot () == 5 && hosts.waiting_in_member (0) == 2
+               && hosts.waiting_in_member (1) == 2;
+    }));
+    const int ticks = scenario.executions.total (tick);
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+    hosts.start_items (true);
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 2));
+    ASSERT_EQ (scenario.executions.total (tick), ticks) << "a sealed source must start no tick";
+    scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget))
+      << scenario.executions.describe ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome,
+               moves ? fw::relocation_outcome_t::relocated : fw::relocation_outcome_t::blocked)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+
+    const auto owner = moves ? node_t::target : node_t::source;
+    expect_each_item_once (scenario, owner, 3);
+    const auto due = scenario.executions.order_of ({tick}, owner).size ();
+    EXPECT_TRUE (
+      observe ([&] { return scenario.executions.order_of ({tick}, owner).size () > due; }))
+      << "the owner's timer must continue\n"
+      << scenario.executions.describe ();
+    EXPECT_EQ (scenario.executions.on_source_after_commit (), 0) << scenario.executions.describe ();
+    if (!moves)
+        EXPECT_TRUE (scenario.executions.order_of ({tick}, node_t::target).empty ());
+}
+
+INSTANTIATE_TEST_SUITE_P (Outcomes,
+                          SpotRelocationMixedItems,
+                          testing::Bool (),
+                          [] (const auto &info) {
+                              return std::string (info.param ? "Relocated" : "SourceKeepsOwner");
+                          });
+
+// Actors that move alone: members of the Entry Spot, and members of a PerActor User Spot.
+class SpotRelocationLoneActors : public testing::TestWithParam<bool>
+{
+  protected:
+    static void place_actors (scenario_t &scenario)
+    {
+        scenario.members = member_items.size ();
+        if (GetParam ())
+            scenario.execution = execution_t::per_actor;
+        else
+            scenario.members_join = false;
+        // Nothing in these cases needs the held capture or the held commit.
+        scenario_t::raise (scenario.capture_release);
+        scenario_t::raise (scenario.locations->release);
+    }
+    static bool holds_two_rounds (const two_hosts_t &hosts, std::size_t extra = 0)
+    {
+        return hosts.waiting_in_spot () == 2 && hosts.waiting_in_member (0) == 2 + extra
+               && hosts.waiting_in_member (1) == 2;
+    }
+};
+
+TEST_P (SpotRelocationLoneActors, EachItemMovesOnceInOrder)
+{
+    scenario_t scenario;
+    place_actors (scenario);
+    // A PerActor timer runs beside the Spot's queue.
+    scenario.timer = scenario.execution == execution_t::per_actor;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    hosts.start_items (false);
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 0));
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 1));
+    ASSERT_TRUE (observe ([&] { return holds_two_rounds (hosts); }));
+
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget))
+      << scenario.executions.describe ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    const auto ticks = scenario.executions.order_of ({tick}, node_t::source).size ();
+    expect_each_item_once (scenario, node_t::target, 2);
+    if (scenario.timer) {
+        EXPECT_TRUE (observe ([&] { return scenario.executions.on_target (tick) > 1; }))
+          << "the timer must continue on the target";
+        EXPECT_EQ (scenario.executions.order_of ({tick}, node_t::source).size (), ticks)
+          << "a retired source must start no tick";
+    }
+}
+
+TEST_P (SpotRelocationLoneActors, SourceKeepsAnActorWhoseWorkCannotLeave)
+{
+    scenario_t scenario;
+    place_actors (scenario);
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    hosts.start_items (false);
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 0));
+    ASSERT_TRUE (observe ([&] { return hosts.waiting_in_member (0) == 1; }));
+    const auto queue = hosts.member_queues.front ().lock ();
+    ASSERT_TRUE (queue);
+    constexpr int bound = 19;
+    ASSERT_TRUE (queue->try_post ("bound", [&] { scenario.record (bound, node_t::source); }));
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 1));
+    ASSERT_TRUE (observe ([&] { return holds_two_rounds (hosts, 1); }));
+
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget));
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    hosts.start_items (true);
+    ASSERT_TRUE (observe ([&] { return scenario.executions.total (12) != 0; }))
+      << scenario.executions.describe ();
+    EXPECT_EQ (scenario.executions.order_of ({11, bound, 12}, node_t::source),
+               (std::vector<int>{11, bound, 12}));
+    expect_each_item_once (scenario, node_t::source, 2);
+}
+
+INSTANTIATE_TEST_SUITE_P (Owners,
+                          SpotRelocationLoneActors,
+                          testing::Bool (),
+                          [] (const auto &info) {
+                              return std::string (info.param ? "PerActorSpot" : "EntrySpot");
+                          });
+
+TEST (SpotRelocationSealedSource, CloseEndsWhatTheQueueStillHolds)
+{
+    scenario_t scenario;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+
+    // The item arrives at the sealed queue and has nothing that could carry it to the target.
+    const auto queue = hosts.gate.lock ();
+    ASSERT_TRUE (queue);
+    constexpr int bound = 9;
+    std::atomic_int refused{0};
+    fw::runtime::serial_work_options_t options;
+    options.completion = [&refused] (fw::result_t<void> ended) {
+        if (!ended)
+            ++refused;
+    };
+    ASSERT_TRUE (queue->try_post (
+      "bound", [&] { scenario.record (bound, node_t::source); }, std::move (options)));
+    scenario_t::raise (scenario.capture_release);
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); },
+                                                       relocation_budget))
+      << "the source must finish closing";
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_TRUE (scenario.source_closed_after_commit.load ());
+    EXPECT_TRUE (observe ([&] { return refused.load () == 1 && queue->pending_count () == 0; }));
+    EXPECT_TRUE (scenario.sealed_work_reported.load ()) << "the ended item must be reported";
+    EXPECT_EQ (scenario.executions.total (bound), 0);
+}
+
+// How the source's relocation stands when the source host is asked to stop.
+enum class decision_t
+{
+    committed,
+    uncommitted,
+    committed_unread,
+    uncommitted_unread
+};
+
+class SpotRelocationSourceStop : public testing::TestWithParam<decision_t>
+{
+};
+
+TEST_P (SpotRelocationSourceStop, StoredOwnerAloneRunsTheAcceptedItems)
+{
+    const auto decision = GetParam ();
+    const bool commits_first =
+      decision == decision_t::committed || decision == decision_t::committed_unread;
+    const bool unread =
+      decision == decision_t::committed_unread || decision == decision_t::uncommitted_unread;
+    scenario_t scenario;
+    scenario.members = member_items.size ();
+    auto &view = *scenario.source_view;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+
+    // The first two rounds wait in the source queues, and the third arrives after the source is
+    // sealed. The last items arrive while the target's commit waits at the Location Store.
+    constexpr int last_to_spot = 4, last_to_member = 14;
+    hosts.start_items (false);
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 0));
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 1));
+    ASSERT_TRUE (observe ([&] {
+        return hosts.waiting_in_spot () == 4 && hosts.waiting_in_member (0) == 2
+               && hosts.waiting_in_member (1) == 2;
+    }))
+      << "the source queues must hold two rounds";
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+    hosts.start_items (true);
+    ASSERT_NO_FATAL_FAILURE (send_round (hosts, 2));
+    scenario_t::raise (scenario.capture_release);
+    ASSERT_TRUE (
+      observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }));
+    ASSERT_TRUE (hosts.send (last_to_spot));
+    ASSERT_TRUE (hosts.send_to_member (0, last_to_member));
+    std::vector<int> items{last_to_spot, last_to_member};
+    items.insert (items.end (), spot_items.begin (), spot_items.end ());
+    for (const auto &member : member_items)
+        items.insert (items.end (), member.begin (), member.end ());
+    for (const int item : items)
+        ASSERT_EQ (scenario.executions.total (item), 0)
+          << "item " << item << " must be unstarted before the decision\n"
+          << scenario.executions.describe ();
+
+    // The source cannot learn the decision before it is asked to stop.
+    view.unreadable = decision != decision_t::uncommitted;
+    if (commits_first) {
+        scenario_t::raise (scenario.locations->release);
+        ASSERT_TRUE (observe ([&] { return scenario.committed (); }));
+        ASSERT_FALSE (hosts.source_knows_commit ());
+    }
+    ASSERT_FALSE (moving.await_ready ());
+    auto stopping = hosts.source.app.shutdown (unread ? 3s : 10s);
+    const auto refused = view.refused_authorities.load ();
+    if (unread)
+        ASSERT_TRUE (observe ([&] { return view.refused_authorities.load () > refused; }))
+          << "the stopping source must try to read the decision";
+    else
+        view.unreadable = false;
+
+    ASSERT_TRUE (
+      fw::test::host_lifecycle::wait_until ([&] { return moving.await_ready (); }, stop_budget))
+      << "the relocation call must end with the source\n"
+      << scenario.executions.describe ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::shutdown_requested);
+    ASSERT_TRUE (
+      fw::test::host_lifecycle::wait_until ([&] { return stopping.await_ready (); }, stop_budget))
+      << "the source must stop\n"
+      << scenario.executions.describe ();
+    if (!commits_first) {
+        // The target's delayed commit reaches the Store after the source has stopped.
+        scenario_t::raise (scenario.locations->release);
+        ASSERT_TRUE (
+          observe ([&] { return scenario.locations->commit_applied.task ().await_ready (); }));
+    }
+    if (decision == decision_t::uncommitted)
+        ASSERT_FALSE (scenario.committed ()) << "the source must have kept the Spot";
+
+    if (scenario.committed ()) {
+        // Each fence follows every item in its target queue.
+        (void) observe ([&] {
+            return std::ranges::all_of (
+              items, [&] (int item) { return scenario.executions.total (item) != 0; });
+        });
+        constexpr int member_fence = fence + 1;
+        ASSERT_TRUE (hosts.send (fence));
+        ASSERT_TRUE (hosts.send_to_member (0, member_fence));
+        ASSERT_TRUE (observe ([&] {
+            return scenario.executions.on_target (fence) != 0
+                   && scenario.executions.on_target (member_fence) != 0;
+        }))
+          << scenario.executions.describe ();
+    }
+    if (unread) {
+        for (const int item : items)
+            EXPECT_LE (scenario.executions.total (item), 1)
+              << "item " << item << " must run at most once\n"
+              << scenario.executions.describe ();
+    } else {
+        for (const int item : {last_to_spot, last_to_member})
+            EXPECT_EQ (scenario.executions.total (item), 1)
+              << "item " << item << " must run exactly once\n"
+              << scenario.executions.describe ();
+        expect_each_item_once (scenario, commits_first ? node_t::target : node_t::source, 3);
+    }
+    EXPECT_EQ (scenario.executions.on_source_after_commit (), 0)
+      << "the source must start no item after the commit\n"
+      << scenario.executions.describe ();
+}
+
+INSTANTIATE_TEST_SUITE_P (Decisions,
+                          SpotRelocationSourceStop,
+                          testing::Values (decision_t::committed,
+                                           decision_t::uncommitted,
+                                           decision_t::committed_unread,
+                                           decision_t::uncommitted_unread),
+                          [] (const auto &info) {
+                              switch (info.param) {
+                                  case decision_t::committed:
+                                      return std::string ("Committed");
+                                  case decision_t::uncommitted:
+                                      return std::string ("Uncommitted");
+                                  case decision_t::committed_unread:
+                                      return std::string ("CommittedUnread");
+                                  case decision_t::uncommitted_unread:
+                                      return std::string ("UncommittedUnread");
+                              }
+                              return std::string ("Unknown");
+                          });
 } // namespace

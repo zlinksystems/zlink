@@ -148,6 +148,9 @@ struct serial_work_options_t
     std::shared_ptr<const void> retained_message;
     std::shared_ptr<serial_application_record_t> application_record;
     std::function<void (result_t<void>)> completion;
+    // Work that its owner keeps and submits again, such as the due fires of a timer. A queue
+    // sealed for a relocation hands it back here and refuses it until the seal opens.
+    std::function<void ()> withdraw;
 };
 
 using serial_submission_id_t = std::uint64_t;
@@ -194,7 +197,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // the producer boundary. A relocation cut (relocation flow §4.2) passes producer_cut,
     // which encloses that step in its own producer boundary (mailbox before this queue's
     // producer mutex) and returns false when it does not run it; published records not yet
-    // imported are taken from their nodes too.
+    // imported are taken from their nodes too. binding seals this queue. The cut does not run
+    // while this queue or an Actor queue on its gate holds unstarted application work that
+    // cannot leave with the relocation.
     using producer_cut_t = std::function<bool (const std::function<void ()> &)>;
     task_t<std::vector<std::shared_ptr<serial_application_record_t>>>
     take_application_suffix (std::function<void ()> seal = {},
@@ -204,8 +209,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     task_t<std::shared_ptr<stateful::relocation_seal_binding_t>>
     admit_native_application (std::function<void (bool)> publish);
     task_t<std::shared_ptr<stateful::relocation_seal_binding_t>> hold_relocation_restore ();
+    // Only a relocation that keeps its owner here opens the seal.
     task_t<bool>
     release_relocation_seal (std::shared_ptr<stateful::relocation_seal_binding_t> binding);
+    // Whether a relocation seal holds application starts of this queue.
+    bool relocation_sealed () const noexcept;
     bool try_post (std::string name, std::function<void ()> work);
     bool try_post (std::string name, std::function<void ()> work, serial_work_options_t options);
     bool try_post_async (std::string name, async_work_t work);
@@ -304,6 +312,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     struct new_handler_t
     {
         std::shared_ptr<serial_turn_chain_t> handler;
+        std::function<void ()> withdraw;
     };
     struct handler_resume_t
     {
@@ -431,6 +440,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     bool resume_suspended_owned (const std::shared_ptr<serial_turn_handle_impl_t> &turn,
                                  std::function<void ()> work);
     bool prepare_application_head_owned ();
+    bool application_can_leave_owned ();
+    // The Actor queues whose application work runs through this gate.
+    std::vector<std::shared_ptr<serial_execution_queue_t>> gate_actors () const;
     std::pair<runtime::handler_entry_t, std::function<void ()>>
     accept_application_locked (work_item_t &item, bool tail_blocks) noexcept;
     bool application_tail_blocks () const noexcept;
@@ -562,6 +574,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Producers store it at acceptance; the gate owner lowers it by compare-exchange
     // and raises it only inside the producer boundary.
     std::atomic<std::uint64_t> _application_tail{0};
+    // The execution owner writes and reads it; other queues read it through relocation_sealed.
     std::shared_ptr<stateful::relocation_seal_binding_t> _relocation_seal;
     std::size_t _application_barriers = 0;
     // P changes tail; the shared-gate consumer changes cursor. The cursor

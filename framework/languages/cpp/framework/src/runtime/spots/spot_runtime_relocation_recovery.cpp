@@ -472,6 +472,13 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         auto actor = actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {},
                                                source.key, source.object_generation);
         try {
+            const auto queue = co_await self.actor_application_queue (source.key);
+            co_await cancel_sealed_application (self._state, queue, {});
+        }
+        catch (...) {
+            report_failure (source);
+        }
+        try {
             const auto released = co_await self._state->lane.run_task ([&self, &actor, source] {
                 const auto type = self._state->actor_types_by_id.find (source.key);
                 if (type == self._state->actor_types_by_id.end ())

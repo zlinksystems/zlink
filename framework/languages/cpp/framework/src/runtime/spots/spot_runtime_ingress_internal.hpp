@@ -154,12 +154,14 @@ class actor_dispatch_admission_token_t final
       std::string actor_key,
       std::optional<framework_error_kind_t> destroy_rejection,
       std::optional<runtime::protocol::actor_route_fence_t> authority_fence,
-      actor_message_follow_relay_t actor_message_follow_relay) :
+      actor_message_follow_relay_t actor_message_follow_relay,
+      bool returned) :
         _state (std::move (state)),
         _actor_key (std::move (actor_key)),
         _initial_destroy_rejection (destroy_rejection),
         _initial_authority_fence (std::move (authority_fence)),
-        _actor_message_follow_relay (std::move (actor_message_follow_relay))
+        _actor_message_follow_relay (std::move (actor_message_follow_relay)),
+        _returned (returned)
     {
     }
 
@@ -312,7 +314,7 @@ class actor_dispatch_admission_token_t final
             return result_t<void>::failure (framework_error_kind_t::unavailable,
                                             "actor spot lifecycle admission is closed");
         }
-        if (!context->admit (true, nullptr, actor_request_packet_name))
+        if (!context->admit (true, nullptr, actor_request_packet_name, _returned))
             return detail::result_access_t::failure<void> (context->admission_error ());
         _context = context;
         _lifecycle_claimed = true;
@@ -354,6 +356,7 @@ class actor_dispatch_admission_token_t final
     std::optional<spot_node_builder_state_t::pending_handoff_request_key_t> _pending_handoff_key;
     std::optional<spot_node_builder_state_t::pending_handoff_request_t> _pending_handoff;
     std::shared_ptr<spot_context_state_t> _context;
+    const bool _returned;
     bool _lifecycle_claimed = false;
     std::atomic_bool _handoff_reserved{false};
     std::atomic_bool _settled{false};

@@ -352,8 +352,8 @@ stateful_object_runtime_t::begin_relocation_boundary (
 task_t<stateful_error_t>
 stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
 {
-    std::function<task_t<void> (bool)> finish;
-    const auto error = co_await _lane.run_task ([this, token, &finish] () -> stateful_error_t {
+    std::function<task_t<void> ()> reopen;
+    const auto error = co_await _lane.run_task ([this, token, &reopen] () -> stateful_error_t {
         const auto seal = _relocation_seals.find (token);
         if (seal == _relocation_seals.end ()) {
             return stateful_error_t::not_found;
@@ -381,16 +381,24 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
                 }
             }
             move_held_application_locked (record);
+            // The source accepted all of it, and each record keeps that admission through a
+            // drain that began meanwhile (Host relocation §14).
+            for (auto &accepted : record.queue.application) {
+                if (!accepted.accepted_owner)
+                    accepted.accepted_owner =
+                      std::make_shared<runtime::serial_application_record_t> ();
+                accepted.accepted_owner->admission.take_over ();
+            }
             record.barrier_generation = 0;
         }
         seal->second.binding->bound.store (false, std::memory_order_release);
-        finish = std::move (seal->second.binding->finish);
+        reopen = std::move (seal->second.binding->reopen);
         _relocation_seals.erase (seal);
         notify_quiescence ();
         return stateful_error_t::none;
     });
-    if (finish)
-        co_await finish (true);
+    if (reopen)
+        co_await reopen ();
     co_return error;
 }
 
@@ -398,8 +406,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover 
   std::uint64_t token,
   std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver)
 {
-    std::function<task_t<void> (bool)> finish;
-    const auto result = co_await _lane.run_task ([&, this] () -> stateful_error_t {
+    co_return co_await _lane.run_task ([&, this] () -> stateful_error_t {
         const auto seal = _relocation_seals.find (token);
         if (seal == _relocation_seals.end ())
             return stateful_error_t::not_found;
@@ -414,13 +421,12 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover 
         }
         if (deliver)
             seal->second.deliver = std::move (*deliver);
-        finish = std::move (seal->second.binding->finish);
+        // The source starts no application work again, so its queues stay sealed until Close
+        // ends them (§4.2, §10).
+        seal->second.binding->reopen = {};
         finalize_relocation_source_on_lane (seal->second);
         return stateful_error_t::none;
     });
-    if (finish)
-        co_await finish (false);
-    co_return result;
 }
 
 void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_seal_state_t &seal)

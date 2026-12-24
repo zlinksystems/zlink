@@ -411,34 +411,27 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
           && holds_target_precommit_fence (*current, fence);
     }
 
-    task_t<bool> cancel_source_capture (const relocation_authority_fence_t &fence) override
+    task_t<bool> cancel_source_capture (const object_ref_t &source,
+                                        const relocation_authority_fence_t &fence) override
     {
         try {
-            const auto key =
-              relocation_authority_key (object_ref_t{.kind = fence.kind, .key = fence.key});
+            const auto key = relocation_authority_key (source);
             const auto read = co_await _store->read_authority (key);
-            const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-            if (!snapshot || !snapshot->aggregate || !snapshot->aggregate->relocation) {
-                co_await delete_relocation_inventory_after_progress_removal (fence.kind,
-                                                                             fence.relocation);
-                co_return true;
-            }
-            const auto &record = *snapshot->aggregate->relocation;
-            if (record.relocation_id
-                != authority_aggregate_codec::wire_uuid (fence.relocation.high,
-                                                         fence.relocation.low)) {
-                co_await delete_relocation_inventory_after_progress_removal (fence.kind,
-                                                                             fence.relocation);
-                co_return true;
-            }
-            if (!source_precommit (record.phase))
-                co_return true;
-            if (!holds_source_fence (*snapshot, fence.key, fence.relocation, fence.source_owner,
-                                     fence.expected_store_version, fence.source_node_routing_id,
-                                     fence.source_node_generation))
+            const auto outcome = source_settlement_of (read, fence, source).outcome;
+            if (outcome != relocation_authority_t::unsettled
+                && outcome != relocation_authority_t::source_preserved
+                && outcome != relocation_authority_t::closed_before_relocation)
                 co_return false;
-            const auto result = co_await preserve_source (key, *snapshot, fence);
-            co_return std::holds_alternative<authority_stored_t> (result);
+            const auto &snapshot = std::get<authority_snapshot_t> (read);
+            // Progress that can still commit needs the Preserve fence, which removes it.
+            if (outcome == relocation_authority_t::unsettled && snapshot.aggregate
+                && snapshot.aggregate->relocation) {
+                const auto result = co_await preserve_source (key, snapshot, fence);
+                co_return std::holds_alternative<authority_stored_t> (result);
+            }
+            co_await delete_relocation_inventory_after_progress_removal (fence.kind,
+                                                                         fence.relocation);
+            co_return true;
         }
         catch (const std::exception &) {
             co_return false;

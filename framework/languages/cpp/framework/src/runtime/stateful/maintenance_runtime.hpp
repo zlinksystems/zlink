@@ -300,7 +300,9 @@ class authority_relocation_port_t
         co_return true;
     }
     virtual relocation_completion::repository_t *relocation_replies () noexcept { return nullptr; }
-    virtual task_t<bool> cancel_source_capture (const relocation_authority_fence_t &)
+    /* True when the source still owns the unit and the relocation can no longer commit. */
+    virtual task_t<bool> cancel_source_capture (const object_ref_t &,
+                                                const relocation_authority_fence_t &)
     {
         co_return true;
     }

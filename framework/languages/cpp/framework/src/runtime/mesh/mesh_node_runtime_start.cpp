@@ -407,8 +407,12 @@ task_t<void> mesh_node_runtime_t::start (
                                     _aggregate_relocation_authority, _relocation_limits);
     _state->spot_state->activation_admission->configure_metrics (_state->mesh_name,
                                                                  metric_provider);
-    node->configure_relocation_gate (std::move (relocation_gate), std::move (native_spot_target),
-                                     std::move (relocation_resume));
+    node->configure_relocation_gate (
+      std::move (relocation_gate), std::move (native_spot_target), std::move (relocation_resume),
+      [weak = std::weak_ptr (_state->spot_state)] (const std::string &spot_id) {
+          if (auto state = weak.lock ())
+              spot_node_runtime_t (state).resume_spot_execution (spot_id);
+      });
     // Retain partial startup in the lifecycle owner before any further await;
     // coroutine-frame destruction must not close a live completion owner.
     {

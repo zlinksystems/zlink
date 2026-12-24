@@ -1074,8 +1074,12 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
         for (;;) {
             auto claim = co_await self->_stateful_dispatch->try_claim_async (object);
             if (claim.error != stateful::stateful_error_t::none || !claim.delivery) {
-                if (restoring)
-                    (void) co_await gate->release_relocation_seal (std::move (restoring));
+                if (restoring) {
+                    const bool opened =
+                      co_await gate->release_relocation_seal (std::move (restoring));
+                    if (opened && self->_relocation_reopened)
+                        self->_relocation_reopened (object.key);
+                }
                 co_return dispatched;
             }
             dispatched = deliver (claim) || dispatched;

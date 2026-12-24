@@ -1444,7 +1444,8 @@ void public_host_runtime_t::publish_relocation_next_due_on_lane () const
 void public_host_runtime_t::configure_relocation_gate (
   relocation_gate_t gate,
   native_spot_target_t target,
-  mesh::service_mailbox_t::application_dispatch_t resume)
+  mesh::service_mailbox_t::application_dispatch_t resume,
+  std::function<void (const std::string &)> reopened)
 {
     _lifecycle_configuration_lane.run_sync ([&] {
         if (_started || _closing)
@@ -1452,7 +1453,32 @@ void public_host_runtime_t::configure_relocation_gate (
         _relocation_gate = std::move (gate);
         _native_spot_target = std::move (target);
         _relocation_resume = std::move (resume);
+        _relocation_reopened = std::move (reopened);
     });
+}
+
+task_t<void> public_host_runtime_t::reopen_relocation_source (
+  public_host_runtime_t *self,
+  std::vector<stateful::object_ref_t> participants,
+  std::size_t gate_index,
+  std::weak_ptr<runtime::serial_execution_queue_t> weak_gate,
+  std::weak_ptr<stateful::relocation_seal_binding_t> weak_binding,
+  mesh::service_mailbox_t::application_dispatch_t resume)
+{
+    const auto binding = weak_binding.lock ();
+    const auto gate = weak_gate.lock ();
+    // Without a dispatcher the next native admission returns the work and opens the seal.
+    if (!binding || !gate || !resume)
+        co_return;
+    const auto &owner = participants[gate_index];
+    if (owner.kind == stateful::object_kind_t::actor)
+        (void) co_await gate->release_relocation_seal (binding);
+    else
+        (void) co_await self->dispatch_stateful_owner (owner, resume, gate, binding);
+    // An Actor's ingress already waits behind its restored work, so the open seal reorders none.
+    for (const auto &participant : participants)
+        if (participant.kind == stateful::object_kind_t::actor)
+            (void) co_await self->dispatch_stateful_owner (participant, resume);
 }
 
 task_t<std::optional<std::vector<std::vector<stateful::turn_record_t>>>>
@@ -1462,42 +1488,27 @@ public_host_runtime_t::cut_relocation_source (
 {
     const auto [locate, resume] = co_await _lifecycle_configuration_lane.run_task (
       [this] { return std::pair{_relocation_gate, _relocation_resume}; });
-    // Aggregate units contain one SpotWide Spot and its Actors. Actor FIFOs use
-    // that Spot's shared gate; their own suffixes are captured by the Actor owner.
+    // An aggregate unit is one SpotWide Spot and its Actors. The Spot's queue is the gate its
+    // Actors share, so one seal there stops every participant. An Actor or a PerActor Spot that
+    // moves alone is sealed at its own queue.
     const auto principal =
       std::find_if (participants.begin (), participants.end (), [] (const auto &owner) {
           return owner.kind != stateful::object_kind_t::actor;
       });
-    const auto gate_index = static_cast<std::size_t> (principal - participants.begin ());
-    std::shared_ptr<runtime::serial_execution_queue_t> gate;
-    if (locate && principal != participants.end ())
-        gate = co_await locate (*principal);
-    if (gate) {
-        struct finish_relocation_t
-        {
-            static task_t<void> run (public_host_runtime_t *self,
-                                     std::weak_ptr<runtime::serial_execution_queue_t> weak_gate,
-                                     std::weak_ptr<stateful::relocation_seal_binding_t> weak,
-                                     stateful::object_ref_t owner,
-                                     std::decay_t<decltype (resume)> resume,
-                                     bool restored)
-            {
-                const auto binding = weak.lock ();
-                const auto gate = weak_gate.lock ();
-                if (!binding || !gate)
-                    co_return;
-                if (restored && resume) {
-                    (void) co_await self->dispatch_stateful_owner (owner, resume, gate, binding);
-                } else if (!restored) {
-                    (void) co_await gate->release_relocation_seal (binding);
-                }
-            }
+    const auto gate_index = principal == participants.end ()
+                              ? std::size_t{0}
+                              : static_cast<std::size_t> (principal - participants.begin ());
+    std::vector<std::shared_ptr<runtime::serial_execution_queue_t>> queues (participants.size ());
+    if (locate)
+        for (std::size_t index = 0; index != participants.size (); ++index)
+            queues[index] = co_await locate (participants[index]);
+    const auto gate = queues[gate_index];
+    if (gate)
+        binding->reopen = [this, participants, gate_index, weak_gate = std::weak_ptr (gate),
+                           weak_binding = std::weak_ptr (binding), resume] {
+            return reopen_relocation_source (this, participants, gate_index, weak_gate,
+                                             weak_binding, resume);
         };
-        binding->finish = [this, weak_gate = std::weak_ptr (gate), weak = std::weak_ptr (binding),
-                           owner = *principal, resume] (bool restored) -> task_t<void> {
-            return finish_relocation_t::run (this, weak_gate, weak, owner, resume, restored);
-        };
-    }
     std::vector<std::string> owners;
     owners.reserve (participants.size ());
     for (const auto &participant : participants)
@@ -1528,30 +1539,50 @@ public_host_runtime_t::cut_relocation_source (
         taken = _transport->mailbox ().cut_owners (owners, admits, step);
         return taken.has_value ();
     };
-    std::vector<std::shared_ptr<runtime::serial_application_record_t>> suffix;
-    if (gate)
-        suffix = co_await gate->take_application_suffix (bind, cut, binding);
+    std::vector<std::vector<std::shared_ptr<runtime::serial_application_record_t>>> suffixes (
+      participants.size ());
+    const auto &owner = participants[gate_index];
+    if (gate && owner.kind != stateful::object_kind_t::actor)
+        suffixes[gate_index] = co_await gate->take_application_suffix (bind, cut, binding);
     else
         (void) cut (bind);
-    if (!taken)
-        co_return std::nullopt;
+    // A lone Actor's queue returns mailbox credit under its own mutex, so its seal follows the
+    // mailbox cut. Its ingress enters through the source FIFO, which the cut already bound.
+    if (gate && taken && owner.kind == stateful::object_kind_t::actor)
+        suffixes[gate_index] = co_await gate->take_application_suffix ({}, {}, binding);
     // Originals accepted before the cut enter their source FIFOs in mailbox order, ahead of
     // the ingress held after it; each keeps its reply route and mailbox credit.
+    if (taken)
+        for (std::size_t index = 0; index != participants.size (); ++index)
+            for (auto &original : (*taken)[index])
+                co_await ingest_cut_original (participants[index], std::move (original));
+    if (!taken || (gate && !gate->relocation_sealed ())) {
+        // The host result carries no cause, so the host log keeps it.
+        _options.mesh.runtime_failures->report_diagnostic (std::make_exception_ptr (
+          std::runtime_error ("Relocation source '" + owner.key
+                              + "' holds accepted work that cannot leave with it")));
+        co_return std::nullopt;
+    }
+    // The seal stops the member Actors too, so their queues give up their work behind it.
     for (std::size_t index = 0; index != participants.size (); ++index)
-        for (auto &original : (*taken)[index])
-            co_await ingest_cut_original (participants[index], std::move (original));
-    // The owner's exported suffix keeps its accepted owner, like the Actor suffix.
+        if (queues[index] && queues[index] != gate)
+            suffixes[index] = co_await queues[index]->take_application_suffix ();
+    // Each exported record keeps its accepted owner.
     std::vector<std::vector<stateful::turn_record_t>> exported (participants.size ());
-    for (auto &record : suffix) {
-        stateful::turn_record_t turn;
-        if (record->invocation ())
-            turn.application_payload_bytes = record->invocation ()->first.size ();
-        else if (record->payload ()) {
-            turn = std::move (*record->payload ());
-            record->payload ().reset ();
+    for (std::size_t index = 0; index != participants.size (); ++index) {
+        // An Actor's ingress sequence orders its suffix among the turns not claimed yet.
+        const bool actor = participants[index].kind == stateful::object_kind_t::actor;
+        for (auto &record : suffixes[index]) {
+            stateful::turn_record_t turn;
+            if (record->invocation () && !actor)
+                turn.application_payload_bytes = record->invocation ()->first.size ();
+            else if (record->payload ()) {
+                turn = std::move (*record->payload ());
+                record->payload ().reset ();
+            }
+            turn.accepted_owner = std::move (record);
+            exported[index].push_back (std::move (turn));
         }
-        turn.accepted_owner = std::move (record);
-        exported[gate_index].push_back (std::move (turn));
     }
     co_return exported;
 }

@@ -548,7 +548,7 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover 
         if (state->context.abort_session_routes)
             co_await state->context.abort_session_routes ();
     }
-    if (!co_await _authority->cancel_source_capture (source_fence (*state))) {
+    if (!co_await _authority->cancel_source_capture (state->source, source_fence (*state))) {
         std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
         for (const auto &sealed : state->seal_attempt.seal.participants)
             participants.push_back (sealed.owner);
