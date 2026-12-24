@@ -430,3 +430,73 @@ test('RouteMesh collation-equivalent hint positions do not duplicate sequence', 
     previous = snapshot;
   });
 });
+
+const { ZLinkPeerState, ZLinkTopologyReason, ZLinkTopologyState } = require('../../packages/framework/dist');
+
+for (const state of ['retiring', 'draining']) {
+  for (const route of ['ready', 'connecting', 'disconnected']) {
+    test(`RouteMesh draining peer ${state} on ${route} route`, { timeout: 5000 }, async () => {
+      const { node } = fixture();
+      try {
+        await node.connectPeer({ endpoint: 'inproc://configured', expectedRid: 'peer' });
+        const { topology } = node.runtime;
+        const descriptor = {
+          ...topology.localDescriptor(),
+          nodeRoutingId: 'peer',
+          advertisedEndpoint: 'inproc://advertised'
+        };
+        const admit = (value, command) =>
+          topology.admit(value, 'route:peer', undefined, undefined, command);
+        assert.equal(admit(descriptor, M6aServiceWireCommand.admit), 'admitted');
+        node.runtime.isPeerRouteReady = () => route === 'ready';
+        const createRuntime = () => new ZLinkRouteMeshRuntimeCoordinator({
+          meshNames: ['mesh'],
+          meshOptions: new Map([['mesh', { meshChannels: { orders: { client: true } } }]]),
+          meshNode: () => node,
+          admission: new ZLinkRuntimeAdmissionGate(),
+          publishRetiring: async () => {},
+          rollbackRetiring: async () => {},
+          publishDraining: async () => {},
+          publishHostDraining: async () => {},
+          drainResources: async () => {},
+          cleanupHostResources: async () => {},
+          forceStopResources: async () => {}
+        });
+        const runtime = createRuntime();
+        runtime.markServing();
+        const before = runtime.snapshot('mesh');
+        assert.equal(admit({
+          ...descriptor,
+          state,
+          descriptorRevision: descriptor.descriptorRevision + 1n
+        }, M6aServiceWireCommand.update), 'admitted');
+        if (route === 'disconnected') assert.equal(topology.disconnect('peer', 'route:peer'), true);
+        const after = runtime.snapshot('mesh');
+        const peer = after.peers[0];
+        assert.equal(peer.state, ZLinkPeerState.Draining);
+        assert.equal(peer.unavailableReason, ZLinkTopologyReason.Draining);
+        assert.equal(after.readyPeerCount, 0);
+        assert.equal(after.state, ZLinkTopologyState.Ready);
+        assert.equal(after.isReady, true);
+        assert.equal(after.sequence, before.sequence + 1n);
+        assert.strictEqual(runtime.snapshot('mesh'), after);
+        const fresh = createRuntime();
+        fresh.markServing();
+        assert.deepEqual(fresh.snapshot('mesh').peers, after.peers);
+        if (route === 'disconnected') {
+          assert.equal(admit({
+            ...descriptor,
+            lifecycleGeneration: descriptor.lifecycleGeneration + 1n
+          }, M6aServiceWireCommand.admit), 'admitted');
+          assert.equal(topology.disconnect('peer', 'route:peer'), true);
+          const replacement = runtime.snapshot('mesh');
+          assert.equal(replacement.peers[0].state, ZLinkPeerState.NotConnected);
+          assert.equal(replacement.state, ZLinkTopologyState.Degraded);
+          assert.equal(replacement.isReady, false);
+        }
+      } finally {
+        await node.close();
+      }
+    });
+  }
+}
