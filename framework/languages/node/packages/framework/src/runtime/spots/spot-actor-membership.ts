@@ -197,8 +197,11 @@ export class ZLinkSpotActorMembership {
     const activation = this.requireActivation(spotId);
     await this.runDeparture(activation, async () => {
       activation.beginActorTransfer(actor.context.actorId);
-      await activation.spot.onLeaveActor(actor);
-      activation.commitActorDeparture(actor.context.actorId);
+      try {
+        await activation.spot.onLeaveActor(actor);
+      } finally {
+        activation.commitActorDeparture(actor.context.actorId);
+      }
     });
   }
 
