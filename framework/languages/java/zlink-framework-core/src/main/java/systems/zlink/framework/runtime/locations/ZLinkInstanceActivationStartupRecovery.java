@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPage;
@@ -373,13 +374,14 @@ public final class ZLinkInstanceActivationStartupRecovery {
                                                         .snapshot(key))
                                         : confirmReleased(store, key, snapshot, ready, failure))
                 .thenCompose(java.util.function.Function.identity())
-                .thenCompose(
-                        released ->
-                                // The authority no longer uses the payload. One that stays in the
-                                // Store ends with its retention and does not end this Ready object.
-                                relocationStore
-                                        .delete(recovery.reference(), OPEN)
-                                        .handle((ignored, failure) -> released));
+                .thenApply(
+                        released -> {
+                            // The authority no longer uses the payload, so this Ready object
+                            // waits for no answer. A payload that stays ends with its retention.
+                            ZLinkHandlerStages.fromStageSupplier(
+                                    () -> relocationStore.delete(recovery.reference(), OPEN));
+                            return released;
+                        });
     }
 
     /**

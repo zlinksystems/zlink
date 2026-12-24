@@ -275,8 +275,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                         return result;
                                                     });
             Reply first = f.probe(RetainedHost.INSTANCE);
-            assertEquals(1, lost.get());
             assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
+            assertEquals(1, lost.get());
         }
     }
 
@@ -372,10 +372,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /** The first message is complete once the authority says so; its stored copy only expires. */
-    @Test
-    void instanceSpotSurvivesAFailedDeleteOfItsFirstMessage() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void instanceSpotNeedsNoAnswerToTheDeleteOfItsFirstMessage(boolean refused) throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            f.refusePayloadDelete = true;
+            f.payloadDelete =
+                    refused
+                            ? CompletableFuture.failedFuture(
+                                    new IllegalStateException("delete refused"))
+                            : new CompletableFuture<>();
             Reply first = f.probe(RetainedHost.INSTANCE);
             assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
         }
@@ -665,7 +670,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final ZLinkLocationRuntime locations;
         final ZLinkFrameworkRuntime host;
         volatile StoreCalls calls = PASS;
-        volatile boolean refusePayloadDelete;
+        volatile CompletableFuture<?> payloadDelete;
 
         RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
                 throws Exception {
@@ -683,12 +688,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                         .ZLinkRelocationStore.class
                                             },
                                             (proxy, method, arguments) ->
-                                                    refusePayloadDelete
+                                                    payloadDelete != null
                                                                     && method.getName()
                                                                             .equals("delete")
-                                                            ? CompletableFuture.failedFuture(
-                                                                    new IllegalStateException(
-                                                                            "delete refused"))
+                                                            ? payloadDelete
                                                             : invoke(payloads, method, arguments)));
             var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
             if (peer != null) mesh.peerConnections().connect(peer);

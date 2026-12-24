@@ -1953,6 +1953,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (!matches(found.value(), current, reservation)) {
                                 return completed(
                                         current.pendingCreation().isEmpty()
+                                                        && reservedAs(current, reservation)
                                                 ? ZLinkObjectCommitResult.ALREADY_COMMITTED
                                                 : ZLinkObjectCommitResult.STALE);
                             }
@@ -5299,14 +5300,19 @@ final class ZLinkProviderAuthorityRepository {
             AuthorityRecord current,
             ZLinkObjectReservation reservation) {
         return authority.version().value().equals(reservation.storeVersion())
-                && current.objectGeneration() == reservation.objectGeneration()
-                && current.authorityOwnerGeneration() == reservation.authorityOwnerGeneration()
-                && current.ownerId().equals(reservation.targetOwner().ownerId())
-                && current.ownerLeaseGeneration() == reservation.targetOwner().leaseGeneration()
+                && reservedAs(current, reservation)
                 && current.pendingCreation()
                         .map(ZLinkPendingObjectCreation::reservationId)
                         .filter(reservation.reservationVersion()::equals)
                         .isPresent();
+    }
+
+    /** Whether the record holds the incarnation and the owner of this reservation. */
+    private static boolean reservedAs(AuthorityRecord current, ZLinkObjectReservation reservation) {
+        return current.objectGeneration() == reservation.objectGeneration()
+                && current.authorityOwnerGeneration() == reservation.authorityOwnerGeneration()
+                && current.ownerId().equals(reservation.targetOwner().ownerId())
+                && current.ownerLeaseGeneration() == reservation.targetOwner().leaseGeneration();
     }
 
     // --- Authority record canonical JSON (21-location-runtime.md#2.4) ---
