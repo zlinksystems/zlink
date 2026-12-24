@@ -2731,10 +2731,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                 // preserves the existing relocation-owned execution here.
                 using var dispatch = actorState.EnterDeferredJoinExecution();
                 await _spots
-                    .EntrySpotActors.NotifyJoinedForRelocationAsync(
+                    .EntrySpotActors.NotifyJoinedAsync(
                         state,
                         transferredActor,
                         target.NodeRid,
+                        ZLinkDispatchErrorSurface.ActorRelocation,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -3474,21 +3475,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             actor,
             commitAuthority,
             publishTargetMembership,
-            cancellationToken
-        );
-    }
-
-    internal ValueTask RestoreActorSpotAfterFailedCommitAsync(
-        ZLinkSpotActivation failedTarget,
-        ZLinkSpotActivation? previousActivation,
-        IZLinkActor actor,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _actorSessionManager.RestoreActorSpotAfterFailedCommitAsync(
-            failedTarget,
-            previousActivation,
-            actor,
             cancellationToken
         );
     }
