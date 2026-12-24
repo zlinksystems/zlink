@@ -65,6 +65,12 @@ public sealed partial class MessageFlowFailureTests
             }
 
             var client = source.Services.GetRequiredService<IZLinkRouteClient>();
+            await AssertRefusedAsync(refused =>
+                client.SendToNode(meshName, targetRid, refused).Async().AsTask()
+            );
+            await AssertRefusedAsync(refused =>
+                client.RequestToNode(meshName, targetRid, refused).Async<Snapshot>().AsTask()
+            );
             await client.SendToNode(meshName, targetRid, new NullableNodeSendPacket(value)).Async();
             await flow.Failure.Task.WaitAsync(cancellation.Token);
         }

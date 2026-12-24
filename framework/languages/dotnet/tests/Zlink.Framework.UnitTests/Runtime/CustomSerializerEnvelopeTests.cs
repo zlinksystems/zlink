@@ -99,6 +99,140 @@ public sealed class CustomSerializerEnvelopeTests
         Assert.Equal(new Probe("hello"), message.Decode<Probe>());
     }
 
+    [Theory]
+    [InlineData(EmptyBodyPath.Message)]
+    [InlineData(EmptyBodyPath.Multipart)]
+    [InlineData(EmptyBodyPath.Lazy)]
+    public void Empty_Body_Is_Given_To_The_Serializer(EmptyBodyPath path)
+    {
+        var codecs = new ZLinkCodecRegistryBuilder();
+        codecs.AddSerializer("application/avro", new MarkerSerializer());
+        codecs.Use(ZLinkMessagePackCodec.Default);
+
+        Assert.Equal(new Probe(string.Empty), DecodeEmpty<Probe>(path, "application/avro", codecs));
+        Assert.Equal(
+            new StringValue(),
+            DecodeEmpty<StringValue>(path, "application/x-protobuf", codecs)
+        );
+        Assert.Throws<MessagePackSerializationException>(() =>
+            DecodeEmpty<PackedProbe>(path, "application/x-msgpack", codecs)
+        );
+    }
+
+    [Theory]
+    [InlineData(EmptyBodyPath.Message)]
+    [InlineData(EmptyBodyPath.Multipart)]
+    [InlineData(EmptyBodyPath.Lazy)]
+    public void Empty_Json_Body_Is_Null_Or_The_Default_Value(EmptyBodyPath path)
+    {
+        var codecs = new ZLinkCodecRegistryBuilder();
+
+        Assert.Null(DecodeEmpty<Probe>(path, "application/json", codecs));
+        Assert.Null(DecodeEmpty<string>(path, "application/json", codecs));
+        Assert.Null(DecodeEmpty<int?>(path, "application/json", codecs));
+        Assert.Equal(0, DecodeEmpty<int>(path, "application/json", codecs));
+    }
+
+    [Fact]
+    public void Empty_Message_Decodes_To_Null()
+    {
+        Assert.Null(ZLinkMessage.Empty.Decode<Probe>());
+        Assert.Null(ZLinkMessage.Empty.Decode<StringValue>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Empty_Json_Reply_Is_A_Protocol_Error(bool multipart)
+    {
+        var header = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Response,
+            "orders",
+            nameof(Probe),
+            ZLinkEnvelopeCodec.DefaultContentType,
+            "request-1",
+            null,
+            null,
+            null,
+            null
+        );
+        var parts = ZLinkEnvelopeCodec.EncodeParts(header, null, typeof(Probe), codecs: null);
+        try
+        {
+            using var frame = Message.From(parts[0].AsReadOnlySpan());
+            var size = checked((int)frame.Size);
+            var error = Assert.Throws<ZLinkFrameworkException>(() =>
+                ZLinkEnvelopeReplyDecoder.Decode<Probe>(
+                    parts,
+                    "empty",
+                    "error",
+                    codecs: null,
+                    applicationPayloadView: multipart
+                        ? new ZLinkMultipartPayloadView(frame, [0, size, size, 0])
+                        : null
+                )
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, error.Kind);
+            Assert.Contains("Reply body is null.", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(parts);
+        }
+    }
+
+    [Fact]
+    public void Null_Message_Value_Is_Received_As_Null()
+    {
+        var codecs = new ZLinkCodecRegistryBuilder();
+        codecs.Use(ZLinkMessagePackCodec.Default);
+
+        AssertNull<StringValue>();
+        AssertNull<PackedProbe>();
+        AssertNull<Probe>();
+
+        void AssertNull<T>()
+            where T : class
+        {
+            var message = ZLinkMessage.From<T?>(null);
+            Assert.Null(message.Snapshot(codecs).Decode<T>());
+
+            using var raw = message.ToRawMessage(codecs, out var contentType);
+            Assert.Equal("application/json", contentType);
+            Assert.Null(ZLinkMessage.FromEnvelopePayload(contentType, raw, codecs).Decode<T>());
+        }
+    }
+
+    public enum EmptyBodyPath
+    {
+        Message,
+        Multipart,
+        Lazy,
+    }
+
+    private static T? DecodeEmpty<T>(
+        EmptyBodyPath path,
+        string contentType,
+        ZLinkCodecRegistryBuilder codecs
+    )
+    {
+        using var body = Message.From(ReadOnlySpan<byte>.Empty);
+        return path switch
+        {
+            EmptyBodyPath.Message => (T?)
+                ZLinkEnvelopeCodec.DecodeBody(body, typeof(T), contentType, codecs),
+            EmptyBodyPath.Multipart => (T?)
+                ZLinkEnvelopeCodec.DecodeBody(
+                    new ZLinkMultipartPayloadView(body, [0, 0, 0, 0]),
+                    typeof(T),
+                    contentType,
+                    codecs
+                ),
+            _ => ZLinkMessage.FromEnvelopePayload(contentType, body, codecs).Decode<T>(),
+        };
+    }
+
     [Fact]
     public void DecodeBody_Rejects_Noncanonical_Json_ContentType_Message()
     {
@@ -134,6 +268,7 @@ public sealed class CustomSerializerEnvelopeTests
             codecs
         );
 
+        Assert.NotNull(message);
         var exception = Assert.Throws<ZLinkFrameworkException>(() => message.Decode<Probe>());
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, exception.Kind);
     }

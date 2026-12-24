@@ -267,7 +267,7 @@ Retention eligibility, the admission bound when `false`, and domain-wide identic
 
 The `coreHwmMemoryLimitBytes`, `coreHwmBudgetBytes`, and `coreHwmProfile` members of the
 `ZLinkInboundDispatchOptions` returned by `configureInboundDispatch()` are forwarded to Core. Core and job-queue profiles are independent enums, both defaulting to `BALANCED`.
-Manual job cap is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
+The manual number of jobs is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
 32/64/128/256 coefficients. Pressure thresholds default to pause `80` and resume `60`; pause
 is an integer in `1..100`, resume is an integer in `0..99`, and resume must be less than pause.
 Violating these bounds or their ordering, or overflowing capacity, fails before bind, and runtime
@@ -823,7 +823,7 @@ start and shutdown are each delivered once to the same
 ## Inbound Queue And Session Seal Options
 
 Core and job-queue profiles are independent enums, both defaulting to `BALANCED`.
-Manual job cap is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
+The manual number of jobs is `1..2,147,483,647`; omission uses the common startup CPU snapshot and
 32/64/128/256 coefficients. Range violation and overflow fail before bind, and runtime does
 not recompute the result.
 `sessionRelocationSealTimeout` is a startup-only positive `Duration` defaulting to three
