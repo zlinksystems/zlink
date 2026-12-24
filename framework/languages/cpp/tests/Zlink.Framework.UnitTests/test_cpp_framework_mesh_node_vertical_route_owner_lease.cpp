@@ -16,6 +16,7 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>

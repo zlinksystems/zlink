@@ -7,6 +7,7 @@
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/spots/activation_admission.hpp"
 
 #include <zlink/framework/contracts/errors/error.hpp>
 
