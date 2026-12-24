@@ -1,0 +1,238 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/Wrappers/ZLinkBackendSpotNodeWrapper.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/Wrappers/ZLinkBackendSpotNodeWrapper.cs
+index 3bac7b3c49..1739fceeac 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/Wrappers/ZLinkBackendSpotNodeWrapper.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/Wrappers/ZLinkBackendSpotNodeWrapper.cs
+@@ -1581,7 +1581,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
+             })
+         );
+ 
+-        await _pump.DisposeAsync().ConfigureAwait(false);
++        await _pump.StopAsync(cancellationToken).ConfigureAwait(false);
+         if (forceStop)
+             await _node.ForceStopAsync(cancellationToken).ConfigureAwait(false);
+         else
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
+index e283ff68de..5a577fec96 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Backend/DotNet/ZLinkMeshDispatchPump.cs
+@@ -123,7 +123,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+                         (Pump: this, Worker: worker)
+                     )
+                     : RunTurn(worker, _stop.Token),
+-            error => ObserveDispatchResult(Task.FromException(error)),
++            ReportWorkerFailure,
+             maximumConcurrentTurns: ApplicationWorkerCount
+         );
+         if (_applicationTaskRunner is { } taskRunner)
+@@ -907,7 +907,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+         return batch.RetainMessage(index);
+     }
+ 
+-    public async ValueTask DisposeAsync()
++    public ValueTask DisposeAsync() => StopAsync(CancellationToken.None);
++
++    internal async ValueTask StopAsync(CancellationToken deadline)
+     {
+         var stopped = await _lane.RunAsync(StopOnLane).ConfigureAwait(false);
+         if (stopped is null)
+@@ -916,27 +918,39 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
+         var (stop, applicationSource) = stopped.Value;
+         stop?.Cancel();
+ 
+-        Exception? loopFailure = null;
+-        if (applicationSource is not null)
+-            try
+-            {
+-                await applicationSource.DisposeAsync().ConfigureAwait(false);
+-            }
+-            catch (OperationCanceledException) { }
+-            catch (Exception exception)
+-            {
+-                loopFailure = exception;
+-            }
++        if (applicationSource is null)
++            await CompleteAsync(Task.CompletedTask).ConfigureAwait(false);
++        else
++            await ZLinkApplicationSourceStop
++                .StopAsync(
++                    applicationSource,
++                    deadline,
++                    FailCompletionsAsync,
++                    CompleteAsync,
++                    ReportWorkerFailure
++                )
++                .ConfigureAwait(false);
++        return;
+ 
+-        var failures = new ZLinkFailureCollector(loopFailure);
+-        failures.Capture(() => _completions.FailAll(RequestResult.Terminated));
+-        await failures
+-            .CaptureAsync(() => new ValueTask(_completions.CompletionDrained))
+-            .ConfigureAwait(false);
+-        failures.Capture(() => stop?.Dispose());
+-        failures.ThrowIfAny();
++        async Task CompleteAsync(Task disposal)
++        {
++            var failures = new ZLinkFailureCollector();
++            await failures.CaptureAsync(() => new ValueTask(disposal)).ConfigureAwait(false);
++            await failures.CaptureAsync(FailCompletionsAsync).ConfigureAwait(false);
++            failures.Capture(() => stop?.Dispose());
++            failures.ThrowIfAny();
++        }
+     }
+ 
++    private async ValueTask FailCompletionsAsync()
++    {
++        _completions.FailAll(RequestResult.Terminated);
++        await _completions.CompletionDrained.ConfigureAwait(false);
++    }
++
++    private void ReportWorkerFailure(Exception error) =>
++        ObserveDispatchResult(Task.FromException(error));
++
+     private (
+         CancellationTokenSource? Stop,
+         ZLinkProcessExecutionPool.ApplicationSource? ApplicationSource
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Channels/ZLinkChannelApplicationDispatchQueue.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Channels/ZLinkChannelApplicationDispatchQueue.cs
+index 5a9678df26..07459981ca 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Channels/ZLinkChannelApplicationDispatchQueue.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Channels/ZLinkChannelApplicationDispatchQueue.cs
+@@ -1,4 +1,5 @@
+ using System.Threading.Channels;
++using Zlink.Framework.Runtime.Dispatch;
+ using Zlink.Framework.Runtime.Execution;
+ using Zlink.Framework.Runtime.Messaging;
+ using ThreadChannels = System.Threading.Channels;
+@@ -11,7 +12,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
+     private readonly IZLinkRuntimeFailureReporter _errorSink;
+     private readonly CancellationTokenSource _stop;
+     private readonly string _name;
+-    private readonly Task _worker;
+     private readonly ZLinkProcessExecutionPool.ApplicationSource _applicationSource;
+     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
+     private readonly Action<TWork> _reject;
+@@ -57,7 +57,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
+             maximumConcurrentTurns: maximumConcurrentTurns,
+             hasMoreWork: () => _queue.Reader.TryPeek(out _)
+         );
+-        _worker = _applicationSource.Completion;
+     }
+ 
+     internal bool TryEnqueue(
+@@ -91,33 +90,17 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
+         _queue.Writer.TryComplete();
+         await _stop.CancelAsync().ConfigureAwait(false);
+ 
+-        var disposal = _applicationSource.DisposeAsync().AsTask();
+-
+         // Accepted handlers deliver their replies until the host deadline; the reply path
+         // closes after them (client-server channel section 6, steps 3 and 4).
+-        try
+-        {
+-            await _worker.WaitAsync(_disposeDeadline).ConfigureAwait(false);
+-        }
+-        catch (OperationCanceledException) when (_disposeDeadline.IsCancellationRequested)
+-        {
+-            await CloseReplyGateAsync().ConfigureAwait(false);
+-            // The host deadline expired while a handler ignores cancellation. The worker is
+-            // observed late, and its stop source is released only after it completes.
+-            ZLinkUnawaitedSubmit.Observe(
+-                new ValueTask(CompleteLateStopAsync(disposal)),
+-                $"channel-application-dispatch-late-stop:{_name}",
+-                _errorSink
+-            );
+-            return;
+-        }
+-        catch
+-        {
+-            await CompleteLateStopAsync(disposal).ConfigureAwait(false);
+-            throw;
+-        }
+-
+-        await CompleteLateStopAsync(disposal).ConfigureAwait(false);
++        await ZLinkApplicationSourceStop
++            .StopAsync(
++                _applicationSource,
++                _disposeDeadline,
++                CloseReplyGateAsync,
++                CompleteStopAsync,
++                Report
++            )
++            .ConfigureAwait(false);
+     }
+ 
+     private ValueTask RunTurnAsync(CancellationToken cancellationToken)
+@@ -174,7 +157,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
+         }
+     }
+ 
+-    private async Task CompleteLateStopAsync(Task disposal)
++    private async Task CompleteStopAsync(Task disposal)
+     {
+         var failures = new ZLinkFailureCollector();
+         await failures.CaptureAsync(() => new ValueTask(disposal)).ConfigureAwait(false);
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Dispatch/ZLinkApplicationSourceStop.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Dispatch/ZLinkApplicationSourceStop.cs
+new file mode 100644
+index 0000000000..6b98485169
+--- /dev/null
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Dispatch/ZLinkApplicationSourceStop.cs
+@@ -0,0 +1,59 @@
++using Zlink.Framework.Runtime.Execution;
++
++namespace Zlink.Framework.Runtime.Dispatch;
++
++/// <summary>
++/// Stops one application source. Accepted handlers run until the host deadline; a handler that
++/// ignores its cancellation does not keep the host past it (host relocation flow §14).
++/// </summary>
++internal static class ZLinkApplicationSourceStop
++{
++    /// <param name="expire">
++    /// Runs when the deadline ends the wait and refuses what a remaining handler still submits.
++    /// </param>
++    /// <param name="complete">
++    /// Awaits the source disposal and releases what a handler can use. After an expired deadline
++    /// it runs once the last handler has ended, and its failure goes to <paramref name="report"/>.
++    /// </param>
++    internal static async ValueTask StopAsync(
++        ZLinkProcessExecutionPool.ApplicationSource source,
++        CancellationToken deadline,
++        Func<ValueTask> expire,
++        Func<Task, Task> complete,
++        Action<Exception> report
++    )
++    {
++        var disposal = source.DisposeAsync().AsTask();
++        try
++        {
++            await source.Completion.WaitAsync(deadline).ConfigureAwait(false);
++        }
++        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
++        {
++            _ = CompleteLateAsync();
++            await expire().ConfigureAwait(false);
++            return;
++        }
++        catch
++        {
++            await complete(disposal).ConfigureAwait(false);
++            throw;
++        }
++
++        await complete(disposal).ConfigureAwait(false);
++        return;
++
++        async Task CompleteLateAsync()
++        {
++            try
++            {
++                await complete(disposal).ConfigureAwait(false);
++            }
++            catch (OperationCanceledException) { }
++            catch (Exception exception)
++            {
++                report(exception);
++            }
++        }
++    }
++}
