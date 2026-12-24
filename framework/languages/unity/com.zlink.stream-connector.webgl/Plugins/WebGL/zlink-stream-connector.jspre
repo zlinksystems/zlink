@@ -849,41 +849,131 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   }
 
+  // packages/stream-wire/src/internal/protobuf-message-type.ts
+  function createProtobufMessageTypes(onProbeFailed) {
+    const probed = /* @__PURE__ */ new WeakMap();
+    function ofValue(value) {
+      if (value === null || typeof value !== "object") return void 0;
+      const constructor = value.constructor;
+      if (constructor === Object || constructor === Array) return void 0;
+      const type = ofDeclaredType(constructor);
+      return type !== void 0 && value instanceof constructor ? type : void 0;
+    }
+    function ofDeclaredType(type) {
+      if (isProtobufReflectionTypeLike(type)) {
+        const constructor = type.ctor;
+        return isGeneratedConstructor(constructor, type) ? constructor : void 0;
+      }
+      return isGeneratedConstructor(type) ? type : void 0;
+    }
+    function isGeneratedConstructor(value, expectedType) {
+      if (typeof value !== "function") return false;
+      const candidate = value;
+      if (typeof candidate.encode !== "function" || typeof candidate.decode !== "function")
+        return false;
+      const prototype = value.prototype;
+      const generatedType = candidate.$type;
+      const linkedReflectionType = isProtobufReflectionTypeLike(generatedType) && generatedType.ctor === value && (expectedType === void 0 || generatedType === expectedType) && prototype !== null && typeof prototype === "object" && Object.prototype.hasOwnProperty.call(prototype, "$type") && prototype.$type === generatedType;
+      const ownsCodecMethods = Object.prototype.hasOwnProperty.call(value, "encode") && Object.prototype.hasOwnProperty.call(value, "decode");
+      if (linkedReflectionType) return ownsCodecMethods;
+      if (expectedType !== void 0) return false;
+      return probeStaticType(value, ownsCodecMethods ? candidate.encode : void 0, prototype);
+    }
+    function probeStaticType(constructor, encode, prototype) {
+      const cached = probed.get(constructor);
+      if (cached === true || cached === false) return cached;
+      if (cached === "probing") {
+        throw new TypeError("Protobuf Writer detection cannot re-enter for the same class.");
+      }
+      let matches = false;
+      let reason = "invalid_writer";
+      probed.set(constructor, "probing");
+      try {
+        if (encode !== void 0 && prototype !== null && typeof prototype === "object") {
+          const writer = encode.call(constructor, Object.create(prototype));
+          if (writer !== null && typeof writer === "object") {
+            const candidate = writer;
+            matches = typeof candidate.finish === "function" && typeof candidate.uint32 === "function" && typeof candidate.fork === "function" && typeof candidate.ldelim === "function";
+          }
+        } else {
+          reason = "unsupported_class";
+        }
+      } catch {
+        reason = "encode_probe_threw";
+      }
+      probed.set(constructor, matches);
+      if (!matches) onProbeFailed == null ? void 0 : onProbeFailed(constructor, reason);
+      return matches;
+    }
+    return { ofValue, ofDeclaredType };
+  }
+  var protobufMessageTypes = createProtobufMessageTypes();
+  function isProtobufReflectionTypeLike(value) {
+    if (value === null || typeof value !== "object") return false;
+    const candidate = value;
+    return typeof candidate.fields === "object" && typeof candidate.ctor === "function" && typeof candidate.encode === "function" && typeof candidate.decode === "function";
+  }
+  function rejectProtobufEncode(type) {
+    if (type === void 0) return;
+    throw new TypeError(
+      `framework-json-v1 does not accept Protobuf message '${protobufMessageName(type)}'. If it is inside another value, send it as the message itself. If it is the whole value, send it with the Protobuf codec.`
+    );
+  }
+  function rejectProtobufDecode(type) {
+    if (type === void 0) return;
+    throw new TypeError(
+      `framework-json-v1 cannot decode Protobuf message '${protobufMessageName(type)}'. The payload or reply arrived as JSON; its sender must send the message itself with the Protobuf codec.`
+    );
+  }
+  function protobufMessageName(type) {
+    var _a, _b, _c, _d;
+    const name = (_d = (_c = (_a = type.$type) == null ? void 0 : _a.fullName) != null ? _c : (_b = type.getTypeUrl) == null ? void 0 : _b.call(type, "")) != null ? _d : type.name;
+    return name.replace(/^[./]/u, "");
+  }
+
   // packages/stream-wire/src/internal/framework-json-v1.ts
   var SIGNED_64_MIN = -(1n << 63n);
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
   var booleanValueOf = Boolean.prototype.valueOf;
   var apply = Reflect.apply;
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
-  function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands) {
+  function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes = protobufMessageTypes) {
+    const policy = { encodeBytes, protobufTypes };
     function frameworkJsonV1Replacer(key, item) {
-      return frameworkJsonV1Value(this[key], item, encodeBytes);
+      return frameworkJsonV1Value(this[key], item, policy);
     }
     return function stringifyFrameworkJsonV12(value, schema, replacer) {
       if (value === void 0 || typeof value === "function" || typeof value === "symbol") {
         throw new TypeError("framework-json-v1 payload is not a JSON value.");
       }
       if (schema !== void 0) {
-        return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
+        return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
       }
-      return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
+      return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
     };
   }
-  function stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer) {
-    return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, encodeBytes);
+  function stringifyProjectedJson(value, policy, replacer, defaultReplacer) {
+    return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, policy);
   }
-  function stringifyAndValidate(value, schema, encodeBytes, replacer, defaultReplacer) {
-    const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
+  function stringifyAndValidate(value, schema, policy, replacer, defaultReplacer) {
+    const encoded = stringifyProjectedJson(value, policy, replacer, defaultReplacer);
     visitJsonWireValue(JSON.parse(encoded), schema, "$");
     return encoded;
   }
-  function stringifyWithReplacer(value, replacer, encodeBytes) {
+  function stringifyWithReplacer(value, replacer, policy) {
     return JSON.stringify(value, function(key, item) {
-      const transformed = replacer.call(this, key, item);
-      return frameworkJsonV1Value(transformed, transformed, encodeBytes);
+      const transformed = applyReplacer(this, key, item, replacer, policy);
+      return frameworkJsonV1Value(transformed, transformed, policy);
     });
   }
-  function stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands) {
+  function applyReplacer(holder, key, item, replacer, policy) {
+    const transformed = replacer.call(holder, key, item);
+    if (transformed === item && typeof item === "object" && item !== null) {
+      rejectProtobufEncode(policy.protobufTypes.ofValue(holder[key]));
+    }
+    return transformed;
+  }
+  function stringifyWithSchema(value, schema, policy, replacer, primitiveBrands) {
     let frame;
     let error;
     function finishFrame(current) {
@@ -903,10 +993,10 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     const encoded = JSON.stringify(value, function(key, item) {
       var _a;
-      const transformed = replacer === void 0 ? item : replacer.call(this, key, item);
+      const transformed = replacer === void 0 ? item : applyReplacer(this, key, item, replacer, policy);
       const source = replacer === void 0 ? this[key] : transformed;
       const projected = unboxJsonPrimitive(
-        frameworkJsonV1Value(source, transformed, encodeBytes),
+        frameworkJsonV1Value(source, transformed, policy),
         primitiveBrands
       );
       while (frame !== void 0 && frame.holder !== this) frame = finishFrame(frame);
@@ -1007,7 +1097,7 @@ var ZlinkStreamConnectorBundle = (() => {
         return Number(text);
     }
   }
-  function frameworkJsonV1Value(source, item, encodeBytes) {
+  function frameworkJsonV1Value(source, item, policy) {
     if (typeof source === "number" && !Number.isFinite(source)) {
       throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
     }
@@ -1018,13 +1108,16 @@ var ZlinkStreamConnectorBundle = (() => {
       return source.toString(10);
     }
     if (source instanceof Uint8Array) {
-      return encodeBytes(source);
+      return policy.encodeBytes(source);
     }
     if (source instanceof Date) {
       throw new TypeError("framework-json-v1 does not implicitly encode Date values.");
     }
-    if (typeof source === "object" && source !== null && typeof source.toJSON === "function") {
-      throw new TypeError("framework-json-v1 does not implicitly invoke custom toJSON methods.");
+    if (typeof source === "object" && source !== null) {
+      rejectProtobufEncode(policy.protobufTypes.ofValue(source));
+      if (typeof source.toJSON === "function") {
+        throw new TypeError("framework-json-v1 does not implicitly invoke custom toJSON methods.");
+      }
     }
     return item;
   }
@@ -1430,6 +1523,7 @@ var ZlinkStreamConnectorBundle = (() => {
   function decodeJson(payload, messageType) {
     var _a;
     ensureJson(payload);
+    rejectProtobufDecode(protobufMessageTypes.ofDeclaredType(messageType));
     return parseFrameworkJsonV1(
       decoder.decode(payload.payload),
       { rejectPropertyName: isPrototypeKey },
@@ -4843,7 +4937,16 @@ var ZlinkStreamConnectorBundle = (() => {
         return payload;
       }
       const codec = (_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec;
-      return codec.encode(payload, messageType);
+      try {
+        return codec.encode(payload, messageType);
+      } catch (cause) {
+        if (codec !== zlinkStreamJsonCodec) throw cause;
+        throw connectorError(
+          "validationFailed" /* ValidationFailed */,
+          cause instanceof Error ? cause.message : String(cause),
+          cause
+        );
+      }
     }
     decodePayload(payload, messageType, decodeUnconfiguredJson = false) {
       if (this.options.codec !== void 0) {

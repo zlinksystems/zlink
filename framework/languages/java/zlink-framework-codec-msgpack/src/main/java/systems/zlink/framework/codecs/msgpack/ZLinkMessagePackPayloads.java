@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
+import systems.zlink.framework.runtime.internal.json.ZLinkProtobufMessageRefusal;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +18,7 @@ final class ZLinkMessagePackPayloads {
                     .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, true)
                     .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
                     .findAndAddModules()
+                    .addModule(ZLinkProtobufMessageRefusal.module("MessagePack codec"))
                     .build();
 
     private ZLinkMessagePackPayloads() {}
@@ -33,6 +36,11 @@ final class ZLinkMessagePackPayloads {
         try {
             return MAPPER.writeValueAsBytes(value);
         } catch (JsonProcessingException ex) {
+            var refusal =
+                    value == null
+                            ? null
+                            : ZLinkJsonDiagnostic.fromProtobufRefusal(value.getClass(), ex);
+            if (refusal != null) throw refusal;
             throw new IllegalArgumentException(
                     "failed to encode MessagePack " + surface + ": " + valueTypeName(value), ex);
         }
@@ -51,6 +59,8 @@ final class ZLinkMessagePackPayloads {
         try {
             return MAPPER.readValue(bytes, type);
         } catch (IOException ex) {
+            var refusal = ZLinkJsonDiagnostic.fromProtobufRefusal(type, ex);
+            if (refusal != null) throw refusal;
             throw new IllegalArgumentException(
                     "failed to decode MessagePack " + surface + " as " + type.getName(), ex);
         }

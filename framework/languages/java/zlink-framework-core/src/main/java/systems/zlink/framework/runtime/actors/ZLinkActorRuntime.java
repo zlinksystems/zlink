@@ -600,6 +600,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         this.flow = flow;
     }
 
+    void reportSessionPushEncodeFailure(ZLinkActor actor, Object message, Throwable failure) {
+        if (flow != null) {
+            flow.reportEncodeFailure(
+                    ZLinkDispatchErrorSurface.STREAM_SESSION,
+                    ZLinkDispatchMessageKind.SEND,
+                    ZLinkPayloadEncoding.resolvePacketName(message),
+                    null,
+                    null,
+                    actor.context().actorId(),
+                    failure);
+        }
+    }
+
     ZLinkFlowContext.Scope enterApplicationFlow() {
         return ZLinkFlowContext.enterCurrentOrCreate(
                 ZLinkFlowOrigin.APPLICATION, flow != null && flow.captureEnabled());
