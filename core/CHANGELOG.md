@@ -14,8 +14,22 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ### Fixed
 
-- A message of several parts whose last part exceeds the receive HWM is received once the messages before it have been read. Before, if an earlier message was still unread when it arrived, it was never received, and neither was anything behind it on that connection. This also affected a published event with one body part, because the topic is a part of its own (#56).
 - On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
+
+## [1.34.1]
+
+### Fixed
+
+- A message with several parts whose total is larger than the send HWM is sent once every earlier message on that connection has been read. Before, when earlier messages were still queued as the send began, `zlink_send()` or `zlink_reply()` could stay blocked even after the peer had read them all, and later messages on that connection were blocked too (#56).
+- A message with several parts whose total is larger than the receive HWM is received once every earlier message has been received. Before, when it arrived while earlier messages were still unread, neither it nor the messages behind it on that connection were ever received. With PUB/SUB this also affected a body of one part, because the topic is a part of its own (#56).
+
+In each direction of a connection, at most one message can exceed the HWM, as before.
+
+### Known issues
+
+- When the parts before the last one already exceed the receive HWM, the sender gets success but the receiver never receives the message or the ones behind it. Send the data as one part, or raise the receive HWM.
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
 
 ## [1.34.0]
 
