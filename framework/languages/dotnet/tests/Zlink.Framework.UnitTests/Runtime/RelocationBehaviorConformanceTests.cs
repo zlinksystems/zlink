@@ -4188,6 +4188,7 @@ internal sealed class RelocationBehaviorTrace
     internal ulong TargetObjectGeneration { get; private set; }
     internal ulong SourceOwnerGeneration { get; private set; }
     internal ulong TargetOwnerGeneration { get; private set; }
+    internal int ActorCreateCount;
     internal int TargetLifecycleAttemptCount;
     internal int TargetAuthorityMutationCount;
     internal long TargetAuthorityMutationTimestamp;
@@ -5078,6 +5079,7 @@ internal sealed class BehaviorEntrySpot(
         CancellationToken cancellationToken
     )
     {
+        _ = Interlocked.Increment(ref trace.ActorCreateCount);
         actor.State = request.Decode<BehaviorCreate>().State;
         return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
     }

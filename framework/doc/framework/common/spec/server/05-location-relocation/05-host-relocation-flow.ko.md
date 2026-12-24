@@ -664,7 +664,7 @@ message를 임시 보관하는 구간을
 
 | Resource | 이동 규칙 |
 |---|---|
-| 새 작업 차단 뒤 도착한 message | Source는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 보관하고 permit handoff는 Application job queue §3을 따른다. Target commit이면 원래 operation identity와 ObjectGeneration을 유지해 전달하고, source `Preserve` fence가 이기면 원래 순서로 source queue에 되돌린다. |
+| 새 작업 차단 뒤 도착한 message | Source는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 보관하고 permit handoff는 Application job queue §3을 따른다. Target commit이면 원래 operation identity와 ObjectGeneration을 유지해 전달하고, source `Preserve` fence가 이기면 원래 순서로 source queue에 되돌린다. User Spot의 Logical Multicast 구독이 옮겨지는 때도 같은 §4.4가 정한다. |
 | `SpotWide`·Instance Spot timer | Runtime handle과 continuation은 이전하지 않는다. Logical registration, 다음 실행 시각과 pending tick을 이전하며 target이 queue 순서에 맞춰 자동 복원한다. Application은 timer를 중복 capture하거나 restore에서 다시 등록하지 않는다. |
 | Entry·`PerActor` Actor timer | Actor queue와 함께 Actor owner로 이전한다. Spot-level application timer는 이전하지 않으며 유지해야 하는 schedule은 application의 외부 state에서 관리한다. |
 | Actor에 연결된 session | Physical STREAM connection은 유지한다. Seal·route 전환의 정확한 순서와 timeout은 [04 §7](04-relocation-flow.ko.md#7-actor-relocation-중-session)이 요약하고 [Session과 Actor binding 「8」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 소유한다. |

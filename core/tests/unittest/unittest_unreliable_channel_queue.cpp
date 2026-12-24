@@ -290,6 +290,10 @@ void test_receive_round_trip_drops_stale_sequence ()
 }
 } // namespace
 
+// MSVC has no weak symbols, so Unity does not provide these there.
+void setUp () {}
+void tearDown () {}
+
 int main ()
 {
     setup_test_environment ();

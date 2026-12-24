@@ -18,7 +18,7 @@
 | Binding Node | `@zlink-systems/zlink` (linux-x64·win32-x64 prebuild 포함) | npm | `bindings-release.yml` | `node/v*` 태그 또는 `publish_registry=true` dispatch | npm Trusted Publishing(OIDC, provenance) |
 | Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` 태그 또는 `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*`(GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing(`NuGet/login`, 정책 `zlink-dotnet-release`) |
-| Framework C++ | source archive + sha256(`framework/languages/cpp/scripts/package-source.py`: `packaging/`을 뺀 `framework/languages/cpp` + `framework/runtime` + `framework/LICENSE`, 커밋에서 바이트 단위로 재현, generated protocol header를 `--check`로 검증, 해시는 태그의 레시피 값과 같아야 한다), 4개 지원 플랫폼의 shared prebuilt archive + sha256(Framework shared library·header·CMake config와 해당 플랫폼의 Core prebuilt·C++ binding 포함). 모든 자산은 하나로 결정한 릴리스 ref(태그 실행은 `framework/v*` 또는 `framework-cpp/v*`, 게시하는 dispatch는 `framework-cpp/vA.B.C`)에서 빌드하고, 모두 만들어진 뒤에 한 job이 GitHub Release에 올린다. 게시하지 않는 dispatch는 띄운 커밋을 빌드만 하고 Release를 건드리지 않는다. | 결정된 릴리스 ref의 GitHub Release | `framework-release.yml`, runner·compiler matrix는 `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*`·`framework-cpp/v*` 태그 또는 `target=cpp`, `publish_registry=true` dispatch(`cpp_platform`으로 플랫폼 하나를 고르면 그 플랫폼의 파일과 source archive를 다시 올린다. `framework-cpp/vA.B.C`에 이미 공개된 Release가 있을 때만 된다) | `GITHUB_TOKEN` |
+| Framework C++ | source archive + sha256(`framework/languages/cpp/scripts/package-source.py`: `packaging/`을 뺀 `framework/languages/cpp` + `framework/runtime` + `framework/LICENSE`, 커밋에서 바이트 단위로 재현, generated protocol header를 `--check`로 검증, 해시는 태그의 레시피 값과 같아야 한다), 4개 지원 플랫폼의 shared prebuilt archive + sha256(Framework shared library·header·CMake config와 해당 플랫폼의 Core prebuilt·C++ binding 포함). 모든 자산은 하나로 결정한 릴리스 ref(태그 실행은 `framework/v*` 또는 `framework-cpp/v*`, 게시하는 dispatch는 `framework-cpp/vA.B.C`)에서 빌드하고, 모두 만들어진 뒤에 한 job이 GitHub Release에 올린다. 게시하지 않는 dispatch는 띄운 커밋을 쓰고 Release를 건드리지 않는다. 게시 전의 확인은 [§4](#4-채널별-동작-방식)에 있다. | 결정된 릴리스 ref의 GitHub Release | `framework-release.yml`, runner·compiler matrix는 `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*`·`framework-cpp/v*` 태그 또는 `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Framework Node | `@zlink-systems/*` 패키지 | npm | `framework-release.yml` | `framework/v*`·`framework-node/v*` 태그 또는 `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing(패키지별 등록) |
 | Framework JVM | `systems.zlink:zlink-framework-*` artifact (Kotlin 포함) | Maven Central | `framework-release.yml` | `framework/v*`·`framework-java/v*` 태그 또는 `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector` 등 | nuget.org | `release-dotnet.yml` (target `framework`) | `framework/v*`·`framework-dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing |
@@ -42,7 +42,7 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우는 이 가운데 일부만 플랫폼 matrix로 수행. C++의 언어 사이 시험(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), 예제 프로젝트 안의 시험, .NET `SampleRegressionTests`는 로컬 게이트에만 있다 | `zlink-work/gates/<tag>/` |
 | 성능 측정 | `scripts/perf/perf-ticket.sh submit …` (티켓 큐, `perf-queue-runner.sh`) | CI에서는 하지 않음 | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh` | 워크플로우가 호출 | — |
+| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Windows와 macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
 | 워크플로우 | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. 배포 순서
@@ -101,6 +101,10 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    만들 수 있다(#1002). 따라서 이전 릴리스의 게시 뒤 lock 재생성 여부는 새 릴리스 bump를 시작할 때
    `main`에서 `python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
    이 검사는 게시 뒤 동기화 상태를 확인하므로 릴리스 준비 PR에서 실행하는 기본 `--check`에는 포함하지 않는다.
+6. 출시 가지에서만 고친 것: 게시한 날 `main`에 PR로 올리고, 다음 출시를 시작하기 전에 병합한다. 문서도 같다. 빠뜨리면
+   `main`에서 내는 다음 판이 이미 고친 동작을 되돌린다. 출시를 시작할 때 `git fetch origin` 뒤 앞 출시 가지마다
+   `git cherry -v origin/main origin/release/<이름>`을 돌린다. `+`로 시작하는 줄은 같은 patch가 `main`에 없는 커밋이다.
+   버전 커밋과 충돌을 풀어 옮긴 커밋도 나오므로, 줄마다 그 변경이 지금의 `main`에 있는지 확인한다.
 
 dispatch 예시:
 
@@ -112,17 +116,19 @@ gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publis
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
 
-`framework-release.yml`과 `release-dotnet.yml`은 `publish_registry=true`를 주지 않으면 만들기까지만 돌고 아무것도
-게시하지 않는다. 태그 push는 언제나 게시한다. 게시하지 않는 실행도 .NET·Node·JVM Framework는 pin한 binding이
+`framework-release.yml`과 `release-dotnet.yml`은 `publish_registry=true`를 주지 않으면 아무것도 게시하지 않는다.
+C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만들면 그 파일로 예제까지 돌린다. 태그 push는 언제나 게시한다. 게시하지 않는 실행도 .NET·Node·JVM Framework는 pin한 binding이
 레지스트리(nuget.org, npm, Maven Central)에 있어야 빌드된다.
 
 ## 4. 채널별 동작 방식
 
 - **GitHub Release**: `softprops/action-gh-release`가 태그별 Release를 만들고 자산을 올린다.
   Core Release 노트는 `core/CHANGELOG.md`의 해당 절에서 자동 추출한다.
-  Framework C++는 태그로 낸다. dispatch로 게시하면 tutorial 확인과 예제 저장소 올리기가 돌지 않는다.
-  게시하는 dispatch에서 `cpp_platform`에 플랫폼 하나를 고르면 이미 공개된 Release에 그 플랫폼의 파일과 소스
-  아카이브(각각의 sha256 포함)만 다시 올리며, 공개된 Release가 없으면 실패한다.
+  Framework C++는 태그로 낸다. dispatch로 게시하면 게시한 뒤의 tutorial 확인(`framework-tutorial.yml`)과 예제 저장소 올리기가 돌지 않는다.
+  게시하는 실행은 언제나 네 플랫폼을 모두 올린다. 전체 시험(`framework-cpp.yml`의 `full`)과, 올릴 파일로 돌린
+  quickstart·tutorial·샘플 7개(Linux x64, Windows x64)가 모두 성공해야 게시한다. `cpp_platform`에서 하나를 고르는 것은 게시하지
+  않는 실행에서만 되고, 그 실행은 예제를 돌리지 않는다. 네 플랫폼의 파일 가운데 일부만 올라가고 실패했으면
+  같은 실행에서 실패한 job만 다시 돌린다. 같은 파일을 다시 올린다.
 - **npm**: 토큰 없이 OIDC로 게시한다(`npm publish --provenance --access public`). npmjs.com에서
   패키지마다 Trusted Publisher(GitHub 조직 `zlinksystems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
@@ -200,12 +206,12 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. **둘을 빼고 모두 요청할 때(`workflow_dispatch`)만 돈다.** schedule로 시작하는 검증은 없다. `pr-verify.yml`은 요청할 때와 main에 push될 때 돈다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
+배포와 별개로 도는 검증이다. **둘을 빼고 모두 요청할 때(`workflow_dispatch`)만 돈다.** 일부는 출시 workflow도 부른다. schedule로 시작하는 검증은 없다. `pr-verify.yml`은 요청할 때와 main에 push될 때 돈다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
-Core 릴리스 아카이브만 사용한다(PR Verify의 Java 시험만 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
-TicTacToe·ZoneWorld)은 CI와 배포에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). 샘플의 실행은 로컬 gate
-(`scripts/gate/framework-gate.sh`)와 각 언어의 `samples/<name>/run_sample.sh`, Node
-`npm run test:samples`로만 검증한다.
+Core 릴리스 아카이브만 사용한다(C++ 시험과 PR Verify의 Java 시험은 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
+TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). C++는 게시하기 전에 7개를 모두
+실행한다([§4](#4-채널별-동작-방식)). 다른 언어는 아래의 `examples-smoke.yml`이 샘플 일부를 실행하고, 전부는
+로컬 gate(`scripts/gate/framework-gate.sh`), 각 언어의 `samples/<name>/run_sample.sh`, Node `npm run test:samples`로 실행한다.
 
 | 워크플로우 | 대상 | 매트릭스 |
 | --- | --- | --- |
@@ -217,7 +223,7 @@ TicTacToe·ZoneWorld)은 CI와 배포에서 실행하지 않는다. 언어에 �
 | `build.yml` | Core 빌드·검증(릴리스 겸용) | 4 플랫폼 |
 | `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, 최대 30분 대기)를 확인한 뒤 `workflow_call(language)`로 호출한다. C++는 태그 push에서만 호출한다. PR·main push로는 돌지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
 | `framework-templates.yml` | 장르 템플릿 빌드와 Docker e2e. 요청할 때 `source=public`(게시 뒤 확인, §6)이나 `source=local`(이 커밋의 package)을 고른다 | ubuntu-24.04 5언어 |
-| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart 빌드, tutorial 기동·검증, 샘플 하나 완주). `examples-mirror.yml`이 push 전에 호출한다. 요청하면 고른 태그로도 돈다 | ubuntu-24.04 5언어, windows-2022는 dotnet·java·kotlin |
+| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart, tutorial 기동·검증, 샘플. C++는 샘플 7개 모두). `framework-release.yml`이 C++의 네 플랫폼을 모두 만든 실행에서 그 파일로, `examples-mirror.yml`이 push 전에 게시된 패키지로 호출한다. 요청하면 고른 태그로도 돈다 | ubuntu-24.04 5언어, windows-2022는 dotnet·java·kotlin, windows-2025는 cpp |
 | `docs.yml` | 문서 사이트 빌드·배포 | ubuntu |
 
 `framework-java.yml`은 시험을 플랫폼마다 여러 job(묶음)에 나눠 돌린다. 플랫폼마다 어떤 묶음이 있고 무엇을 도는지는 `scripts/ci/framework-java-test.sh`의 `layout`이 정하고, `Compare Linux and Windows Java results` job이 묶음의 결과를 합쳐, 결과가 없는 시험 작업이나 두 묶음에서 돈 시험 클래스가 있으면 실패한다. 묶음마다 올리는 `framework-java-results-<platform>-<group>` artifact는 각 Java 모듈의 `build/test-events/<task>.log`(시험별 STARTED·ENDED와 결과)와 `build/jvm-crashes/<task>/hs_err_pid*.log`(JVM crash 보고서)를 시험 실패 시에도 수집한다.
