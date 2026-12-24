@@ -48,6 +48,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly terminateActorActivation: NonNullable<
     ZLinkActorManagerOptions['terminateActorActivation']
   >;
+  readonly currentEntrySpotTurn: NonNullable<ZLinkActorManagerOptions['currentEntrySpotTurn']>;
   readonly registration: ZLinkFrameworkRegistration;
   /** Message flow tracer, so a failed deferred Join records its cause on the flow. */
   readonly messageFlow?: () =>
@@ -122,6 +123,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'discardActorActivation'
     | 'actorDestroyedCleanup'
     | 'terminateActorActivation'
+    | 'currentEntrySpotTurn'
     | 'publishActorAuthority'
     | 'locationLifecycle'
     | 'boundSessionFactory'
@@ -174,6 +176,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     };
     return {
       terminateActorActivation: this.options.terminateActorActivation,
+      currentEntrySpotTurn: this.options.currentEntrySpotTurn,
       actorMeshNameProvider: this.options.actorMeshName,
       actorLeaveSpot: (meshName, spotId, actor, signal) => {
         const spotManager = this.options.spotManager();

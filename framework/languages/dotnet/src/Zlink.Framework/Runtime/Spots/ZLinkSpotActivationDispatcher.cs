@@ -401,6 +401,20 @@ internal sealed class ZLinkSpotActivationDispatcher
             .ConfigureAwait(false);
     }
 
+    // Runs one publish that relocation handed over instead of the mesh.
+    internal ValueTask DispatchSubscriptionAsync(
+        ZLinkBackendSubscribeMessage message,
+        CancellationToken cancellationToken
+    ) =>
+        subscriptions.DispatchAsync(
+            message,
+            runtime.Registration.Codecs,
+            _dispatchErrors,
+            _logger,
+            InvokeSubscriptionAsync,
+            cancellationToken
+        );
+
     public async ValueTask DiscardSubscriptionsAsync(CancellationToken cancellationToken)
     {
         await subscriptions
