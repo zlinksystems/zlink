@@ -18,7 +18,6 @@ title: "Service wire protocol"
 >
 > **함께 보는 계약** — [계층 경계와 식별자](../00-foundation/08-layering.ko.md) ·
 > [Location runtime](../05-location-relocation/01-location-runtime.ko.md) ·
-> [Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.ko.md) ·
 > [Transport liveness](05-transport-liveness.ko.md) ·
 > [Relocation handoff 상태 전이](../05-location-relocation/04-relocation-flow.ko.md)
 
@@ -31,13 +30,13 @@ title: "Service wire protocol"
 | [5. Service liveness](#5-service-liveness) | livenessProbe/Ack 주기, Classic fanout beacon, subscriber ready 판정 |
 | [6. Typed application message JSON](#6-typed-application-message-json) | `framework-json-v1` profile 규칙 |
 | [7. Durable authority와 explicit creation](#7-durable-authority와-explicit-creation) | generation 분리, creation record, factory 실패 처리 |
-| [8. Instance Spot cold activation recovery](#8-instance-spot-cold-activation-recovery) | Missing+Instance intent envelope, 동일 target의 최초 activation recovery, User Spot terminal service operation |
+| [8. Instance Spot cold activation](#8-instance-spot-cold-activation) | Missing+Instance intent envelope, command 39 route, User Spot terminal service operation |
 | [9. Maintenance capture와 relocation envelope](#9-maintenance-capture와-relocation-envelope) | Retiring seal, byte reservation gate, relocation envelope encode |
 | [10. Relocation, Actor membership과 Ready](#10-relocation-actor-membership과-ready) | authority phase state machine, aggregate relocation commit, Ready 시점 |
 | [11. Request terminal identity](#11-request-terminal-identity) | OperationId·ReplyRouteId, terminal completion 추적, root replacement |
 | [12. 검증 요구](#12-검증-요구) | 생성 결과 대조·validator·golden fixture(byte 일치)로 확인하는 관찰 결과 |
 
-> §7~§11은 durable authority, cold activation recovery, relocation manifest·CAS, membership과
+> §7~§11은 durable authority, Instance Spot cold activation의 command 39, relocation manifest·CAS, membership과
 > Ready, terminal identity를 다룬다. 내용이 05-location-relocation·03-spot-actor 주제와
 > 직접 겹치므로, 재배치 여부는 그 주제를 재작성할 때 다시 판단한다. 이 장에서는 문장 정리만
 > 하고 절을 옮기지 않는다.
@@ -105,7 +104,7 @@ canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 �
 | Location Store record | canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.ko.md)가 JSON record의 byte 배치를 정확히 정의하며 provider는 opaque bytes로 취급한다. |
 | ClientServer application record | protobuf `ChannelHeader` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope의 값 검증과 의미를 소유한다. |
 | Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.proto` protobuf message | 표준 생성기가 만든 message가 command record를 소유하며 `relocation-envelope-v2`은 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)의 record 연속이다. |
-| Durable envelope body | protobuf body를 가진 envelope(magic·format version 2·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
+| Durable envelope | `authority-payload-v1`(`ZLAU`)의 envelope(magic·format version·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
 | Application payload bytes | opaque, application 소유 bytes | Framework는 payload의 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
 
 ### `.proto` 작성 규칙
@@ -152,7 +151,7 @@ application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#5
 | `0x01` | `ServiceRecord` | RouteMesh의 service wire record. ClientServer connection에서는 쓰지 않는다 |
 | `0x02` | `ChannelHeader`([§1](#1-schema와-생성-경계)의 `channel-header-v1.proto`) | ClientServer application record |
 
-- **Record는 한 part다.** 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
+- **Record는 한 part다.** 아래에서 설명하는 연결 probe를 제외하고, 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
   끝을 넘는 head length는 parse 실패이며 protocol error다. 이 변경 전 형식(head와 payload를 별도 frame으로 보내는
   record)을 보내는 node는 첫 record인 `hello`부터 이 규칙으로 거절된다.
 - **Head 뒤의 bytes가 application payload다.** Payload는 head 안에 넣지 않는다. 큰 typed payload를 head로
@@ -190,6 +189,9 @@ reply 경로를 제공하면, runtime은 application dispatch 없이 command 20�
 terminal을 보낸다. parse에 실패한 record는 부분 decode로 correlation을 되찾지 않는다. 그 record와, reply 경로나
 correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관측하며, 호출자는 reply 없이 자신의 deadline으로
 완료한다. One-way record에는 reply를 보내지 않으며, correlation 0이나 추측한 값을 사용하지 않는다.
+
+Admission 전에 받은 message가 request가 아니고 0 byte part 하나로만 이루어졌으면, Core가 connection을 설정할 때 보내는
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.ko.md)로 보고 버린다. 이때 protocol error를 관측하지 않는다. Request로 온 빈 part, 둘 이상의 빈 part와 admission 뒤에 온 빈 part는 parse에 실패한 record다.
 
 ### Decode 검증과 크기 상한
 
@@ -466,10 +468,8 @@ state를 opaque bytes로 저장하며 JSON parsing, state contract ID와 applica
 Actor와 User Spot manager create와 target-owned Instance activation은 generic reservation으로 final object·owner generation과
 `Creating` row를 만든다.
 
-- Creation record는 object kind, global key, stable type, target descriptor, capacity delta, provider-issued fence와 최대 1 MiB complete request envelope의 content reference·hash를 보존한다.
-- Pending current row에 보존된 이 값을 `stored creation intent`, 즉 저장된 생성 의도 기록이라고 한다. 복구할 때는 이 기록을 훑어 fence 값과 receipt가 그대로 일치하는지 확인한 뒤 복원할 수 있다.
+- Creation record는 object kind, global key, stable type, target descriptor, capacity delta와 provider-issued fence를 보존한다. Actor와 User Spot create는 최대 1 MiB complete request envelope의 content reference·hash도 보존한다. Instance activation은 최초 message를 저장하지 않으므로 이 둘이 없다.
 - 객체를 실제로 만드는 application 코드를 [Factory](../00-foundation/02-glossary.ko.md#factory)라고 한다. Factory, initialize와 initial membership이 끝나면 같은 fence로 reservation commit과 `Ready` CAS를 수행한다.
-- Target-owned Instance cold activation만 commit 전에 [durable activation inbox](../00-foundation/02-glossary.ko.md#durable-activation-inbox) first record도 확정한다.
 - Manager `Find`와 ID-only messaging은 `Ready`만 사용한다.
 - Entry Spot은 startup initialization 뒤 host가 `Serving`이 되기 전에 publish하며 caller가 생성하지 않는다.
 
@@ -485,29 +485,19 @@ Actor와 User Spot manager create와 target-owned Instance activation은 generic
 Object `Client`와 `Server` role은 Location Store를 요구한다. Object `None` role은 authority와 hidden local
 runtime을 만들지 않는다.
 
-## 8. Instance Spot cold activation recovery
+## 8. Instance Spot cold activation
 
-Recovery 적용 범위와 caller에게 보이는 결과는
+최초 message의 처리와 process가 종료됐을 때의 결과는
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)과
 [장애 대응과 failover 범위 §4.4](../05-location-relocation/06-failure-failover-policy.ko.md#44-instance-spot-cold-activation과-owner-장애를-구분한다)가
-정의한다. 이 절은 그 범위를 wire record, durable root와 scan으로 구현하는 구조만 설명한다.
-
-이 절의 recovery는 일반적인 owner-loss reactivation이 아니다. 최초 cold activation이 Ready를
-publish했지만 첫 operation의 terminal completion과 recovery pointer 제거를 끝내지 못한 경우에만,
-authority가 가리키는 동일 target node와 lifecycle generation에서, 그 authority의 owner lease가 유효한 동안 그
-operation을 재개한다. Owner process 종료나 owner lease 만료 뒤에는 이 root로 재개하지 않으며, 다른 node를 선택하거나
-factory를 실행하지 않는다.
-
-### Missing+Instance intent envelope
+정의한다. 이 절은 그 요청을 싣는 command 39만 설명한다.
 
 Normal Instance send·request는 global SpotRid만 포함하며 create command가 아니다. Target Spot이 없을 때
 새 Instance Spot을 준비해도 된다는 caller의 명시적 선택인
 [Instance intent](../00-foundation/02-glossary.ko.md#instance-intent)를 실은 Missing+Instance intent의
-target은 command 39의 optional metadata presence와 `MetadataFrame`까지 보존한 complete
-`instance-activation-recovery-v2` envelope([07 §10](07-service-wire-schema.ko.md#10-durable-envelope))를, Instance Spot cold activation에 필요한 activation
-envelope와 relocation 뒤 완료되는 reply payload를 보관하는 저장소인
-[Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)에 저장하고 receipt를 Reserve에
-연결한다. 이 format과 durable activation inbox는 target-owned
-Instance cold activation에만 사용하며 Actor·User Spot generic create에는 사용하지 않는다.
+target은 command 39의 optional metadata presence와 `MetadataFrame`까지 포함한 complete
+[activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 memory에 두고 처리한다. Target은 이
+envelope를 저장소에 쓰지 않는다.
 
 ### Command 39 route kind
 
@@ -518,32 +508,16 @@ Command 39 route는 `oneof`로 닫힌 union이다. 아래 `Kind`는 그 case 번
 | `1` | 기존 [Ready](../00-foundation/02-glossary.ko.md#ready) authority로 전달 | 새 작업을 받을 수 있는 상태인 object·owner·lease generation과 StoreVersion, 그 call의 [Instance intent](../00-foundation/02-glossary.ko.md#instance-intent) 유무(`instanceIntent`) |
 | `2` | Cold activation 요청 — 원본 authority가 Missing이거나, owner lease가 무효인 Ready(target이 현재 authority를 다시 읽어 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas) 해제를 요청한다) | target Mesh·node RID·lifecycle, Spot RID, stable type, descriptor version, deadline — authority fence는 금지 |
 
-Kind `2` route와 operation identity가 같은 ZLIA가 그 target에 이미 저장되어 있으면, 두 값의 target Mesh·stable
-type·descriptor version·deadline과 metadata presence나 parse한 값이 다를 때 protocol error로 거부한다. 같은 operation의
-재전송만 대조한다. operation identity가 다른 Instance intent는
+같은 operation이 activation 중에 다시 도착하면 내용을 대조하지 않고 한 번만 실행한다
+([Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)).
+Operation identity가 다른 Instance intent는
 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)의
-같은 target activation 합류를 따르고, 저장된 ZLIA가 없는 첫 activation에서는 target이 route로 ZLIA를 만든다.
-이 대조는
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제와 reservation보다
-먼저 끝내며, 불일치이면 authority·membership·수용 공간을 바꾸지 않는다.
+같은 target activation 합류를 따른다.
 
-### Target host의 scan과 recovery
-
-- Target host는 startup 첫 scan과 한 번에 도는 양을 제한한 background scan에서 자신이 소유한 Pending 기록 또는 미완료 최초 operation을 가리키는 Ready Instance activation recovery root를 재개한다. Authority의 target node RID와 lifecycle generation이 현재 host와 정확히 같고, 그 authority에 기록된 owner lease가 유효해야 한다. 같은 host가 새로 얻은 lease는 옛 authority의 재개 근거가 아니다.
-- Scan과 late control record는 object key, object·owner generation과 owner lease로 key를 정한 local barrier 하나로 수렴한다.
-Recovery pointer를 지우기까지의 순서는 다음과 같다.
-
-1. `Ready`를 게시하기 전에 durable inbox의 first record를 확정한다. handler는 barrier로 막는다.
-2. Startup은 queue head를 복원하기 전에 Serving을 게시하지 않는다.
-3. 첫 handler의 terminal completion을 durable하게 기록하고, replay cursor를 inbox sequence까지
-   갱신한다.
-4. 그 뒤에만 recovery pointer를 Preserve CAS로 제거한다. **Queue admission만으로는 지우지
-   않는다.**
-
-### Cold activation recovery 실패 처리
+### Cold activation 실패 처리
 
 - authority가 Missing이고 caller가 Instance intent를 지정했을 때 새 Instance Spot을 만들고 초기화하는
-  과정인 [Cold activation](../00-foundation/02-glossary.ko.md#cold-activation) recovery 실패는
+  과정인 [Cold activation](../00-foundation/02-glossary.ko.md#cold-activation)의 실패는
   local barrier를 seal하고 request를 한 번만 terminal 처리한 뒤 one-way drop event를 기록한다.
 - 그 다음 fence 값이 일치할 때만 지우고, 지운 결과를 다시 읽어 맞추는 순서로 진행한다.
 - Delete 전 process가 종료되면 그 record는 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제를 따른다.
@@ -659,7 +633,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   전송의 payload manifest 선언을 요청한다. Body에는 object identity, source node RID·generation,
   payload를 설명하는 `payload_total_length`, `payload_chunk_count`, `payload_checksum_crc32c`와 relocation을
   시작한 source operation의 absolute deadline `deadline_unix_ms`가 들어간다. Target은 relay 수신 준비
-  대기를 이 값으로 끝낸다([relocation §4.3](../05-location-relocation/04-relocation-flow.ko.md#43-target은-실행하지-않은-상태로-복원한다)). relocation-root pointer나 Relocation Store lookup key는 싣지 않는다 —
+  대기를 이 값으로 끝낸다([relocation §4.3](../05-location-relocation/04-relocation-flow.ko.md#43-target은-실행하지-않은-상태로-복원한다)). 저장소를 조회하는 key는 싣지 않는다 —
   Prepare 하나로 이어질 direct transfer(source memory 원본)를 완전히 설명한다. Target은 temporary
   queue가 수신 준비되었을 때만 command 30 `relocationReady`를 `[reply]`로 보낸다. 이 pair는
   선언한 manifest 외의 message·byte allowance나 participant reservation을 협상하지 않는다.
@@ -667,7 +641,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   `[send]` record로 보낸다. 각 record는 relocation·targetAttemptGeneration·coordinator fence,
   object identity, `sender_role`과 0-base `chunk_ordinal`을 담는다. chunk bytes는
   logical stream([07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream))을 순서대로 자른 raw slice이며 envelope를 붙이지 않는다.
-  `relocation-data-chunk-v2`([07 §10](07-service-wire-schema.ko.md#10-durable-envelope))는 Relocation Store에 저장할 때만 쓴다. Target의 chunk 공급과 저장소 수명은
+  Target의 chunk 공급은
   [Relocation 흐름 §4.3](../05-location-relocation/04-relocation-flow.ko.md#43-target은-실행하지-않은-상태로-복원한다)을 따른다.
 - 조립(assembly)은 target이 각 chunk를 순서대로 누적 CRC-32C와 relocation record parser에 직접 공급하는
   진행 상태다([07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)). Chunk를 공급한 뒤 입력 message
@@ -737,11 +711,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따른다. `RelocationCutoverWaitTimeout`은 Warning 임계값일 뿐이다.
 - Source와 Session owner는 timeout, local mirror 또는 Session route 결과로 Location Store를
   변경하지 않는다.
-- Relocation Store는 더 이상 Actor·Spot relocation payload를 보관하지 않는다 — 위 direct chunk
-  transfer가 유일한 handoff 경로이며 두 Store는 이를 위해 distributed transaction이나 2PC를
-  사용한 적이 없다. Relocation Store에 남은 책임은 Instance Spot cold activation envelope(§8)와
-  relocation 후 pending request terminal record뿐이며, 이 두 경로는 이 절과 무관하게 Store 자체의
-  `relocation-manifest-v2`(durable envelope, [07 §10](07-service-wire-schema.ko.md#10-durable-envelope))·`relocation-root-pointer`(형식 변경 없음) format과 CAS 규율을 그대로 사용한다.
+- Actor·Spot relocation payload는 저장소에 두지 않는다. 위 direct chunk transfer가 유일한 handoff 경로다.
 - Target의 CAS 오류와 불확정 응답은 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)의 같은 `RelocationId` authority read로 수렴한다. Target CAS 재제출과 staging terminal은 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다.
 - CAS가 성공하면 source로 되돌리지 않는다.
 

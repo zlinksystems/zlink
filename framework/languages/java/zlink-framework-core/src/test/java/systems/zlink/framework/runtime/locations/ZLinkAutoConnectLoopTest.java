@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkLocationRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerResolver;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
@@ -379,7 +380,7 @@ final class ZLinkAutoConnectLoopTest {
                 ZLinkLocationRole.ROUTER,
                 "inproc://server",
                 100,
-                false,
+                ZLinkFrameworkRuntimeState.SERVING,
                 9,
                 Map.of(),
                 List.of(),

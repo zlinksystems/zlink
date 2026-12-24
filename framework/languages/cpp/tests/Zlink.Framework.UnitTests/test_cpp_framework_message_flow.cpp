@@ -8,6 +8,7 @@
 
 #include "../support/telemetry_observation.hpp"
 #include "../support/allocation_counter.hpp"
+#include "../support/locked_value.hpp"
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
@@ -53,7 +54,7 @@ struct log_capture_t
     std::string text;
     std::size_t records = 0;
 };
-std::atomic<std::shared_ptr<log_capture_t>> captured_logs;
+zlink::framework::test::locked_value_t<std::shared_ptr<log_capture_t>> captured_logs;
 // Some legacy cases construct temporary standalone options. Keep their registration
 // until the acknowledged record below has bounded every preceding observation.
 std::vector<dispatch_options_t> retained_test_options;

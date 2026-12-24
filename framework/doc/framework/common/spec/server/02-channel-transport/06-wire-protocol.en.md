@@ -21,7 +21,6 @@ title: "Service Wire Protocol"
 >
 > **Related contracts** — [Layer Boundaries and Identifiers](../00-foundation/08-layering.en.md) ·
 > [Location runtime](../05-location-relocation/01-location-runtime.en.md) ·
-> [Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.en.md) ·
 > [Transport Liveness](05-transport-liveness.en.md) ·
 > [Relocation Handoff State Transitions](../05-location-relocation/04-relocation-flow.en.md)
 
@@ -34,13 +33,13 @@ title: "Service Wire Protocol"
 | [5. Service Liveness](#5-service-liveness) | The livenessProbe/Ack cycle, the Classic fanout beacon, subscriber-ready determination |
 | [6. Typed Application Message JSON](#6-typed-application-message-json) | The `framework-json-v1` profile rules |
 | [7. Durable Authority And Explicit Creation](#7-durable-authority-and-explicit-creation) | Generation separation, the creation record, factory failure handling |
-| [8. Instance Spot Cold Activation Recovery](#8-instance-spot-cold-activation-recovery) | The Missing+Instance intent envelope, first-activation recovery on the same target, User Spot terminal service operations |
+| [8. Instance Spot Cold Activation](#8-instance-spot-cold-activation) | The Missing+Instance intent envelope, command 39 route, User Spot terminal service operations |
 | [9. Maintenance Capture And Relocation Envelope](#9-maintenance-capture-and-relocation-envelope) | The Retiring seal, the byte reservation gate, relocation envelope encoding |
 | [10. Relocation, Actor Membership, And Ready](#10-relocation-actor-membership-and-ready) | The authority phase state machine, aggregate relocation commit, the moment of Ready |
 | [11. Request Terminal Identity](#11-request-terminal-identity) | OperationId/ReplyRouteId, terminal completion tracking, root replacement |
 | [12. Verification Requirements](#12-verification-requirements) | The observable results confirmed by the generated-output comparison, the validator, and golden fixtures (byte equality) |
 
-> §7-§11 cover durable authority, cold activation recovery, the relocation manifest/CAS,
+> §7-§11 cover durable authority, command 39 of Instance Spot cold activation, the relocation manifest/CAS,
 > membership and Ready, and terminal identity. Because this content directly overlaps the
 > 05-location-relocation and 03-spot-actor topics, whether to relocate it is decided again
 > when those topics are rewritten. This chapter performs only sentence-level cleanup and
@@ -103,7 +102,7 @@ The `zlink-wire` repository owns the canonical wire and its generated output, an
 | Location Store records | Canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.en.md) defines the JSON record's byte layout precisely; the provider treats it as opaque bytes. |
 | ClientServer application records | protobuf `ChannelHeader` channel envelope | The one-directional service boundary where a Client starts a send/request and a Server runs the handler and reply, the [ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) ([details](03-client-server-channel.en.md)), owns this envelope's application-record contract, its value validation, and its semantics. |
 | Internal mesh commands and relocation direct-transfer stream | `service-wire-v1.proto` protobuf messages | The standard-generated messages own command records; `relocation-envelope-v2` is the record sequence of [07 §11](07-service-wire-schema.en.md#11-relocation-logical-stream). |
-| Durable envelope body | An envelope (magic, format version 2, CRC-32C) with a protobuf body | Bytes that remain in storage. [07 §10](07-service-wire-schema.en.md#10-durable-envelope) owns it. |
+| Durable envelope | The `authority-payload-v1` (`ZLAU`) envelope (magic, format version, CRC-32C) | Bytes that remain in storage. [07 §10](07-service-wire-schema.en.md#10-durable-envelope) owns it. |
 | Application payload bytes | Opaque, application-owned bytes | The Framework validates only the payload boundary and does not assign business meaning to the bytes. |
 
 ### `.proto` Writing Rules
@@ -154,7 +153,7 @@ by the standard protobuf generator and the generated validator.
 | `0x01` | `ServiceRecord` | RouteMesh service-wire records. Not used on a ClientServer connection |
 | `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
-- **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
+- **A record is one part.** Except for the connection probe described below, a Core message with two or more parts, a message shorter than 5 bytes, a kind
   not in the table above, or a head length that runs past the end of the message is a parse failure and a
   protocol error. A node that sends the layout from before this change (head and payload as separate
   frames) is rejected by this rule from its first record, `hello`.
@@ -203,6 +202,11 @@ does not recover its correlation by partial decoding. That record, and a record 
 correlation cannot be obtained, is discarded and the protocol error is observed; the caller may complete at its
 own deadline without a reply. One-way records receive no reply. A zero or guessed
 correlation is never used.
+
+If a message received before admission is not a request and consists of a single 0-byte part, treat it as the
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.en.md) that Core sends when it sets up a connection, and discard it without observing
+a protocol error. An empty part that arrives as a request, two or more empty parts, and
+an empty part that arrives after admission are records that fail to parse.
 
 ### Decode Validation and Size Limits
 
@@ -506,10 +510,8 @@ Actor and User Spot manager create, and target-owned Instance activation,
 use a generic reservation to create the final object/owner generation and
 a `Creating` row.
 
-- A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, provider-issued fence, and the content reference/hash of a complete request envelope up to 1 MiB.
-- This value, preserved in the pending current row, is called the `stored creation intent`. During recovery, this record can be scanned to confirm the fence value and receipt still match exactly, and used to restore state.
+- A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, and provider-issued fence. An Actor or User Spot create also preserves the content reference/hash of a complete request envelope up to 1 MiB. An Instance activation has neither, because its first message isn't stored.
 - The application code that actually creates the object is called the [Factory](../00-foundation/02-glossary.en.md#factory). Once Factory, initialize, and initial membership finish, the reservation commit and the `Ready` CAS run under the same fence.
-- Only target-owned Instance cold activation additionally fixes the [durable activation inbox](../00-foundation/02-glossary.en.md#durable-activation-inbox)'s first record before commit.
 - Manager `Find` and ID-only messaging use only `Ready`.
 - Entry Spot is published after startup initialization, before the host becomes `Serving`, and is never created by a caller.
 
@@ -525,34 +527,20 @@ a `Creating` row.
 The `Client` and `Server` object roles require a Location Store. The `None`
 object role creates neither authority nor a hidden local runtime.
 
-## 8. Instance Spot Cold Activation Recovery
+## 8. Instance Spot Cold Activation
 
-The recovery scope and caller-visible result are defined by
+How the first message is processed, and what happens when the process ends, are defined by
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message) and
 [Failure Handling and Failover Scope §4.4](../05-location-relocation/06-failure-failover-policy.en.md#44-distinguishing-instance-spot-cold-activation-from-owner-failure).
-This section describes only the wire-record, durable-root, and scan structure
-that implements that scope.
-
-Recovery in this section is not general owner-loss reactivation. It resumes an operation on the
-same target node and lifecycle generation, while the authority's owner lease is valid, only when the
-first cold activation published Ready but didn't finish recording that operation's terminal completion
-and removing the recovery pointer. After the owner process terminates or its owner lease expires, this
-root isn't used to resume, select another node, or run a factory.
-
-### Missing+Instance Intent Envelope
+This section describes only command 39, which carries that request.
 
 A normal Instance send/request carries only the global SpotRid and is not a
 create command. The target of a Missing+
 [Instance intent](../00-foundation/02-glossary.en.md#instance-intent) — the caller's
 explicit choice allowing a new Instance Spot to be prepared when no target Spot exists —
-stores a complete
-`instance-activation-recovery-v2` envelope ([07 §10](07-service-wire-schema.en.md#10-durable-envelope)) — one that preserves even
-command 39's optional metadata presence and `MetadataFrame` — in the
-[Relocation Store](../00-foundation/02-glossary.en.md#relocation-store), the store that
-holds the activation envelope an Instance Spot cold activation needs and the reply
-payload completed after relocation,
-and links the receipt to the Reserve. This format, and the durable
-activation inbox, are used only for target-owned Instance cold activation,
-never for Actor/User Spot generic create.
+keeps in memory and processes the complete
+[activation envelope](../00-foundation/02-glossary.en.md#activation-envelope), including command 39's
+optional metadata presence and `MetadataFrame`. The target doesn't write this envelope to a store.
 
 ### Command 39 Route Kind
 
@@ -563,34 +551,16 @@ A command 39 route is a union closed by a `oneof`. The `Kind` below is its case 
 | `1` | Delivers to an existing [Ready](../00-foundation/02-glossary.en.md#ready) authority | The object/owner/lease generation and StoreVersion of a state that can accept new work, and whether the call carries [Instance intent](../00-foundation/02-glossary.en.md#instance-intent) (`instanceIntent`) |
 | `2` | Cold activation request — the source authority is Missing, or Ready with an invalid owner lease (the target re-reads the current authority and requests the [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release) | The target Mesh/node RID/lifecycle, Spot RID, stable type, descriptor version, and deadline — an authority fence is forbidden |
 
-If a ZLIA with the same operation identity as a kind `2` route is already stored at that target, the
-route is rejected as a protocol error when its target Mesh, stable type, descriptor version,
-deadline, or metadata presence or parsed value differ from that ZLIA. Only a redelivery of the same operation
-is compared. An Instance intent with a different operation identity follows the same-target
-activation join in [Spot address messaging §4.2](../03-spot-actor/06-spot-address-messaging.en.md#42-when-several-nodes-receive-the-first-message-at-once),
-and on a first activation with no stored ZLIA, the target builds the ZLIA from the route. This
-comparison
-finishes before both the
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release and reservation,
-and a mismatch leaves authority, membership, and capacity unchanged.
+When the same operation arrives again during activation, it runs only once and its content isn't compared
+([Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message)).
+An Instance intent with a different operation identity follows the same-target
+activation join in [Spot address messaging §4.2](../03-spot-actor/06-spot-address-messaging.en.md#42-when-several-nodes-receive-the-first-message-at-once).
 
-### Target Host Scan and Recovery
+### Cold Activation Failure Handling
 
-- During the startup first scan and a rate-limited background scan, the target host resumes any Pending record it owns, or a Ready Instance activation recovery root that points to an incomplete first operation. The authority's target node RID and lifecycle generation must exactly match the current host, and the owner lease recorded in that authority must be valid. A new lease obtained by the same host isn't grounds for resuming an old authority.
-- The scan and late control records converge on a single local barrier, keyed by object key, object/owner generation, and owner lease.
-
-The recovery pointer is removed in the following order:
-
-1. Finalize the durable inbox's first record before publishing `Ready`. The barrier blocks the handler.
-2. Startup does not publish Serving before restoring the queue head.
-3. Durably record the first handler's terminal completion and advance the replay cursor to the inbox sequence.
-4. Only then remove the recovery pointer with Preserve CAS. **Queue admission alone does not remove it.**
-
-### Cold Activation Recovery Failure Handling
-
-- A [Cold activation](../00-foundation/02-glossary.en.md#cold-activation) — the process of
+- A failure of [Cold activation](../00-foundation/02-glossary.en.md#cold-activation) — the process of
   creating and initializing a new Instance Spot when authority is Missing and the caller
-  specified Instance intent — recovery failure seals the local barrier, terminal-processes
+  specified Instance intent — seals the local barrier, terminal-processes
   the request exactly once, and records a one-way drop event.
 - It is then deleted only when the fence value matches, and the deletion result is read back for reconciliation.
 - If the process ends before the delete, the record follows the release in [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
@@ -719,7 +689,7 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   `deadline_unix_ms`, the absolute deadline of the source operation that started the relocation.
   The target ends its wait for being ready to receive relay with this value
   ([relocation §4.3](../05-location-relocation/04-relocation-flow.en.md#43-restore-the-target-without-running-it)). No
-  relocation-root pointer or Relocation Store lookup key is
+  key for looking up a store is
   carried; Prepare fully describes the direct transfer that follows, sourced from source
   memory. Target sends command 30, `relocationReady`, as `[reply]` only after
   temporary-queue installation is ready to receive. This pair negotiates no
@@ -728,7 +698,7 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   on the same ordered connection. Each record carries the relocation/target-attempt/
   coordinator fence, the object identity, `sender_role`, and a zero-based `chunk_ordinal`. The
   chunk bytes are a raw slice, in order, of the logical stream ([07 §11](07-service-wire-schema.en.md#11-relocation-logical-stream)),
-  with no envelope. `relocation-data-chunk-v2` ([07 §10](07-service-wire-schema.en.md#10-durable-envelope)) is used only when storing in the Relocation Store. Feeding the chunks and storage lifetime follow
+  with no envelope. Feeding the chunks follows
   [Relocation flow §4.3](../05-location-relocation/04-relocation-flow.en.md#43-restore-the-target-without-running-it).
 - Assembly is the target's in-progress state of feeding each chunk directly, in order, to the
   running CRC-32C and the relocation record parser
@@ -811,13 +781,8 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   and authority CAS conditions follow [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). `RelocationCutoverWaitTimeout` is a Warning threshold only.
 - Neither the source nor the Session owner changes the Location Store based on a timeout,
   local mirror, or Session route result.
-- The Relocation Store no longer holds the Actor/Spot relocation payload — the direct
-  chunk transfer above is the single handoff path, and the two Stores never used a
-  distributed transaction or 2PC for it. The Relocation Store's remaining
-  responsibilities are the Instance Spot cold-activation envelope (§8) and the
-  relocation-scoped pending-request terminal record; those two paths keep using the
-  store's own `relocation-manifest-v2` (durable envelope, [07 §10](07-service-wire-schema.en.md#10-durable-envelope))/`relocation-root-pointer` (format unchanged) formats and CAS
-  discipline, unchanged by this section.
+- The Actor/Spot relocation payload isn't kept in a store. The direct
+  chunk transfer above is the single handoff path.
 - Target CAS errors and indeterminate responses converge by the same-`RelocationId`
   authority read under [Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received). Target CAS resubmission and staging terminals follow [Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received).
 - After successful CAS, the move isn't rolled back to the source.

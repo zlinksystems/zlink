@@ -281,8 +281,8 @@ The application shared permit is returned at each individual target's
 child callback's actual first instruction, and a pre-start terminal child returns its permit exactly
 once.
 
-After enqueueing the first child, remaining child permits are acquired lazily through
-the [dispatch loop](04-application-job-queue-and-backpressure.en.md) FIFO, without copying unacquired child
+After enqueueing the first child, the permit of each remaining child is acquired
+[without waiting](04-application-job-queue-and-backpressure.en.md#job-memory) as that child is enqueued, without copying unacquired child
 payloads into a separate unbounded queue.
 
 - **The shared payload owner releases storage exactly once after all children and any required

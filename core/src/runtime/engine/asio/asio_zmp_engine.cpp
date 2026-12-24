@@ -240,9 +240,8 @@ void zlink::asio_zmp_engine_t::error (error_reason_t reason_,
     if (paired_transport () && !_options.transport_pair_initiator
         && _negotiated_transport_pair_id != 0) {
         socket ()->release_accepted_transport_pair (
-          _peer_routing_id, _peer_routing_id_size,
-          _negotiated_transport_pair_id,
-          _negotiated_transport_pair_generation);
+          session () ? session ()->socket_pipe () : NULL, _peer_routing_id, _peer_routing_id_size,
+          _negotiated_transport_pair_id, _negotiated_transport_pair_generation);
     }
 
     asio_engine_t::error (reason_, handshake_error_);
@@ -696,9 +695,9 @@ int zlink::asio_zmp_engine_t::process_ready_message (msg_t *msg_)
               lane, pair_id, generation)
             != 0) {
             if (!_options.transport_pair_initiator)
-                socket ()->release_accepted_transport_pair (
-                  _peer_routing_id, _peer_routing_id_size,
-                  pair_id, generation);
+                socket ()->release_accepted_transport_pair (session ()->socket_pipe (),
+                                                            _peer_routing_id, _peer_routing_id_size,
+                                                            pair_id, generation);
             set_last_error (zmp_error_internal,
                             "transport pair identity conflict");
             return -1;

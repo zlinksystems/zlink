@@ -507,17 +507,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   async abortRelocationActor(actorId: string): Promise<void> {
-    await this.releaseLocalActor(this.states.get(actorId), undefined, true);
+    await this.releaseLocalActor(this.states.get(actorId), true);
   }
 
-  async completeRelocationSource(
-    actorId: string,
-    sourceActorRef?: ZLinkBackendActorRef
-  ): Promise<void> {
-    const state = this.states.get(actorId);
-    if (state === undefined) return;
-    this.detachActorStateRegistration(state);
-    await this.releaseLocalActor(state, sourceActorRef);
+  async completeRelocationSource(state: ZLinkActorRuntimeState): Promise<void> {
+    if (!this.detachActorStateRegistration(state)) return;
+    await this.releaseLocalActor(state);
   }
 
   /** Commit removes current ownership; a Join profile may still own its leave callback. */
@@ -542,13 +537,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
 
   private async releaseLocalActor(
     state: ZLinkActorRuntimeState | undefined,
-    exactNativeActorRef?: ZLinkBackendActorRef,
     authorityAbsent = false
   ): Promise<void> {
     if (state === undefined) return;
     const failures: unknown[] = [];
     try {
-      this.discardNativeRelocationSource(exactNativeActorRef ?? state.nativeActorRef);
+      this.discardNativeRelocationSource(state.nativeActorRef);
     } catch (error) {
       failures.push(error);
     }
