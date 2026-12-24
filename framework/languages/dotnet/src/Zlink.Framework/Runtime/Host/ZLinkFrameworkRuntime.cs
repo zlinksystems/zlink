@@ -1790,7 +1790,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         stateToDispose,
                         Registration.TimeProvider.GetUtcNow(),
                         MonotonicNow,
-                        forceStop.Token
+                        forceStop.Token,
+                        operationDeadline: cancellationToken
                     )
                     .ConfigureAwait(false);
                 if (cancellationToken.IsCancellationRequested && failures.Count > 0)
@@ -1858,10 +1859,28 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         DateTimeOffset deadline,
         TimeSpan monotonicDeadline,
         CancellationToken forceStopToken = default,
-        CancellationToken? spotCloseSignal = null
+        CancellationToken? spotCloseSignal = null,
+        CancellationToken operationDeadline = default
     )
     {
         var failures = new List<Exception>();
+        if (forceStopToken.CanBeCanceled && state is not null && !OperationsAreQuiescent)
+        {
+            var drained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
+            if (!drained.IsCompleted)
+            {
+                Capture(state.Context.Shutdown);
+                try
+                {
+                    if (operationDeadline.CanBeCanceled)
+                        await drained.WaitAsync(operationDeadline).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (operationDeadline.IsCancellationRequested)
+                {
+                    // Continue component cleanup at the forced stop deadline.
+                }
+            }
+        }
         ZLinkWorkerPool? workerPool = null;
         ZLinkWorkerPool? logicalMulticastWorkerPool = null;
         var logicalMulticastPoolDisposed = false;
