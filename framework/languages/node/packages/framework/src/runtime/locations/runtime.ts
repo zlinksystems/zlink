@@ -17,12 +17,15 @@ import { isIndeterminateLocationStoreFailure } from './location-store-failure';
 import { listAllMeshNodeDescriptors } from './location-store-pages';
 import {
   ZLinkInternalMeshNodeWriteIntent,
-  type ZLinkMeshNodeWriteIntent
+  type ZLinkMeshNodeWriteIntent,
+  type ZLinkStoreFormatResult
 } from './domain-store-contract';
+import { ownerLeaseReleaseWaitMs } from './location-time-rules';
 import { MILLISECONDS_PER_SECOND } from '../diagnostics/runtime-metrics';
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { randomUUID } from 'node:crypto';
@@ -152,7 +155,7 @@ export class ZLinkOwnerCleanupError extends Error {
 }
 
 export class ZLinkOwnerLeaseClaimError extends Error {
-  constructor(readonly kind: 'conflict' | 'generationExhausted') {
+  constructor(readonly kind: 'conflict' | 'generationExhausted' | 'storeChanged') {
     super(`Owner lease claim failed with '${kind}'.`);
     this.name = 'ZLinkOwnerLeaseClaimError';
   }
@@ -165,7 +168,7 @@ interface ZLinkRetainedExecution {
 
 export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   readonly ownerId: string;
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly stores: ZLinkLocationRuntimeStores;
   private readonly events?: ZLinkLocationEventSink;
   private readonly setTimer: (callback: () => void, delayMs: number) => unknown;
@@ -448,7 +451,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.stores = runtimeOptions.stores;
     this.options = { ...zlinkRuntimeDefaultLocationOptions, ...runtimeOptions.options };
     this.isolationHost = {
-      releaseAfterMs: this.options.ownerLeaseTtlMs + this.options.ownerLeaseRenewIntervalMs,
+      releaseWaitMs: ownerLeaseReleaseWaitMs(this.options),
       close: (keys) => this.closeIsolatedAuthorities(keys)
     };
     this.ownerId = runtimeOptions.ownerId ?? randomUUID().replaceAll('-', '');
@@ -1072,15 +1075,19 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     let claimStartedAtMs: number | undefined;
     let claim: Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>;
     try {
+      let format: ZLinkStoreFormatResult = 'ready';
       const conversion = this.stores.locationStore.ensureStoreFormat?.(signal);
       if (conversion !== undefined) {
-        await conversion;
+        format = await conversion;
         signal?.throwIfAborted();
         if (!this.started) return false;
         this.leaseOperationStartedAtMs = this.monotonicNowMs();
       }
       claimStartedAtMs = this.leaseOperationStartedAtMs;
-      claim = await this.claimOwnerLeaseWithConfirmation(performance.now(), signal, shutdownSignal);
+      claim =
+        format === 'storeChanged'
+          ? { kind: format }
+          : await this.claimOwnerLeaseWithConfirmation(performance.now(), signal, shutdownSignal);
     } catch (error) {
       if (signal?.aborted === true) {
         if (claimStartedAtMs === undefined) return false;

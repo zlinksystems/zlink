@@ -1,6 +1,7 @@
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import type { RoutingId } from '../../contracts/Common';
 import {
@@ -48,7 +49,7 @@ export class ZLinkAutoConnectReconciler {
   private readonly executor: IZLinkAutoConnectExecutor;
   private readonly reconcilePeers: boolean;
   private readonly events?: ZLinkAutoConnectEventSink;
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly monotonicNowMs: () => number;
   private readonly errorSink: ZLinkDispatchErrorSink;
   private readonly active = new Map<string, ZLinkAutoConnectTarget>();

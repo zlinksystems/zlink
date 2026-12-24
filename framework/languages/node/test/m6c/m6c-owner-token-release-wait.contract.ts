@@ -11,8 +11,8 @@ import { createActive, reserveRequest, writeTargetDescriptor } from './user-spot
 
 for (const backend of ['provider', 'memory'] as const) {
   test(`owner token release wait shares across rows and separates generations: ${backend}`, async () => {
-    const now = () => new Date(100);
     let monotonicMs = 0;
+    const now = () => new Date(100 + monotonicMs);
     const marginMs = 5_000;
     const provider = new ZLinkInMemoryProviderLocationStore(now);
     const repository = () =>
@@ -32,23 +32,24 @@ for (const backend of ['provider', 'memory'] as const) {
       );
 
     await waiting(store, 'first');
-    monotonicMs = 14_999;
+    monotonicMs = 34_999;
     await waiting(store, 'first');
-    monotonicMs = 15_000;
+    monotonicMs = 35_000;
     assert.equal((await store.reserve(request('first'))).kind, 'reserved');
     assert.equal((await store.reserve(request('second'))).kind, 'reserved');
     await waiting(store, 'new-generation');
 
     const restarted = repository();
     if (backend === 'memory') await seed(restarted);
+    else assert.equal((await restarted.claimOwnerLease('restarted', 600_000)).kind, 'claimed');
     await waiting(restarted, 'untouched');
-    monotonicMs = 30_000;
+    monotonicMs = 70_000;
     assert.equal((await store.reserve(request('new-generation'))).kind, 'reserved');
     assert.equal((await restarted.reserve(request('untouched'))).kind, 'reserved');
 
     async function seed(observer: typeof store) {
       const publish = async (ownerId: string, rid: string) => {
-        const descriptor = await writeTargetDescriptor(observer, ownerId, rid, 60_000, 4);
+        const descriptor = await writeTargetDescriptor(observer, ownerId, rid, 600_000, 4);
         return {
           meshName: descriptor.meshName,
           nodeRid: descriptor.rid,
