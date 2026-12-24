@@ -781,7 +781,7 @@ test('ShoppingMall TypeScript sample uses framework channel topology', () => {
   assert.match(commerceApiServer, /StartOrderUseCase/);
   assert.match(startOrderUseCase, /store\.reserveOrder\(request\)/);
   assert.doesNotMatch(startOrderUseCase, /PacketNames|\.packetName\(/);
-  assert.match(workflowRouter, /private request<TResponse>/);
+  assert.match(workflowRouter, /private async request<TResponse>/);
   assert.match(workflowRouter, /start\(request: StartOrderWorkflowReq\)/);
   assert.doesNotMatch(workflowRouter, /\.packetName\(/);
   assert.match(messageContracts, /@ZLinkPacket\(PacketNames\.startOrderWorkflowReq\)/);
