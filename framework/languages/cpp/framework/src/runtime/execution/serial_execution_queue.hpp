@@ -228,7 +228,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     bool try_post_deferred_task (std::string name, std::function<task_t<void> ()> work);
     // Runs work once the handler of this turn ends, whatever its outcome. The work takes no
     // queue position, so neither later queue work nor a closed queue holds it back. An ended
-    // handler runs the work in this call.
+    // handler runs the work in this call. The work handles its own failures.
     static void run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,
                                 std::function<void ()> work);
     result_t<std::shared_ptr<detail::deferred_barrier_t>> reserve_deferred_barrier_next (
@@ -268,6 +268,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     std::size_t pending_count (serial_work_lane_t lane) const;
     std::size_t pending_bytes () const;
     bool closed () const;
+    // Why this queue ends work that it does not run.
+    result_t<void> refusal () const;
     /* Spot address messaging §7 step 3 under this queue's mutex: the first
      * retained message waiting behind a Close, or none, in which case the
      * queue closes in the same decision and refuses later work. */

@@ -241,19 +241,18 @@ class spot_node_builder_state_t
 
         /* Spec 04-actor-model 6.8: the steps after Closing need the Actor's
          * turn and can need the Entry Spot gate, so steps started in a turn of
-         * either queue follow that turn. Records such a turn and returns
-         * whether this one is. Lane only. */
+         * either queue follow that turn. Records such a turn until it ends and
+         * returns whether this one is. Lane only. */
         bool join (const std::shared_ptr<serial_turn_t> &turn);
         bool joined_by (const std::shared_ptr<serial_turn_t> &turn) const;
 
         const std::uint64_t generation;
         const queue_ref_t spot_queue;
         const queue_ref_t actor_queue;
-        // Lane-owned. Set once the Closing CAS succeeded.
-        bool closing_accepted = false;
         // Lane-owned. A weak reference never matches a later turn at the same address.
         std::vector<std::weak_ptr<serial_turn_t>> accepted_turns;
-        // The result of the Closing CAS, which is the result of every destroy call.
+        // The result of the Closing CAS, which is the result of every destroy call. A failed
+        // destroy leaves destroying_actors before it completes this.
         task_completion_source_t<bool> accepted;
         // The end of the remaining steps. No destroy call waits for it.
         task_completion_source_t<void> terminal;
@@ -715,10 +714,11 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
                         bool current_turn = false,
                         std::function<void ()> rejected = {});
 
-    bool execute_actor_lifecycle (const actor_executor_ptr_t &executor,
+    // Runs work, or calls rejected with the reason that the queue gives for not running it.
+    void execute_actor_lifecycle (const actor_executor_ptr_t &executor,
                                   std::string name,
                                   queue_t::async_work_t work,
-                                  std::function<void ()> rejected);
+                                  std::function<void (const result_t<void> &)> rejected);
 
     bool ensure_actor_queue (const std::string &actor_id)
     {
@@ -1856,11 +1856,11 @@ class spot_node_runtime_t
                         std::shared_ptr<serial_turn_t> turn,
                         std::optional<std::string> entry_spot,
                         std::string expected_store_version);
+    task_t<void> publish_actor_closing (actor_ref_t actor, std::string expected_store_version);
     task_t<void>
     accept_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation,
-                          std::string expected_store_version,
-                          std::function<void ()> proceed);
+                          std::string expected_store_version);
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);

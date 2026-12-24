@@ -2873,14 +2873,10 @@ void serial_execution_queue_t::cancel_pending_owned () noexcept
         }
     }
     cancel_waits ();
-    const auto status = _closed.load (std::memory_order_acquire);
+    const auto refused = refusal ();
     for (auto &item : cancelled_items)
         if (auto complete = std::move (item.completion))
-            complete (result_t<void>::failure (
-              status == execution_status_t::ownership_lost ? framework_error_kind_t::not_found
-                                                           : framework_error_kind_t::shutting_down,
-              status == execution_status_t::ownership_lost ? "object no longer owns execution"
-                                                           : "serial execution queue is stopping"));
+            complete (refused);
     for (auto &cancel : active_cancellations)
         cancel ();
     if (shared_spot_gate ())
@@ -2913,6 +2909,15 @@ std::size_t serial_execution_queue_t::pending_bytes () const
                + _lifecycle.bytes.load (std::memory_order_acquire);
     std::lock_guard<std::mutex> lock (_mutex);
     return _application.bytes + _lifecycle.bytes;
+}
+
+result_t<void> serial_execution_queue_t::refusal () const
+{
+    if (_closed.load (std::memory_order_acquire) == execution_status_t::ownership_lost)
+        return result_t<void>::failure (framework_error_kind_t::not_found,
+                                        "object no longer owns execution");
+    return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                    "serial execution queue is stopping");
 }
 
 bool serial_execution_queue_t::closed () const
