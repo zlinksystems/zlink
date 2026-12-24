@@ -1415,7 +1415,7 @@ final class ZLinkActorDispatchSerialsTest {
         @Override
         public <U> CompletableFuture<U> handle(
                 BiFunction<? super Void, Throwable, ? extends U> result) {
-            var handled = super.handle(result);
+            CompletableFuture<U> handled = super.handle(result);
             awaited.complete(null);
             return handled;
         }
