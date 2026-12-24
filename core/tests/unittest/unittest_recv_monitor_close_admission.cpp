@@ -200,11 +200,11 @@ void run_pair_recv (int close_point_, bool staged_)
     TEST_ASSERT_EQUAL_INT (0, zlink_connect (tx, endpoint));
     if (staged_) {
         send_two (tx);
-        zlink_msg_t small[1];
+        zlink_msg_t one_slot[1];
         size_t need = 0;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_BUFFER_TOO_SMALL,
-          zlink_recv (rx, NULL, small, 1, &need, ZLINK_RECV_FLAGS_NONE));
+          zlink_recv (rx, NULL, one_slot, 1, &need, ZLINK_RECV_FLAGS_NONE));
     }
 
     zlink_msg_t parts[2];
@@ -300,11 +300,11 @@ void test_staged_router_recv_during_part_state_cleanup ()
     send_two (dealer);
     const zlink_routing_id_t *rid = NULL;
     zlink_reply_token_t token;
-    zlink_msg_t small[1];
+    zlink_msg_t one_slot[1];
     size_t need = 0;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_RECV_BUFFER_TOO_SMALL,
-      zlink_router_recv (router, &rid, &token, small, 1, &need,
+      zlink_router_recv (router, &rid, &token, one_slot, 1, &need,
                          ZLINK_RECV_FLAGS_NONE));
 
     zlink_msg_t parts[2];
@@ -337,7 +337,7 @@ void test_staged_subscribe_during_part_state_cleanup ()
     const zlink_routing_id_t *rid = NULL;
     char topic[64];
     size_t topic_len = 0;
-    zlink_msg_t small[1];
+    zlink_msg_t one_slot[1];
     size_t need = 0;
     zlink_recv_result_t staged = ZLINK_RECV_NO_DATA;
     for (int i = 0; i != 100 && staged != ZLINK_RECV_BUFFER_TOO_SMALL; ++i) {
@@ -348,7 +348,7 @@ void test_staged_subscribe_during_part_state_cleanup ()
           ZLINK_SUBMIT_OK,
           zlink_publish (pub, "topic", parts, 2, ZLINK_SEND_FLAGS_DONTWAIT));
         staged = zlink_subscribe (sub, &rid, topic, sizeof topic, &topic_len,
-                                  small, 1, &need, ZLINK_RECV_FLAGS_NONE);
+                                  one_slot, 1, &need, ZLINK_RECV_FLAGS_NONE);
     }
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_BUFFER_TOO_SMALL, staged);
 

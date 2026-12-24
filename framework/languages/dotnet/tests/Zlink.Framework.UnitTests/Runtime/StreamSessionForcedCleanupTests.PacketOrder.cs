@@ -14,6 +14,10 @@ public sealed partial class StreamSessionForcedCleanupTests
 {
     private static readonly TimeSpan PacketOrderWait = TimeSpan.FromSeconds(10);
 
+    // A hold lasts until the test or the fixture releases it. This limit only ends a hold that
+    // nothing releases, so it exceeds the sum of the waits during one hold (at most six).
+    private static readonly TimeSpan PacketOrderHoldLimit = PacketOrderWait * 12;
+
     [Fact]
     public async Task Session_table_queues_packets_behind_a_queued_packet_of_the_same_connection()
     {
@@ -41,6 +45,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await using var session = await table.GetOrCreateAsync(peer, CancellationToken.None);
         await using var otherSession = await table.GetOrCreateAsync(other, CancellationToken.None);
         Assert.NotNull(session);
+        Assert.NotNull(otherSession);
 
         Assert.Null(await table.TryGetOrQueuePacketAsync(peer));
         Assert.Same(otherSession, await table.TryGetOrQueuePacketAsync(other));
@@ -191,6 +196,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
 
         // Session creation for this peer occupies the ingress queue until the hold is disposed.
+        // The fixture's disposal releases a hold that this method fails to return.
         internal async Task<IAsyncDisposable> HoldIngressAsync(string name)
         {
             var peer = RoutingId.From(name);
@@ -230,12 +236,21 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public async ValueTask DisposeAsync()
         {
-            await _node.DisposeAsync();
-            await _provider.DisposeAsync();
+            try
+            {
+                await _sessions.ReleaseHoldsAsync();
+            }
+            finally
+            {
+                await _node.DisposeAsync();
+                await _provider.DisposeAsync();
+                // No session creation can wait on a hold after the node's disposal.
+                _sessions.Dispose();
+            }
         }
     }
 
-    private sealed class PacketOrderSessions
+    private sealed class PacketOrderSessions : IDisposable
     {
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _holds = new();
 
@@ -250,8 +265,21 @@ public sealed partial class StreamSessionForcedCleanupTests
             if (!_holds.TryGetValue(peer, out var hold))
                 return null;
             hold.Entered.TrySetResult();
-            Assert.True(hold.Released.Wait(PacketOrderWait));
+            Assert.True(hold.Released.Wait(PacketOrderHoldLimit));
             return hold;
+        }
+
+        internal Task ReleaseHoldsAsync() =>
+            Task.WhenAll(
+                _holds
+                    .Values.Where(hold => !hold.Released.IsSet)
+                    .Select(hold => hold.DisposeAsync().AsTask())
+            );
+
+        public void Dispose()
+        {
+            foreach (var hold in _holds.Values)
+                hold.Released.Dispose();
         }
     }
 

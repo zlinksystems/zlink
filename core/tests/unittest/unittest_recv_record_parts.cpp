@@ -887,7 +887,8 @@ void test_blocked_sender_wakes_while_multipart_records_drain ()
     // Room for about two records, so the sender blocks again and again and only
     // the credit of a completely read record lets it go on.
     const size_t record_count = 3000;
-    const size_t part_count = 5;
+    // static: MSVC does not take a captured constant as an array bound.
+    static const size_t part_count = 5;
     const size_t part_size = 200;
     const uint64_t hwm = 3000;
     const int timeout_ms = 8000;
