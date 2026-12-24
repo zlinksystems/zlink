@@ -47,7 +47,12 @@ if(NOT TARGET libzlink AND NOT TARGET libzlink-static)
       foreach(_zlink_dll IN LISTS _zlink_openssl_dlls)
         get_filename_component(_zlink_dll_name "${_zlink_dll}" NAME_WE)
         add_library(zlink::${_zlink_dll_name} SHARED IMPORTED)
-        set_target_properties(zlink::${_zlink_dll_name} PROPERTIES IMPORTED_LOCATION "${_zlink_dll}")
+        # The exported libzlink names a configuration too. Without one here, an application that maps
+        # its configurations (CMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release) finds no DLL and stops.
+        set_target_properties(zlink::${_zlink_dll_name} PROPERTIES
+          IMPORTED_CONFIGURATIONS RELEASE
+          IMPORTED_LOCATION "${_zlink_dll}"
+          IMPORTED_LOCATION_RELEASE "${_zlink_dll}")
         set_property(TARGET libzlink APPEND PROPERTY
           IMPORTED_LINK_DEPENDENT_LIBRARIES zlink::${_zlink_dll_name})
       endforeach()

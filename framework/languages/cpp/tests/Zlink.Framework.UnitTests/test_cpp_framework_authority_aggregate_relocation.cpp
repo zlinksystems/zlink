@@ -2,6 +2,7 @@
 
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"

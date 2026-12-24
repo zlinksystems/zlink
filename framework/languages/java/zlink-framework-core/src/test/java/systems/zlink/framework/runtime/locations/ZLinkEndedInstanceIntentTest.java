@@ -219,13 +219,6 @@ final class ZLinkEndedInstanceIntentTest {
                                                                                 .INSTANCE_SPOT
                                                                 ? new byte[0]
                                                                 : new byte[1],
-                                                        kind
-                                                                        == ZLinkPlacementObjectKind
-                                                                                .INSTANCE_SPOT
-                                                                ? new ZLinkObjectReservationRequest
-                                                                        .InstanceActivationContent(
-                                                                        "intent", new byte[32], 1)
-                                                                : null,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 MESH_NAME, rid),
                                                         1,
@@ -441,16 +434,16 @@ final class ZLinkEndedInstanceIntentTest {
                 var reply = replyOperation.get(10, TimeUnit.SECONDS);
                 assertTrue(reply.generation() > reservation.objectGeneration());
                 assertEquals(1, factories.get());
-                // The reply precedes the target's durable first-operation cleanup.
+
                 var current = observed.ready.toCompletableFuture().get(10, TimeUnit.SECONDS);
                 assertEquals(reply.generation(), current.objectGeneration());
                 assertEquals(TARGET_RID, current.allocation().descriptor().rid());
                 assertTrue(
                         new ZLinkServiceAuthorityPayloadCodec()
-                                .decode(current.payload())
-                                .orElseThrow()
-                                .activationRecoveryState()
-                                .isEmpty());
+                                        .decode(current.payload())
+                                        .orElseThrow()
+                                        .state()
+                                == ZLinkServiceAuthorityPayloadCodec.State.READY);
             }
         }
     }
@@ -589,13 +582,10 @@ final class ZLinkEndedInstanceIntentTest {
                                                                         .filter(
                                                                                 authority ->
                                                                                         authority
-                                                                                                                .state()
-                                                                                                        == ZLinkServiceAuthorityPayloadCodec
-                                                                                                                .State
-                                                                                                                .READY
-                                                                                                && authority
-                                                                                                        .activationRecoveryState()
-                                                                                                        .isEmpty())
+                                                                                                        .state()
+                                                                                                == ZLinkServiceAuthorityPayloadCodec
+                                                                                                        .State
+                                                                                                        .READY)
                                                                         .isPresent()) {
                                                             ready.complete(snapshot);
                                                         }

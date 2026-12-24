@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stream_liveness_fixture.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 #include <boost/asio/steady_timer.hpp>
