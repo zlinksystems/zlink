@@ -525,6 +525,48 @@ internal sealed partial class ZLinkEntrySpotActivation
             );
     }
 
+    /// <summary>Runs OnJoinedActor of a committed move as one item of this Spot.</summary>
+    public async ValueTask InvokeActorJoinedAsync(
+        ZLinkSpotActorLifecycleDescriptor descriptor,
+        IZLinkActor actor,
+        ZLinkDispatchErrorSurface surface,
+        CancellationToken stopToken
+    )
+    {
+        var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
+        await ExecuteAsync(
+                static async (activation, state, ct) =>
+                {
+                    using var flow = ZLinkFlowContext.Enter(
+                        null,
+                        null,
+                        activation._runtime.Flow.CaptureEnabled,
+                        ZLinkFlowOrigin.Lifecycle
+                    );
+                    await activation
+                        ._runtime.NotifyCommittedJoinAsync(
+                            state.Actor,
+                            activation.SpotId,
+                            state.Surface,
+                            token =>
+                                InvokeActorLifecycleOnOwnedTurnAsync(
+                                    activation,
+                                    state.ActorState,
+                                    state.Descriptor,
+                                    state.Actor,
+                                    request: null,
+                                    token
+                                ),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                },
+                (Descriptor: descriptor, Actor: actor, Surface: surface, ActorState: actorState),
+                stopToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public async ValueTask InvokeActorLifecycleAsync(
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,

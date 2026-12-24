@@ -1,0 +1,647 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Xunit;
+using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Contracts.Dispatch;
+using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.UnitTests.Runtime;
+
+namespace Zlink.Framework.UnitTests.CommittedJoinCallback;
+
+/// <summary>
+/// Actor membership §4: OnJoinedActor runs once after the move has committed. Its exception is
+/// recorded once and neither fails the move nor withholds OnLeaveActor from the source Spot.
+/// </summary>
+public sealed class CommittedJoinCallbackTests
+{
+    private const string Mesh = "committed-join";
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+    public enum Joined
+    {
+        Succeeds,
+        Throws,
+
+        /// <summary>Succeeds after the Join timeout.</summary>
+        OutlivesTheJoinTimeout,
+
+        /// <summary>Waits for the stop and ends as canceled.</summary>
+        EndsWithTheStop,
+
+        /// <summary>Waits for the stop and throws another exception.</summary>
+        FailsDuringTheStop,
+    }
+
+    public enum Move
+    {
+        LeaveActor,
+        JoinEntrySpot,
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, Joined.Succeeds)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, Joined.Throws)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, Joined.OutlivesTheJoinTimeout)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, Joined.Succeeds)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, Joined.Throws)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, Joined.OutlivesTheJoinTimeout)]
+    public async Task User_spot_callback_does_not_change_the_committed_join(
+        ZLinkUserSpotExecutionMode mode,
+        Joined joined
+    )
+    {
+        var probe = new JoinProbe { RoomJoined = joined };
+        using var app = BuildHost(probe, "only", mode: mode);
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            await JoinRoomAsync(app, actor, await CreateRoomAsync(app));
+
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.WaitForAsync("only:entry-left");
+            Assert.Equal("room", await WhereAsync(app, actor));
+            Assert.Equal(1, probe.Count("only:room-joined"));
+            Assert.Equal(1, probe.Count("only:entry-left"));
+            var recorded = joined == Joined.Throws ? 1 : 0;
+            Assert.Equal((recorded, recorded), probe.Failures);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(Move.LeaveActor, false)]
+    [InlineData(Move.LeaveActor, true)]
+    [InlineData(Move.JoinEntrySpot, false)]
+    [InlineData(Move.JoinEntrySpot, true)]
+    public async Task Entry_spot_callback_does_not_change_the_committed_move(Move move, bool throws)
+    {
+        var probe = new JoinProbe { EntryJoined = throws ? Joined.Throws : Joined.Succeeds };
+        using var app = BuildHost(probe, "only");
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            await JoinRoomAsync(app, actor, await CreateRoomAsync(app));
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+
+            Assert.Equal("ok", await LeaveAsync(app, actor, move));
+            if (move == Move.JoinEntrySpot)
+                Assert.Equal("Accepted", await probe.NextCompletionAsync());
+
+            await probe.WaitForAsync("only:room-left");
+            Assert.Equal("entry:only", await WhereAsync(app, actor));
+            Assert.Equal(
+                ["only:entry-joined", "only:room-left"],
+                probe.Timeline.Where(static item => item is "only:entry-joined" or "only:room-left")
+            );
+            var recorded = throws ? 1 : 0;
+            Assert.Equal((recorded, recorded), probe.Failures);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Entry_spot_callback_does_not_change_the_committed_join_to_another_node()
+    {
+        var probe = new JoinProbe { EntryJoined = Joined.Throws };
+        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        using var source = BuildHost(probe, "source", stores);
+        await source.StartAsync();
+        probe.Observe(source);
+        var actor = await CreateActorAsync(source);
+        using var target = BuildHost(probe, "target", stores, peer: source);
+        await target.StartAsync();
+        probe.Observe(target);
+        try
+        {
+            using var ready = new CancellationTokenSource(Limit);
+            await foreach (
+                var observed in source
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(Mesh, ready.Token)
+            )
+                if (observed.Status.ReadyPeerCount >= 1)
+                    break;
+
+            // Only the source has rooms. Placement gives both Entry Spots the same weight, so repeat
+            // the move until it selects the target.
+            var room = await CreateRoomAsync(source);
+            var moves = 0;
+            while (probe.Count("target:entry-joined") == 0)
+            {
+                ready.Token.ThrowIfCancellationRequested();
+                await JoinRoomAsync(source, actor, room);
+                Assert.Equal("Accepted", await probe.NextCompletionAsync());
+                Assert.Equal("ok", await LeaveAsync(source, actor, Move.JoinEntrySpot));
+                Assert.Equal("Accepted", await probe.NextCompletionAsync());
+                moves++;
+            }
+
+            Assert.Equal("entry:target", await WhereAsync(target, actor));
+            while (probe.Count("source:room-left") < moves)
+                await Task.Delay(5, ready.Token);
+            Assert.Equal(1, probe.Count("target:entry-joined"));
+            Assert.Equal(moves - 1, probe.Count("source:entry-joined"));
+            Assert.Equal((moves, moves), probe.Failures);
+        }
+        finally
+        {
+            await target.StopAsync();
+            await source.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(Joined.EndsWithTheStop)]
+    [InlineData(Joined.FailsDuringTheStop)]
+    public async Task Stop_of_the_room_does_not_change_the_committed_join(Joined joined)
+    {
+        var probe = new JoinProbe { RoomJoined = joined };
+        using var app = BuildHost(probe, "only");
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            var room = await CreateRoomAsync(app);
+            await JoinRoomAsync(app, actor, room);
+            await probe.WaitForAsync("only:room-joined");
+            Room(app, room).CancelActiveOperations();
+
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.WaitForAsync("only:entry-left");
+            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(Joined.EndsWithTheStop)]
+    [InlineData(Joined.FailsDuringTheStop)]
+    public async Task Stop_of_the_host_does_not_change_the_committed_return_to_the_entry_spot(
+        Joined joined
+    )
+    {
+        var probe = new JoinProbe { EntryJoined = joined };
+        using var app = BuildHost(probe, "only");
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            await JoinRoomAsync(app, actor, await CreateRoomAsync(app));
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+
+            var runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var returning = runtime
+                .JoinActorEntrySpotAsync(
+                    runtime.GetOrCreateActorState(actor).Actor!,
+                    ZLinkMessage.Empty,
+                    operationId: null
+                )
+                .AsTask();
+            await probe.WaitForAsync("only:entry-joined");
+            await state.StopTokenSource.CancelAsync();
+
+            Assert.IsType<ZLinkActorJoinResult.Accepted>(await returning.WaitAsync(Limit));
+            await probe.WaitForAsync("only:room-left");
+            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Room_callback_does_not_overlap_other_work_of_the_room(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        var probe = new JoinProbe();
+        using var app = BuildHost(probe, "only", mode: mode);
+        await app.StartAsync();
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            var room = await CreateRoomAsync(app);
+            var other = Task.CompletedTask;
+            probe.DuringRoomJoined = async () =>
+            {
+                other = Room(app, room)
+                    ._serial.ExecuteAsync(
+                        (_, _) =>
+                        {
+                            probe.Timeline.Enqueue("other-work");
+                            return ValueTask.CompletedTask;
+                        },
+                        CancellationToken.None
+                    )
+                    .AsTask();
+                await Task.Delay(100);
+                probe.Timeline.Enqueue("callback-ends");
+            };
+            await JoinRoomAsync(app, actor, room);
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await other.WaitAsync(Limit);
+
+            Assert.Equal(
+                ["callback-ends", "other-work"],
+                probe.Timeline.Where(static item => item is "callback-ends" or "other-work")
+            );
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    private static ZLinkSpotActivation Room(IHost app, string room) =>
+        app
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetMeshNodeRuntime(Mesh)
+            .Spots.Single(item => item.SpotId == room);
+
+    private static IHost BuildHost(
+        JoinProbe probe,
+        string name,
+        (ZLinkInMemoryProviderLocationStore, SynchronizedRelocationStore)? stores = null,
+        IHost? peer = null,
+        ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide
+    )
+    {
+        var (locations, relocations) =
+            stores ?? (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(probe);
+        builder.Services.AddSingleton(probe);
+        builder.Services.AddSingleton(new JoinHost(name));
+        builder.Services.AddZLinkFramework(o =>
+        {
+            o.DisableImplicitHandlerAutoRegistration();
+            o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+            o.AddLocationStore(locations);
+            o.AddRelocationStore(relocations);
+            var mesh = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
+            if (peer is not null)
+                mesh.PeerConnections.Connect(
+                    peer.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                        .GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh)
+                        .Endpoint
+                );
+            var objects = mesh.Objects().Server();
+            objects.AddEntrySpot<JEntry>();
+            objects.AddActorFactory<JActor, JFactory>("actor", f => f.RecreateOnRelocation());
+            if (peer is null)
+                objects.AddSpotFactory<JRoom>(
+                    "room",
+                    f => f.ExecutionMode(mode).RecreateOnRelocation()
+                );
+        });
+        return builder.Build();
+    }
+
+    private static async Task<string> CreateActorAsync(IHost app)
+    {
+        var actor = "joined-actor:" + Guid.NewGuid();
+        await app
+            .Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actor, "actor")
+            .InMesh(Mesh)
+            .Async();
+        return actor;
+    }
+
+    private static async Task<string> CreateRoomAsync(IHost app)
+    {
+        var room = "joined-room:" + Guid.NewGuid();
+        await app
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(room, "room")
+            .InMesh(Mesh)
+            .Async();
+        return room;
+    }
+
+    private static Task JoinRoomAsync(IHost app, string actor, string room) =>
+        app
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actor, new JJoin(room))
+            .Async<JReply>()
+            .AsTask()
+            .WaitAsync(Limit);
+
+    private static async Task<string> LeaveAsync(IHost app, string actor, Move move) =>
+        (
+            await app
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actor, new JLeave(move == Move.LeaveActor))
+                .Async<JReply>()
+                .AsTask()
+                .WaitAsync(Limit)
+        ).Text;
+
+    private static async Task<string> WhereAsync(IHost app, string actor) =>
+        (
+            await app
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actor, new JWhere())
+                .Async<JReply>()
+                .AsTask()
+                .WaitAsync(Limit)
+        ).Text;
+}
+
+public sealed record JJoin(string Room);
+
+public sealed record JLeave(bool LeaveActor);
+
+public sealed record JWhere;
+
+public sealed record JReply(string Text);
+
+public sealed record JoinHost(string Name);
+
+public sealed class JoinProbe : ILoggerProvider, ILogger
+{
+    private const string Failure = "Controlled OnJoinedActor failure.";
+    private readonly SemaphoreSlim _completed = new(0);
+    private readonly ConcurrentQueue<string> _completions = new();
+    private int _logged;
+    private int _reported;
+
+    public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
+    public CommittedJoinCallbackTests.Joined EntryJoined { get; init; }
+    public Func<Task>? DuringRoomJoined { get; set; }
+    public ConcurrentQueue<string> Timeline { get; } = new();
+
+    /// <summary>
+    /// How often the callback failure reached the log as a dispatch error, and how often it reached
+    /// the runtime's unhandled callback event.
+    /// </summary>
+    public (int Logged, int Reported) Failures
+    {
+        get
+        {
+            MessageFlowDeliveryTests.WaitForDelivery();
+            return (Volatile.Read(ref _logged), Volatile.Read(ref _reported));
+        }
+    }
+
+    public void Observe(IHost host) =>
+        host
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .ErrorSink.UnhandledCallbackException += error =>
+        {
+            if (error.Message == Failure)
+                Interlocked.Increment(ref _reported);
+        };
+
+    public int Count(string item) => Timeline.Count(entry => entry == item);
+
+    public async Task WaitForAsync(string item)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (Count(item) == 0)
+            await Task.Delay(5, limit.Token);
+    }
+
+    /// <summary>The stop may end the wait for the callback before the callback itself.</summary>
+    public async Task WaitForFailuresAsync(int count)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (Failures.Logged < count || Failures.Reported < count)
+            await Task.Delay(5, limit.Token);
+        Assert.Equal((count, count), Failures);
+    }
+
+    public void Complete(ZLinkActorJoinCompletion completion)
+    {
+        _completions.Enqueue(
+            completion is ZLinkActorJoinCompletion.Failed failed
+                ? $"Failed({failed.Kind})"
+                : completion.GetType().Name
+        );
+        _completed.Release();
+    }
+
+    public async Task<string> NextCompletionAsync()
+    {
+        Assert.True(await _completed.WaitAsync(TimeSpan.FromSeconds(20)), "The Join did not end.");
+        Assert.True(_completions.TryDequeue(out var completion));
+        return completion!;
+    }
+
+    public static async ValueTask RunJoinedAsync(
+        CommittedJoinCallbackTests.Joined behavior,
+        CancellationToken ct
+    )
+    {
+        if (behavior == CommittedJoinCallbackTests.Joined.Throws)
+            throw new InvalidOperationException(Failure);
+        if (behavior == CommittedJoinCallbackTests.Joined.OutlivesTheJoinTimeout)
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+        if (behavior == CommittedJoinCallbackTests.Joined.EndsWithTheStop)
+            await Task.Delay(Timeout.Infinite, ct);
+        if (behavior == CommittedJoinCallbackTests.Joined.FailsDuringTheStop)
+        {
+            await Task.Delay(Timeout.Infinite, ct)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw new InvalidOperationException(Failure);
+        }
+    }
+
+    public ILogger CreateLogger(string categoryName) => this;
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter
+    )
+    {
+        var text = formatter(state, exception);
+        if (
+            text.Contains("zlink.dispatch_error", StringComparison.Ordinal)
+            && text.Contains("OnJoinedActor", StringComparison.Ordinal)
+        )
+            Interlocked.Increment(ref _logged);
+    }
+
+    public void Dispose() { }
+}
+
+public sealed class JActor(IZLinkActorContext context, JoinProbe probe) : IZLinkActor
+{
+    public IZLinkActorContext Context { get; } = context;
+
+    public ValueTask OnJoinCompletedAsync(ZLinkActorJoinCompletion completion, CancellationToken ct)
+    {
+        probe.Complete(completion);
+        return ValueTask.CompletedTask;
+    }
+}
+
+public sealed class JFactory(JoinProbe probe) : IZLinkActorFactory<JActor>
+{
+    public ValueTask<JActor> CreateAsync(
+        IZLinkActorContext context,
+        CancellationToken ct = default
+    ) => ValueTask.FromResult(new JActor(context, probe));
+
+    async ValueTask<IZLinkActor> IZLinkActorFactory.CreateAsync(
+        IZLinkActorContext context,
+        CancellationToken ct
+    ) => await CreateAsync(context, ct);
+}
+
+public sealed class JEntry(IZLinkEntrySpotContext context, JoinProbe probe, JoinHost host)
+    : IZLinkEntrySpot<JActor>
+{
+    public IZLinkEntrySpotContext Context { get; } = context;
+
+    public string HostName { get; } = host.Name;
+
+    public void Configure()
+    {
+        Context.Handlers.AddActorPacket<JJoinHandler, JActor>();
+        Context.Handlers.AddActorPacket<JEntryWhereHandler, JActor>();
+    }
+
+    public ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
+    {
+        probe.Timeline.Enqueue(HostName + ":entry-joined");
+        return JoinProbe.RunJoinedAsync(probe.EntryJoined, ct);
+    }
+
+    public ValueTask OnDisconnectActorAsync(JActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnLeaveActorAsync(JActor actor, CancellationToken ct)
+    {
+        probe.Timeline.Enqueue(HostName + ":entry-left");
+        return ValueTask.CompletedTask;
+    }
+}
+
+public sealed class JJoinHandler : IZLinkEntrySpotActorRequestHandler<JEntry, JActor, JJoin, JReply>
+{
+    public ValueTask<JReply> HandleAsync(
+        JEntry spot,
+        JActor actor,
+        IZLinkMessageContext context,
+        JJoin request,
+        CancellationToken ct
+    )
+    {
+        actor.Context.JoinSpot(request.Room).Timeout(TimeSpan.FromSeconds(2)).Defer();
+        return ValueTask.FromResult(new JReply("ok"));
+    }
+}
+
+public sealed class JEntryWhereHandler
+    : IZLinkEntrySpotActorRequestHandler<JEntry, JActor, JWhere, JReply>
+{
+    public ValueTask<JReply> HandleAsync(
+        JEntry spot,
+        JActor actor,
+        IZLinkMessageContext context,
+        JWhere request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(new JReply("entry:" + spot.HostName));
+}
+
+public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost host)
+    : IZLinkSpot<JActor>
+{
+    public IZLinkSpotContext Context { get; } = context;
+
+    public void Configure()
+    {
+        Context.Handlers.AddActorPacket<JRoomWhereHandler, JActor>();
+        Context.Handlers.AddActorPacket<JRoomLeaveHandler, JActor>();
+    }
+
+    public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+        string actor,
+        ZLinkMessage request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+    public async ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
+    {
+        probe.Timeline.Enqueue(host.Name + ":room-joined");
+        if (probe.DuringRoomJoined is { } during)
+            await during();
+        await JoinProbe.RunJoinedAsync(probe.RoomJoined, ct);
+    }
+
+    public ValueTask OnDisconnectActorAsync(JActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnLeaveActorAsync(JActor actor, CancellationToken ct)
+    {
+        probe.Timeline.Enqueue(host.Name + ":room-left");
+        return ValueTask.CompletedTask;
+    }
+}
+
+public sealed class JRoomWhereHandler : IZLinkSpotActorRequestHandler<JRoom, JActor, JWhere, JReply>
+{
+    public ValueTask<JReply> HandleAsync(
+        JRoom spot,
+        JActor actor,
+        IZLinkMessageContext context,
+        JWhere request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(new JReply("room"));
+}
+
+public sealed class JRoomLeaveHandler : IZLinkSpotActorRequestHandler<JRoom, JActor, JLeave, JReply>
+{
+    public async ValueTask<JReply> HandleAsync(
+        JRoom spot,
+        JActor actor,
+        IZLinkMessageContext context,
+        JLeave request,
+        CancellationToken ct
+    )
+    {
+        if (request.LeaveActor)
+            await spot.Context.LeaveActorAsync(actor, ct);
+        else
+            actor.Context.JoinEntrySpot(ZLinkMessage.Empty).Defer();
+        return new JReply("ok");
+    }
+}
