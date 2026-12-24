@@ -111,10 +111,14 @@ def main() -> int:
     platform, prefix = sys.argv[1], Path(sys.argv[2])
     system = platform.partition("-")[0]
     checks = {"linux": linux, "macos": macos, "windows": windows}[system](prefix)
+    # json.hpp includes the header, so both have the same license.
+    license_line = (prefix / "include/zlink/json.hpp").read_text(encoding="utf-8").partition("\n")[0]
+    if "SPDX-License-Identifier" not in license_line:
+        raise SystemExit("json.hpp does not start with its license")
     header = prefix / HEADER
     header.parent.mkdir(parents=True, exist_ok=True)
     header.write_text(
-        "/* SPDX-License-Identifier: Apache-2.0 */\n"
+        f"{license_line}\n"
         f"// What the libraries of the {platform} archive need. "
         "Written by write-package-requirements.py.\n"
         f"#pragma once\n\n{checks}", encoding="utf-8", newline="\n")
