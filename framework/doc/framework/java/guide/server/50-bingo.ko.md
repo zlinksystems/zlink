@@ -269,7 +269,9 @@ room은 Actor를 직접 destroy하지 않고 Entry Spot callback이 destroy를 �
 ```
 
 Entry Spot의 joined callback이 표시를 확인하고 destroy를 호출한다. destroy는 Actor 객체, registry와
-session 묶음을 정리하며 leave callback을 다시 호출하지 않는다.
+session 묶음을 정리하며 leave callback을 다시 호출하지 않는다. Entry Spot의 콜백에서 부른 destroy는 "없애는 중"이라고 기록된 때에
+돌아오고 정리는 콜백이 끝난 뒤에 이어지므로, 같은 콜백에서 같은 ID의 Actor를 다시 만들지 않는다
+([활성화와 수명 §3.2](34-activation-lifetime.ko.md#32-actor의-생성과-소멸은-entry-spot에서-진행된다)).
 
 `Server/Play/src/main/java/systems/zlink/samples/bingo/server/play/infrastructure/zlink/spots/entryspot/BingoEntrySpot.java`
 

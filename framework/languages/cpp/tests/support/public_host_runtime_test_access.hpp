@@ -1,0 +1,356 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#pragma once
+
+#include "raw_stateful_dispatch_test_access.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <future>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace zlink::framework::runtime::host
+{
+struct public_host_runtime_test_access_t
+{
+    // Application claims and Stateful dispatch.
+
+    static stateful::raw_stateful_dispatch_t &stateful_dispatch (public_host_runtime_t &host)
+    {
+        return *host._stateful_dispatch;
+    }
+
+    static std::array<std::size_t, 3> accepted_records (public_host_runtime_t &host,
+                                                        std::optional<std::string_view> actor = {})
+    {
+        return stateful::raw_stateful_dispatch_test_access_t::accepted_records (
+          *host._stateful_dispatch, actor);
+    }
+
+    static task_t<std::size_t>
+    dispatch_claim (public_host_runtime_t &host,
+                    std::shared_ptr<mesh::service_mailbox_claim_t> claim,
+                    mesh::service_mailbox_t::application_dispatch_t dispatch)
+    {
+        return host.dispatch_application_claim (std::move (claim), std::move (dispatch));
+    }
+
+    static task_t<std::size_t> dispatch_claim (public_host_runtime_t &host,
+                                               std::shared_ptr<mesh::service_mailbox_claim_t> claim)
+    {
+        return host.dispatch_application_claim (
+          std::move (claim), [] (const auto &, const auto &record, auto, auto permit) {
+              handler_entry_t terminal (record.before_application_handler, std::move (permit));
+          });
+    }
+
+    static std::weak_ptr<mesh::service_mailbox_claim_t>
+    claim_of (const mailbox_callback_t &callback)
+    {
+        const auto *settlement = std::get_if<mesh::service_mailbox_settlement_t> (&callback._value);
+        return settlement ? settlement->_claim : std::weak_ptr<mesh::service_mailbox_claim_t>{};
+    }
+
+    static task_t<bool> dispatch_owner (public_host_runtime_t &host,
+                                        stateful::object_ref_t owner,
+                                        mesh::service_mailbox_t::application_dispatch_t dispatch)
+    {
+        return host.dispatch_stateful_owner (owner, dispatch);
+    }
+
+    // A retained source makes the call return on its first line, before any record path.
+    static task_t<bool>
+    dispatch_retained_native_spot (public_host_runtime_t &host,
+                                   const stateful::object_ref_t &object,
+                                   const mesh::service_mailbox_t::application_dispatch_t &dispatch)
+    {
+        return host.dispatch_native_spot (object, {}, {}, nullptr,
+                                          stateful::retained_relocation_source_t{}, dispatch);
+    }
+
+    static task_t<bool> dispatch_bound_session_send (public_host_runtime_t &host,
+                                                     mesh::service_mailbox_record_t &record)
+    {
+        return host.dispatch_bound_session_send (record);
+    }
+
+    static void admit_local (public_host_runtime_t &host,
+                             local_application_dispatch_t dispatch,
+                             std::shared_ptr<task_completion_source_t<void>> admitted = {})
+    {
+        host.admit_local_application (std::move (dispatch), {}, std::move (admitted));
+    }
+
+    static void close_completion_lane (public_host_runtime_t &host)
+    {
+        host._local_dispatch_completion_lane.close ();
+    }
+
+    static task_t<void> forward_multicast (public_host_runtime_t &host,
+                                           task_t<std::vector<stateful::object_ref_t>> targets,
+                                           runtime::application_job_queue_t::permit_t permit)
+    {
+        return host.enqueue_local_multicast (std::move (targets), "c", "topic", {}, {},
+                                             host.status ().routing_id (), {}, std::move (permit));
+    }
+
+    // Actor index and Actor requests.
+
+    static task_t<stateful::stateful_error_t>
+    advance_authority (public_host_runtime_t &host,
+                       stateful::object_ref_t committed,
+                       std::optional<authority_snapshot_t> ready = std::nullopt)
+    {
+        return host.advance_local_actor_authority (std::move (committed), std::move (ready));
+    }
+
+    static void erase_actor_reference (public_host_runtime_t &host, const std::string &id)
+    {
+        host._spot_actor_index_lane.run ([&] { host._actors.erase (id); }).get ();
+    }
+
+    static void count_actor_create_requests (public_host_runtime_t &host,
+                                             std::shared_ptr<std::atomic<unsigned>> calls)
+    {
+        host._lifecycle_configuration_lane
+          .run_task ([&] {
+              host._actor_create_target =
+                [target = std::move (host._actor_create_target),
+                 calls = std::move (calls)] (const protocol::actor_create_header_t &request,
+                                             actor_create_operation_target_completion_t done) {
+                    ++*calls;
+                    target (request, std::move (done));
+                };
+          })
+          .result ()
+          .value ();
+    }
+
+    static void register_local_actor_request (
+      public_host_runtime_t &host,
+      pending_operation_t &operation,
+      const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation)
+    {
+        (void) host.register_local_completion (operation, reservation, std::chrono::seconds (5), {},
+                                               {}, mesh_request_surface_t::actor);
+    }
+
+    static void complete (public_host_runtime_t &host,
+                          const pending_operation_t &operation,
+                          foundation::operation_terminal_t terminal,
+                          foundation::completion_payload_t payload)
+    {
+        auto record = host.decode_operation_record (operation.id, operation_kind_t::none, terminal,
+                                                    payload.reply_status ());
+        operation.completion->complete (
+          record ? result_t<operation_completion_t>::success ({record.value (), {}})
+                 : zlink::framework::detail::result_access_t::failure<operation_completion_t> (
+                     record.exception ()));
+    }
+
+    static void receive (public_host_runtime_t &host,
+                         const pending_operation_t &operation,
+                         foundation::operation_terminal_t terminal,
+                         foundation::completion_payload_t payload,
+                         bool claimed)
+    {
+        operation.receive (host.decode_operation_completion (operation, operation_kind_t::none,
+                                                             terminal, std::move (payload)),
+                           claimed);
+    }
+
+    static bool complete_join (public_host_runtime_t &host,
+                               pending_operation_t operation,
+                               const std::vector<zlink::message_t> &parts)
+    {
+        return host.complete_local_actor_join (
+          std::move (operation), "count-actor", {},
+          result_t<actor_join_operation_result_t>::failure (framework_error_kind_t::unavailable,
+                                                            "counted join failure"),
+          parts);
+    }
+
+    // Instance Spot activation.
+
+    static task_t<void> activate (public_host_runtime_t &host,
+                                  protocol::instance_activation_recovery_t command,
+                                  std::function<void (instance_spot_activation_result_t)> done)
+    {
+        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
+    }
+
+    static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)
+    {
+        const auto operation =
+          host._lifecycle_configuration_lane
+            .run ([&] { return host._instance_spot_activation_admissions.at (spot_id); })
+            .get ();
+        return operation->admission.complete (
+          result_t<public_host_runtime_t::instance_activation_admission_t>::failure (
+            framework_error_kind_t::deadline_exceeded, "Activation admission expired"));
+    }
+
+    // Relocation source and target.
+
+    static auto cut (public_host_runtime_t &host, std::vector<stateful::object_ref_t> owners)
+    {
+        return host.cut_relocation_source (
+          std::move (owners), std::make_shared<stateful::relocation_seal_binding_t> ());
+    }
+
+    static task_t<void> ingest_cut (public_host_runtime_t &host,
+                                    stateful::object_ref_t owner,
+                                    mesh::service_mailbox_record_t original)
+    {
+        return host.ingest_cut_original (std::move (owner), std::move (original));
+    }
+
+    static void stage_relay (public_host_runtime_t &host,
+                             const protocol::relocation_prepare_t &prepare,
+                             const stateful::object_ref_t &source,
+                             const stateful::object_ref_t &target,
+                             stateful::relocation_restore_identity_t verified_restore = {})
+    {
+        public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.prepare = prepare;
+        if (!verified_restore.reference.empty ())
+            attempt.phase = public_host_runtime_t::relocation_target_phase_t::cutover_received;
+        attempt.restore_identity = std::move (verified_restore);
+        attempt.sources = {source};
+        attempt.targets = {target};
+        host._relocation_target_attempts[{1, 2, 1}] = std::move (attempt);
+    }
+
+    // Defined in actor_maintenance_join_host_access.cpp.
+
+    static std::pair<std::shared_ptr<task_completion_source_t<void>>,
+                     std::shared_ptr<task_completion_source_t<void>>>
+    track_previous_target (public_host_runtime_t &host,
+                           const stateful::object_ref_t &object,
+                           bool pending_request);
+
+    enum class authority_interleaving_t
+    {
+        unchanged,
+        superseded,
+        erased,
+        duplicate
+    };
+
+    static std::future<std::optional<stateful::object_ref_t>>
+    probe_actor_index (public_host_runtime_t &host,
+                       stateful::object_ref_t replacement,
+                       authority_interleaving_t change);
+
+    static std::promise<void> hold_objects (public_host_runtime_t &host);
+
+    static std::promise<void> hold_actor_index (public_host_runtime_t &host);
+
+    static std::string entry_id (public_host_runtime_t &host);
+
+    static std::promise<void> hold_dispatch (public_host_runtime_t &host);
+
+    static void lifecycle_turn (public_host_runtime_t &host, std::function<void ()> work);
+
+    static void
+    observe_remote_join (public_host_runtime_t &host,
+                         std::string actor_id,
+                         bool entry,
+                         std::function<void ()> dispatched,
+                         std::function<void (const actor_join_operation_result_t &)> replied,
+                         std::function<void ()> prepared,
+                         std::function<void ()> restoring,
+                         std::function<void ()> recovery_observed = {});
+
+    enum class join_prepare_stage_t
+    {
+        received,
+        accepted
+    };
+    static void observe_actor_join_prepare (
+      public_host_runtime_t &host,
+      std::string actor_id,
+      join_prepare_stage_t stage,
+      std::function<task_t<void> (std::chrono::steady_clock::time_point)> pause,
+      std::shared_ptr<task_completion_source_t<std::optional<result_t<void>>>> verdict = {});
+
+    static task_t<void>
+    expire_actor_join_source_deadline_during_assembly (public_host_runtime_t &host,
+                                                       std::string actor_id);
+
+    static task_t<zlink::submit_result_t> join (actor_handle_t &actor,
+                                                const zlink::routing_id_t &rid,
+                                                const std::string &spot,
+                                                std::uint64_t generation,
+                                                pending_operation_t &operation,
+                                                std::chrono::milliseconds timeout);
+
+    static task_t<bool> restore_accepted_spot (public_host_runtime_t &host,
+                                               std::shared_ptr<location_repository_t> store,
+                                               const protocol::request_source_fence_t &source,
+                                               std::shared_ptr<std::atomic<int>> materialized);
+
+    // Reproduce a superseded assembly at the activation boundary without timing races.
+    static task_t<bool> activate_stale_actor_attempt (public_host_runtime_t &host,
+                                                      bool replaced,
+                                                      bool activation_started,
+                                                      const stateful::object_ref_t &target,
+                                                      std::string stable_type);
+
+    // Defined in m6b_host_access.cpp. These drive the relocation terminal lane directly so a
+    // test can build the state between two management passes without waiting for time to pass.
+
+    static std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+    admit_seal (public_host_runtime_t &host, const protocol::session_relocation_seal_t &seal);
+    static void expire_seal_results (public_host_runtime_t &host);
+
+    static void set_dispatch (public_host_runtime_t &host, dispatch_options_t options);
+    static bool post_terminal_turn (public_host_runtime_t &host, std::function<void ()> work);
+    static bool on_terminal_lane (public_host_runtime_t &host);
+    static void enqueue_lifetime_probe (public_host_runtime_t &host);
+
+    static bool restore_saved (public_host_runtime_t &host,
+                               const protocol::relocation_prepare_t &prepare,
+                               std::vector<stateful::frozen_object_state_t> frozen,
+                               std::vector<stateful::object_ref_t> targets,
+                               const stateful::relocation_restore_identity_t &identity,
+                               location_store_t &store);
+
+    static bool complete_saved (public_host_runtime_t &host,
+                                const stateful::object_ref_t &owner,
+                                const protocol::application_payload_t &reply);
+
+    static bool
+    register_relocation_completion (public_host_runtime_t &host,
+                                    relocation_completion::row_t identity,
+                                    const protocol::request_source_fence_t &source,
+                                    protocol::reply_relay_t relay,
+                                    const std::optional<protocol::application_payload_t> &reply);
+
+    static bool dispatch_saved (public_host_runtime_t &host,
+                                stateful::stateful_delivery_t delivery,
+                                const mesh::service_mailbox_t::application_dispatch_t &dispatch);
+
+    using key_t = public_host_runtime_t::relocation_attempt_key_t;
+
+    static void insert_unscheduled_target_attempt (public_host_runtime_t &host, const key_t &key);
+
+    static void publish_relocation_bound (public_host_runtime_t &host);
+
+    static void schedule_finalize (public_host_runtime_t &host,
+                                   const key_t &key,
+                                   std::chrono::steady_clock::time_point at);
+
+    static bool relocation_due (const public_host_runtime_t &host,
+                                std::chrono::steady_clock::time_point now);
+};
+} // namespace zlink::framework::runtime::host

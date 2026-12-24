@@ -122,9 +122,10 @@ class CompletionRaceContractTest {
                 calls.incrementAndGet();
                 return Thread.currentThread();
             });
-            assertTrue(peer.recv(received, RecvFlags.NONE));
+            // The caller cancels before the peer receives the request.
             if (point == 0)
                 assertTrue(reply.cancel(false));
+            assertTrue(peer.recv(received, RecvFlags.NONE));
             received.reply().message(Message.from("one")).message(Message.from("two")).submit();
             received.close();
             var poll = new FutureTask<>(() -> poller.wait(new PollEvents(1), TIMEOUT));

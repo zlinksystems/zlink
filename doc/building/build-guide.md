@@ -27,11 +27,6 @@ ARM64:
 ./core/builds/macos/build.sh arm64 ON
 ```
 
-x64:
-```bash
-./core/builds/macos/build.sh x64 ON
-```
-
 ### 2.3 Windows (PowerShell)
 
 ```powershell

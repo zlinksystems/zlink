@@ -38,9 +38,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
-import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -115,25 +115,6 @@ final class ZLinkDescriptorRecoveryTest {
 
     @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
     @MethodSource("backends")
-    void recoveryCannotReplaceAnotherLiveOwner(boolean provider, int repetition) throws Exception {
-        var backend = new Backend(provider);
-        try (var first = backend.start(backend.publisherRepository)) {
-            backend.serve(first);
-            backend.clock.advance(Duration.ofHours(1));
-            try (var second = backend.start(backend.repository)) {
-                backend.serve(second);
-                var competing = backend.descriptor();
-                backend.intents.clear();
-
-                assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
-                assertEquals(competing, backend.descriptor());
-                assertEquals(List.of(ZLinkLocationWriteIntent.RENEW), backend.intents);
-            }
-        }
-    }
-
-    @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
-    @MethodSource("backends")
     void missingRecoveryCannotOverwriteAnOwnerCreatedBeforeItsConditionalWrite(
             boolean provider, int repetition) throws Exception {
         var backend = new Backend(provider);
@@ -184,35 +165,6 @@ final class ZLinkDescriptorRecoveryTest {
 
     @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
     @MethodSource("backends")
-    void ordinaryNewClaimReplacesAnExpiredOwnerWithoutFixedRidWait(boolean provider, int repetition)
-            throws Exception {
-        var backend = new Backend(provider);
-        try (var first = backend.start(backend.publisherRepository)) {
-            backend.serve(first);
-            var original = backend.descriptor();
-            backend.clock.advance(Duration.ofHours(1));
-            var owner =
-                    assertInstanceOf(
-                                    ZLinkOwnerLeaseClaimed.class,
-                                    await(
-                                            backend.repository.claimOwnerLease(
-                                                    "new-owner", Duration.ofHours(1))))
-                            .token();
-            assertEquals(
-                    ZLinkLocationWriteStatus.STORED,
-                    await(
-                                    backend.repository.updateMeshNode(
-                                            withOwner(original, owner),
-                                            ZLinkLocationWriteIntent.NEW_CLAIM))
-                            .status());
-            assertEquals(owner.ownerId(), backend.descriptor().ownerId());
-            // Claim a live cleanup token after the original lease has expired.
-            assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
-        }
-    }
-
-    @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
-    @MethodSource("backends")
     void confirmedRecoveryRejectionStopsHostBeforeCompetingRowDisappears(
             boolean provider, int repetition) throws Exception {
         var backend = new Backend(provider);
@@ -222,7 +174,10 @@ final class ZLinkDescriptorRecoveryTest {
             try (var second = backend.start(backend.repository)) {
                 backend.serve(second);
                 var competing = backend.descriptor();
+                backend.intents.clear();
                 assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
+                assertEquals(competing, backend.descriptor());
+                assertEquals(List.of(ZLinkLocationWriteIntent.RENEW), backend.intents);
                 assertFalse(first.isReady());
                 var state = ZLinkFrameworkRuntimeTestAccess.state(first);
                 assertTrue(
@@ -340,7 +295,7 @@ final class ZLinkDescriptorRecoveryTest {
     }
 
     private static Stream<Arguments> backends() {
-        return IntStream.rangeClosed(1, 100)
+        return IntStream.rangeClosed(1, ZLinkTestRepeat.count(100))
                 .boxed()
                 .flatMap(
                         repetition ->

@@ -9,28 +9,13 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime_failure_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <future>
 #include <thread>
 #include <cstdio>
 #include <zlink.h>
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static bool complete_join (public_host_runtime_t &host,
-                               pending_operation_t operation,
-                               const std::vector<zlink::message_t> &parts)
-    {
-        return host.complete_local_actor_join (
-          std::move (operation), "count-actor", {},
-          result_t<actor_join_operation_result_t>::failure (framework_error_kind_t::unavailable,
-                                                            "counted join failure"),
-          parts);
-    }
-};
-}
 namespace
 {
 namespace fw = zlink::framework;

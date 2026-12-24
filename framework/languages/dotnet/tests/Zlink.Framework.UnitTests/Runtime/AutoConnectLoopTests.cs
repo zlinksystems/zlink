@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Host;
@@ -675,6 +676,47 @@ public sealed class AutoConnectLoopTests
                 )
                 .AsTask()
         );
+    }
+
+    [Fact]
+    public async Task FirstCreateAfterHostStartDoesNotWaitForThePollingInterval()
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.UseTestLocationStore();
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromHours(1);
+            options
+                .AddRouteMesh("first-create")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server()
+                .AddSpotFactory<FirstCreateSpot>(
+                    "first-create",
+                    factory => factory.DisableRelocation()
+                );
+        });
+        using var host = builder.Build();
+        await host.StartAsync();
+        try
+        {
+            var created = await host
+                .Services.GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate("first-create", "first-create")
+                .InMesh("first-create")
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async();
+            Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    private sealed class FirstCreateSpot(IZLinkSpotContext context) : IZLinkSpot
+    {
+        public IZLinkSpotContext Context { get; } = context;
     }
 
     private sealed class PublicationFixture : IAsyncDisposable

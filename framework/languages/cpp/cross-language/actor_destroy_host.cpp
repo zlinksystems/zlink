@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../tests/support/provider_location_repository_test_access.hpp"
 #include "actor_destroy_host.hpp"
 #include "location_store_observation.hpp"
 
@@ -279,12 +280,9 @@ class store_t final : public fw::location_store_t
         actor_key (runtime::actor_authority_key (actor)),
         owner (owner),
         scenario (std::move (scenario)),
-        events (events)
+        events (events),
+        key (runtime::provider_location_repository_test_access_t::key_authority (actor_key.value))
     {
-        cross_language::location_store_observation_t observer;
-        runtime::provider_location_repository_t codecs (observer);
-        codecs.read_authority_core (actor_key).result ().value ();
-        key = observer.observed_key;
     }
 
     fw::authority_read_result_t authority ()

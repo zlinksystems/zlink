@@ -15,6 +15,7 @@ import systems.zlink.framework.actors.ZLinkActor
 import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
 import systems.zlink.framework.spots.ZLinkSpot
@@ -22,7 +23,6 @@ import systems.zlink.framework.spots.ZLinkSpotContext
 import systems.zlink.framework.spots.ZLinkSpotCreateState
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler
 import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle
-import systems.zlink.framework.testsupport.ZLinkHostServing
 
 class KotlinRemoteSpotFirstRequestTest {
     @Test
@@ -34,12 +34,12 @@ class KotlinRemoteSpotFirstRequestTest {
         val owner = lifecycle(locations, "kotlin-owner", true)
         try {
             owner.start()
-            ZLinkHostServing.await(owner.runtimeBean())
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(owner.runtimeBean())
             val created = owner.spotManager().kotlin().getOrCreate(SPOT, TYPE).inMesh(MESH).await()
             val requester = lifecycle(locations, "kotlin-requester", false)
             try {
                 requester.start()
-                ZLinkHostServing.await(requester.runtimeBean())
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(requester.runtimeBean())
                 withTimeout(15000) {
                     val existing =
                         requester

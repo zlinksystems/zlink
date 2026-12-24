@@ -125,7 +125,7 @@ TEST_P (StoreOutageRetention, ConfirmedSpotOwnerGenerationLossSpotWideRetention)
     registered_owner (true, true, 4);
 }
 
-TEST_P (StoreOutageRetention, PendingStopAndOwnershipLossHaveDifferentResults)
+TEST_F (StoreOutageRetention, PendingStopAndOwnershipLossHaveDifferentResults)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     for (bool shared : {false, true})
@@ -159,7 +159,7 @@ TEST_P (StoreOutageRetention, PendingStopAndOwnershipLossHaveDifferentResults)
         }
 }
 
-TEST_P (StoreOutageRetention, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
+TEST_F (StoreOutageRetention, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     for (bool shared : {false, true})
@@ -664,7 +664,7 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     node->spot_contexts_by_id.clear ();
 }
 
-TEST_P (StoreOutageRetention, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
+TEST_F (StoreOutageRetention, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
 {
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("discard-post");
     auto scheduler = std::make_shared<test::manual_internal_scheduler_t> ();
@@ -735,7 +735,7 @@ TEST_P (StoreOutageRetention, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
     node->spot_contexts_by_id.clear ();
 }
 
-TEST_P (StoreOutageRetention, DiscardRequestRejectsClosedLane)
+TEST_F (StoreOutageRetention, DiscardRequestRejectsClosedLane)
 {
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("discard-closed");
     node->lane.close ();

@@ -18,6 +18,7 @@
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/allocation_counter.hpp"
+#include "../support/state_lane_test_access.hpp"
 #ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #endif
@@ -47,22 +48,6 @@
 #endif
 #include <unistd.h>
 #endif
-
-namespace zlink::framework::runtime
-{
-struct state_lane_test_access_t
-{
-    static std::size_t pending_work (state_lane_t &lane)
-    {
-        const std::lock_guard lock (lane._mailbox_mutex);
-        return lane._mailbox.size ();
-    }
-    static bool owns_turn (state_lane_t &lane)
-    {
-        return lane._scheduled.load (std::memory_order_acquire);
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {

@@ -20,7 +20,6 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -637,16 +636,20 @@ TEST (ActorMaintenanceJoin, SameNodeMembershipPreservesReturnedActorUntilSourceC
                      .async<probe_t> ()
                      .result ();
     ASSERT_TRUE (initial);
-    const auto deadline = std::chrono::steady_clock::now () + wait_budget;
-    do {
-        auto current = client.request (fw::actor_id_t (actor_id), probe_t{instance_probe})
-                         .timeout (wait_budget)
-                         .async<probe_t> ()
-                         .result ();
-        ASSERT_TRUE (current);
-        ASSERT_EQ (current.value ().value, initial.value ().value)
-          << "source cleanup replaced the current membership's Actor instance";
-        std::this_thread::yield ();
-    } while (std::chrono::steady_clock::now () < deadline);
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (first.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    fw::detail::spot_node_runtime_t (state).cleanup_expired_actor_admissions_at (
+      std::chrono::steady_clock::now () + source_follow_duration + 1s);
+    ASSERT_FALSE (state->actor_transfer_coordinator->has_message_follow_route (
+      std::string (actor_type) + ":" + actor_id));
+    auto current = client.request (fw::actor_id_t (actor_id), probe_t{instance_probe})
+                     .timeout (wait_budget)
+                     .async<probe_t> ()
+                     .result ();
+    ASSERT_TRUE (current);
+    ASSERT_EQ (current.value ().value, initial.value ().value)
+      << "source cleanup replaced the current membership's Actor instance";
 }
 } // namespace zlink::framework::test::actor_maintenance_join

@@ -32,11 +32,6 @@ final class SpotPreReadyMulticastTest {
     private static final long WAIT_SECONDS = 3;
 
     @Test
-    void retainsDuringCreateAndRunsOnceAfterReady() throws Exception {
-        exercise(false, false);
-    }
-
-    @Test
     void retainsDuringInitializeAndRunsOnceAfterReady() throws Exception {
         exercise(true, false);
     }

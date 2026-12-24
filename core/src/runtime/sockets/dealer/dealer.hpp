@@ -100,6 +100,8 @@ class dealer_t : public socket_base_t
       const std::string &endpoint_) ZLINK_OVERRIDE;
     int xrecv (zlink::msg_t *msg_) ZLINK_OVERRIDE;
     int xrecv_pipe (zlink::msg_t *msg_, zlink::pipe_t **pipe_out_) ZLINK_OVERRIDE;
+    zlink::pipe_t *xopen_record_source () ZLINK_OVERRIDE;
+    void xend_record () ZLINK_OVERRIDE;
     bool xhas_in () ZLINK_OVERRIDE;
     bool xhas_out () ZLINK_OVERRIDE;
     uint64_t xsend_writable_target_room (
@@ -116,6 +118,7 @@ class dealer_t : public socket_base_t
     int recvpipe (zlink::msg_t *msg_, zlink::pipe_t **pipe_);
 
   private:
+    void reclassify_head_after_record (zlink::pipe_t *source_);
     static bool active_submit_candidate (dealer_t *dealer_, pipe_t *pipe_);
     static bool routed_submit_candidate (pipe_t *pipe_, void *userdata_);
     static bool request_submit_candidate (pipe_t *pipe_, void *userdata_);

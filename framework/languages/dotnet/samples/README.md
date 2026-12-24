@@ -11,7 +11,8 @@ Korean canonical version is [README.ko.md](README.ko.md).
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **.NET SDK 8.0** -- `dotnet --version` reports an `8.0.x` SDK, on PATH.
 - **Docker Desktop** (or another Docker Engine), running and reachable from
@@ -41,7 +42,7 @@ Each `run_sample.sh`/`run_sample.ps1` builds its own sample before running
 it -- there is no separate build step to run first. To build one sample by
 hand (for example to check it compiles without running it):
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 dotnet build TicTacToe/TicTacToe.sln
@@ -80,7 +81,7 @@ checkout, or `samples/` in the cloned examples repository). The runner
 starts its own Redis container in Docker itself -- do not start one by hand.
 This saves the run's own output to a file the next section checks.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 set -o pipefail
@@ -125,7 +126,7 @@ and prints that sample's completion marker as its last line before exiting
 For TicTacToe, that means `tictactoe-run.log` from "Run" above ends with
 `tictactoe-placement=completed`:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 grep -q 'tictactoe-placement=completed' tictactoe-run.log

@@ -65,8 +65,13 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     static volatile CompletableFuture<Void> spotCreateGate = OPEN;
     static volatile CompletableFuture<Void> instanceInitializeGate = OPEN;
-    static volatile CompletableFuture<Void> instanceInitializeEntered = OPEN;
     static volatile CompletableFuture<Void> actorJoinGate = OPEN;
+
+    /**
+     * Completes when the held operation reaches its application callback. {@code submit()} may
+     * return before the target MeshNode admits the activation, so only this proves it in progress.
+     */
+    static volatile CompletableFuture<Void> heldOperationEntered = OPEN;
 
     @Test
     void placementFollowsTheReportingMeshNode() throws Exception {
@@ -168,6 +173,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                 boolean hold = objects.path("hold").asBoolean();
                 for (int index = 0; index < objects.path("count").asInt(); index++) {
                     CompletableFuture<Void> gate = hold ? new CompletableFuture<>() : OPEN;
+                    heldOperationEntered = hold ? new CompletableFuture<>() : OPEN;
                     String objectId = name + "-" + kind + "-" + objectIndex++;
                     CompletableFuture<?> operation =
                             switch (kind) {
@@ -192,7 +198,6 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                                 case "instanceSpot" -> {
                                     instanceInitializeGate = gate;
                                     PlacementInstanceSpot.initialized = new CompletableFuture<>();
-                                    instanceInitializeEntered = new CompletableFuture<>();
                                     CompletableFuture<Void> initialized =
                                             PlacementInstanceSpot.initialized;
                                     // The send completes once the Instance Spot accepts it; the
@@ -207,9 +212,6 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                                                     .submit()
                                                     .toCompletableFuture()
                                                     .thenCompose(accepted -> initialized);
-                                    if (hold) {
-                                        instanceInitializeEntered.get(10, TimeUnit.SECONDS);
-                                    }
                                     yield activation;
                                 }
                                 case "actorJoin" -> {
@@ -230,6 +232,9 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                                         throw new AssertionError(name + ": unknown kind " + kind);
                             };
                     if (hold) {
+                        // An operation that fails before its callback ends the wait with its error.
+                        CompletableFuture.anyOf(heldOperationEntered, operation)
+                                .get(10, TimeUnit.SECONDS);
                         held.add(operation);
                     } else {
                         operation.get(10, TimeUnit.SECONDS);
@@ -359,8 +364,8 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         actorFactoryGate = OPEN;
         spotCreateGate = OPEN;
         instanceInitializeGate = OPEN;
-        instanceInitializeEntered = OPEN;
         actorJoinGate = OPEN;
+        heldOperationEntered = OPEN;
     }
 
     private static Duration millis(JsonNode lease, String field) {
@@ -384,12 +389,14 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
         @Override
         public CompletionStage<ZLinkSpotCreateResponse> onCreate(ZLinkMessage request) {
+            heldOperationEntered.complete(null);
             return spotCreateGate.thenApply(ignored -> ZLinkSpotCreateResponse.accept());
         }
 
         @Override
         public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
                 String actorId, ZLinkMessage request) {
+            heldOperationEntered.complete(null);
             return actorJoinGate.thenApply(ignored -> ZLinkSpotActorJoinResult.accept());
         }
 
@@ -468,7 +475,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         @Override
         public CompletionStage<Void> onInitialize() {
             CompletableFuture<Void> done = initialized;
-            instanceInitializeEntered.complete(null);
+            heldOperationEntered.complete(null);
             return instanceInitializeGate.thenRun(() -> done.complete(null));
         }
     }
@@ -478,6 +485,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
     public static final class PlacementActorFactory implements ZLinkActorFactory {
         @Override
         public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
+            heldOperationEntered.complete(null);
             return actorFactoryGate.thenApply(
                     ignored -> new PlacementActor(context.actorId(), context));
         }

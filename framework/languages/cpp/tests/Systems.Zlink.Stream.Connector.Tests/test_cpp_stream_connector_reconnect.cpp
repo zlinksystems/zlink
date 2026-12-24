@@ -131,8 +131,21 @@ int verify_reconnect_and_endpoint_scheme (
         return fail (69);
     }
 
+    boost::asio::io_context reconnect_failure_io;
+    boost::asio::ip::tcp::acceptor reconnect_failure_acceptor (
+      reconnect_failure_io, {boost::asio::ip::make_address ("127.0.0.1"), 0});
+    // Drop both connections so each WebSocket handshake fails at once.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        reconnect_failure_acceptor.async_accept (
+          [] (boost::system::error_code, boost::asio::ip::tcp::socket) {});
+    }
+    joining_thread_t reconnect_failure_server_thread (
+      [&] { reconnect_failure_io.run_for (std::chrono::seconds (5)); });
+
     zlink::stream_connector::connector_options_t reconnect_options;
-    reconnect_options.endpoint = "tcp://127.0.0.1:1";
+    reconnect_options.endpoint =
+      "ws://127.0.0.1:" + std::to_string (reconnect_failure_acceptor.local_endpoint ().port ())
+      + "/stream";
     reconnect_options.reconnect.initial_delay = std::chrono::milliseconds (1);
     reconnect_options.reconnect.max_delay = std::chrono::milliseconds (1);
     reconnect_options.reconnect.max_attempts = 2;
@@ -145,7 +158,7 @@ int verify_reconnect_and_endpoint_scheme (
           reconnect_states->push_back (state.current);
       });
     auto reconnect_result = reconnect_connector.connect ();
-    // §9: connection refusal is Disconnected; ConnectTimeout requires expiry.
+    // §9: a dropped connection attempt is Disconnected; ConnectTimeout requires expiry.
     while (reconnect_connector.pending_dispatch_count () != 0) {
         (void) reconnect_connector.dispatch ();
     }

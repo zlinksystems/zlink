@@ -38,4 +38,4 @@ echo "[c-samples] build"
 cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
 
 echo "[c-samples] run"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure -L sample-smoke
+ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error -L sample-smoke

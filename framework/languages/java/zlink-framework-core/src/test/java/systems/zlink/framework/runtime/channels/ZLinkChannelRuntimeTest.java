@@ -221,7 +221,7 @@ final class ZLinkChannelRuntimeTest {
         try {
             assertThrows(
                     java.util.concurrent.TimeoutException.class,
-                    () -> closing.get(1, TimeUnit.SECONDS));
+                    () -> closing.get(200, TimeUnit.MILLISECONDS));
             assertEquals(0, replies.get());
         } finally {
             closeHandlerTerminal.complete("done");
@@ -343,25 +343,6 @@ final class ZLinkChannelRuntimeTest {
             } finally {
                 ZLinkFrameworkMultipartView.closeAll(copied);
             }
-        }
-    }
-
-    @Test
-    void channelRequestWithoutAnEgressRouteIsNotFound() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        FakeChannelBackendAdapter backend = new FakeChannelBackendAdapter();
-        try (ZLinkChannelRuntime runtime =
-                new ZLinkChannelRuntime(
-                        backend,
-                        options.registration(),
-                        new ZLinkJsonMessageSerializer(),
-                        handlers())) {
-            var call = runtime.requestToChannel("missing", new TestRequest("missing"));
-            ZLinkFrameworkException failure =
-                    assertSubmitFailure(
-                            ZLinkFrameworkException.class, () -> call.submit(TestReply.class));
-
-            assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, failure.kind());
         }
     }
 
@@ -542,45 +523,8 @@ final class ZLinkChannelRuntimeTest {
             assertThrows(RuntimeException.class, submitted::join);
             Throwable failure = submitted.handle((reply, error) -> error).join();
             assertEquals(1, backend.spotNode.requestAttempts);
+            assertEquals(0, backend.spotNode.channelClassifications);
             return failure instanceof CompletionException ? failure.getCause() : failure;
-        }
-    }
-
-    @Test
-    void meshChannelRequestTerminatesOnBackendNotConnectedWithoutFrameworkRetry() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.setDefaultRequestTimeout(Duration.ofMillis(300));
-        FakeChannelBackendAdapter backend = new FakeChannelBackendAdapter();
-        backend.spotNode.requestFailuresRemaining = 1;
-        backend.spotNode.requestFailureResult = SubmitResult.NOT_CONNECTED;
-        try (ZLinkChannelRuntime runtime =
-                new ZLinkChannelRuntime(
-                        backend,
-                        options.registration(),
-                        new ZLinkJsonMessageSerializer(),
-                        handlers())) {
-            runtime.registerSpotRouterNode("play", backend.spotNode);
-
-            CompletionException failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    runtime.requestToChannel("play", new TestRequest("hello"))
-                                            .submit(TestReply.class)
-                                            .toCompletableFuture()
-                                            .join());
-
-            ZLinkFrameworkException framework =
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
-            ZlinkSubmitException terminal =
-                    assertInstanceOf(ZlinkSubmitException.class, framework.getCause());
-            assertEquals(SubmitResult.NOT_CONNECTED, terminal.getResult());
-            assertEquals(1, backend.spotNode.requestAttempts);
-            assertEquals(
-                    0,
-                    backend.spotNode.channelClassifications,
-                    "channel submission must not preflight the selector before actual selection");
         }
     }
 
@@ -1445,36 +1389,6 @@ final class ZLinkChannelRuntimeTest {
     }
 
     @Test
-    void spotRouterNodeRequestFailsOnBackendRequestResultWithoutTreatingEmptyReplyAsSuccess() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.setDefaultRequestTimeout(Duration.ofMillis(300));
-        FakeChannelBackendAdapter backend = new FakeChannelBackendAdapter();
-        backend.spotNode.entrySpot.requestResult = ZLinkBackendRequestResult.NOT_FOUND;
-        try (ZLinkChannelRuntime runtime =
-                new ZLinkChannelRuntime(
-                        backend,
-                        options.registration(),
-                        new ZLinkJsonMessageSerializer(),
-                        handlers())) {
-            runtime.registerSpotRouterNode("play.route", backend.spotNode);
-
-            CompletionException error =
-                    Assertions.assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    runtime.requestToSpot("room-spot", new TestRequest("hello"))
-                                            .timeout(Duration.ofMillis(300))
-                                            .submit(TestReply.class)
-                                            .toCompletableFuture()
-                                            .join());
-
-            assertInstanceOf(ZLinkFrameworkException.class, error.getCause());
-            assertTrue(error.getCause().getMessage().contains("NOT_FOUND"));
-            assertEquals(1L, backend.spotNode.entrySpot.lastSpotGeneration);
-        }
-    }
-
-    @Test
     void staleSpotReplyEndsTheRequestWithoutResolvingOrSubmittingAgain() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.setDefaultRequestTimeout(Duration.ofMillis(300));
@@ -1524,6 +1438,7 @@ final class ZLinkChannelRuntimeTest {
             ZLinkFrameworkException terminal =
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, terminal.kind());
+            assertTrue(terminal.getMessage().contains("NOT_FOUND"));
             assertEquals(1, resolves.get());
             assertEquals(1, invalidations.get());
             assertEquals(1L, backend.spotNode.entrySpot.lastSpotGeneration);

@@ -394,9 +394,7 @@ int zlink::fq_t::recvpipe_internal (
                     if (!current_pipe->read (msg_))
                         break;
                 }
-                _more = false;
-                if (_active > 0)
-                    _current = (_current + 1) % _active;
+                end_record ();
             } else {
                 rc = msg_->init ();
                 errno_assert (rc == 0);
@@ -421,12 +419,8 @@ int zlink::fq_t::recvpipe_internal (
             if (pipe_)
                 *pipe_ = _pipes[_current];
             _more = (msg_->flags () & msg_t::more) != 0;
-            if (!_more) {
-                if (_active > 0)
-                    _current = (_current + 1) % _active;
-                else
-                    _current = 0;
-            }
+            if (!_more)
+                end_record ();
             return 0;
         }
 
@@ -456,6 +450,17 @@ int zlink::fq_t::recvpipe_internal (
     errno_assert (rc == 0);
     errno = EAGAIN;
     return -1;
+}
+
+zlink::pipe_t *zlink::fq_t::open_record_source ()
+{
+    return _more ? _pipes[_current] : NULL;
+}
+
+void zlink::fq_t::end_record ()
+{
+    _more = false;
+    _current = _active > 0 ? (_current + 1) % _active : 0;
 }
 
 bool zlink::fq_t::has_in ()

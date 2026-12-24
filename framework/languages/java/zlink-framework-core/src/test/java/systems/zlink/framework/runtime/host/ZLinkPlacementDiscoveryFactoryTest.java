@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locations.*;
@@ -14,6 +12,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.*;
 import java.time.Duration;
@@ -25,7 +24,7 @@ final class ZLinkPlacementDiscoveryFactoryTest {
     private static final AtomicInteger ACTORS = new AtomicInteger();
     private static final AtomicInteger SPOTS = new AtomicInteger();
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void actualFactoriesRunOnceAfterDiscoveryAndReadyObjectsBypassPlacement() throws Exception {
         ACTORS.set(0);
         SPOTS.set(0);
@@ -182,7 +181,7 @@ final class ZLinkPlacementDiscoveryFactoryTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void publicCreatesBeforeFirstPublicationCompleteAfterStartupDiscovery() throws Exception {
         ACTORS.set(0);
         SPOTS.set(0);

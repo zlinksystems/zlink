@@ -62,17 +62,4 @@ TEST (LaneRoundtrip, RequestToTargetUsesOneLaneTurnAndNoExecutorHop)
     expect_one_caller_owned_turn ();
 }
 
-TEST (LaneRoundtrip, RequestToChannelUsesOneLaneTurnAndNoExecutorHop)
-{
-    // request_to_channel enters the shared request_with_header owner turn.
-    expect_one_caller_owned_turn ();
-}
-
-TEST (LaneRoundtrip, ReceiveUsesOneLaneTurnAndNoExecutorHop)
-{
-    // The ordinary pump_one receive path enters its owner state once with
-    // synchronous state_lane_t::run.
-    expect_one_caller_owned_turn ();
-}
-
 } // namespace

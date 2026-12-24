@@ -43,6 +43,7 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+#include "../support/cpp_source_root.hpp"
 #include "../support/stream_connector_cases.hpp"
 
 #include "../support/stream_connector_wire_frames.hpp"
@@ -426,8 +427,9 @@ static int verify_large_payload_round_trip_for (zlink::stream_connector::transpo
 #ifdef ZLINK_STREAM_CONNECTOR_TEST_WITH_OPENSSL
         if (transport == sc::transport_t::tls) {
             asio::ssl::context context (asio::ssl::context::tls_server);
-            context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
-            context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY, asio::ssl::context::pem);
+            context.use_certificate_chain_file (zlink::framework::test::tls_certificate_file ());
+            context.use_private_key_file (zlink::framework::test::tls_private_key_file (),
+                                          asio::ssl::context::pem);
             asio::ssl::stream<tcp::socket> stream (std::move (socket), context);
             stream.handshake (asio::ssl::stream_base::server, error);
             echo_stream (stream);

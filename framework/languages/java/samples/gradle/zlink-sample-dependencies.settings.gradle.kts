@@ -58,6 +58,12 @@ if (packageMode) {
         }
         repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
         repositories {
+            // Packages that are not published yet, as in the tutorial and quickstart settings.
+            providers.gradleProperty("zlink.localPackageRoot")
+                .orElse(providers.environmentVariable("ZLINK_LOCAL_PACKAGE_ROOT"))
+                .orNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let { root -> maven { url = uri(file(root).resolve("maven")) } }
             mavenCentral()
         }
     }

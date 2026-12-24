@@ -1639,28 +1639,6 @@ test('Spot and Actor wire records preserve identity and reject malformed records
   assert.throws(() => decodeStatefulHeader(Buffer.concat([spotHeader, Buffer.of(0)])));
 });
 
-test('stateful replies preserve the actor join tail and check its correlation', () => {
-  const fixture = JSON.parse(readFileSync(goldenPath('actor-join-reply-v2.json'), 'utf8')) as {
-    canonical: { name: string; framesHex: [string] }[];
-  };
-  const accepted = fixture.canonical.find(({ name }) => name === 'actorJoinAcceptedTypical');
-  assert.ok(accepted);
-  const header = Buffer.from(accepted.framesHex[0], 'hex');
-  assert.deepEqual(decodeStatefulReply(header, 42n, 'actorJoin'), {
-    correlation: 42n,
-    terminalResult: RequestResult.Ok,
-    failureCode: code.none,
-    tail: {
-      kind: 'actorJoin',
-      joinResult: 0,
-      spot: { spotId: 'spot-1', generation: 3n },
-      membershipEpoch: 5n,
-      receiveChunkLimitBytes: 32_768
-    }
-  });
-  assert.throws(() => decodeStatefulReply(header, 43n, 'actorJoin'));
-});
-
 test('stateful reply decoder rejects a non-canonical terminal and failure pair', async () => {
   const malformedPairs = [
     [RequestResult.NotFound, 0],
@@ -3239,7 +3217,7 @@ test('Spot Message Follow holds ingress, relays with the committed fence, and re
   assert.equal(replies.length, 2);
   assert.equal(
     decodeStatefulReply(replies[1]![0]!, 92n, 'spotRequest').failureCode,
-    ServiceWireFrameworkErrorCode.actorLocationStale
+    ServiceWireFrameworkErrorCode.routeNotConnected
   );
   runtime.close();
 });

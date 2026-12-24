@@ -1760,7 +1760,8 @@ public sealed partial class StreamConnectorTests
             hookEntered.TrySetResult();
             releaseHook.Wait();
         });
-        var timeout = TimeSpan.FromSeconds(1);
+        // Each request only has to write its frame in this time.
+        var timeout = TimeSpan.FromMilliseconds(400);
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, new byte[] { 1 });
 
         try
@@ -3031,10 +3032,13 @@ public sealed partial class StreamConnectorTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var endpoint = (IPEndPoint)listener.LocalEndpoint;
+        var requestFailed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var server = Task.Run(async () =>
         {
             using var tcp = await listener.AcceptTcpClientAsync();
-            await Task.Delay(TimeSpan.FromSeconds(1));
+            await requestFailed.Task;
         });
 
         await using var connector = ZlinkStreamConnectorFactory.Create(
@@ -3059,6 +3063,7 @@ public sealed partial class StreamConnectorTests
                 .Timeout(TimeSpan.FromSeconds(5))
                 .Async()
         );
+        requestFailed.SetResult();
 
         Assert.Equal(ZlinkStreamErrorCode.Disconnected, exception.Error.Code);
         Assert.Contains("Heartbeat", exception.Error.Message, StringComparison.Ordinal);
@@ -3155,7 +3160,6 @@ public sealed partial class StreamConnectorTests
         {
             using var first = await listener.AcceptTcpClientAsync();
             first.Close();
-            await Task.Delay(TimeSpan.FromSeconds(1));
         });
 
         await using var connector = ZlinkStreamConnectorFactory.Create(

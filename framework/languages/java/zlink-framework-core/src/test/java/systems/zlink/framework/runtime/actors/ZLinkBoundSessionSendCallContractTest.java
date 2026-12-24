@@ -20,6 +20,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -108,7 +109,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                                 }));
         try {
             destroyAccepted.get(5, TimeUnit.SECONDS);
-            var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+            var destroyed = actors.destroy(publicRef(actors, ref)).toCompletableFuture();
             assertFalse(destroyed.isDone());
             assertEquals(0, closeRequests.get(), "close must wait for the Actor turn to finish");
 
@@ -185,7 +186,7 @@ final class ZLinkBoundSessionSendCallContractTest {
 
         // Retire the owner's record while the context still holds the session facade.
         available.set(hasCurrentBinding);
-        var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+        var destroyed = actors.destroy(publicRef(actors, ref)).toCompletableFuture();
         if (hasCurrentBinding) {
             closeStarted.get(5, TimeUnit.SECONDS);
             assertFalse(destroyed.isDone(), "destroy must await the current binding's close");
@@ -591,9 +592,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                             ZLinkStreamCodec.RAW,
                             ZLinkRelayMetadataPolicy.EMPTY);
 
-            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            actors.destroy(publicRef(actors, ref)).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertTrue(actors.localActor(ref.actorId()).isEmpty());
 
             assertAll(
@@ -653,9 +652,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                             ZLinkStreamCodec.RAW,
                             ZLinkRelayMetadataPolicy.EMPTY);
 
-            actors.destroyFromEntrySpot(ref.nodeRid(), actor)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            actors.destroy(publicRef(actors, ref)).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertAll(
                     () -> assertDisconnectNotFound(nativeSession),
                     () -> assertDisconnectNotFound(localSession),
@@ -695,7 +692,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             var original = createAndBindActor(actors, node, actorId);
             var originalRef = actors.currentRef(original);
             var oldHandle = original.context().boundSession();
-            actors.destroyFromEntrySpot(originalRef.nodeRid(), original)
+            actors.destroy(publicRef(actors, originalRef))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
 
@@ -729,6 +726,11 @@ final class ZLinkBoundSessionSendCallContractTest {
         } finally {
             actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /** The public ref for the Actor manager destroy, which waits for the destroy terminal. */
+    private static ActorRef publicRef(ZLinkActorRuntime actors, ZLinkBackendActorRef ref) {
+        return ZLinkActorRuntime.toPublicActorRef(ref, actors.meshName());
     }
 
     private static ZLinkActor createAndBindActor(
@@ -789,7 +791,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             var session = actor.context().boundSession();
             var teardown =
                     destroy
-                            ? actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                            ? actors.destroy(publicRef(actors, ref))
                             : actors.deactivateActorOnOwnershipLoss(actorId);
             try {
                 closeStarted.get(5, TimeUnit.SECONDS);

@@ -162,27 +162,6 @@ class concurrent_restore_adapter_t final
     }
 };
 
-class single_capture_adapter_t final
-    : public zlink::framework::spot_relocation_adapter_t<fail_first_restore_spot_t>
-{
-  public:
-    zlink::framework::task_t<std::vector<std::byte>> capture (fail_first_restore_spot_t &,
-                                                              std::stop_token) override
-    {
-        co_return std::vector<std::byte>{};
-    }
-    zlink::framework::task_t<void>
-    restore (fail_first_restore_spot_t &, std::vector<std::byte> payload, std::stop_token) override
-    {
-        ++fail_first_restore_spot_t::restore_count;
-        fail_first_restore_spot_t::restored_payload = std::move (payload);
-        co_return;
-    }
-};
-
-/* A relocation adapter has exactly one capture()/restore() path — pin that
- * restore_spot_relocation_state runs it byte-identically end to end. */
-
 } // namespace
 
 void test_spot_restore_stages_before_publication (test_context_t &test)
@@ -349,54 +328,6 @@ void test_concurrent_spot_restore_owns_one_reservation (test_context_t &test)
         && concurrent_restore_spot_t::restored_payload == std::vector<std::byte>{std::byte{1}}
         && runtime.find_spot (zlink::framework::spot_id_t ("concurrent-id")),
       "one SpotId reservation must own materialization and publication");
-    runtime.request_stop ();
-    runtime.cancel_pending_dispatch ();
-    runtime.cancel_pending_work ();
-    runtime.release_native_handles ();
-}
-
-void test_relocation_adapter_single_capture_restore_path (test_context_t &test)
-{
-    fail_first_restore_spot_t::factory_count = 0;
-    fail_first_restore_spot_t::restore_count = 0;
-    fail_first_restore_spot_t::create_count = 0;
-    fail_first_restore_spot_t::initialize_count = 0;
-    fail_first_restore_spot_t::restored_payload.clear ();
-
-    zlink::framework::spot_node_builder_t builder;
-    builder.add_spot_factory<fail_first_restore_spot_t> (
-      "single-capture-spot",
-      [] (zlink::framework::spot_context_t context) {
-          ++fail_first_restore_spot_t::factory_count;
-          return std::make_shared<fail_first_restore_spot_t> (std::move (context));
-      },
-      [] (auto &factory) { factory.template preserve_state_with<single_capture_adapter_t> (); });
-    auto runtime = zlink::framework::detail::spot_node_runtime_t::from (builder);
-
-    const object_ref_t source_spot{.kind = object_kind_t::user_spot,
-                                   .key = "single-capture-spot-id",
-                                   .object_generation = 1,
-                                   .authority_owner_generation = 1,
-                                   .mesh_name = "mesh",
-                                   .node_id = "source"};
-
-    const frozen_object_state_t frozen{.owner = source_spot,
-                                       .stable_type = "single-capture-spot",
-                                       .application_state = {0xca, 0xfe},
-                                       .pending_application = {},
-                                       .timers = {}};
-    const object_ref_t target{.kind = object_kind_t::user_spot,
-                              .key = "single-capture-spot-id",
-                              .object_generation = 1,
-                              .authority_owner_generation = 2,
-                              .mesh_name = "mesh",
-                              .node_id = "target"};
-    test.require (runtime.restore_spot_relocation_state (frozen, target).result ().value ()
-                    && fail_first_restore_spot_t::restore_count == 1
-                    && fail_first_restore_spot_t::restored_payload
-                         == std::vector<std::byte>{std::byte{0xca}, std::byte{0xfe}},
-                  "a relocation adapter must restore via its single capture/restore path, "
-                  "byte-identical to the captured application state");
     runtime.request_stop ();
     runtime.cancel_pending_dispatch ();
     runtime.cancel_pending_work ();

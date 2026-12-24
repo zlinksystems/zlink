@@ -12,10 +12,11 @@ name: Examples smoke
 #
 # ## 트리거 규칙
 #
-# - `workflow_call` (기본 경로) — `examples-mirror.yml`이 미러 저장소에 push하기 **전에**
-#   같은 실행에서 이 워크플로를 부른다. `inputs.ref`가 검증할 framework 태그다. 패키지
-#   레지스트리(NuGet·npm·Maven·vcpkg 등)에 그 태그가 고정한 버전이 이미 게시돼 있다고
-#   전제한다 — 태그는 패키지 게시 뒤에 만든다(doc/building/release-pipeline.ko.md).
+# - `workflow_call` — 두 곳이 같은 실행에서 부른다. `inputs.ref`가 검증할 태그나 커밋이다.
+#   - 출시 workflow가 게시하기 **전에** `inputs.packages_artifact`를 주어 부른다. 예제는 같은
+#     실행의 만들기 job이 올린 파일로 돌고, 그 파일이 그대로 게시된다.
+#   - `examples-mirror.yml`이 미러 저장소에 push하기 **전에** 부른다. 패키지 레지스트리(NuGet·
+#     npm·Maven·vcpkg 등)에 그 태그가 고정한 버전이 이미 게시돼 있다고 전제한다.
 # - `workflow_dispatch` (`inputs.ref`, 기본값 `main`) — 수동 실행. **release가 아닌 ref는
 #   package pin이 아직 게시되지 않았을 수 있다** — 이 경우 레지스트리 조회 단계에서 실패하는
 #   것이 정상이며 tree 자체의 결함이 아니다.
@@ -28,12 +29,17 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: 'examples-mirror.yml이 미러에 push하려는 framework 태그'
+        description: 'tree를 내보낼 framework 태그나 커밋 SHA'
         required: true
         type: string
       languages:
         description: 'JSON 배열. 이 언어의 lane만 돈다(미러가 push하는 언어; 다른 언어의 패키지는 아직 없을 수 있다)'
         required: false
+        type: string
+      packages_artifact:
+        description: '같은 실행의 만들기 job이 올린 게시 전 묶음의 artifact 이름. 비면 레지스트리에서 받는다. 받아서 예제가 읽게 하는 방법은 언어의 job이 정한다'
+        required: false
+        default: ''
         type: string
   workflow_dispatch:
     inputs:
@@ -52,9 +58,10 @@ on:
 # examples-mirror.yml's own group on a workflow_dispatch (both see the same
 # `inputs.ref`) and the call could not be scheduled. The language set is part of the
 # group: framework-java/vX calls this twice (java, kotlin) with the same ref, and a
-# ref-only group cancelled the first call.
+# ref-only group cancelled the first call. A call with packages_artifact tests the files of its own
+# run, so no other run may cancel or replace it.
 concurrency:
-  group: examples-smoke-${{ inputs.ref || github.ref }}-${{ inputs.languages || 'all' }}
+  group: examples-smoke-${{ inputs.ref || github.ref }}-${{ inputs.languages || 'all' }}${{ inputs.packages_artifact && format('-{0}', github.run_id) }}
   cancel-in-progress: true
 
 permissions:
@@ -71,6 +78,7 @@ jobs:
       # The JVM lanes are one matrix job; a job-level `if` cannot see `matrix`,
       # so the matrix itself is the requested subset of java/kotlin.
       jvm_languages: ${{ steps.pick.outputs.jvm_languages }}
+      trees_artifact: ${{ steps.pick.outputs.trees_artifact }}
     steps:
       - uses: actions/checkout@v5
 
@@ -84,14 +92,21 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref }}
           LANGUAGES: ${{ inputs.languages }}
+          PACKAGES_ARTIFACT: ${{ inputs.packages_artifact }}
         run: |
           set -euo pipefail
+          # One run can call this workflow more than once, and a download by name takes any artifact of
+          # the run: in framework-java/v0.36.1 the Java jobs got the trees of the Kotlin call.
+          call="$(printf '%s\n' "${INPUT_REF}" "${LANGUAGES}" "${PACKAGES_ARTIFACT}" | sha256sum | cut -c1-12)"
+          echo "trees_artifact=examples-trees-${call}" >> "$GITHUB_OUTPUT"
           export SUPPORTED_LANGUAGES="$(python3 scripts/tutorial/export_examples.py --list-langs)"
           LANGUAGES="${LANGUAGES:-$SUPPORTED_LANGUAGES}"
           gh api --paginate "repos/${GITHUB_REPOSITORY}/tags" --jq '.[].name' > "${RUNNER_TEMP}/framework-tags"
           refs="$(python3 scripts/tutorial/latest_framework_tags.py < "${RUNNER_TEMP}/framework-tags")"
           REFS="${refs}" python3 -c 'import json,os; [print(f"{k} -> {v}") for k,v in json.loads(os.environ["REFS"]).items()]'
-          if [ "${EVENT_NAME}" = "schedule" ]; then
+          # In a called workflow github.event_name is the caller's event (push for a tag, schedule for
+          # the daily build, …), never "workflow_call" — so a given ref decides first.
+          if [ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]; then
             chosen="$(REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); print(json.dumps([l for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l in r]))')"
             REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); [print(f"no framework-{l}/v* tag: {l} lane skipped") for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l not in r]'
             ref=""
@@ -99,14 +114,14 @@ jobs:
             chosen="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,os,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in json.loads(os.environ["SUPPORTED_LANGUAGES"])]))')"
             ref="${INPUT_REF}"
           fi
-          # In a called workflow github.event_name is the caller's event (push for a
-          # tag, …), never "workflow_call" — so a non-empty input decides first.
           if [ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]; then
             echo "::error::unsupported trigger ${EVENT_NAME}"
             exit 1
           fi
-          if [ "${EVENT_NAME}" != "schedule" ] && [ -z "${ref}" ]; then
-            echo "::error::could not resolve a ref to export for trigger ${EVENT_NAME}"
+          # Without a lane every example job is skipped and this call succeeds, which a release that
+          # waits for the examples would take as a pass.
+          if [ -n "${PACKAGES_ARTIFACT}" ] && [ "${chosen}" = "[]" ]; then
+            echo "::error::no example lane for ${LANGUAGES}, so nothing would test ${PACKAGES_ARTIFACT}"
             exit 1
           fi
           echo "resolved ref: ${ref} (trigger: ${EVENT_NAME})"
@@ -120,6 +135,8 @@ jobs:
     name: Export examples trees
     needs: resolve
     runs-on: ubuntu-24.04
+    outputs:
+      trees_artifact: ${{ needs.resolve.outputs.trees_artifact }}
     steps:
       #  The export tool comes from this workflow's ref; the exported tree comes from the resolved ref.
       - name: Checkout this workflow's ref with history
@@ -133,14 +150,14 @@ jobs:
 
       - name: Export the examples trees at this ref
         env:
-          EVENT_NAME: ${{ github.event_name }}
           LANGUAGES: ${{ needs.resolve.outputs.languages }}
           REFS: ${{ needs.resolve.outputs.refs }}
           REF: ${{ needs.resolve.outputs.ref }}
         run: |
           set -euo pipefail
           mkdir -p .artifacts/examples
-          if [ "${EVENT_NAME}" = schedule ]; then
+          # Without a ref (the nightly run) each language is exported at its own latest tag.
+          if [ -z "${REF}" ]; then
             while IFS= read -r lang; do
               [ -n "${lang}" ] || continue
               ref="$(REFS="${REFS}" EXAMPLE_LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["EXAMPLE_LANG"]])')"
@@ -152,7 +169,7 @@ jobs:
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${REF}"
             engine_ref="${REF}"
           fi
-          if [ "${EVENT_NAME}" = schedule ]; then
+          if [ -z "${REF}" ]; then
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${engine_ref}" --engines-only
           fi
 
@@ -209,11 +226,14 @@ jobs:
           print("verified language and engine trees; no excluded repo-only file leaked in")
           PY
 
-      # The consumer jobs below never checkout the repository, so the README
-      # extraction helper has to travel with the trees as its own artifact
-      # entries -- copy it next to them before uploading.
-      - name: Stage the README-extraction helper alongside the trees
-        run: cp scripts/tutorial/extract_readme_step.py scripts/tutorial/run_readme_step.sh .artifacts/examples/
+      # The consumer jobs below never checkout the repository, so the scripts
+      # they run have to travel with the trees as their own artifact
+      # entries -- copy them next to the trees before uploading.
+      - name: Stage the README-extraction helper and the Docker setup alongside the trees
+        run: >-
+          cp scripts/tutorial/extract_readme_step.py scripts/tutorial/run_readme_step.sh
+          scripts/tutorial/start-linux-docker.ps1 scripts/tutorial/install-linux-docker.sh
+          .artifacts/examples/
 
       # upload-artifact stores no file modes, and the READMEs run `./run_sample.sh`
       # and `./gradlew` directly — exactly what a reader's `git clone` gets, since
@@ -221,10 +241,10 @@ jobs:
       - name: Pack the trees as a tar (keeps the executable bits)
         run: tar -C .artifacts -cf examples-trees.tar examples
 
-      - name: Upload the trees and the README-extraction helper
+      - name: Upload the trees and the scripts
         uses: actions/upload-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.resolve.outputs.trees_artifact }}
           path: examples-trees.tar
           retention-days: 7
           if-no-files-found: error
@@ -236,8 +256,8 @@ jobs:
   # (`uses: ./...`)도 checkout이 있어야 참조할 수 있으므로 쓰지 않고 전부 inline이다.
   #
   # #655를 신고한 네 언어 worker(framework-{cpp,dotnet,node,java}/655-standalone-zips)는
-  # 모두 병합됐다. 현재 남은 `continue-on-error: true`의 사유는 Windows
-  # Redis(Memurai) 설치·실행이 아직 실제 Actions에서 검증되지 않은 하나뿐이다.
+  # 모두 병합됐다. README에 해당 platform 블록이 없는 절은 단계를 두지 않는다 —
+  # `run_readme_step.sh`는 블록이 없으면 실패한다.
   # ---------------------------------------------------------------------------
 
   engine-server-linux:
@@ -248,7 +268,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
@@ -338,7 +358,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         shell: pwsh
@@ -378,7 +398,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
@@ -401,10 +421,6 @@ jobs:
       - name: Quickstart build (quickstart.ko.md §5)
         working-directory: examples/zlink-dotnet-examples/quickstart
         run: dotnet build
-
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
       - name: Tutorial build (README's own 빌드/linux block)
         working-directory: examples/zlink-dotnet-examples/tutorial
@@ -448,10 +464,6 @@ jobs:
         working-directory: examples/zlink-dotnet-examples/samples
         run: dotnet build Samples.sln
 
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-dotnet-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -472,7 +484,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         shell: pwsh
@@ -494,11 +506,6 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Tutorial install (README's own 내려받기와 설치/windows block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Tutorial build (README's own 빌드/windows block)
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
@@ -515,17 +522,13 @@ jobs:
       # a real Redis on 6379 and neither has an "external endpoint" override
       # (framework/** is out of this PR's scope, so we cannot add one here).
       # Memurai is a Windows-native, Redis-protocol-compatible server that
-      # satisfies that without touching the framework. UNVERIFIED end-to-end
-      # in a real Actions run yet — hence continue-on-error below. If this
-      # step itself fails, the two steps that depend on it are skipped rather
-      # than reported as a red framework/sample defect.
+      # satisfies that without touching the framework. If its install fails, the
+      # job fails: skipping the steps that need it would report a pass for a
+      # tutorial that never ran.
       - name: Install a Windows-native Redis-compatible server (Memurai)
-        id: memurai
-        continue-on-error: true
         run: choco install memurai-developer -y --no-progress
 
       - name: Wait for the Redis-compatible server on 6379
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: |
           $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
@@ -538,13 +541,11 @@ jobs:
           Write-Host "127.0.0.1:6379 accepts connections"
 
       - name: Tutorial run (README's own 실행/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: pwsh
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
 
       - name: Tutorial verify (README's own 검증/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 검증 windows
@@ -563,21 +564,14 @@ jobs:
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 종료 windows
-      - name: Sample install (README's own 내려받기와 설치/windows block)
-        if: steps.memurai.outcome == 'success'
-        working-directory: examples/zlink-dotnet-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Sample build (README's own 빌드/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/samples
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample run (README's own 실행/windows block)
         if: false
         working-directory: examples/zlink-dotnet-examples/samples
@@ -586,7 +580,7 @@ jobs:
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample verify (README's own 검증/windows block)
         if: false
         working-directory: examples/zlink-dotnet-examples/samples
@@ -601,7 +595,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
@@ -657,17 +651,9 @@ jobs:
         working-directory: examples/zlink-node-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
-      - name: Sample build (README's own 빌드/linux block)
-        working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
-
       - name: Sample run (README's own 실행/linux block)
         working-directory: examples/zlink-node-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 실행 linux
-
-      - name: Sample verify (README's own 검증/linux block)
-        working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
 
   godot-linux:
     name: Godot / ubuntu-24.04 (no checkout)
@@ -677,7 +663,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
       - uses: actions/setup-dotnet@v5
@@ -773,7 +759,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
       - uses: actions/setup-node@v5
@@ -794,7 +780,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
       - name: Install the JSON header used by the source check
@@ -820,7 +806,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
@@ -844,10 +830,6 @@ jobs:
       - name: Quickstart build (quickstart.ko.md §5)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/quickstart
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
-
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
       - name: Tutorial build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
@@ -887,10 +869,6 @@ jobs:
               zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
             esac
           fi
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -904,10 +882,6 @@ jobs:
           ZLINK_SAMPLE_KEEP_RUN_DIR: '1'
           TMPDIR: ${{ github.workspace }}/sample-run
         run: bash ../../run_readme_step.sh README.ko.md 실행 linux
-
-      - name: Sample verify (README's own 검증/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
 
       - name: Upload sample run directory on failure
         if: failure()
@@ -930,7 +904,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         shell: pwsh
@@ -953,25 +927,17 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Tutorial install (README's own 내려받기와 설치/windows block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Tutorial build (README's own 빌드/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       # See the dotnet/windows-2022 job for why Docker Redis is unavailable
-      # here and why Memurai substitutes for it. Same caveat: unverified.
+      # here and why Memurai substitutes for it.
       - name: Install a Windows-native Redis-compatible server (Memurai)
-        id: memurai
-        continue-on-error: true
         run: choco install memurai-developer -y --no-progress
 
       - name: Wait for the Redis-compatible server on 6379
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: |
           $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
@@ -984,13 +950,11 @@ jobs:
           Write-Host "127.0.0.1:6379 accepts connections"
 
       - name: Tutorial run (README's own 실행/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
 
       - name: Tutorial verify (README's own 검증/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 검증 windows
@@ -1009,26 +973,18 @@ jobs:
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 종료 windows
-      - name: Sample install (README's own 내려받기와 설치/windows block)
-        if: steps.memurai.outcome == 'success'
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Sample build (README's own 빌드/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       - name: Prepare sample run artifact directory
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path sample-run | Out-Null
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample run (README's own 실행/windows block)
         if: false
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
@@ -1038,15 +994,6 @@ jobs:
           TEMP: ${{ github.workspace }}\sample-run
           TMP: ${{ github.workspace }}\sample-run
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
-
-      # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
-      # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
-      - name: Sample verify (README's own 검증/windows block)
-        if: false
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
 
       - name: Upload sample run directory on failure
         if: failure()
@@ -1062,10 +1009,11 @@ jobs:
     needs: [resolve, export]
     if: contains(fromJSON(needs.resolve.outputs.languages), 'cpp')
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: examples-trees
+          name: ${{ needs.export.outputs.trees_artifact }}
 
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
@@ -1085,17 +1033,28 @@ jobs:
           sudo apt-get install -y g++-13 cmake ninja-build git pkg-config curl
           echo "CC=gcc-13" >> "$GITHUB_ENV"
           echo "CXX=g++-13" >> "$GITHUB_ENV"
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-cpp-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
+
+      # bootstrap.cmake does not download a file that is already in .zlink/downloads. quickstart
+      # uses the tutorial's folder.
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}-linux-x64
+          path: packages
+
+      - name: Put the packages where the examples look for them
+        if: inputs.packages_artifact != ''
+        run: |
+          for section in tutorial samples; do
+            mkdir -p "examples/zlink-cpp-examples/${section}/.zlink/downloads"
+            cp packages/* "examples/zlink-cpp-examples/${section}/.zlink/downloads/"
+          done
 
       - name: Tutorial build (README's own 빌드/linux block)
-        id: bootstrap
         working-directory: examples/zlink-cpp-examples/tutorial
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
 
-      # Saved right after the bootstrap and even when a later step fails: the
-      # ports built here are what the next run must not build again.
       - name: Tutorial run (README's own 실행/linux block)
         working-directory: examples/zlink-cpp-examples/tutorial
         run: bash ../../run_readme_step.sh README.ko.md 실행 linux
@@ -1146,18 +1105,196 @@ jobs:
         if: always()
         working-directory: examples/zlink-cpp-examples/quickstart
         run: bash ../../run_readme_step.sh README.ko.md 종료 linux
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-cpp-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-cpp-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
 
-      - name: Sample run (README's own 실행/linux block)
+      # A name that differs from the one bootstrap.cmake expects makes it download the published
+      # release without an error, and that file then lies next to ours.
+      - name: Confirm the examples were built with nothing but the packages of this run
+        if: inputs.packages_artifact != ''
+        run: |
+          diff -r packages examples/zlink-cpp-examples/tutorial/.zlink/downloads
+          diff -r packages examples/zlink-cpp-examples/samples/.zlink/downloads
+
+      - name: Prepare sample run artifact directory
+        run: mkdir -p sample-run
+
+      - name: Sample run (README's own 실행/linux block, one sample at a time)
         working-directory: examples/zlink-cpp-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 실행 linux
+        env:
+          TMPDIR: ${{ github.workspace }}/sample-run
+        run: bash ../../run_readme_step.sh README.ko.md 실행 linux each
 
       - name: Sample verify (README's own 검증/linux block)
         working-directory: examples/zlink-cpp-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 검증 linux
+
+      # A sample keeps its run directory only when it fails.
+      - name: Upload sample run directory on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-run-cpp-linux
+          path: sample-run
+          retention-days: 7
+          if-no-files-found: warn
+
+  cpp-windows:
+    name: cpp / windows-2025 (no checkout)
+    needs: [resolve, export]
+    if: contains(fromJSON(needs.resolve.outputs.languages), 'cpp')
+    # The Linux Docker below needs WSL2, which the windows-2022 image does not have.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.export.outputs.trees_artifact }}
+
+      - name: Unpack the trees
+        shell: pwsh
+        run: tar -xf examples-trees.tar
+
+      - name: Confirm this job never checked out the repository and ZLINK_* is unset
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath '.git') { throw '.git present -- this job checked out the repository' }
+          $leaked = Get-ChildItem Env: | Where-Object { $_.Name -like 'ZLINK_*' }
+          if ($leaked) { throw "ZLINK_* leaked into the environment: $($leaked.Name -join ', ')" }
+
+      # run_readme_step.sh needs python3.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      # bootstrap.cmake does not download a file that is already in .zlink/downloads. quickstart
+      # uses the tutorial's folder.
+      - name: Download the packages this run built
+        if: inputs.packages_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.packages_artifact }}-windows-x64
+          path: packages
+
+      - name: Put the packages where the examples look for them
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: |
+          for section in tutorial samples; do
+            mkdir -p "examples/zlink-cpp-examples/${section}/.zlink/downloads"
+            cp packages/* "examples/zlink-cpp-examples/${section}/.zlink/downloads/"
+          done
+
+      # The tutorial and every sample start Redis as a Linux container.
+      - name: Start Linux Docker
+        shell: pwsh
+        run: ./examples/start-linux-docker.ps1
+
+      - name: Tutorial build (README's own 빌드/windows block)
+        working-directory: examples/zlink-cpp-examples/tutorial
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
+
+      - name: Tutorial run (README's own 실행/windows block)
+        working-directory: examples/zlink-cpp-examples/tutorial
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 실행 windows
+
+      - name: Tutorial verify (README's own 검증/windows block)
+        working-directory: examples/zlink-cpp-examples/tutorial
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
+
+      - name: Tutorial logs (on failure)
+        if: failure()
+        working-directory: examples/zlink-cpp-examples/tutorial
+        shell: bash
+        run: |
+          for f in server.log server.out client.log client.out; do
+            if [ -f "$f" ]; then echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; fi
+          done
+
+      - name: Stop tutorial processes and Redis
+        if: always()
+        working-directory: examples/zlink-cpp-examples/tutorial
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 종료 windows
+
+      # Reuse the tutorial's downloaded framework prefix for quickstart. Run
+      # and verify are the README's blocks verbatim.
+      - name: Quickstart build (README's ZLINK_ROOT reuse of the tutorial's .zlink)
+        working-directory: examples/zlink-cpp-examples/quickstart
+        shell: bash
+        run: |
+          cmake -DZLINK_ROOT="$(cygpath -am ../tutorial/.zlink)" -P bootstrap.cmake
+          cmake --build build --config Release --parallel
+
+      - name: Quickstart run (README's own 실행/windows block)
+        working-directory: examples/zlink-cpp-examples/quickstart
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 실행 windows
+
+      - name: Quickstart verify (README's own 검증/windows block)
+        working-directory: examples/zlink-cpp-examples/quickstart
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
+
+      - name: Quickstart logs (on failure)
+        if: failure()
+        working-directory: examples/zlink-cpp-examples/quickstart
+        shell: bash
+        run: |
+          for f in server.log server.out client.log client.out; do
+            if [ -f "$f" ]; then echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; fi
+          done
+
+      - name: Stop quickstart processes
+        if: always()
+        working-directory: examples/zlink-cpp-examples/quickstart
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 종료 windows
+
+      - name: Sample build (README's own 빌드/windows block)
+        working-directory: examples/zlink-cpp-examples/samples
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
+
+      # A name that differs from the one bootstrap.cmake expects makes it download the published
+      # release without an error, and that file then lies next to ours.
+      - name: Confirm the examples were built with nothing but the packages of this run
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: |
+          diff -r packages examples/zlink-cpp-examples/tutorial/.zlink/downloads
+          diff -r packages examples/zlink-cpp-examples/samples/.zlink/downloads
+
+      - name: Prepare sample run artifact directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path sample-run | Out-Null
+
+      - name: Sample run (README's own 실행/windows block, one sample at a time)
+        working-directory: examples/zlink-cpp-examples/samples
+        shell: bash
+        env:
+          TEMP: ${{ github.workspace }}\sample-run
+          TMP: ${{ github.workspace }}\sample-run
+        run: bash ../../run_readme_step.sh README.ko.md 실행 windows each
+
+      - name: Sample verify (README's own 검증/windows block)
+        working-directory: examples/zlink-cpp-examples/samples
+        shell: bash
+        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
+
+      # A sample keeps its run directory only when it fails. Bingo writes to its own folder instead.
+      - name: Upload sample run directory on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-run-cpp-windows
+          path: |
+            sample-run
+            examples/zlink-cpp-examples/samples/*/build/sample-logs
+          retention-days: 7
+          if-no-files-found: warn

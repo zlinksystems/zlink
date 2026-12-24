@@ -154,9 +154,8 @@ int actor_typed_wire_header_contract ()
 
 int actor_reply_framing_vectors ()
 {
-    const auto root = zlink::framework::test::repository_root ();
-    const auto relative = "framework/runtime/conformance/actor-reply-framing-v1.json";
-    std::ifstream input (root / relative);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/actor-reply-framing-v1.json"));
     if (!input)
         return 1;
     const auto fixture = nlohmann::json::parse (input);
@@ -186,9 +185,8 @@ int actor_reply_framing_vectors ()
 int actor_error_payload_vectors ()
 {
     using namespace zlink::framework;
-    const auto root = zlink::framework::test::repository_root ();
-    const auto relative = "framework/runtime/conformance/actor-error-payload-v1.json";
-    std::ifstream input (root / relative);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/actor-error-payload-v1.json"));
     if (!input)
         return 1;
     const auto fixture = nlohmann::json::parse (input);

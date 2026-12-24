@@ -8,8 +8,11 @@ if [[ $# -ne 2 ]]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 package_mode=false
+package_root=()
 if [[ "${ZLINK_PERF_PACKAGE_SOURCE:-}" == published ]]; then
   package_mode=true
+  # Published packages only: an empty property overrides an inherited ZLINK_LOCAL_PACKAGE_ROOT.
+  package_root=(-Pzlink.localPackageRoot=)
 fi
 exec "${SCRIPT_DIR}/../../gradlew" --project-dir "$1" "$2" -q \
-  "-Pzlink.frameworkVersion=${ZLINK_PERF_FRAMEWORK_VERSION:-}" "-Pzlink.samples.packageMode=${package_mode}"
+  "-Pzlink.frameworkVersion=${ZLINK_PERF_FRAMEWORK_VERSION:-}" "-Pzlink.samples.packageMode=${package_mode}" "${package_root[@]}"

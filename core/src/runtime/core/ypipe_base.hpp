@@ -65,6 +65,11 @@ template <typename T> class ypipe_base_t
     //  one; an empty probe must leave the reader awake.
     virtual bool probe_if_published (void (*fn_) (const T &, void *),
                                      void *userdata_) = 0;
+    //  Inspect, from the front, the items the reader has already prefetched
+    //  until fn_ returns false. Neither extends the prefetched range nor
+    //  publishes the sleep marker. Returns false when the range ended first.
+    virtual bool visit_prefetched (bool (*fn_) (const T &, void *),
+                                   void *userdata_) = 0;
     virtual ypipe_read_result_t
     read_if (T *value_, bool (*fn_) (const T &, void *), void *userdata_,
              bool *prefetched_batch_exhausted_ = NULL) = 0;

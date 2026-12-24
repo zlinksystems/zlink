@@ -1275,6 +1275,8 @@ public sealed partial class LocationRuntimeTests
             transport.ReleaseCutoverSend.TrySetResult();
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
+            // The discarded target never commits, so the source would settle until the deadline.
+            await source.Runtime.ForceStopAsync(CancellationToken.None);
         }
     }
 

@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -13,6 +11,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -29,12 +28,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 final class ZLinkPendingStreamAdmissionTerminationTest {
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void socketCloseTerminatesPendingPush() throws Exception {
         exercise(true, Set.of(SubmitResult.TERMINATED));
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void peerDisconnectTerminatesPendingPush() throws Exception {
         // Core's completion table ends a pending send with NOT_FOUND when the RID is removed
         // and NOT_CONNECTED when the STREAM connection closes; a peer disconnect does both and

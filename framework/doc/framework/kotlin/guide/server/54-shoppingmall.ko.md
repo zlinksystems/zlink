@@ -101,7 +101,9 @@ idempotency key가 같은 시작 요청을 같은 주문으로 연결하므로 �
 
 workflow로 가는 요청은 모두 같은 형태다 — `OrderId`를 Spot id로, Instance Spot type과 mesh를
 함께 적는다. 그 id의 Spot이 없으면 첫 요청이 eligible node 중 한 곳에 만들고, 있으면 현재
-owner가 받는다.
+owner가 받는다. 이 요청이 `Unavailable`이나 `ShuttingDown`으로 끝나면 `CommerceApi`는
+[시나리오 §7.1](../../../common/sample/event/shoppingmall.ko.md#71-주문-시작과-성공-처리)에 따라 1.5초 뒤
+같은 내용으로 한 번만 더 요청한다.
 
 `Server/CommerceApi/src/main/kotlin/systems/zlink/samples/kotlin/shoppingmall/server/commerceapi/OrderWorkflowRouter.kt`
 

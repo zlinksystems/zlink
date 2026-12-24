@@ -321,8 +321,12 @@ public sealed partial class EntrySpotActorDispatchTests
                 Path.Combine(flowDirectory, $"session-bound-shutdown-{Guid.NewGuid():N}.flow")
             )
             : null;
+        var time = new ControllableTimeProvider();
         var (runtime, _, actorRef, original, state, sessionNode) =
-            await CreateDuplicateBindFixtureAsync(messageFlowMode: ZLinkDiagnosticsLevel.Normal);
+            await CreateDuplicateBindFixtureAsync(
+                callbackTime: time,
+                messageFlowMode: ZLinkDiagnosticsLevel.Normal
+            );
         var shutdownBudget = TimeSpan.FromSeconds(2);
         var observationBudget = shutdownBudget + TimeSpan.FromSeconds(5);
         var shutdownToken = runtime.ShutdownToken;
@@ -358,14 +362,22 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var startedAt = Stopwatch.GetTimestamp();
-            var deadline = DateTimeOffset.UtcNow + shutdownBudget;
+            var waiting = time.WaitForNextTimerAsync(shutdownBudget);
             var stop = runtime
                 .StopAsync(
-                    deadline,
-                    Stopwatch.GetElapsedTime(0) + shutdownBudget,
+                    time.GetUtcNow() + shutdownBudget,
+                    time.GetElapsedTime(0) + shutdownBudget,
                     CancellationToken.None
                 )
                 .AsTask();
+            try
+            {
+                await waiting.WaitAsync(observationBudget);
+            }
+            finally
+            {
+                time.Advance(shutdownBudget);
+            }
             Exception? stopError;
             try
             {

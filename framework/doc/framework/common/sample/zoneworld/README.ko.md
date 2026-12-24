@@ -508,8 +508,9 @@ failover가 아니다.
 
 relocation 중 bound session route 갱신이 seal timeout 안에 적용되지 않으면 Framework는
 physical connection을 닫는다. client의 관측 결과는 WebSocket close이며, client는 재연결 후
-JoinWorld를 다시 수행한다(같은 PlayerId로 기존 Actor에 재바인딩). 이 실패 경로는 §9.1의
-self-check 항목으로 관측한다.
+JoinWorld를 다시 수행한다(같은 PlayerId로 기존 Actor에 재바인딩). 이 실패 경로는 이 샘플의
+self-check에 넣지 않으며, Framework의 시험
+[ST-E1C](../../e2e/config-10-spot-actor-relocation.ko.md#st-e1c-session-route-update와-seal-timeout)가 확인한다.
 
 "crash replacement"는 같은 NodeId로 **새 process(새 transport RID)** 를 시작해 새 object를
 수용할 수 있게 되는 것을 뜻한다. 이전 Ready owner가 소유하던 object의 자동 복원·재생성이
@@ -678,7 +679,6 @@ self-check 시나리오 ID(`ZW-*`)는 의도별 계열로 묶인다. 각 계열�
 | ZW-B5 | B2 | 이전 owner route로 one-way probe | committed target에서 정확히 1회 처리(Follow), 재제출 없음 |
 | ZW-B6 | B2 | 이전 owner route로 request probe | operation id·generation·payload·reply route 보존, source Store 재조회·hidden retry 없음 |
 | ZW-B7 | B2 | 역방향 이동으로 원래 owner 복귀(A→B→A) | 동일 identity·binding 유지 |
-| ZW-B8 | B2 가능 상태 | runner가 session route 갱신 전달을 seal timeout 이상 지연/차단(주입) 후 경계 이동 | Framework가 physical connection을 닫음(WebSocket close 관측), client 재연결·JoinWorld 재수행으로 같은 PlayerId의 기존 Actor에 재바인딩(§7.5) |
 | ZW-C1 | 기본 | Ops WatchNodesReq | 두 ZoneNode의 Registered·Connected 각각 정확 |
 | ZW-C2 | C1 | ZoneNode 정상 종료 | Connected=false 관측(runtime event, polling 아님) |
 | ZW-C3 | C2 | report TTL 15초 경과 | Registered=false 관측(§2.2 TTL 규칙) |

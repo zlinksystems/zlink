@@ -3926,6 +3926,16 @@ internal sealed partial class ZLinkFrameworkRuntime
             actorState,
             () =>
             {
+                // A fenced Actor starts no handler, so its queue cannot answer the held requests.
+                if (
+                    actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+                    && actorState.NativeActorRef is { } source
+                )
+                    return RejectHeldRelocationFramesAsync(
+                        actorState,
+                        source,
+                        onlyIfCapturing: true
+                    );
                 actorState.Handoff.AbortCapture(
                     (frame, start) =>
                         AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
@@ -3940,30 +3950,32 @@ internal sealed partial class ZLinkFrameworkRuntime
     ) =>
         ReopenRelocatedAsync(
             actorState,
-            () =>
-                RejectHeldRelocationFramesAsync(
-                    sourceActorRef,
-                    actorState.Handoff.ExpireSourceCapture(sourceActorRef),
-                    new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
-                    )
-                )
+            () => RejectHeldRelocationFramesAsync(actorState, sourceActorRef)
         );
 
+    /// <summary>
+    /// Ends the capture of a source whose owner lease ended. Each request that it still holds gets
+    /// one Unavailable on its own reply route (relocation flow §4.4).
+    /// </summary>
     internal async ValueTask RejectHeldRelocationFramesAsync(
+        ZLinkActorRuntimeState actorState,
         ZLinkBackendActorRef sourceActorRef,
-        IReadOnlyList<ZLinkActorHandoffFrame> frames,
-        ZLinkFrameworkException failure
+        bool onlyIfCapturing = false
     )
     {
-        if (frames.Count != 0)
-            await Task.WhenAll(
-                    frames.Select(frame =>
-                        RejectStandaloneActorRelocationFrameAsync(sourceActorRef, frame, failure)
-                    )
+        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef, onlyIfCapturing);
+        if (frames.Count == 0)
+            return;
+        var failure = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
+        );
+        await Task.WhenAll(
+                frames.Select(frame =>
+                    RejectStandaloneActorRelocationFrameAsync(sourceActorRef, frame, failure)
                 )
-                .ConfigureAwait(false);
+            )
+            .ConfigureAwait(false);
     }
 
     private async Task<bool> RejectStandaloneActorRelocationFrameAsync(

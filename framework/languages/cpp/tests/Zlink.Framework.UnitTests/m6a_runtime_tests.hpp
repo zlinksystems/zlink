@@ -63,9 +63,8 @@ void verify_manual_and_automatic_classic_fanout ();
 void verify_client_server_plain_hello_is_rejected ();
 void verify_client_server_independent_raw_path ();
 void verify_client_server_weighted_selection ();
-void verify_raw_owner_node_send_and_liveness (
-  zlink::framework::message_flow_log_mode_t mode = zlink::framework::message_flow_log_mode_t::off,
-  bool framework_multipart = false);
+void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log_mode_t mode,
+                                              bool framework_multipart = false);
 void verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fencing ();
 void verify_relocation_prepare_failed_reply_with_mismatched_identity_is_fenced ();
 void verify_prepare_does_not_replay_on_selected_route ();

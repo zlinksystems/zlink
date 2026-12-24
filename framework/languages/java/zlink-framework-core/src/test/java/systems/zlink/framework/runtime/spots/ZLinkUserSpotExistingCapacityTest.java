@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -31,6 +30,7 @@ import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCod
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -390,7 +390,7 @@ final class ZLinkUserSpotExistingCapacityTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void expiredReadyOwnerWaitsBeforeCapacityReleaseAcrossCasOutcomes() throws Exception {
         expiredReadyOwnerIsReleasedBeforeCapacityFailure(false);
         expiredReadyOwnerIsReleasedBeforeCapacityFailure(true);
@@ -437,7 +437,7 @@ final class ZLinkUserSpotExistingCapacityTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void failedCreatingWinnerReleasesCapacityForFreshSelection() throws Exception {
         FACTORY_CALLS.set(0);
         var store = new MissingReadBarrier(2);

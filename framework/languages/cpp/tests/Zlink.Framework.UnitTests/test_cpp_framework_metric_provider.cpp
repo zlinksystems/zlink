@@ -192,7 +192,7 @@ void contract ()
     require (second.collect ().size () == 1, "other host received unrelated instruments");
 }
 } // namespace
-int main ()
+int main (int, char **)
 {
     try {
         contract ();

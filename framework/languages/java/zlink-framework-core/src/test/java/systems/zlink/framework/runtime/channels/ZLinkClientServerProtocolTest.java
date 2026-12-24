@@ -327,20 +327,16 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(respErr);
             assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, respErr.kind());
 
+            awaitReportedErrors(runtime, 2);
+
             // One-way send (without ReplyToken) carrying KIND_REQUEST -> drop + 1 report, no
             // handler.
-            long errorsBefore = runtime.reportedDispatchErrorCount();
             sendOneWay(
                     dealer,
                     "orders",
                     ZLinkChannelEnvelope.KIND_REQUEST,
                     Notice.class.getSimpleName());
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (runtime.reportedDispatchErrorCount() < errorsBefore + 1
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(errorsBefore + 1, runtime.reportedDispatchErrorCount());
+            awaitReportedErrors(runtime, 3);
             assertEquals(0, sendHits.get());
         }
     }
@@ -387,6 +383,16 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(err, "expected REJECTED error reply instead of normal response");
             assertEquals(ZLinkFrameworkErrorKind.REJECTED, err.kind());
         }
+    }
+
+    /** Waits for the count: an error is counted only after its reply was sent. */
+    static void awaitReportedErrors(ZLinkChannelRuntime runtime, long count)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (runtime.reportedDispatchErrorCount() < count && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(count, runtime.reportedDispatchErrorCount());
     }
 
     static void sendOneWay(DealerSocket dealer, String channelName, int kind, String messageName) {

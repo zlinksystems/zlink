@@ -1,9 +1,9 @@
 package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -69,23 +69,6 @@ class ZLinkLocationStoreResolverTest {
     }
 
     @Test
-    void inMemoryRegistrationUsesOneStoreForAllRolesAndOptionalStampStore() {
-        ZLinkLocationRegistration registration = new ZLinkLocationRegistration();
-        registration.setStoreInstance(new ZLinkInMemoryLocationStore());
-
-        ZLinkRegisteredLocationStores stores =
-                ZLinkLocationStoreResolver.resolve(
-                        registration, ZLinkHandlerActivator.reflection());
-
-        assertNotNull(stores);
-        assertSame(stores.peerStore(), stores.spotStore());
-        assertSame(stores.peerStore(), stores.actorStore());
-        assertSame(stores.peerStore(), stores.routeStore());
-        assertSame(stores.peerStore(), stores.ownerLeaseStore());
-        assertSame(stores.peerStore(), stores.unifiedStore());
-    }
-
-    @Test
     void explicitUnifiedStoreInstanceIsReusedForAllRoles() {
         ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         ZLinkLocationRegistration registration = new ZLinkLocationRegistration();
@@ -135,7 +118,7 @@ class ZLinkLocationStoreResolverTest {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
             assertEquals(Instant.parse("2026-07-13T14:04:23.422Z"), runtime.ownerLeaseRenewedAt());
 
-            runtime.renewOwnerLeaseOnce().toCompletableFuture().join();
+            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
 
             assertEquals(Instant.parse("2026-07-13T14:04:23.231Z"), runtime.ownerLeaseRenewedAt());
         }

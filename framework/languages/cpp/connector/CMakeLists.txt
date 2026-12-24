@@ -252,13 +252,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_link_libraries(test_connector_lifecycle PRIVATE zlink::stream_connector Threads::Threads)
   zlink_framework_cpp_add_boost_headers(test_connector_lifecycle)
   set(_lifecycle_test_modes closed close_connect immediate_close_connect immediate_error_send refused timeout)
+  # The race mode makes 128 refused connections. Windows takes about 2 s to refuse each one.
+  if(NOT WIN32)
+    list(APPEND _lifecycle_test_modes race)
+  endif()
   if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
     target_compile_definitions(test_connector_lifecycle PRIVATE
-      ZLINK_CONNECTOR_LIFECYCLE_TLS
-      ZLINK_STREAM_CONNECTOR_TEST_CERT="${ZLINK_HTTP_CLIENT_TEST_CERT}"
-      ZLINK_STREAM_CONNECTOR_TEST_KEY="${ZLINK_HTTP_CLIENT_TEST_KEY}")
+      ZLINK_CONNECTOR_LIFECYCLE_TLS)
     target_link_libraries(test_connector_lifecycle PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-    list(APPEND _lifecycle_test_modes tls)
+    # This mode reads the generated certificate, so it needs the common test environment.
+    zlink_framework_cpp_add_test(NAME test_connector_lifecycle_tls
+      COMMAND test_connector_lifecycle tls
+      LABELS "connector-contract;framework-contract" TIMEOUT 15)
   endif()
   foreach(_engine godot axmol unreal)
     if(TARGET zlink_${_engine}_stream_connector)

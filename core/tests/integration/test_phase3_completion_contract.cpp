@@ -1731,7 +1731,7 @@ void test_router_none_wait_keeps_logical_rid_across_physical_reconnect ()
 
     char endpoint[MAX_SOCKET_STRING];
     memset (endpoint, 0, sizeof (endpoint));
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (client, endpoint));
 
