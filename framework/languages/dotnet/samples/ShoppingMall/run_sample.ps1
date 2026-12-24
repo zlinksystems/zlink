@@ -84,26 +84,32 @@ function Invoke-ShoppingMallPlannedRelocation {
                     throw "Planned relocation source '$sourceInstanceId' does not map to one workflow target"
                 }
                 $targetUrl = [string]$targetEntries[0].Value
-                for ($statusAttempt = 0; $statusAttempt -lt $WaitAttempts; $statusAttempt++) {
-                    try {
-                        $status = Invoke-RestMethod -Method Get -Uri "$targetUrl/self-check/owner/$OrderId"
-                    }
-                    catch {
-                        Start-Sleep -Milliseconds 100
-                        continue
-                    }
-                    if ($status.IsOwner) {
-                        return
-                    }
-                    Start-Sleep -Milliseconds 100
-                }
-                throw "Relocated order did not acquire a new owner: $OrderId"
+                return @{ SourceUrl = $url; TargetUrl = $targetUrl }
             }
             $lastResult = "owner=true outcome=$($result.Outcome) reason=$($result.Reason)"
         }
         Start-Sleep -Milliseconds 100
     }
     throw "Planned relocation did not complete for ${OrderId}: $lastResult"
+}
+
+function Wait-ShoppingMallRelocatedOrderOwner {
+    param([string]$OrderId, [string]$TargetUrl)
+
+    for ($statusAttempt = 0; $statusAttempt -lt $WaitAttempts; $statusAttempt++) {
+        try {
+            $status = Invoke-RestMethod -Method Get -Uri "$targetUrl/self-check/owner/$OrderId"
+        }
+        catch {
+            Start-Sleep -Milliseconds 100
+            continue
+        }
+        if ($status.IsOwner) {
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Relocated order did not acquire a new owner: $OrderId"
 }
 
 function Wait-ShoppingMallRelocatedOrderCompleted {
@@ -283,18 +289,69 @@ try {
     }
     Wait-ShoppingMallLogContains "commerce-evidence" (Join-Path $LogDir "api-a.out.log") "shoppingmall-evidence order="
     Wait-ShoppingMallWorkflowMeshReady -WorkflowUrls @($SHOPPINGMALL_WORKFLOW_A_HTTP_URL, $SHOPPINGMALL_WORKFLOW_B_HTTP_URL)
-    # The runner creates and checkpoints this order, relocates its actual owner,
-    # then lets the public continue endpoint drive the target's next step.
+    # Checkpoint an order so the drained workflow has state to relocate.
     $relocationBody = @{
         cartId = "cart-success"; shippingAddressId = "addr-home"; paymentMethodId = "pm-ok"
         idempotencyKey = "order-relocation-$RunId"
     } | ConvertTo-Json -Compress
     $relocationCheckpoint = Invoke-RestMethod -Method Post -Uri "$SHOPPINGMALL_API_A_HTTP_URL/self-check/workflow/inventory-reserved" -Headers $jsonHeaders -Body $relocationBody
     $relocationOrderId = $relocationCheckpoint.orderId
-    Invoke-ShoppingMallPlannedRelocation -OrderId $relocationOrderId -WorkflowUrls @{
+    $successOrderId = $orders.SuccessfulOrderId
+    Invoke-RestMethod -Method Post -Uri "$SHOPPINGMALL_API_A_HTTP_URL/self-check/projection/$successOrderId/delete" -Headers $jsonHeaders -Body "{}" | Out-Null
+    $relocation = Invoke-ShoppingMallPlannedRelocation -OrderId $relocationOrderId -WorkflowUrls @{
         "workflow-a" = $SHOPPINGMALL_WORKFLOW_A_HTTP_URL
         "workflow-b" = $SHOPPINGMALL_WORKFLOW_B_HTTP_URL
     } -Headers $jsonHeaders
+    # Start orders on both APIs while the source workflow drains.
+    $http = [System.Net.Http.HttpClient]::new()
+    $http.Timeout = [TimeSpan]::FromSeconds(25)
+    try {
+        $drainRequests = @(for ($number = 0; $number -lt 6; $number++) {
+            $api = if ($number % 2 -eq 0) { $SHOPPINGMALL_API_A_HTTP_URL } else { $SHOPPINGMALL_API_B_HTTP_URL }
+            $body = @{
+                cartId = "cart-inventory-fail"; shippingAddressId = "addr-home"
+                paymentMethodId = "pm-ok"; idempotencyKey = "order-drain-$number"
+            } | ConvertTo-Json -Compress
+            $content = [System.Net.Http.StringContent]::new($body, [Text.Encoding]::UTF8, "application/json")
+            $http.PostAsync("$api/orders/start", $content)
+            Start-Sleep -Milliseconds 100
+        })
+
+        for ($attempt = 0; $attempt -lt $WaitAttempts; $attempt++) {
+            $status = Invoke-RestMethod -Uri "$($relocation.SourceUrl)/self-check/relocation-status"
+            if ($status.Outcome -eq "Relocated") { break }
+            if ($status.Outcome -notin @("NotStarted", "InProgress")) {
+                throw "Workflow drain failed: $($status | ConvertTo-Json -Compress)"
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($status.Outcome -ne "Relocated") {
+            throw "Timed out waiting for workflow drain: $($status | ConvertTo-Json -Compress)"
+        }
+
+        $rebuilt = Invoke-RestMethod -Method Post -Uri "$SHOPPINGMALL_API_B_HTTP_URL/orders/$successOrderId/rebuild" -TimeoutSec 25
+        if ($rebuilt.State.Status -ne "Confirmed") {
+            throw "Projection rebuild did not restore Confirmed: $($rebuilt | ConvertTo-Json -Compress)"
+        }
+        $drainOrderIds = @(foreach ($request in $drainRequests) {
+            $response = $request.GetAwaiter().GetResult()
+            $response.EnsureSuccessStatusCode() | Out-Null
+            $order = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+            if ([string]::IsNullOrWhiteSpace($order.OrderId)) { throw "Drain order has no order ID." }
+            $order.OrderId
+        })
+    }
+    finally {
+        $http.Dispose()
+    }
+    $drainAssertion = Invoke-RestMethod -Method Post -Uri "$SHOPPINGMALL_API_A_HTTP_URL/self-check/assert-drain" -Headers $jsonHeaders -Body (ConvertTo-Json -InputObject $drainOrderIds -Compress)
+    Write-Host "shoppingmall-drain $($drainAssertion | ConvertTo-Json -Compress -Depth 5)"
+    if (-not $drainAssertion.Passed) { throw "ShoppingMall drain event assertion failed." }
+
+    $repeated = @(Select-String -Path (Join-Path $LogDir "api-*.out.log") -Pattern 'requested-again order=[^ ]+ request=[^ ]+' |
+        ForEach-Object { $_.Matches[0].Value } | Group-Object | Where-Object Count -gt 1)
+    if ($repeated.Count -gt 0) { throw "A refused request was repeated more than once: $($repeated.Name -join ', ')" }
+    Wait-ShoppingMallRelocatedOrderOwner -OrderId $relocationOrderId -TargetUrl $relocation.TargetUrl
     Wait-ShoppingMallRelocatedOrderCompleted -OrderId $relocationOrderId -ApiUrl $SHOPPINGMALL_API_A_HTTP_URL
     # Planned relocation is intentionally required. These can pass only when the
     # sample actually drives relocation; store wiring does not emit either line.

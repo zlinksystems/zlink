@@ -13,7 +13,8 @@ public static class OrderStatuses
 
 public static class SampleTimings
 {
-    public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(20);
+    // CommerceApi may make two workflow requests separated by the retry delay.
+    public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(25);
     public static readonly TimeSpan WorkflowTimeout = TimeSpan.FromSeconds(8);
 }
 
