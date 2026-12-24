@@ -1330,12 +1330,21 @@ class readiness_close_fixture_t final
         spot->serial_queue = _coordinator->spot_queue ();
     }
 
+    ~readiness_close_fixture_t ()
+    {
+        _coordinator->close ();
+        spot->serial_queue->drain ();
+        node->worker_executor->drain ();
+    }
+
+    using close_future_t = std::future<zlink::framework::result_t<bool>>;
+
     template <typename T> static bool arrived (const std::future<T> &step)
     {
         return step.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
     }
 
-    std::future<zlink::framework::result_t<bool>> request_close ()
+    close_future_t request_close ()
     {
         namespace fw = zlink::framework;
         auto closed = std::make_shared<std::promise<fw::result_t<bool>>> ();
@@ -1358,37 +1367,58 @@ class readiness_close_fixture_t final
           .get ();
     }
 
-    // A lifecycle item posted now runs after every lifecycle item accepted before it.
-    bool lifecycle_items_finished ()
+    std::future<void> post_lifecycle_checkpoint ()
     {
         namespace rt = zlink::framework::runtime;
         auto reached = std::make_shared<std::promise<void>> ();
-        const auto finished = reached->get_future ();
+        auto finished = reached->get_future ();
         spot->serial_queue->post (
           "lifecycle-checkpoint", [reached] { reached->set_value (); },
           rt::serial_work_options_t{rt::serial_work_lane_t::lifecycle});
-        return arrived (finished);
+        return finished;
     }
 
-    bool closed_without_readiness (const char *name,
-                                   std::future<zlink::framework::result_t<bool>> close,
-                                   int expected_completions = 0)
+    bool retirement_ended_readiness ()
     {
-        const bool close_finished = arrived (close);
-        const bool items_finished = lifecycle_items_finished ();
+        const bool items_finished = arrived (post_lifecycle_checkpoint ());
         const bool unregistered = readiness_ended ();
-        // Teardown expects an ended readiness whatever the checks found.
-        spot->end_relocation_ready ();
+        const auto completions = _completions.load ();
+        std::cout << "readiness-retirement items_finished=" << items_finished
+                  << " unregistered=" << unregistered << " completions=" << completions << '\n';
+        return items_finished && unregistered && completions == 0;
+    }
+
+    bool close_with_readiness (const char *name, bool readiness_first)
+    {
+        using signals_t = std::pair<close_future_t, std::future<void>>;
+        auto submitted = std::make_shared<std::promise<signals_t>> ();
+        auto signals = submitted->get_future ();
+        // Admit Close, readiness and the FIFO checkpoint before this turn lets Close run.
+        spot->serial_queue->post (name, [this, submitted, readiness_first] {
+            if (readiness_first)
+                spot->defer_relocation_ready ();
+            auto close = request_close ();
+            if (!readiness_first)
+                spot->defer_relocation_ready ();
+            submitted->set_value ({std::move (close), post_lifecycle_checkpoint ()});
+        });
+        if (!arrived (signals))
+            return false;
+        auto [close, checkpoint] = signals.get ();
         bool closed = false;
-        if (close_finished) {
+        if (arrived (close)) {
             const auto result = close.get ();
             closed = result && result.value ();
         }
-        spot->serial_queue->drain ();
-        _coordinator->close ();
-        node->worker_executor->drain ();
+        const bool items_finished = arrived (checkpoint);
+        const bool unregistered = readiness_ended ();
         const auto completions = _completions.load ();
-        const bool removed = !node->spot_contexts_by_id.contains (std::string (spot->spot_id));
+        const bool removed =
+          node->lane
+            .run (
+              [this] { return !node->spot_contexts_by_id.contains (std::string (spot->spot_id)); })
+            .get ();
+        const int expected_completions = readiness_first ? 1 : 0;
         std::cout << name << " closed=" << closed << " items_finished=" << items_finished
                   << " unregistered=" << unregistered << " removed=" << removed
                   << " completions=" << completions << '\n';
@@ -1414,18 +1444,7 @@ class readiness_close_fixture_t final
 bool verify_close_ends_readiness_registered_behind_it ()
 {
     readiness_close_fixture_t fixture ("readiness-behind-close");
-    using close_result_t = std::future<zlink::framework::result_t<bool>>;
-    auto requested = std::make_shared<std::promise<close_result_t>> ();
-    auto request = requested->get_future ();
-    // One turn accepts both lifecycle items, which fixes their FIFO order.
-    fixture.spot->serial_queue->post ("close-then-ready", [&fixture, requested] {
-        auto close = fixture.request_close ();
-        fixture.spot->defer_relocation_ready ();
-        requested->set_value (std::move (close));
-    });
-    if (!readiness_close_fixture_t::arrived (request))
-        return false;
-    return fixture.closed_without_readiness ("readiness-behind-close", request.get ());
+    return fixture.close_with_readiness ("readiness-behind-close", false);
 }
 
 // Spot model §5.1: the target owns Relocated. A retired source ends its readiness without
@@ -1443,24 +1462,10 @@ bool verify_retired_source_keeps_readiness_ended ()
     if (!readiness_close_fixture_t::arrived (registration))
         return false;
 
-    // Source retirement makes these two calls. One application turn runs between them.
+    // Allow a second application turn between ending readiness and processing Close.
     spot.end_relocation_ready ();
-    if (!fixture.lifecycle_items_finished () || !fixture.readiness_ended ())
-        return false;
-    auto entered = std::make_shared<std::promise<void>> ();  // the turn owns the Spot gate
-    auto accepted = std::make_shared<std::promise<void>> (); // Close has its FIFO position
-    const auto turn = entered->get_future ();
-    spot.serial_queue->post ("second-ready",
-                             [&spot, entered, position = accepted->get_future ().share ()] {
-                                 entered->set_value ();
-                                 position.wait ();
-                                 spot.defer_relocation_ready ();
-                             });
-    if (!readiness_close_fixture_t::arrived (turn))
-        return false;
-    auto close = fixture.request_close ();
-    accepted->set_value ();
-    return fixture.closed_without_readiness ("readiness-retired-source", std::move (close));
+    return fixture.retirement_ended_readiness ()
+           && fixture.close_with_readiness ("readiness-retired-source", false);
 }
 
 // Spot model §5.1: without a relocation to use, a registration completes as Continued, and Close
@@ -1468,16 +1473,7 @@ bool verify_retired_source_keeps_readiness_ended ()
 bool verify_close_follows_readiness_on_a_retired_source ()
 {
     readiness_close_fixture_t fixture ("readiness-before-close");
-    auto &spot = *fixture.spot;
-    spot.end_relocation_ready ();
-    auto registered = std::make_shared<std::promise<void>> ();
-    const auto registration = registered->get_future ();
-    spot.serial_queue->post ("ready-then-close", [&spot, registered] {
-        spot.defer_relocation_ready ();
-        registered->set_value ();
-    });
-    if (!readiness_close_fixture_t::arrived (registration))
-        return false;
-    return fixture.closed_without_readiness ("readiness-before-close", fixture.request_close (), 1);
+    fixture.spot->end_relocation_ready ();
+    return fixture.close_with_readiness ("readiness-before-close", true);
 }
 }

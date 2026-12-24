@@ -245,8 +245,8 @@ int main (int argc, char **argv)
           [] { zlink::framework::runtime::shutdown_handler_coroutine_executor (); });
         const bool passed = readiness_behind_close
                               ? verify_close_ends_readiness_registered_behind_it ()
-                              : verify_close_follows_readiness_on_a_retired_source ()
-                                  && verify_retired_source_keeps_readiness_ended ();
+                              : verify_retired_source_keeps_readiness_ended ()
+                                  && verify_close_follows_readiness_on_a_retired_source ();
         return passed ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--readiness-before-deferred-join")
