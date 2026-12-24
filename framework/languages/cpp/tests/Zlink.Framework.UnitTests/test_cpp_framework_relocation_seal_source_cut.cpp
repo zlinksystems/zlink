@@ -160,6 +160,58 @@ TEST (FrameworkRelocationSealContract, relocation_seal_returns_due_fires_to_thei
     EXPECT_TRUE (timer->failure_events.empty ());
 }
 
+// The queue refuses a due fire, and its owner opens it again before the refused submission has
+// returned the claim. The kept count is then submitted once, by one of the two.
+TEST (FrameworkRelocationSealContract, reopening_meets_the_claim_of_a_refused_fire)
+{
+    auto context = std::make_shared<spot_context_state_t> ();
+    context->node = zlink::framework::test::runtime_failure_fixture<spot_node_builder_state_t> (
+      "reopening-timer-node");
+    auto executor = std::make_shared<runtime::offload_executor_t> (1);
+    context->serial_executor = executor;
+    context->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+      *executor, runtime::serial_execution_queue_options_t{});
+    serializer_registry_t serializers;
+    context->channel_runtime = std::make_shared<channel_runtime_state_t> ();
+    context->channel_runtime->serializers = &serializers;
+    context->spot_instance = std::make_shared<int> (1);
+    auto timer = std::make_shared<timer_state_t> ();
+    timer->name = "reopened-tick";
+    timer->period = std::chrono::milliseconds (1);
+    auto handler = std::make_shared<int> (1);
+    timer->handler_instance = handler;
+    std::vector<timer_tick_t> delivered;
+    timer->handler_invoker = [&] (void *, void *, serializer_registry_t &,
+                                  const timer_tick_t &tick) -> task_t<zlink::message_t> {
+        delivered.push_back (tick);
+        co_return zlink::message_t{};
+    };
+    (void) context->timers.push_back (timer);
+    const auto firing = std::this_thread::get_id ();
+    std::atomic_bool refuses{false};
+    // The queue asks this policy once the timer has its claim. The answer refuses the fire, and
+    // the owner reopens the queue before the answer reaches the timer.
+    context->serial_queue->set_execution_policy ([&] {
+        if (std::this_thread::get_id () != firing || context->node->lane.is_on_lane ()
+            || !refuses.exchange (false))
+            return true;
+        timer_runtime_t::post_pending (context);
+        return false;
+    });
+    context->drain_serial ();
+    refuses = true;
+    timer_runtime_t::post_fire_count (context, timer, {}, 1);
+    EXPECT_FALSE (refuses.load ()) << "the queue must have refused the fire";
+    context->drain_serial ();
+    EXPECT_EQ (delivered.size (), 1u) << "the refused fire must run without a later one";
+    EXPECT_EQ (timer->pending_fire_count, 0u);
+    EXPECT_FALSE (timer->pending_fire);
+    EXPECT_FALSE (context->has_active_callback ());
+    EXPECT_TRUE (timer->failure_events.empty ());
+    context->serial_queue->set_execution_policy (std::function<bool ()>{});
+    context->drain_serial ();
+}
+
 // Relocation flow §4.2: every accepted item leaves with the cut. The cut does not run while the
 // Spot or one of its Actors holds an item that cannot leave, and that item keeps its place.
 TEST (FrameworkRelocationSealContract, relocation_cut_refuses_work_that_cannot_leave)
@@ -382,7 +434,9 @@ TEST (FrameworkRelocationSealContract, relocation_cut_takes_a_queued_publish_in_
                     throw std::runtime_error ("publish cannot leave");
                 return record;
             }
+            void finish_leave () override { ++finished; }
             bool fails = false;
+            int finished = 0;
             std::shared_ptr<serial_application_record_t> record =
               std::make_shared<serial_application_record_t> ();
         };
@@ -418,6 +472,7 @@ TEST (FrameworkRelocationSealContract, relocation_cut_takes_a_queued_publish_in_
             EXPECT_TRUE (cut.result ().value ().empty ());
             EXPECT_FALSE (binding->bound.load (std::memory_order_acquire));
             EXPECT_FALSE (gate->relocation_sealed ());
+            EXPECT_EQ (publish->finished, 0);
             gate->set_application_start_policy ({});
             worker.run_all ();
             EXPECT_EQ (ran, (std::vector<int>{1, 2, 3}));
@@ -427,6 +482,7 @@ TEST (FrameworkRelocationSealContract, relocation_cut_takes_a_queued_publish_in_
         EXPECT_EQ (cut.result ().value (),
                    (std::vector<std::shared_ptr<serial_application_record_t>>{
                      first, publish->record, last}));
+        EXPECT_EQ (publish->finished, 1) << "the original ends once";
         EXPECT_FALSE (post (nullptr, std::make_shared<publish_t> ()));
         gate->set_application_start_policy ({});
         auto released = gate->release_relocation_seal (binding);

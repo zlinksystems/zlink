@@ -51,6 +51,8 @@ struct timer_callback_admission_t
             context->leave_callback ();
     }
     std::shared_ptr<detail::spot_context_state_t> context;
+    // Under the timer's mutex: post_pending met this claim, so a refused submission is made again.
+    bool resubmit = false;
 };
 
 void complete_cancel_if_ready (const std::shared_ptr<detail::timer_state_t> &state)
@@ -384,8 +386,15 @@ void timer_runtime_t::post_fire_count (
       && (queue
             ? queue->try_post_async (queue_name, std::move (work), std::move (options))
             : context->try_post_serial_async (queue_name, std::move (work), std::move (options)));
-    if (posted)
+    if (posted) {
         (void) rollback_pending.release ();
+        return;
+    }
+    // Once the claim is returned, post_pending submits the kept count itself. A call that met
+    // the claim before left that to this submission.
+    rollback_pending.reset ();
+    if (admission->resubmit)
+        post_fire_count (context, state, queue, 0);
 }
 
 namespace
@@ -673,6 +682,8 @@ void timer_runtime_t::post_pending (const std::shared_ptr<spot_context_state_t> 
         bool pending;
         {
             std::lock_guard lock (timer->mutex);
+            if (const auto claim = timer->pending_fire ? timer->pending_fire->lock () : nullptr)
+                std::static_pointer_cast<timer_callback_admission_t> (claim)->resubmit = true;
             pending = !timer->disposed && !timer->pending_fire && !timer->running
                       && timer->pending_fire_count != 0;
         }

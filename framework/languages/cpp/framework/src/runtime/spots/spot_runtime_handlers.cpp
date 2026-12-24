@@ -504,6 +504,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
             // Relocation ingress is held before this admission is asked (Host relocation §14).
             if (relocatable && state->serial_queue && state->serial_queue->relocation_sealed ()) {
                 publish->refused = relocatable->leave ();
+                relocatable->before_application_handler = std::move (before_application_handler);
+                relocatable->finish_leave ();
                 return task;
             }
             return task_t<zlink::message_t> (
@@ -780,6 +782,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
         if (!posted) {
             if (relocatable && !state->serial_queue->closed ()) {
                 publish->refused = relocatable->leave ();
+                relocatable->finish_leave ();
                 return task;
             }
             // The queue did not take the work: its admission ends here.

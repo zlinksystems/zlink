@@ -290,6 +290,15 @@ struct scenario_t
     std::atomic_bool sealed_work_reported{false};
     signal_t ready_entered, ready_release;
     signal_t capturing, capture_release;
+    // The source's dispatcher holds a publish that it took from the mailbox.
+    bool holds_publish = false;
+    signal_t publish_taken;
+    std::atomic_bool publish_released{false};
+    void release_publish ()
+    {
+        publish_released = true;
+        publish_released.notify_all ();
+    }
     std::atomic<std::size_t> lifecycle_turns{0};
     // Runs in the source turn that declares readiness, just before it does.
     std::function<void ()> before_defer;
@@ -472,7 +481,23 @@ class two_hosts_t
 
     void start ()
     {
+        const auto spot_state = [] (host_t &host) {
+            return fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+              .front ()
+              ->spot_state;
+        };
         configure (source, source_rid, node_t::source, _scenario.source_view);
+        if (_scenario.holds_publish)
+            spot_state (source)->handler_invocation_for_tests =
+              [&scenario = _scenario] (fw::detail::handler_invocation_phase_t phase,
+                                       std::string_view packet, std::string_view,
+                                       std::string_view) {
+                  if (phase != fw::detail::handler_invocation_phase_t::before_admission
+                      || packet != published_t::packet_name)
+                      return;
+                  scenario_t::raise (scenario.publish_taken);
+                  scenario.publish_released.wait (false);
+              };
         ASSERT_TRUE (source.start (mesh_name));
         auto &services =
           source_services.emplace (source.app.advanced ().services ().build_provider ());
@@ -514,11 +539,6 @@ class two_hosts_t
         route.emplace (target.app.advanced ().zlink ().route_client (
           target_services->get_required<fw::serializer_registry_t> ()));
 
-        const auto spot_state = [] (host_t &host) {
-            return fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
-              .front ()
-              ->spot_state;
-        };
         const auto native = [] (const auto &state) {
             return state->lane.run ([&] { return state->native_node.lock (); }).get ();
         };
@@ -527,6 +547,12 @@ class two_hosts_t
         spots = state;
         gate = runtime.spot_execution_queue (room_id).result ().value ();
         ASSERT_FALSE (gate.expired ());
+        room = state->lane
+                 .run ([&] {
+                     return fw::detail::spot_context_access_t::state (
+                       state->spot_contexts_by_id.at (room_id));
+                 })
+                 .get ();
         for (std::size_t member = 0; member != _scenario.members; ++member) {
             member_queues.push_back (
               runtime.actor_application_queue (member_ids[member]).result ().value ());
@@ -613,6 +639,7 @@ class two_hosts_t
     // The source host alone decides how long its own objects live.
     std::weak_ptr<fw::detail::spot_node_builder_state_t> spots;
     std::weak_ptr<fw::runtime::serial_execution_queue_t> gate;
+    std::weak_ptr<fw::detail::spot_context_state_t> room;
     std::vector<std::weak_ptr<fw::runtime::serial_execution_queue_t>> member_queues;
 
   private:
@@ -683,6 +710,7 @@ void release_steps_of (scenario_t &scenario)
     scenario_t::raise (scenario.ready_release);
     scenario_t::raise (scenario.capture_release);
     scenario_t::raise (scenario.locations->release);
+    scenario.release_publish ();
 }
 
 class SpotRelocationSingleExecution
@@ -1212,6 +1240,43 @@ TEST_F (SpotRelocationPublish, SourceThatKeepsTheSpotEndsWhatTheTargetMatched)
     EXPECT_EQ (scenario.executions.total (6), 0) << scenario.executions.describe ();
 }
 
+TEST_F (SpotRelocationPublish, SourceThatKeepsTheSpotEndsThePublishItsSealRefused)
+{
+    scenario.capture_fails = true;
+    scenario.holds_publish = true;
+    scenario_t::raise (scenario.capture_release);
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    ASSERT_TRUE (hosts.publish (1));
+    ASSERT_TRUE (observe ([&] { return scenario.publish_taken.task ().await_ready (); }));
+    moving.emplace (hosts.relocate ());
+    ASSERT_TRUE (observe ([&] {
+        const auto queue = hosts.gate.lock ();
+        return queue && queue->relocation_sealed ();
+    }))
+      << "the source must seal the Spot while the publish is on its way to the queue";
+    EXPECT_EQ (scenario.executions.total (1), 0);
+    scenario.release_publish ();
+    ASSERT_NO_FATAL_FAILURE (finish (fw::relocation_outcome_t::blocked));
+    expect_order ({1}, node_t::source);
+
+    const auto room = hosts.room.lock ();
+    ASSERT_TRUE (room);
+    const auto depth = [&] {
+        const auto owner = hosts.spots.lock ();
+        return owner ? owner->lane.run ([&] { return room->callback_depth; }).get ()
+                     : std::size_t{0};
+    };
+    EXPECT_TRUE (observe ([&] { return depth () == 0; })) << "callback depth " << depth ();
+    const auto left = depth ();
+    auto stopping = hosts.source.app.shutdown (10s);
+    EXPECT_TRUE (
+      fw::test::host_lifecycle::wait_until ([&] { return stopping.await_ready (); }, stop_budget))
+      << "the source must stop";
+    // A claim that stayed would hold the host past the failed checks above.
+    for (std::size_t claim = 0; claim != left; ++claim)
+        room->leave_callback ();
+}
+
 TEST (SpotRelocationSealedSource, CloseEndsWhatTheQueueStillHolds)
 {
     scenario_t scenario;
@@ -1351,7 +1416,10 @@ TEST_P (SpotRelocationSourceStop, StoredOwnerAloneRunsTheAcceptedItems)
         });
         constexpr int member_fence = fence + 1;
         ASSERT_TRUE (hosts.send (fence));
-        ASSERT_TRUE (hosts.send_to_member (0, member_fence));
+        // The sender may still hold the route to the stopped source. One failed send removes it
+        // (Actor routing §2.2), so the next send reads the owner again.
+        if (!hosts.send_to_member (0, member_fence))
+            ASSERT_TRUE (hosts.send_to_member (0, member_fence));
         ASSERT_TRUE (observe ([&] {
             return scenario.executions.on_target (fence) != 0
                    && scenario.executions.on_target (member_fence) != 0;
@@ -1368,8 +1436,10 @@ TEST_P (SpotRelocationSourceStop, StoredOwnerAloneRunsTheAcceptedItems)
             EXPECT_EQ (scenario.executions.total (item), 1)
               << "item " << item << " must run exactly once\n"
               << scenario.executions.describe ();
-        expect_each_item_once (scenario, commits_first ? node_t::target : node_t::source, 3);
     }
+    // The Store confirms the owner in every case but the last.
+    if (decision != decision_t::uncommitted_unread)
+        expect_each_item_once (scenario, commits_first ? node_t::target : node_t::source, 3);
     EXPECT_EQ (scenario.executions.on_source_after_commit (), 0)
       << "the source must start no item after the commit\n"
       << scenario.executions.describe ();

@@ -10,6 +10,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <gtest/gtest.h>
@@ -177,6 +178,54 @@ TEST_F (SpotSubscribe, ClosedTurnDoesNotEnterApplicationHandler)
     EXPECT_TRUE (subscriber->values.empty ());
     ASSERT_FALSE (result);
     EXPECT_EQ (fw::framework_error_kind_t::not_found, result.error_kind ());
+}
+
+// Relocation flow §4.2: a sealed queue refuses a publish on its way in. The record that the
+// relocation holds replaces the original, which ends once with its admission and its permit.
+TEST_F (SpotSubscribe, SealedQueueEndsTheOriginalOfTheRefusedPublish)
+{
+    using fw::runtime::application_job_queue_t;
+    subscribe (channel, "sealed");
+    state->serial_queue =
+      std::make_shared<fw::runtime::serial_execution_queue_t> (*state->serial_executor);
+    const auto binding = std::make_shared<fw::runtime::stateful::relocation_seal_binding_t> ();
+    ASSERT_TRUE (state->serial_queue->take_application_suffix ({}, {}, binding).result ());
+    ASSERT_TRUE (state->serial_queue->relocation_sealed ());
+    const auto jobs = std::make_shared<application_job_queue_t> (
+      fw::runtime::application_job_queue_configuration_t{});
+    for (const bool admitted : {true, false}) {
+        SCOPED_TRACE (admitted);
+        node->lane.run ([&] { state->admission_sealed = !admitted; }).get ();
+        auto permit = jobs->try_reserve_supply ();
+        ASSERT_TRUE (permit);
+        permit->mark_queued ();
+        ASSERT_EQ (1u, jobs->snapshot ().permits_in_use);
+        messaging::envelope_header_t header;
+        header.kind = messaging::message_kind_t::publish;
+        header.channel_name = channel;
+        header.topic = "sealed";
+        header.message_name = event_t::packet_name;
+        header.content_type = messaging::envelope_codec_t::default_content_type;
+        auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
+          header, zlink::message_t::from (std::string ("{\"value\":1}")));
+        int entries = 0;
+        std::shared_ptr<fw::runtime::serial_application_record_t> refused;
+        auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
+          context, "sealed", std::move (parts).take_items (), provider, serializers,
+          fw::runtime::handler_entry_t ([&entries] { ++entries; }, std::move (*permit)), {}, 0,
+          nullptr, {}, false, &refused);
+        ASSERT_TRUE (submitted);
+        ASSERT_TRUE (submitted.value ());
+        ASSERT_TRUE (refused);
+        EXPECT_TRUE (refused->payload ());
+        EXPECT_TRUE (submitted.value ()->await_ready ()) << "the original must end";
+        EXPECT_EQ (1, entries);
+        EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+        EXPECT_EQ (0u, node->lane.run ([this] { return state->callback_depth; }).get ());
+    }
+    EXPECT_TRUE (subscriber->values.empty ());
+    ASSERT_TRUE (state->serial_queue->release_relocation_seal (binding).result ().value ());
+    state->serial_queue->drain ();
 }
 
 TEST_F (SpotSubscribe, RuntimeTopicReachesNamedChannel)

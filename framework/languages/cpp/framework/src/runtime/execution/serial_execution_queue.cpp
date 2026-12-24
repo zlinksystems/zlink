@@ -2026,12 +2026,17 @@ serial_execution_queue_t::take_application_suffix (
               if (failure)
                   return false;
 
+              // Neither list grows once the seal is published.
+              auto slots = _application.queue.size ();
+              visit_publications ([&slots] (const auto &) { ++slots; });
+              suffix.reserve (slots);
+              withdrawn.reserve (slots);
+
               // The gate's seal stops the Actors that share it.
               if (binding && !shared_spot_gate ())
                   std::atomic_store (&_relocation_seal, binding);
               if (!shared_spot_gate () && seal)
                   seal ();
-              suffix.reserve (_application.queue.size ());
               auto next_leaving = leaving.begin ();
               const auto collect = [&] (work_item_t &item) {
                   const auto bytes = item.byte_cost;

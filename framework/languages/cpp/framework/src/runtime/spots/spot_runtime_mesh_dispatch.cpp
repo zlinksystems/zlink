@@ -484,6 +484,12 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     if (const auto accepted = weak.lock ())
                         accepted->target.reset ();
                 };
+                // Work that a relocation returned keeps the claim of its target, so a drain that
+                // began meanwhile does not refuse it (Host relocation §14).
+                std::function<void ()> admitted = [target] { target->release (); };
+                std::function<void ()> claimed;
+                if (returned)
+                    claimed = std::exchange (admitted, {});
                 std::function<void ()> on_export = release_target;
                 if (terminal)
                     on_export = [terminal, release_target] {
@@ -492,15 +498,15 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     };
                 auto handled =
                   spot_handler_registry_t (context_state)
-                    .invoke_erased (
-                      std::move (before_application_handler), spot_handler_kind_t::packet,
-                      header.message_name, {}, std::type_index (typeid (void)),
-                      target->instance.get (), nullptr, services, serializers, body.value (),
-                      std::move (inbound), true, {}, {}, {},
-                      spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-                      [target] { target->release (); }, record.release_mailbox_reservation,
-                      record.transferred_owner_byte_cost, {}, {}, {}, record.application_record,
-                      std::move (on_export));
+                    .invoke_erased (std::move (before_application_handler),
+                                    spot_handler_kind_t::packet, header.message_name, {},
+                                    std::type_index (typeid (void)), target->instance.get (),
+                                    nullptr, services, serializers, body.value (),
+                                    std::move (inbound), true, {}, {}, {},
+                                    spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+                                    std::move (admitted), record.release_mailbox_reservation,
+                                    record.transferred_owner_byte_cost, std::move (claimed), {}, {},
+                                    record.application_record, std::move (on_export));
                 if (terminal_deferred)
                     *terminal_deferred = true;
                 detail::observe_task_completion (

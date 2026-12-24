@@ -7,7 +7,9 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "runtime_failure_fixture.hpp"
+#include "../support/manual_internal_scheduler.hpp"
 #include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
@@ -18,6 +20,7 @@
 #include <cstdint>
 #include <iostream>
 #include <latch>
+#include <numeric>
 #include <stdexcept>
 #include <thread>
 
@@ -676,6 +679,82 @@ void verify_cut_permit ()
     require (jobs.snapshot ().permits_in_use == 0, "unclaimed cut did not return admission");
 }
 
+// Relocation flow §4.2: a cut that runs out of memory leaves the queue open with all its work.
+void verify_cut_without_memory ()
+{
+    using record_t = runtime::serial_application_record_t;
+    constexpr int queued = 3, items = 12;
+    int failures = 0;
+    for (std::size_t allocation = 0;; ++allocation) {
+        test::manual_internal_scheduler_t worker;
+        auto gate = std::make_shared<runtime::serial_execution_queue_t> (
+          worker, runtime::serial_execution_queue_options_t{},
+          runtime::serial_execution_queue_t::error_handler_t{},
+          runtime::serial_lane_policy_t::spot_wide ());
+        gate->set_application_start_policy ([] (const auto &) { return false; });
+        std::vector<int> ran;
+        int withdrawn = 0;
+        // Even items leave as records, and the owner of the odd ones keeps them.
+        const auto post = [&] (int item) {
+            runtime::serial_work_options_t options;
+            if (item % 2 == 0)
+                options.application_record = std::make_shared<record_t> ();
+            else
+                options.withdraw = [&withdrawn] { ++withdrawn; };
+            require (gate->try_post (
+                       "item", [&ran, item] { ran.push_back (item); }, std::move (options)),
+                     "cut fixture item was refused");
+        };
+        for (int item = 0; item != queued; ++item)
+            post (item);
+        worker.run_all ();
+        const auto binding = std::make_shared<runtime::stateful::relocation_seal_binding_t> ();
+        bool injected = false;
+        auto cut = gate->take_application_suffix (
+          [&] { binding->bound.store (true, std::memory_order_release); },
+          [&] (const std::function<bool ()> &step) {
+              // These stay published nodes until the step takes them.
+              for (int item = queued; item != items; ++item)
+                  post (item);
+              tests::allocations_before_failure = allocation;
+              try {
+                  const bool taken = step ();
+                  injected = !tests::allocations_before_failure;
+                  tests::allocations_before_failure.reset ();
+                  return taken;
+              }
+              catch (...) {
+                  injected = !tests::allocations_before_failure;
+                  tests::allocations_before_failure.reset ();
+                  throw;
+              }
+          },
+          binding);
+        worker.run_until (cut);
+        const auto &taken = cut.result ();
+        if (!injected) {
+            require (taken && taken.value ().size () == items / 2 && withdrawn == items / 2
+                       && gate->relocation_sealed (),
+                     "cut did not take every item");
+            auto released = gate->release_relocation_seal (binding);
+            worker.run_until (released);
+            gate->drain ();
+            break;
+        }
+        ++failures;
+        require (!taken && withdrawn == 0 && !gate->relocation_sealed ()
+                   && !binding->bound.load (std::memory_order_acquire),
+                 "failed cut sealed the queue");
+        gate->set_application_start_policy ({});
+        worker.run_all ();
+        std::vector<int> expected (items);
+        std::iota (expected.begin (), expected.end (), 0);
+        require (ran == expected, "failed cut lost or reordered work");
+        gate->drain ();
+    }
+    require (failures != 0, "cut fixture injected no allocation failure");
+}
+
 void verify_reply_source_snapshot ()
 {
     std::vector<zlink::message_t> parts;
@@ -1127,6 +1206,7 @@ int main (int argc, char **argv)
         verify_inline_permit (true, false);
         verify_failure_permit ();
         verify_cut_permit ();
+        verify_cut_without_memory ();
         verify_reply_source_snapshot ();
         verify_retained_local_original ();
         verify_multicast_admission (true);

@@ -872,6 +872,8 @@ public_host_runtime_t::observe_relocation_target (
             case stateful::relocation_authority_t::target_committed:
                 return relocation_target_settlement_t::committed;
             case stateful::relocation_authority_t::source_preserved:
+            // A Missing record can no longer hold the StoreVersion this CAS expects (01 §10).
+            case stateful::relocation_authority_t::source_lease_expired:
                 return relocation_target_settlement_t::discard;
             default:
                 break;
