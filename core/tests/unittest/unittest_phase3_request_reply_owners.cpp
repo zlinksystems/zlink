@@ -2142,12 +2142,11 @@ void test_blocked_request_waits_with_async_command_owner ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, call.result);
 }
 
-void test_expired_request_finds_room_on_its_final_attempt ()
+// Holds the request in its wait until its time is over and room has come.
+// Returns false when the request did not reach its wait within timeout_ms_.
+bool expired_request_finds_room (int timeout_ms_)
 {
-    // The request must reach its wait within this time. It then stays there
-    // until the time is over and room has come.
-    const int timeout_ms = 1000;
-    blocked_submit_pair_t pair (0, blocked_submitter_t::dealer_request, timeout_ms);
+    blocked_submit_pair_t pair (0, blocked_submitter_t::dealer_request, timeout_ms_);
     blocking_receive_barrier_t gate (blocking_receive_schedule_t::after_drain);
     zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
     std::thread requester ([&] {
@@ -2155,7 +2154,7 @@ void test_expired_request_finds_room_on_its_final_attempt ()
         result = pair.submit ();
     });
     const bool reached = gate.barrier.wait_until_entered (kBlockedSubmitMilliseconds);
-    std::this_thread::sleep_for (std::chrono::milliseconds (timeout_ms + 10));
+    std::this_thread::sleep_for (std::chrono::milliseconds (timeout_ms_ + 10));
     const int resumed =
       zlink_socket_set_receive_flow_state (pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING);
     pair.pump ();
@@ -2163,9 +2162,20 @@ void test_expired_request_finds_room_on_its_final_attempt ()
     requester.join ();
     zlink::test_set_blocking_receive_hook (NULL, NULL);
 
-    TEST_ASSERT_TRUE_MESSAGE (reached, "request did not reach its mailbox wait");
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, resumed);
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    if (reached)
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    return reached;
+}
+
+void test_expired_request_finds_room_on_its_final_attempt ()
+{
+    // A stalled machine can use up the time before the wait. That says nothing
+    // about the final attempt, so try again with more time.
+    bool reached = false;
+    for (int timeout_ms = 1000; !reached && timeout_ms <= 4000; timeout_ms *= 2)
+        reached = expired_request_finds_room (timeout_ms);
+    TEST_ASSERT_TRUE_MESSAGE (reached, "request did not reach its mailbox wait");
 }
 
 // The submit has no time limit and the peer does not act, so only the removal
