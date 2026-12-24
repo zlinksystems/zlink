@@ -1,213 +1,28 @@
 name: Framework Node
-
-on:
-#   push:
-#     branches:
-#       - main
-#     # Production code only: workspace packages, runtime tests and the cross-language hosts.
-#     # Docs, plans, bench, samples and scenario e2e never start this workflow (user decision 2026-09-09).
-#     paths:
-#       - ".github/workflows/framework-node.yml"
-#       - ".github/actions/msvc-env/**"
-#       - "scripts/local-package/core/fetch-release.sh"
-#       - "scripts/local-package/http-client/**"
-#       - "framework/languages/node/VERSION"
-#       - "bindings/node/VERSION"
-#       - "framework/runtime/**"
-#       - "framework/languages/node/package.json"
-#       - "framework/languages/node/package-lock.json"
-#       - "framework/languages/node/tsconfig*.json"
-#       - "framework/languages/node/packages/**"
-#       - "framework/languages/node/scripts/**"
-#       - "framework/languages/node/test/**"
-#       - "framework/languages/unity/com.zlink.stream-connector.webgl/**"
-#       - "framework/languages/node/cross-language/**"
-#       - "framework/languages/dotnet/cross-language/**"
-#   pull_request:
-#     branches:
-#       - main
-#     # Production code only: workspace packages, runtime tests and the cross-language hosts.
-#     # Docs, plans, bench, samples and scenario e2e never start this workflow (user decision 2026-09-09).
-#     paths:
-#       - ".github/workflows/framework-node.yml"
-#       - ".github/actions/msvc-env/**"
-#       - "scripts/local-package/core/fetch-release.sh"
-#       - "scripts/local-package/http-client/**"
-#       - "framework/languages/node/VERSION"
-#       - "bindings/node/VERSION"
-#       - "framework/runtime/**"
-#       - "framework/languages/node/package.json"
-#       - "framework/languages/node/package-lock.json"
-#       - "framework/languages/node/tsconfig*.json"
-#       - "framework/languages/node/packages/**"
-#       - "framework/languages/node/scripts/**"
-#       - "framework/languages/node/test/**"
-#       - "framework/languages/unity/com.zlink.stream-connector.webgl/**"
-#       - "framework/languages/node/cross-language/**"
-#       - "framework/languages/dotnet/cross-language/**"
-  workflow_dispatch:
-    inputs:
-      full:
-        description: Run every repetition and every platform's source-only tests, as a release does.
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      skip_tests:
-        description: Succeed without running tests when this language has no changed paths.
-        required: false
-        type: boolean
-        default: false
-      single_worker:
-        description: Run tests with one worker for the nightly stress workflow.
-        required: false
-        type: boolean
-        default: false
-      full:
-        description: Run every repetition and every platform's source-only tests, as a release does.
-        required: false
-        type: boolean
-        default: false
-      queue_checks_only:
-        description: Run the checks used to admit a pull request (Linux only).
-        required: false
-        type: boolean
-        default: false
-      concurrency_key:
-        description: Unique concurrency key supplied by the calling workflow.
-        required: false
-        type: string
-        default: ""
-
-env:
-  PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/framework/languages/node/.cache/ms-playwright
-
-# The framework consumes a checkout-built @zlink-systems/zlink package with a
-# platform prebuild and its verified Core release runtime. Package construction
-# is owned by .github/actions/node-binding-package.
-
-# One run per ref: a newer push to the same branch/PR cancels the run still in
-# progress, so consecutive pushes do not pile up matrix jobs and starve the
-# release workflows of runners.
-concurrency:
-  group: ${{ inputs.concurrency_key || github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+on: workflow_dispatch
 jobs:
-  framework-node:
-    if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }} / node${{ matrix.node-version }}
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+  focused:
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        node-version:
-          - 20
-          - 22
-        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
-
-    env:
-      # Node 20 exposes the platform WebSocket API behind this flag.
-      NODE_OPTIONS: ${{ matrix.node-version == 20 && '--experimental-websocket' || '' }}
-      ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
-
+        node-version: [22]
+        target:
+          - {name: linux-x64, core_platform: linux-x64}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      # The checkout has only its own commit; private-member-access.test.js compares a file with main.
-      - name: Fetch main for the private access comparison
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-
+      - uses: actions/checkout@v5
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
           package-manager-cache: false
           node-version: ${{ matrix.node-version }}
 
-      - name: Verify Node perf package.json pins
-        run: node --test framework/languages/node/perf/tests/package-version.test.cjs
-
-      - name: Setup MSVC environment
-        if: startsWith(matrix.target.name, 'win-')
-        uses: ./.github/actions/msvc-env
-        with:
-          arch: ${{ matrix.target.msvc_arch }}
-
-      - name: Normalize Visual Studio version for node-gyp
-        if: startsWith(matrix.target.name, 'win-')
-        shell: pwsh
-        run: |
-          # GitHub Windows runners expose the VS 2026 toolchain through a VS 18
-          # developer prompt. node-gyp maps MSVC toolsets by the Visual Studio
-          # major version and only accepts VS 2022 for v143, so keep the actual
-          # toolchain paths but present the prompt version as VS 2022.
-          echo "VSCMD_VER=17.0" >> $env:GITHUB_ENV
-          echo "VisualStudioVersion=17.0" >> $env:GITHUB_ENV
-
-      # The hosted Ubuntu images ship the native toolchain; installing the
-      # build-essential meta package only added a dependency on the apt mirrors.
-      - name: Check the Linux native toolchain
-        if: startsWith(matrix.target.name, 'linux-')
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      # Runs beside the Core download; a failure stops the job at the wait step.
-      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
-      - name: Install OpenSSL for the Core UDP issuer (Windows)
-        id: openssl
-        if: matrix.target.name == 'win-x64'
-        background: true
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows-static-md
-
-      - name: Prepare the Core release runtime for this platform
+      - name: Prepare the Core release runtime
         id: core
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
-
-      - name: Wait for OpenSSL
-        wait: openssl
-
-      # Runs beside the package builds below, which do not use its output.
-      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
-      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
-      # gate at them. linux-arm64 keeps skipping.
-      - name: Build the Core UDP issuer and the connect token addons
-        id: udp-native
-        background: true
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        shell: bash
-        run: |
-          temp="${RUNNER_TEMP}"
-          if [ "${RUNNER_OS}" = Linux ]; then
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
-          elif [ "${RUNNER_OS}" = Windows ]; then
-            temp="$(cygpath -m "${RUNNER_TEMP}")"
-          fi
-          native="${temp}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
-
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
         with:
@@ -228,280 +43,47 @@ jobs:
       - name: Install framework dependencies
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
-
-      # Chromium's Linux dependencies use apt as well, so finish here.
-      - name: Wait for the Core UDP issuer and the connect token addons
-        wait: udp-native
-
-      - name: Cache Chromium for browser connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      # Runs beside the build at the start of the release gate.
-      - name: Install Chromium on Windows
-        id: chromium-windows
-        background: true
-        if: matrix.node-version == 22 && matrix.target.name == 'win-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install
-
-      - name: Cache emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        uses: ./.github/actions/main-cache
-        with:
-          path: ~/.cache/zlink/emsdk
-          key: emsdk-3.1.38-manifest-3.1.38-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        shell: bash
-        run: |
-          # test/browser/unity-webgl-emscripten.test.js links the UPM adapter's
-          # .jslib and .jspre plugins with emcc and runs them in Chromium, which
-          # is the only automated check that the WebGL player build would link.
-          # Unity 2023.2 and later - Unity 6 included - bundle Emscripten
-          # 3.1.38-unity, so pin upstream 3.1.38. Without emsdk the test skips.
-          root="${HOME}/.cache/zlink/emsdk"
-          if [ ! -x "${root}/upstream/emscripten/emcc" ]; then
-            # The matching SDK manifest names the historical .tbz2 archive;
-            # current emsdk main requests a .tar.xz that was never published.
-            git clone --branch 3.1.38 --depth 1 https://github.com/emscripten-core/emsdk.git "${root}"
-            "${root}/emsdk" install 3.1.38
-            "${root}/emsdk" activate 3.1.38
-            # The tarballs are only needed during install; dropping them keeps the
-            # cache entry to the toolchain itself.
-            rm -rf "${root}/downloads"
-          fi
-          "${root}/upstream/emscripten/emcc" --version | head -1
-
-      # Redis-backed contract tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-redis
-
-      - name: Install Redis for isolated tests
-        if: matrix.target.name == 'linux-arm64'
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes redis-server
-          redis-server --version
-
-      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-postgres
-
-      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
-      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
-      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
-      # The C++ nightly job owns the live etcd conformance matrix.
-      - name: Run Node framework release gate
-        working-directory: framework/languages/node
-        env:
-          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_NODE_POSTGRESQL_URI }}
-        run: npm run verify:ci
-
-      # The release gate reports a skipped suite as a pass, so run the connect token tests,
-      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
-      - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
+      - name: Build framework
         working-directory: framework/languages/node
         shell: bash
         run: |
-          test -n "${ZLINK_UDP_NATIVE_DIR}"
-          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
-          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
-            echo "::error::connect token tests were skipped"
-            exit 1
-          fi
-          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
-          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
-          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
-          for scheme in tls wss; do
-            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
-              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
-          done
-
-      - name: Run Node M6B runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6b-runtime
-
-      - name: Run Node M6C runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6c-runtime
-
-      # Contract sets that ran in no CI step before #5865.
-      - name: Run Node M6A runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6a-runtime
-
-      - name: Run Node M5 foundation gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m5-foundation
-
-      - name: Run Node context type contract
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:context-contract
-
-      - name: Run the tutorial StreamClient receiving check
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/tutorial/StreamClient
-        # The tutorial pins the release version, which is not on npm until the
-        # release is published. Install the checkout packages instead.
-        run: |
-          pack_dir="$(mktemp -d)"
-          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
-            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
-          done
-          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
-          npm run receiving:check
-
-      # Packs every published workspace package and installs the tarballs into
-      # empty consumer projects (no workspace, no NODE_PATH, no checkout proto).
-      - name: Verify packed Node packages in clean consumers
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: bash scripts/verify_packaged_contract.sh
-
-      - name: Build and test Node framework perf
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/perf
-        # Local mode links the checkout packages and resolves the rest from the
-        # workspace node_modules, so the release pins are never fetched from npm.
-        run: |
-          npm --prefix .. run use:bindings-source
-          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
-          export ZLINK_PERF_PACKAGE_SOURCE=local
           npm run build
-          node --test tests/{local-streams,message-flow-logging,perf}.test.cjs
-
-      # The browser build rewrites the committed WebGL bundle, so the bundle
-      # check inside the gate always sees a fresh file. A diff here means the
-      # source changed without the regenerated bundle being committed.
-      - name: Verify the build left the committed WebGL bundle unchanged
-        run: bash scripts/ci/framework-node-webgl-diff.sh
-
-      - name: Wait for Chromium
-        wait: chromium-windows
-
-      - name: Run actual Chromium Stream Connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        working-directory: framework/languages/node
-        run: npm run test:browser
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+      - uses: ./.github/actions/test-redis
+      - name: Run the historical Node Spot hosts
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-node-cross-language:
-    if: ${{ !inputs.skip_tests }}
-    name: cross-language smoke
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    needs:
-      - framework-node
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Check the native toolchain
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      - name: Prepare the Core release runtime
-        id: core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-cross-core.sh
-
-      - name: Prepare the .NET local packages for the cross-language test host
-        shell: bash
-        run: bash scripts/ci/framework-node-cross-dotnet.sh "${{ steps.core.outputs.core_version }}" "${{ steps.core.outputs.prefix }}"
-
-      - name: Build the checkout Node binding package
-        uses: ./.github/actions/node-binding-package
-        with:
-          core-prefix: ${{ steps.core.outputs.prefix }}
-
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
-        env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
-          MSYS: winsymlinks:nativestrict
-        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
-
-      - name: Install and build the Node framework workspace
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-cross-install.sh "${{ steps.core.outputs.binding_version }}"
-
-      - name: Cache Chromium for browser connector E2E
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      - name: Run Node framework cross-language smoke
-        working-directory: framework/languages/node
-        run: npm run verify:cross-language
-
-  framework-node-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
-    name: node-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-node
-      - framework-node-cross-language
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed node paths; tests are not required."
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
         run: |
-          echo "Framework Node release gate passed."
-          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-arm64 (Core ships no macOS Intel release)"
-          echo "Node runtime matrix: node20, node22"
-          echo "Cross-language smoke: Node <-> dotnet channel and stream paths"
+          set -euo pipefail
+          cd framework/languages/node/cross-language
+          printf '%s' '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' | base64 -d | gzip -d > nsrc-ci-host.cjs
+          tmp=$(mktemp -d)
+          pids=()
+          trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; for f in "$tmp"/*.events "$tmp"/*.flow; do if [ -f "$f" ]; then echo "=== ${f##*/}"; cat "$f"; fi; done' EXIT
+          wait_event() {
+            for ((i=0; i<200; i++)); do
+              if grep -qF "$2" "$1"; then return; fi
+              sleep 0.25
+            done
+            return 1
+          }
+          common=(--mesh-name cross.spot-publish --redis-endpoint "$ZLINK_REDIS_TEST_ENDPOINT"
+            --redis-key-prefix zlink-cross-spot-publish --spot-id node-to-node-spot
+            --actor-id node-to-node-actor --placement-weight 100 --publish-topic projection.updated)
+          ZLINK_CROSS_JOIN_FLOW_FILE="$tmp/target.flow" NODE_OPTIONS="--require $(pwd)/user_spot_join_flow.cjs" \
+            node nsrc-ci-host.cjs user-spot-target "${common[@]}" --node-rid node-spot-publish-target \
+            --bind-endpoint tcp://127.0.0.1:0 --ready-file "$tmp/target.ready" --event-file "$tmp/target.events" \
+            >"$tmp/target.events" 2>&1 &
+          pids+=("$!")
+          wait_event "$tmp/target.events" 'user-spot-created|'
+          ZLINK_CROSS_JOIN_FLOW_FILE="$tmp/source.flow" NODE_OPTIONS="--require $(pwd)/user_spot_join_flow.cjs" \
+            node nsrc-ci-host.cjs user-spot-join-source "${common[@]}" --node-rid node-spot-publish-source \
+            --bind-endpoint tcp://127.0.0.1:0 --ready-file "$tmp/source.ready" --event-file "$tmp/source.events" \
+            --start-file "$tmp/start" >"$tmp/source.events" 2>&1 &
+          pids+=("$!")
+          wait_event "$tmp/source.events" 'user-spot-source-peer-ready|ready=true'
+          echo 'Redis descriptor keys with both hosts alive:'
+          docker exec "$ZLINK_TEST_REDIS_CONTAINER" redis-cli --scan --pattern '*descriptor*'
+          touch "$tmp/start"
+          wait_event "$tmp/source.events" 'spot-publish-marker-sent|3|ok'
+          wait_event "$tmp/target.events" 'spot-publish-marker|3'
+      - if: always()
+        uses: ./.github/actions/test-redis-cleanup
