@@ -104,7 +104,7 @@ public interface IZLinkLocationStore
 |---|---|
 | Key | Framework가 발급하는 opaque UTF-8 `1..1024` bytes다. 대소문자를 구분해 그대로 비교하며 normalization과 case folding을 적용하지 않는다. |
 | Value | 최대 1 MiB인 bytes다. Commit 뒤에는 해당 version이 교체되거나 삭제될 때까지 변경되지 않는다. Expiry가 없으면 explicit delete까지 유지한다. |
-| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. 같은 key에 한 번 발급한 값은 그 key를 지웠다 다시 만들거나 Store를 비운 뒤에도 다시 발급하지 않는다. 해제와 정리가 이 값만 믿고 record를 지우기 때문이다. |
+| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. 같은 key에 한 번 발급한 값은 그 key를 지웠다 다시 만들어도 다시 발급하지 않는다. 해제와 정리가 이 값만 믿고 record를 지우기 때문이다. Store를 비우거나 다시 만들 때도 이전에 발급한 값이 다시 나오지 않게 구성한다. 공식 provider의 방법은 [etcd §2](07-location-store-etcd.ko.md)가 정한다. |
 | `StoreNow` | Read, commit과 scan page가 기준으로 삼는 provider wall clock이다. TTL과 expiry correctness는 이 시각만 사용한다. |
 | Retention | Provider는 retention을 밀리초 단위로 적용하며, 밀리초 미만의 나머지가 있으면 올림한다. 반환하는 expiry는 저장된 값에 적용된 retention을 기준으로 계산한 만료 시각이다. |
 
@@ -290,7 +290,8 @@ Store ID는 Location Store의 namespace 하나를 가리키는 무작위 값이�
 - **만들기:** 기억한 Store ID가 없는 process만 `Missing(store-id)` 조건으로 `Put`한다. 여러 host가 동시에 시작해도 하나만 성공하며,
   실패한 host는 다시 읽어 그 값을 쓴다.
 - **바꾸지 않는다.** 한 번 만든 값을 고치거나 지우지 않는다. 길이가 16 bytes가 아니면 Store 데이터 손상이다.
-- **조건은 `Value`로 건다.** `Version`은 provider가 발급하므로, 같은 구성으로 다시 만든 저장소가 같은 version을 낼 수 있다.
+- **조건은 `Value`로 건다.** `Version`은 provider가 발급하므로, §3의 구성 요구를 지키지 않고 다시 만든 저장소가 같은 version을 낼 수 있다. Store가
+  바뀐 것을 알아채는 이 조건은 그 요구에 기대지 않는다.
 - 옛 사본으로 되돌린 Store는 Store ID가 같으므로 이 값으로 알아챌 수 없다. §1의 후퇴 판정을 따른다.
 
 ## 9. 검증 요구

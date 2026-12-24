@@ -61,9 +61,9 @@ provider는 이 요구를 검사하지 않으며, 지키는 책임은 운영자�
   namespace의 복구로 사용한다.** 모든 writer를 멈춘 뒤 만들고 그 뒤로 쓰기를 재개하지 않은 snapshot이
   여기에 해당한다. 그 밖의 snapshot은 조사와 데이터 추출에만 쓴다. `--bump-revision`은 etcd 내부
   revision만 올리며 counter와 authority 값을 복원하지 않으므로 이 조건을 대신하지 않는다.
-- **복원할 때는 이전에 쓴 적 없는 `--initial-cluster-token`을 사용하고, 복원한 cluster의 cluster ID가
+- **복원하거나 비우고 다시 만들 때는 이전에 쓴 적 없는 `--initial-cluster-token`을 사용하고, 새 cluster의 cluster ID가
   이전 cluster와 다른지 확인한다.** etcd는 member 구성과 token으로 cluster ID를 만들므로 같은 입력으로
-  복원하면 같은 ID가 다시 나올 수 있다. §3.4의 version이 다른 cluster의 version과 일치하지 않는다는
+  만들면 같은 ID가 다시 나올 수 있다. §3.4의 version이 다른 cluster의 version과 일치하지 않는다는
   성질은 이 절차에 의존한다. 복원하는 동안 이전 cluster와 그 writer는 접속할 수 없게 막는다.
 - **Provider는 설정된 cluster endpoint에만 접속하고 linearizable read만 사용한다.** Serializable read는
   연결된 member의 로컬 상태를 반환해, 과반수에서 떨어진 member가 오래된 값을 성공으로 돌려줄 수 있다.
