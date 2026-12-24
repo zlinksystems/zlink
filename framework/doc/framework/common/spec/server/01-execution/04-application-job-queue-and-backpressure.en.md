@@ -131,9 +131,13 @@ knowing how far behind it is, and new requests would pile up behind it again. So
 arrives, and withholds a permit only when memory reaches its limit.
 
 - **Job memory** is the sum of `4 KiB + payload bytes × 2` for every job that waits for a handler to start. It is added when
-  the job enters the owner queue and removed when the permit is returned.
+  the job enters the owner queue and removed when the permit is returned. The payload bytes are the sum of all parts of the
+  received record, header included. A same-host job without a received record adds the header and payload that the queue holds.
+  1:N jobs that share one payload each add it.
 - **The limit** is 5% of the memory limit that Core uses (`CoreHwmMemoryLimitBytes`, or the value Core detects when it is not
-  set), and at most 512 MiB. It is fixed at startup. There is no separate public setting.
+  set), and at most 512 MiB. A runtime that keeps received payloads in its own heap uses 5% of the smaller of that heap's limit
+  and Core's value. When Core does not know the value, the limit is 512 MiB. It is fixed at startup. There is no separate public
+  setting.
 - At the limit no new permit is given, and permits are given again as soon as job memory falls below it. Unlike `PAUSED`, there
   are not two thresholds.
 - The payload size is known only after receiving. A source that got its permits below the limit can therefore exceed the limit
@@ -148,7 +152,11 @@ fanout peer to stop sending (the table in §6). For these sources, not reading i
 | STREAM, PUB/SUB, Classic fanout | job memory reaches its limit, or the waiting jobs **that came from these three kinds of source** together reach `MaxQueuedApplicationJobs` |
 
 - The number in the second row does not count jobs from other sources. If it did, STREAM could receive nothing while jobs from
-  another node are backed up.
+  another node are backed up. A new job created by handing something received from STREAM to an Actor on the same host counts
+  toward the source that received it. The side that hands it over does not wait because of this number.
+- The room left in this number also excludes the permits that these three kinds of source secured in advance. The newly received
+  jobs therefore never exceed `MaxQueuedApplicationJobs` together, however many sources there are. This is a different
+  calculation from the pressure count (§1), which does not count permits secured in advance.
 - **A source that waits because of the number does not hold back the permits of other sources.** The waiters of the two
   conditions are kept apart, and oldest-source order holds within each.
 
@@ -196,13 +204,14 @@ An `await`, coroutine suspension, continuation, or reply wait after handler star
 not acquire the same permit again. A non-runnable durable backlog such as relocation
 returns its initial reservation after a finite handoff to the payload owner defined by
 that relocation specification, and a record acquires a permit again when it becomes runnable
-at the head of the owner queue defined by its existing execution contract. **While the Actor FIFO owns a durable record that has not
+at the head of the owner queue defined by its existing execution contract. **A permit acquired again does not wait.** The
+record is already in memory, so holding it back frees nothing. It is still added to the number of waiting jobs, to job memory,
+and to the number of the source that received it, and may exceed both limits for a short time. **While the Actor FIFO owns a durable record that has not
 started, an application record accepted after it is also taken over, in order, by the same
 payload owner, which returns its initial permit.** This decision and the record's acceptance
 happen in the same owning turn, so no later record waits behind an earlier durable record
-while holding a permit. A record waiting for a permit does not occupy the execution gate, and
-the waiter and permit of a record cancelled before execution or moved to another handoff are
-cleaned up exactly once.
+while holding a permit. The permit of a record cancelled before execution or moved to another
+handoff is cleaned up exactly once.
 
 **Only supply that is identified before receive as a terminal reply or error completion
 bypasses this permit.** A record first received from an ordinary connection cannot be
@@ -443,7 +452,9 @@ jobs the host can receive. The pressure count can exceed `M`.
 - **The host queue owner computes pressure state at a synchronization boundary such as
   a pressure-count change.**
   - When the state changes, it applies the new absolute state to
-    a snapshot of supported sockets.
+    a snapshot of supported sockets. The execution flow that changed the state applies it at once
+    and does not pass it to a work queue, a thread pool, or a timer. Until it is applied, peers keep
+    sending.
   - It does not repeat an already-applied identical
     state, and a stale transition cannot overwrite the latest state.
   - Shutdown does not
@@ -543,7 +554,7 @@ names — confirms the following. Each item leads to one contract test.
 - The pressure count rises when a received record enters an owner queue and falls immediately before the
   callback's first instruction. Supply permits secured in advance are not counted. A host with nothing to
   receive stays `RUNNING` even when `MaxQueuedApplicationJobs` is `1`.
-- The job memory limit is the smaller of 5% of the Core memory limit and 512 MiB.
+- The job memory limit follows the formula in [§3](#job-memory). It is 512 MiB when Core does not know its memory limit.
 
 **Permit acquisition and order**
 
@@ -551,12 +562,15 @@ names — confirms the following. Each item leads to one contract test.
 - A host keeps receiving RouteMesh and ClientServer Server records after the number of waiting jobs exceeds
   `MaxQueuedApplicationJobs`, and everything it received reaches a handler.
 - When more jobs than `MaxQueuedApplicationJobs` pile up behind a handler that waits for a reply, the host still
-  receives records for its other owners.
+  receives the records that have already arrived for its other owners. The host is `PAUSED` then, so this does not check
+  anything that peers send afterwards.
 - When job memory reaches its limit, every ordinary source stops receiving, and receiving starts again as soon as
   it falls below. This is checked with small and with large payloads.
 - When the waiting jobs that came from STREAM, PUB/SUB, and Classic fanout together reach `MaxQueuedApplicationJobs`,
   only those sources stop, and RouteMesh and the ClientServer Server keep receiving. While jobs from RouteMesh are
   backed up, STREAM still receives as long as its own number is below the limit.
+- STREAM also stops at this number when the jobs it received and handed to an Actor on the same host back up.
+- A record that was held runs again even while job memory is at its limit.
 - A send/request that failed a check does not change the owner queue's observed
   sequence values.
 - Ordinary ingress that waits for a permit waits cancellably, and terminal

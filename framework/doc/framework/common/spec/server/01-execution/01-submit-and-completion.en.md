@@ -433,7 +433,7 @@ releasing the local admission the request held (application job permit and capac
 invalidating any stale route. When the caller observes the result, this cleanup is already reflected.
 A request that the target queue already accepted but whose handler has not started still runs regardless of
 the caller's cancellation or deadline. Right before it runs, it reacquires local admission at its existing
-FIFO position. This matches the rule that a remote handler's work is not rolled back.
+FIFO position, without waiting for it ([Application job queue §3](04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order)). This matches the rule that a remote handler's work is not rolled back.
 
 ## 10. Operation Identity and Where Completion Happens (Implementation)
 

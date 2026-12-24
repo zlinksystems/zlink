@@ -117,9 +117,11 @@ unbind와 그 밖의 모든 일반 application job 유입도 예외 없이 이 �
 permit을 주지 않는다.
 
 - **Job memory**는 handler의 시작을 기다리는 job마다 `4 KiB + payload byte 수 × 2`를 더한 값이다. Job이 owner
-  queue에 들어갈 때 더하고 permit을 반환할 때 뺀다.
+  queue에 들어갈 때 더하고 permit을 반환할 때 뺀다. Payload byte는 받은 record의 모든 part(header 포함)를 더한 값이다. 받은
+  record가 없는 같은 host의 job은 queue가 쥔 header와 payload를 더한다. Payload 하나를 나눠 쓰는 1:N의 job도 각각 더한다.
 - **상한**은 Core가 사용하는 memory limit(`CoreHwmMemoryLimitBytes`, 지정하지 않으면 Core가 감지한 값)의 5%이며
-  512 MiB를 넘지 않는다. Startup에 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
+  512 MiB를 넘지 않는다. 받은 payload를 자기 heap에 두는 runtime은 그 heap의 상한과 Core의 값 가운데 작은 쪽의 5%를 쓴다.
+  Core가 값을 알지 못하면 512 MiB다. Startup에 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
 - 상한에 닿으면 새 permit을 주지 않고, 상한 아래로 내려가면 바로 다시 준다. `PAUSED`처럼 두 경계를 두지 않는다.
 - Payload 크기는 받은 뒤에야 안다. 그래서 상한을 넘기 전에 permit을 얻은 source는 그 수신 회전(§4)에 받은 만큼
   상한을 넘을 수 있다. 이미 받은 record를 버리지 않는다.
@@ -133,7 +135,10 @@ permit을 주지 않는다.
 | STREAM, PUB/SUB, Classic fanout | job memory가 상한에 닿음. 또는 **이 세 종류의 source에서 온** 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿음 |
 
 - 둘째 줄의 수는 다른 source에서 온 job을 세지 않는다. 함께 세면 다른 node에서 온 job이 밀린 동안 STREAM이 하나도
-  받지 못한다.
+  받지 못한다. STREAM에서 받은 것을 같은 host의 Actor로 넘겨 새로 만든 job은 처음 받은 source의 수에 넣는다. 넘기는 쪽은 이 수
+  때문에 기다리지 않는다.
+- 이 수의 남은 자리에서는 세 종류의 source가 미리 확보한 permit도 뺀다. 그래서 source가 여럿이어도 새로 받은 job의 합이
+  `MaxQueuedApplicationJobs`를 넘지 않는다. 미리 확보한 permit을 세지 않는 pressure count(§1)와는 다른 계산이다.
 - **수 때문에 기다리는 source는 다른 source의 permit을 막지 않는다.** 두 조건의 waiter를 따로 두고, 가장 오래 기다린
   source 순서는 각각 안에서 지킨다.
 
@@ -178,12 +183,13 @@ sequenceDiagram
 Handler가 시작한 뒤의 `await`, coroutine suspension, continuation과 reply 대기는 같은 permit을
 다시 얻지 않는다. Relocation처럼 아직 실행 가능하지 않은 durable backlog는 해당 relocation
 spec이 정한 유한한 payload owner로 handoff한 뒤 initial reservation을 반환하고, record가 기존 실행
-계약이 정한 owner queue의 head에서 실행 가능해질 때 permit을 다시 얻는다. **Actor FIFO가 아직 시작하지 않은 durable
+계약이 정한 owner queue의 head에서 실행 가능해질 때 permit을 다시 얻는다. **다시 얻는 permit은 기다리지 않는다.** 그
+record는 이미 memory에 있어서 막아도 줄지 않는다. 대기 job의 수와 job memory, 처음 받은 source의 수에는 그대로 더하며, 이때
+두 상한을 잠깐 넘을 수 있다. **Actor FIFO가 아직 시작하지 않은 durable
 record를 소유하는 동안에는 그 뒤에 수락한 application record도 같은 payload owner가 순서와 함께
 인수하고 initial permit을 반환한다.** 이 판정과 record 수락은 같은 소유 turn에서 한다. 그래서
 뒤에 온 record가 permit을 쥔 채 앞선 durable record 뒤에서 기다리는 순환이 생기지 않는다.
-Permit을 기다리는 record는 실행 gate를 점유하지 않으며, 실행 전에 취소되거나 다른 handoff로
-넘어간 record의 waiter와 permit은 정확히 한 번 정리한다.
+실행 전에 취소되거나 다른 handoff로 넘어간 record의 permit은 정확히 한 번 정리한다.
 
 **Pre-receive에 terminal reply 또는 error completion으로 식별되는 supply만 이 permit을
 우회한다.** Ordinary connection에서 receive한 뒤 completion으로 분류해 우회를 소급 적용하지
@@ -389,7 +395,8 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   transport liveness를 바꾸지 않는다.
 - **Host queue owner는 pressure count 변경 같은 synchronization 경계에서 pressure 상태를
   계산한다.**
-  - 상태가 바뀌면 지원 socket snapshot에 새 절대 상태를 적용한다.
+  - 상태가 바뀌면 지원 socket snapshot에 새 절대 상태를 적용한다. 상태를 바꾼 실행 흐름이 바로 적용하며, 작업 queue,
+    thread pool이나 timer로 넘기지 않는다. 늦게 적용하면 그동안 상대가 계속 보낸다.
   - 같은 상태를 반복 적용하지 않고, stale transition이 최신 상태를 덮어쓰지 못하게 한다.
   - Shutdown은 마지막 상태 적용을 무기한 기다리지 않으며, 관측 counter를 정리해도 현재
     상태와 pause duration은 유지한다.
@@ -477,18 +484,21 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
   각각 `Balanced`다.
 - Pressure count는 record를 받아 owner queue에 넣을 때 늘고 callback의 첫 instruction 직전에 준다. 미리 확보한 supply
   permit은 세지 않는다. 받을 record가 없는 host는 `MaxQueuedApplicationJobs`가 `1`이어도 `RUNNING`을 유지한다.
-- Job memory의 상한이 Core memory limit의 5%와 512 MiB 가운데 작은 값이다.
+- Job memory의 상한이 [§3](#job-memory)의 식과 같다. Core가 memory limit을 알지 못하면 512 MiB다.
 
 **Permit 획득과 순서**
 
 - Permit이 없으면 다음 ordinary record를 먼저 receive하지 않는다.
 - 대기 job 수가 `MaxQueuedApplicationJobs`를 넘어도 RouteMesh와 ClientServer Server의 record를 계속 받고, 받은 것은 모두
   handler로 간다.
-- 답을 기다리는 handler 뒤에 `MaxQueuedApplicationJobs`보다 많은 job이 쌓여도, 같은 host의 다른 owner로 온 record를 받는다.
+- 답을 기다리는 handler 뒤에 `MaxQueuedApplicationJobs`보다 많은 job이 쌓여도, 같은 host의 다른 owner로 이미 도착한 record를 받는다. 이때 host는
+  `PAUSED`이므로 상대가 새로 보내는 것은 확인하지 않는다.
 - Job memory가 상한에 닿으면 모든 ordinary source가 받기를 멈추고, 내려가면 바로 다시 받는다. 작은 payload와 큰 payload에서
   모두 확인한다.
 - STREAM·PUB/SUB·Classic fanout에서 온 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿으면 그 source만 멈추고 RouteMesh와
   ClientServer Server는 계속 받는다. RouteMesh에서 온 job이 밀려 있어도 STREAM은 자기 수가 상한 아래이면 받는다.
+- STREAM에서 받아 같은 host의 Actor로 넘긴 job이 밀려도 STREAM이 이 수에서 멈춘다.
+- Job memory가 상한에 닿아 있어도 보관했던 record는 다시 실행된다.
 - 확인에 실패한 send·request는 owner queue의 sequence 관측값을 바꾸지 않는다.
 - Permit을 기다리는 ordinary ingress는 cancellable하게 기다리고, 그동안에도 terminal
   reply·error completion은 계속 진행한다.
