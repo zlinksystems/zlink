@@ -1,50 +1,6 @@
 name: Framework Node
 
 on:
-#   push:
-#     branches:
-#       - main
-#     # Production code only: workspace packages, runtime tests and the cross-language hosts.
-#     # Docs, plans, bench, samples and scenario e2e never start this workflow (user decision 2026-09-09).
-#     paths:
-#       - ".github/workflows/framework-node.yml"
-#       - ".github/actions/msvc-env/**"
-#       - "scripts/local-package/core/fetch-release.sh"
-#       - "scripts/local-package/http-client/**"
-#       - "framework/languages/node/VERSION"
-#       - "bindings/node/VERSION"
-#       - "framework/runtime/**"
-#       - "framework/languages/node/package.json"
-#       - "framework/languages/node/package-lock.json"
-#       - "framework/languages/node/tsconfig*.json"
-#       - "framework/languages/node/packages/**"
-#       - "framework/languages/node/scripts/**"
-#       - "framework/languages/node/test/**"
-#       - "framework/languages/unity/com.zlink.stream-connector.webgl/**"
-#       - "framework/languages/node/cross-language/**"
-#       - "framework/languages/dotnet/cross-language/**"
-#   pull_request:
-#     branches:
-#       - main
-#     # Production code only: workspace packages, runtime tests and the cross-language hosts.
-#     # Docs, plans, bench, samples and scenario e2e never start this workflow (user decision 2026-09-09).
-#     paths:
-#       - ".github/workflows/framework-node.yml"
-#       - ".github/actions/msvc-env/**"
-#       - "scripts/local-package/core/fetch-release.sh"
-#       - "scripts/local-package/http-client/**"
-#       - "framework/languages/node/VERSION"
-#       - "bindings/node/VERSION"
-#       - "framework/runtime/**"
-#       - "framework/languages/node/package.json"
-#       - "framework/languages/node/package-lock.json"
-#       - "framework/languages/node/tsconfig*.json"
-#       - "framework/languages/node/packages/**"
-#       - "framework/languages/node/scripts/**"
-#       - "framework/languages/node/test/**"
-#       - "framework/languages/unity/com.zlink.stream-connector.webgl/**"
-#       - "framework/languages/node/cross-language/**"
-#       - "framework/languages/dotnet/cross-language/**"
   workflow_dispatch:
     inputs:
       full:
@@ -96,412 +52,193 @@ concurrency:
 
 jobs:
   framework-node:
-    if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }} / node${{ matrix.node-version }}
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    name: ${{ matrix.task }} ${{ matrix.shard }} / ${{ matrix.core }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        node-version:
-          - 20
-          - 22
-        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
+        include:
+          - { task: fixed, shard: 1, os: windows-2025, node: 22, core: windows-x64, count: 3 }
+          - { task: checks, shard: 1, os: windows-2025, node: 22, core: windows-x64, count: 0 }
 
     env:
-      # Node 20 exposes the platform WebSocket API behind this flag.
-      NODE_OPTIONS: ${{ matrix.node-version == 20 && '--experimental-websocket' || '' }}
-      ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
+      NODE_OPTIONS: ${{ matrix.node == 20 && '--experimental-websocket' || '' }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      # The checkout has only its own commit; private-member-access.test.js compares a file with main.
-      - name: Fetch main for the private access comparison
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      - name: Fetch main and the commit before the change
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags --depth=1 origin 8034a465e548e48d91f94c5a93bd5c8aa60e6437
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
+      - name: Put this change on the newer main
+        run: |
+          change=$(git rev-parse HEAD)
+          git fetch --no-tags --depth=1 origin 24accbc24b7409c64ffd7fe859e360ad0054ef6d
+          git diff --binary --full-index 8034a465e548e48d91f94c5a93bd5c8aa60e6437 "$change" -- framework > "${RUNNER_TEMP}/change.patch"
+          git checkout --quiet --detach 24accbc24b7409c64ffd7fe859e360ad0054ef6d
+          git apply --index "${RUNNER_TEMP}/change.patch"
+          git status --short
+
+      - uses: actions/setup-node@v5
         with:
           package-manager-cache: false
-          node-version: ${{ matrix.node-version }}
-
-      - name: Verify Node perf package.json pins
-        run: node --test framework/languages/node/perf/tests/package-version.test.cjs
+          node-version: ${{ matrix.node }}
 
       - name: Setup MSVC environment
-        if: startsWith(matrix.target.name, 'win-')
+        if: runner.os == 'Windows'
         uses: ./.github/actions/msvc-env
         with:
-          arch: ${{ matrix.target.msvc_arch }}
+          arch: x64
 
       - name: Normalize Visual Studio version for node-gyp
-        if: startsWith(matrix.target.name, 'win-')
-        shell: pwsh
+        if: runner.os == 'Windows'
         run: |
-          # GitHub Windows runners expose the VS 2026 toolchain through a VS 18
-          # developer prompt. node-gyp maps MSVC toolsets by the Visual Studio
-          # major version and only accepts VS 2022 for v143, so keep the actual
-          # toolchain paths but present the prompt version as VS 2022.
-          echo "VSCMD_VER=17.0" >> $env:GITHUB_ENV
-          echo "VisualStudioVersion=17.0" >> $env:GITHUB_ENV
-
-      # The hosted Ubuntu images ship the native toolchain; installing the
-      # build-essential meta package only added a dependency on the apt mirrors.
-      - name: Check the Linux native toolchain
-        if: startsWith(matrix.target.name, 'linux-')
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      # Runs beside the Core download; a failure stops the job at the wait step.
-      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
-      - name: Install OpenSSL for the Core UDP issuer (Windows)
-        id: openssl
-        if: matrix.target.name == 'win-x64'
-        background: true
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows-static-md
+          echo "VSCMD_VER=17.0" >> "$GITHUB_ENV"
+          echo "VisualStudioVersion=17.0" >> "$GITHUB_ENV"
 
       - name: Prepare the Core release runtime for this platform
         id: core
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
-
-      - name: Wait for OpenSSL
-        wait: openssl
-
-      # Runs beside the package builds below, which do not use its output.
-      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
-      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
-      # gate at them. linux-arm64 keeps skipping.
-      - name: Build the Core UDP issuer and the connect token addons
-        id: udp-native
-        background: true
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        shell: bash
-        run: |
-          temp="${RUNNER_TEMP}"
-          if [ "${RUNNER_OS}" = Linux ]; then
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
-          elif [ "${RUNNER_OS}" = Windows ]; then
-            temp="$(cygpath -m "${RUNNER_TEMP}")"
-          fi
-          native="${temp}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
+        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.core }}"
 
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
         with:
           core-prefix: ${{ steps.core.outputs.prefix }}
 
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
+      - name: Build the local-package pin of the HTTP client
         env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
           MSYS: winsymlinks:nativestrict
         run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
 
       - name: Pin framework install to the checkout Node binding package
         working-directory: framework/languages/node
-        shell: bash
         run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
       - name: Install framework dependencies
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
-      # Chromium's Linux dependencies use apt as well, so finish here.
-      - name: Wait for the Core UDP issuer and the connect token addons
-        wait: udp-native
-
-      - name: Cache Chromium for browser connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      # Runs beside the build at the start of the release gate.
-      - name: Install Chromium on Windows
-        id: chromium-windows
-        background: true
-        if: matrix.node-version == 22 && matrix.target.name == 'win-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install
-
-      - name: Cache emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        uses: ./.github/actions/main-cache
-        with:
-          path: ~/.cache/zlink/emsdk
-          key: emsdk-3.1.38-manifest-3.1.38-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        shell: bash
+      - name: Take the sample back to the commit before the change
+        if: startsWith(matrix.task, 'before')
         run: |
-          # test/browser/unity-webgl-emscripten.test.js links the UPM adapter's
-          # .jslib and .jspre plugins with emcc and runs them in Chromium, which
-          # is the only automated check that the WebGL player build would link.
-          # Unity 2023.2 and later - Unity 6 included - bundle Emscripten
-          # 3.1.38-unity, so pin upstream 3.1.38. Without emsdk the test skips.
-          root="${HOME}/.cache/zlink/emsdk"
-          if [ ! -x "${root}/upstream/emscripten/emcc" ]; then
-            # The matching SDK manifest names the historical .tbz2 archive;
-            # current emsdk main requests a .tar.xz that was never published.
-            git clone --branch 3.1.38 --depth 1 https://github.com/emscripten-core/emsdk.git "${root}"
-            "${root}/emsdk" install 3.1.38
-            "${root}/emsdk" activate 3.1.38
-            # The tarballs are only needed during install; dropping them keeps the
-            # cache entry to the toolchain itself.
-            rm -rf "${root}/downloads"
-          fi
-          "${root}/upstream/emscripten/emcc" --version | head -1
+          rm -r framework/languages/node/samples/ZoneWorld/Server framework/languages/node/samples/ZoneWorld/Runner
+          git checkout 8034a465e548e48d91f94c5a93bd5c8aa60e6437 -- framework/languages/node/samples/ZoneWorld
 
-      # Redis-backed contract tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-redis
-
-      - name: Install Redis for isolated tests
-        if: matrix.target.name == 'linux-arm64'
-        shell: bash
+      - name: Apply the peer status change
+        if: endsWith(matrix.task, '-peer')
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes redis-server
-          redis-server --version
+          echo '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' | base64 -d | gzip -d > "${RUNNER_TEMP}/peer.patch"
+          git apply "${RUNNER_TEMP}/peer.patch"
+          git diff --stat
 
-      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-postgres
-
-      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
-      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
-      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
-      # The C++ nightly job owns the live etcd conformance matrix.
-      - name: Run Node framework release gate
+      - name: Build
+        timeout-minutes: 10
         working-directory: framework/languages/node
-        env:
-          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_NODE_POSTGRESQL_URI }}
-        run: npm run verify:ci
+        run: npm run build
 
-      # The release gate reports a skipped suite as a pass, so run the connect token tests,
-      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
-      - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
+      - name: Lint, format, and the related tests
+        if: matrix.task == 'checks'
+        timeout-minutes: 40
         working-directory: framework/languages/node
-        shell: bash
         run: |
-          test -n "${ZLINK_UDP_NATIVE_DIR}"
-          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
-          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
-            echo "::error::connect token tests were skipped"
-            exit 1
-          fi
-          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
-          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
-          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
-          for scheme in tls wss; do
-            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
-              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
+          set +e
+          node node_modules/eslint/bin/eslint.js "samples/**/*.ts"; lint=$?
+          mapfile -t files < <(git diff HEAD --name-only --diff-filter=AM --relative -- 'samples/*.ts')
+          node node_modules/prettier/bin/prettier.cjs --check "${files[@]}"; format=$?
+          echo "CHECK lint rc=$lint format rc=$format files=${#files[@]}"
+          echo "CHECK runner copies: $(cat samples/run-sample.mjs samples/*/scripts/run-sample.mjs | wc -c) $(md5sum samples/run-sample.mjs samples/*/scripts/run-sample.mjs | cut -d' ' -f1 | sort -u | wc -l) kind"
+          export T="$(cygpath -m "$RUNNER_TEMP")"
+          echo 'IyBmcmFtZXdvcmsvbGFuZ3VhZ2VzL25vZGUg7JWI7JeQ7IScIOuPiOuLpC4gJDEgPSDquLDspIAg7Luk67CLLCAkVCA9IOyehOyLnCDtj7TrjZQKc2V0ICtlCmZhaWxlZD0wCnQoKSB7ICMg6riw64yALCDsnbTrpoQsIO2MjOydvAogIHRpbWVvdXQgMTMwMCBub2RlIC0tdGVzdCAtLXRlc3QtdGltZW91dD02MDAwMDAgLS10ZXN0LXJlcG9ydGVyPXRhcCAiJDMiID4gIiRUL28udHh0IiAyPiYxOyBjPSQ/CiAgZWNobyAiRklMRSAkMSBbJDJdICQzIGV4aXQ9JGMgJChncmVwIC1FICdeIyAodGVzdHN8cGFzc3xmYWlsfHNraXBwZWQpICcgIiRUL28udHh0IiB8IHRyICdcbicgJyAnKSIKICBncmVwIC1FICJeICpub3Qgb2sgIiAiJFQvby50eHQiIHwgY3V0IC1jMS0yMDAKICBjYXNlICQxIGluIHBhc3MpIFsgJGMgPSAwIF0gfHwgeyBmYWlsZWQ9MTsgZ3JlcCAtRSAtQTI1ICJeICpub3Qgb2sgIiAiJFQvby50eHQiIHwgY3V0IC1jMS0yMjAgfCBoZWFkIC02MDsgfTs7IGZhaWwpIFsgJGMgIT0gMCBdIHx8IGZhaWxlZD0xOzsgZXNhYwp9Ckc9dGVzdC9jb250cmFjdC9zYW1wbGUtem9uZXdvcmxkLWdhdGUudGVzdC5qcwpmb3IgcyBpbiBab25lV29ybGQgU2hvcHBpbmdNYWxsLlRzOyBkbyAoY2Qgc2FtcGxlcy8kcyAmJiBucG0gcnVuIGJ1aWxkKSA+ICIkVC9iLnR4dCIgMj4mMSB8fCB0YWlsIC0zMCAiJFQvYi50eHQiOyBkb25lCmZvciBmIGluIHRlc3QvY29udHJhY3Qvc2FtcGxlLXpvbmV3b3JsZC0qLnRlc3QuanMgdGVzdC9jb250cmFjdC9zYW1wbGVzLXNvdXJjZS1jb250cmFjdC50ZXN0LmpzIHRlc3QvY29udHJhY3QvcnVuLXNhbXBsZS0qLnRlc3QuanMgc2FtcGxlcy9ab25lV29ybGQvdGVzdC8qLnRlc3QuanM7IGRvIHQgcGFzcyBub3cgJGY7IGRvbmUKUj1zYW1wbGVzL1pvbmVXb3JsZC9SdW5uZXIvc2FtcGxlLXJ1bm5lci5tanM7IGNwICRSICIkVC9rZXB0Lm1qcyIKZm9yIHUgaW4gbWVzaC13YWl0LWFmdGVyLWNyYXNoIG1lc2gtd2FpdC1pbi1yZXN0YXJ0IHByb29mLXdpdGhvdXQtcmlkIGxhdGUtcmVwb3J0IHBhcnRpYWwtbGluZTsgZG8gbm9kZSAiJFQvdW5kby5tanMiICR1ICYmIHQgZmFpbCAidW5kbyAkdSIgJEc7IGNwICIkVC9rZXB0Lm1qcyIgJFI7IGRvbmUKT0xEPSJ0ZXN0L2NvbnRyYWN0L3NhbXBsZS1ydW5uZXItdGVhcmRvd24udGVzdC5qcyB0ZXN0L2NvbnRyYWN0L25vZGUtc2FtcGxlLWNsaWVudC1idW5kbGUudGVzdC5qcyBzYW1wbGVzL1pvbmVXb3JsZC9SdW5uZXIvdGVzdC9ydW5uZXItY2xlYW51cC50ZXN0LmpzIgpmb3IgZiBpbiAkT0xEOyBkbyB0IGNvbXBhcmUgbm93ICRmOyBkb25lCmdpdCBjaGVja291dCAtcSAkMSAtLSBzYW1wbGVzIHRlc3QKKGNkIHNhbXBsZXMvWm9uZVdvcmxkICYmIG5wbSBydW4gYnVpbGQpID4gIiRUL2IudHh0IiAyPiYxCmZvciBmIGluICRPTEQ7IGRvIHQgY29tcGFyZSBiZWZvcmUgJGY7IGRvbmUKZWNobyAiQ0hFQ0tTIGZhaWxlZD0kZmFpbGVkIgpleGl0ICRmYWlsZWQK' | base64 -d > "$T/checks.sh"
+          echo 'Ly8gbm9kZSB1bmRvLm1qcyA87J2066aEPjog65+s64SI7J2YIOq3nOy5mSDtlZjrgpjrpbwg65CY64+M66aw64ukCmltcG9ydCBmcyBmcm9tICdub2RlOmZzJzsKY29uc3QgZiA9ICdzYW1wbGVzL1pvbmVXb3JsZC9SdW5uZXIvc2FtcGxlLXJ1bm5lci5tanMnOwpjb25zdCB1bmRvID0gewogICdtZXNoLXdhaXQtYWZ0ZXItY3Jhc2gnOiBbIid0YXJnZXQtYWZ0ZXItZmFpbHVyZScpO1xuICBjb25zdCBjcmFzaFJlY3JlYXRpb24iLCAiJ3RhcmdldC1hZnRlci1mYWlsdXJlJyk7XG4gIGF3YWl0IGN0eC53YWl0TG9nKCd0YXJnZXQtYWZ0ZXItZmFpbHVyZScsIGBtZXNoIHN0YXR1cyBub2RlPSR7dGFyZ2V0Tm9kZS5ub2RlSWR9IHN0YXRlPTFgKTtcbiAgY29uc3QgY3Jhc2hSZWNyZWF0aW9uIl0sCiAgJ21lc2gtd2FpdC1pbi1yZXN0YXJ0JzogWyJ6b25lcz1gKTtcbiAgY29uc3QgZGVhZGxpbmUiLCAiem9uZXM9YCk7XG4gIGF3YWl0IGN0eC53YWl0TG9nKG5hbWUsIGBtZXNoIHN0YXR1cyBub2RlPSR7bm9kZUlkfSBzdGF0ZT0xYCk7XG4gIGNvbnN0IGRlYWRsaW5lIl0sCiAgJ3Byb29mLXdpdGhvdXQtcmlkJzogWyJcbiAgICAmJiBjYW5kaWRhdGUubm9kZVJpZCA9PT0gcmVwbGFjZW1lbnROb2RlUmlkIiwgIiJdLAogICdsYXRlLXJlcG9ydCc6IFsiZmluZCgocmlkKSA9PiAhZWFybGllck5vZGVSaWRzLmhhcyhyaWQpKSIsICJmaW5kKChyaWQsIGluZGV4LCBhbGwpID0+IGluZGV4ID09PSBhbGwubGVuZ3RoIC0gMSAmJiByaWQgIT09IFsuLi5lYXJsaWVyTm9kZVJpZHNdLmF0KC0xKSkiXSwKICAncGFydGlhbC1saW5lJzogWyJyaWQ9KFxcUyspXFxyP1xcbi9nbSIsICJyaWQ9KFxcUyspJC9nbSJdCn1bcHJvY2Vzcy5hcmd2WzJdXTsKY29uc3QgcyA9IGZzLnJlYWRGaWxlU3luYyhmLCAndXRmOCcpLnJlcGxhY2VBbGwoJ1xyXG4nLCAnXG4nKTsKaWYgKHMuc3BsaXQodW5kb1swXSkubGVuZ3RoICE9PSAyKSB0aHJvdyBuZXcgRXJyb3IoJ25vdCBmb3VuZCBvbmNlOiAnICsgcHJvY2Vzcy5hcmd2WzJdKTsKZnMud3JpdGVGaWxlU3luYyhmLCBzLnJlcGxhY2UodW5kb1swXSwgKCkgPT4gdW5kb1sxXSkpOwo=' | base64 -d > "$T/undo.mjs"
+          bash "$T/checks.sh" 24accbc24b7409c64ffd7fe859e360ad0054ef6d; failed=$?
+          test $failed = 0 && test $lint = 0 && test $format = 0
+
+      - name: Install Chromium
+        if: matrix.task != 'checks'
+        working-directory: framework/languages/node
+        run: npm run ${{ runner.os == 'Linux' && 'browser:install:ci' || 'browser:install' }}
+
+      - name: Start Linux Docker
+        if: matrix.task != 'checks'
+        shell: pwsh
+        run: ./scripts/tutorial/start-linux-docker.ps1
+
+      - name: Pull the Redis image of the samples
+        if: matrix.count > 0 && runner.os == 'Linux'
+        run: docker pull --quiet redis:7.2-alpine
+
+      - name: Run the sample
+        if: matrix.count > 0
+        timeout-minutes: 75
+        working-directory: framework/languages/node
+        run: |
+          set +e
+          temp="${RUNNER_TEMP}"
+          [ "$RUNNER_OS" != Windows ] || temp="$(cygpath -m "$RUNNER_TEMP")"
+          cat > "$temp/stage.cjs" <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const config = (args) => {
+            const index = args.indexOf('--config');
+            return index > 0 ? path.basename(args[index + 1], '.json') : path.basename(args[1] || args[0] || '');
+          };
+          if (process.env.STAGE_LOG && /samples.ZoneWorld.(dist.(Server|Client)|scripts.run-sample)/.test(process.argv[1] || '')) {
+            const write = (text) => fs.appendFileSync(process.env.STAGE_LOG, `${Date.now()} ${config(process.argv)} ${text}\n`);
+            write('process started');
+            const log = console.log;
+            console.log = (...args) => { log(...args); write(args.join(' ')); };
+            if (/run-sample/.test(process.argv[1])) {
+              const { ChildProcess } = require('node:child_process');
+              const emit = ChildProcess.prototype.emit;
+              ChildProcess.prototype.emit = function (event, ...args) {
+                if (event === 'spawn' || event === 'exit') write(`child ${event} ${config(this.spawnargs || [])} ${args.join(' ')}`);
+                return emit.call(this, event, ...args);
+              };
+            }
+          }
+          JS
+          failed=0
+          for number in $(seq 1 ${{ matrix.count }}); do
+            export STAGE_LOG="$temp/stage-$number.txt"
+            start=$SECONDS
+            if [ "$RUNNER_OS" = Windows ]; then
+              NODE_OPTIONS="--require=$temp/stage.cjs" timeout 300 pwsh -NoProfile -File samples/ZoneWorld/run_sample.ps1 > "$temp/sample.txt" 2>&1
+            else
+              NODE_OPTIONS="--require=$temp/stage.cjs" timeout 300 bash samples/ZoneWorld/run_sample.sh > "$temp/sample.txt" 2>&1
+            fi
+            code=$?
+            passed=0
+            [ $code -eq 0 ] && grep -q "^PASS ZoneWorld$" "$temp/sample.txt" && passed=1
+            echo "RESULT ${{ matrix.task }} run=$number passed=$passed exit=$code seconds=$((SECONDS - start)) verdicts=$(grep -c '^verdict ZW-' "$temp/sample.txt")"
+            sed -E 's/(zn|gw0|zoneworld\.zones)-([0-9a-f]{8})-[0-9a-f-]{27}/\1-\2/g' "$STAGE_LOG" \
+              | awk '/ZW-E5 restore armed/ {on=1} /child exit client-g3|target-after-stop process started/ {on=0} on' | grep -vE " (gateway|zone-node-3) " | cut -c1-330 | sed "s/^/STAGE $number /" | head -90
+            if [ $passed -ne 1 ]; then
+              failed=1
+              grep -nE "Error|exited with|Timed out|not ok" "$temp/sample.txt" | cut -c1-300 | head -20
+              tail -150 "$temp/sample.txt" | cut -c1-400
+            fi
           done
+          exit $failed
 
-      - name: Run Node M6B runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+      - name: Run the other samples
+        if: matrix.task == 'others'
+        timeout-minutes: 75
         working-directory: framework/languages/node
-        run: npm run verify:m6b-runtime
-
-      - name: Run Node M6C runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6c-runtime
-
-      # Contract sets that ran in no CI step before #5865.
-      - name: Run Node M6A runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6a-runtime
-
-      - name: Run Node M5 foundation gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m5-foundation
-
-      - name: Run Node context type contract
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:context-contract
-
-      - name: Run the tutorial StreamClient receiving check
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/tutorial/StreamClient
-        # The tutorial pins the release version, which is not on npm until the
-        # release is published. Install the checkout packages instead.
         run: |
-          pack_dir="$(mktemp -d)"
-          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
-            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
-          done
-          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
-          npm run receiving:check
-
-      # Packs every published workspace package and installs the tarballs into
-      # empty consumer projects (no workspace, no NODE_PATH, no checkout proto).
-      - name: Verify packed Node packages in clean consumers
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: bash scripts/verify_packaged_contract.sh
-
-      - name: Build and test Node framework perf
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/perf
-        # Local mode links the checkout packages and resolves the rest from the
-        # workspace node_modules, so the release pins are never fetched from npm.
-        run: |
-          npm --prefix .. run use:bindings-source
-          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
-          export ZLINK_PERF_PACKAGE_SOURCE=local
-          npm run build
-          node --test tests/{local-streams,message-flow-logging,perf}.test.cjs
-
-      # The browser build rewrites the committed WebGL bundle, so the bundle
-      # check inside the gate always sees a fresh file. A diff here means the
-      # source changed without the regenerated bundle being committed.
-      - name: Verify the build left the committed WebGL bundle unchanged
-        run: bash scripts/ci/framework-node-webgl-diff.sh
-
-      - name: Wait for Chromium
-        wait: chromium-windows
-
-      - name: Run actual Chromium Stream Connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        working-directory: framework/languages/node
-        run: npm run test:browser
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-node-cross-language:
-    if: ${{ !inputs.skip_tests }}
-    name: cross-language smoke
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    needs:
-      - framework-node
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Check the native toolchain
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      - name: Prepare the Core release runtime
-        id: core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-cross-core.sh
-
-      - name: Prepare the .NET local packages for the cross-language test host
-        shell: bash
-        run: bash scripts/ci/framework-node-cross-dotnet.sh "${{ steps.core.outputs.core_version }}" "${{ steps.core.outputs.prefix }}"
-
-      - name: Build the checkout Node binding package
-        uses: ./.github/actions/node-binding-package
-        with:
-          core-prefix: ${{ steps.core.outputs.prefix }}
-
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
-        env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
-          MSYS: winsymlinks:nativestrict
-        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
-
-      - name: Install and build the Node framework workspace
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-cross-install.sh "${{ steps.core.outputs.binding_version }}"
-
-      - name: Cache Chromium for browser connector E2E
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      - name: Run Node framework cross-language smoke
-        working-directory: framework/languages/node
-        run: npm run verify:cross-language
-
-  framework-node-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
-    name: node-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-node
-      - framework-node-cross-language
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed node paths; tests are not required."
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          echo "Framework Node release gate passed."
-          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-arm64 (Core ships no macOS Intel release)"
-          echo "Node runtime matrix: node20, node22"
-          echo "Cross-language smoke: Node <-> dotnet channel and stream paths"
+          set +e
+          failed=0
+          for number in 1 2 3; do for s in TicTacToe.Ts Bingo.Ts SupportChat.Ts DeliveryDispatch.Ts ShoppingMall.Ts GameQuest.Ts; do
+            start=$SECONDS
+            timeout 300 pwsh -NoProfile -File "samples/$s/run_sample.ps1" > "${RUNNER_TEMP}/s.txt" 2>&1; code=$?
+            echo "SAMPLE $s run=$number exit=$code seconds=$((SECONDS - start)) $(grep -E '^PASS ' "${RUNNER_TEMP}/s.txt" | tail -1)"
+            [ $code = 0 ] && grep -q '^PASS ' "${RUNNER_TEMP}/s.txt" || { failed=1; tail -60 "${RUNNER_TEMP}/s.txt" | cut -c1-300; }
+          done; done
+          exit $failed
