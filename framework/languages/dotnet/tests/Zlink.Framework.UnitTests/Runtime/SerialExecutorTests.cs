@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -12,7 +13,8 @@ public sealed class SerialExecutorTests
         const int count = 1000;
         await using var serial = CreateQueue(CancellationToken.None);
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         using var lease = await jobs.AcquireAsync(
             CancellationToken.None,
@@ -74,7 +76,8 @@ public sealed class SerialExecutorTests
             CancellationToken.None
         );
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

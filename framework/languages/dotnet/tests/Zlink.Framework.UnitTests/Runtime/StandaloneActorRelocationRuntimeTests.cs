@@ -472,7 +472,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
     public async Task Canonical_durable_backlog_queues_fifo_one_shared_permit_per_turn()
     {
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var mailbox = new ZLinkActorSerialExecutor();
         var started = Enumerable
@@ -535,7 +536,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
     public async Task Canonical_durable_backlog_failure_returns_the_shared_permit()
     {
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var mailbox = new ZLinkActorSerialExecutor();
         ZLinkApplicationJobQueueLease? permit = null;

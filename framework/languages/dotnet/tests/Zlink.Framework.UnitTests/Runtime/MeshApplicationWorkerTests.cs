@@ -8,6 +8,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -155,7 +156,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -240,7 +242,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -285,7 +288,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -346,7 +350,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -410,7 +415,8 @@ public sealed class MeshApplicationWorkerTests
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var operationLane = new ZLinkStateLane();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -471,7 +477,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -528,7 +535,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -920,7 +928,8 @@ public sealed class MeshApplicationWorkerTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 2, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 2, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,

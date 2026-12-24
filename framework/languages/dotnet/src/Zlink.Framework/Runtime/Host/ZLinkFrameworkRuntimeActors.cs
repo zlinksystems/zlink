@@ -2974,14 +2974,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                 await start.WaitAsync(ct).ConfigureAwait(false);
                 if (frame.TargetAdmission is { } authorization)
                     await authorization.WaitAsync(ct).ConfigureAwait(false);
-                var acquired = await hostQueue.AcquireAsync(ct, frame.Origin).ConfigureAwait(false);
+                var acquired = await hostQueue
+                    .AcquireQueuedAsync(
+                        (long)frame.Header.Length + frame.Body.Length,
+                        ct,
+                        frame.Origin
+                    )
+                    .ConfigureAwait(false);
                 Interlocked.Exchange(ref prepared, acquired);
                 if (ct.IsCancellationRequested)
                 {
                     Interlocked.Exchange(ref prepared, null)?.Dispose();
                     ct.ThrowIfCancellationRequested();
                 }
-                acquired.MarkQueued();
             },
             () => Interlocked.Exchange(ref prepared, null)?.Dispose(),
             OnWithdrawable: withdraw => frame.Withdraw = withdraw,

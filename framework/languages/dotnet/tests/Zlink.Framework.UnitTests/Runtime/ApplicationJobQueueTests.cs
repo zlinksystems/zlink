@@ -12,6 +12,19 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
+    public async Task ReservedPermitDoesNotPauseIdleHost()
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        using var permit = await queue.ReserveOneAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        Assert.Equal(0UL, queue.GetStatus().QueuedApplicationJobs);
+        Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, queue.GetStatus().PressureState);
+    }
+    [Fact]
     public async Task UncontendedAcquireAndHandlerRelease_AllocateAtMostOneLease()
     {
         const int iterations = 10_000;
@@ -119,6 +132,7 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
             lifetime.Cancel();
         ZLinkApplicationJobQueueLease? published = null;
         var acquisition = queue.AcquireAndPostAsync(
+            0,
             CancellationToken.None,
             destination,
             lease => published = lease,
@@ -162,8 +176,8 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         for (var index = 0; index < 128; index++)
         {
             using var warm = Acquire();
-            Assert.Equal(1, queue.TryReserveBatch(1));
-            queue.ReleaseReserved(1);
+            Assert.Equal(1, queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.Remote));
+            queue.ReleaseReserved(1, ZLinkApplicationJobOrigin.Remote);
         }
         // Each window acquires 1000 permits, then releases them outside the window.
         void ReleaseWindow(int _)
@@ -187,11 +201,16 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
                     Assert.True(lane.RunAsync(static () => true).GetAwaiter().GetResult());
                 leases[index] = new ZLinkApplicationJobQueueLease(
                     queue,
-                    ZLinkApplicationJobOrigin.Remote
+                    ZLinkApplicationJobOrigin.Remote,
+                    0
                 );
             },
             iterations,
-            beforeWindow: _ => Assert.Equal(iterations, queue.TryReserveBatch(iterations)),
+            beforeWindow: _ =>
+                Assert.Equal(
+                    iterations,
+                    queue.TryReserveBatch(iterations, ZLinkApplicationJobOrigin.Remote)
+                ),
             afterWindow: ReleaseWindow
         );
         output.WriteLine(
@@ -205,15 +224,19 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         ZLinkApplicationJobQueueLease Acquire()
         {
             if (!batch)
-                return queue
-                    .TryAcquireAsync(ZLinkApplicationJobOrigin.Remote)
-                    .GetAwaiter()
-                    .GetResult()!;
+            {
+                Assert.Equal(1, queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.Remote));
+                return new ZLinkApplicationJobQueueLease(
+                    queue,
+                    ZLinkApplicationJobOrigin.Remote,
+                    0
+                );
+            }
             var reservation = queue
                 .AcquireBatchAsync(1, cancellationToken, ZLinkApplicationJobOrigin.Remote)
                 .GetAwaiter()
                 .GetResult();
-            return reservation.Claim()!;
+            return reservation.Claim(0)!;
         }
     }
 
@@ -309,15 +332,15 @@ public sealed class ApplicationJobQueueTests
         );
         var reservation = new ZLinkApplicationJobQueueReservation(
             queue,
-            ZLinkApplicationJobOrigin.Remote,
-            null
+            ZLinkApplicationJobOrigin.RemoteWithoutPause,
+            0
         );
         reservation.ReserveAvailable(4);
         Assert.Equal(4, reservation.Count);
         var leases = new ZLinkApplicationJobQueueLease[3];
         for (var index = 0; index < leases.Length; index++)
         {
-            leases[index] = reservation.Claim()!;
+            leases[index] = reservation.Claim(0)!;
             leases[index].MarkQueued();
         }
         Assert.Equal(3UL, queue.GetStatus().QueuedApplicationJobs);
@@ -325,13 +348,13 @@ public sealed class ApplicationJobQueueTests
 
         using var cancellation = new CancellationTokenSource();
         var first = queue
-            .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(CancellationToken.None, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         var cancelled = queue
-            .AcquireAsync(cancellation.Token, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(cancellation.Token, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         var last = queue
-            .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(CancellationToken.None, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
@@ -359,19 +382,19 @@ public sealed class ApplicationJobQueueTests
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 3, 1, 3)
         );
-        Assert.Equal(3, queue.TryReserveBatch(64));
+        Assert.Equal(3, queue.TryReserveBatch(64, ZLinkApplicationJobOrigin.RemoteWithoutPause));
         Assert.Equal(3UL, queue.GetStatus().PermitsInUse);
-        Assert.Equal(0, queue.TryReserveBatch(64));
+        Assert.Equal(0, queue.TryReserveBatch(64, ZLinkApplicationJobOrigin.RemoteWithoutPause));
         var waiting = queue
-            .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(CancellationToken.None, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         Assert.False(waiting.IsCompleted);
-        queue.ReleaseReserved(1);
+        queue.ReleaseReserved(1, ZLinkApplicationJobOrigin.RemoteWithoutPause);
         using var oldest = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(0, queue.TryReserveBatch(1));
-        queue.ReleaseReserved(1);
-        Assert.Equal(1, queue.TryReserveBatch(1));
-        queue.ReleaseReserved(2);
+        Assert.Equal(0, queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.RemoteWithoutPause));
+        queue.ReleaseReserved(1, ZLinkApplicationJobOrigin.RemoteWithoutPause);
+        Assert.Equal(1, queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.RemoteWithoutPause));
+        queue.ReleaseReserved(2, ZLinkApplicationJobOrigin.RemoteWithoutPause);
         oldest.Dispose();
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
@@ -387,11 +410,11 @@ public sealed class ApplicationJobQueueTests
         var reservation = await queue.AcquireBatchAsync(
             ZLinkReceiveBatchBudget.MaximumRecords,
             CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
         );
         Assert.Equal(capacity, reservation.Count);
         Assert.Equal((ulong)capacity, queue.GetStatus().ReservedSupplyPermits);
-        using var claimed = reservation.Claim()!;
+        using var claimed = reservation.Claim(0)!;
         Assert.Equal(capacity - 1, reservation.Count);
         claimed.MarkQueued();
         Assert.Equal(1UL, queue.GetStatus().QueuedApplicationJobs);
@@ -412,18 +435,21 @@ public sealed class ApplicationJobQueueTests
         var held = await queue.AcquireBatchAsync(
             3,
             CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
         );
         var first = queue.AcquireBatchAsync(
             2,
             CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
         );
-        var second = queue.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Local);
+        var second = queue.ReserveOneAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
+        );
         Assert.False(first.IsCompleted);
         Assert.False(second.IsCompleted);
         Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
-        Assert.Equal(0, queue.TryReserveBatch(3));
+        Assert.Equal(0, queue.TryReserveBatch(3, ZLinkApplicationJobOrigin.RemoteWithoutPause));
         held.Dispose();
         var granted = await first;
         using var single = await second;
@@ -445,23 +471,23 @@ public sealed class ApplicationJobQueueTests
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
         );
-        using var held = await queue.AcquireAsync(
+        using var held = await queue.ReserveOneAsync(
             CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
         );
         using var stop = new CancellationTokenSource();
         var first = queue
             .AcquireBatchAsync(
                 ZLinkReceiveBatchBudget.MaximumRecords,
                 stop.Token,
-                ZLinkApplicationJobOrigin.Remote
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
             )
             .AsTask();
         var second = queue
             .AcquireBatchAsync(
                 ZLinkReceiveBatchBudget.MaximumRecords,
                 stop.Token,
-                ZLinkApplicationJobOrigin.Remote
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
             )
             .AsTask();
         Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
@@ -491,22 +517,22 @@ public sealed class ApplicationJobQueueTests
         );
         var reservation = new ZLinkApplicationJobQueueReservation(
             queue,
-            ZLinkApplicationJobOrigin.Remote,
-            null
+            ZLinkApplicationJobOrigin.RemoteWithoutPause,
+            0
         );
         reservation.ReserveAvailable(64);
         Assert.Equal(4, reservation.Count);
         Assert.Equal(4UL, queue.GetStatus().ReservedSupplyPermits);
 
         // A claim moves one counted permit to a lease without a queue turn.
-        using var claimed = reservation.Claim()!;
+        using var claimed = reservation.Claim(0)!;
         Assert.Equal(3, reservation.Count);
         Assert.Equal(4UL, queue.GetStatus().ReservedSupplyPermits);
         var first = queue
-            .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(CancellationToken.None, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         var second = queue
-            .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+            .ReserveOneAsync(CancellationToken.None, ZLinkApplicationJobOrigin.RemoteWithoutPause)
             .AsTask();
         Assert.False(first.IsCompleted);
 
@@ -518,7 +544,7 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal(3UL, queue.GetStatus().PermitsInUse);
         reservation.Dispose();
         Assert.Equal(3UL, queue.GetStatus().PermitsInUse);
-        Assert.Throws<InvalidOperationException>(() => reservation.Claim());
+        Assert.Throws<InvalidOperationException>(() => reservation.Claim(0));
 
         claimed.Dispose();
         firstLease.Dispose();
@@ -527,10 +553,11 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal(4UL, queue.GetStatus().PeakPermitsInUse);
     }
 
+    // Reservations no longer count toward PAUSED: only jobs that wait for a handler do (spec 04 §1).
     [Fact]
-    public void Reservation_ReturnCrossesTheResumeThresholdOnceAndAppliesItToReceiveFlow()
+    public void Reservation_AloneNeverPausesAndItsReturnDoesNotResume()
     {
-        // Pause at 8 permits, resume at 6 (80 % / 60 % of 10).
+        // Pause at 8 jobs, resume at 6 (80 % / 60 % of 10).
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 10, 1, 10)
         );
@@ -539,31 +566,28 @@ public sealed class ApplicationJobQueueTests
         var reservation = new ZLinkApplicationJobQueueReservation(
             queue,
             ZLinkApplicationJobOrigin.Remote,
-            null
+            0
         );
         reservation.ReserveAvailable(64);
-        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
-        var claimed = new ZLinkApplicationJobQueueLease[5];
-        for (var index = 0; index < claimed.Length; index++)
+        Assert.Equal(64UL, queue.GetStatus().ReservedSupplyPermits);
+        var claimed = new List<ZLinkApplicationJobQueueLease>();
+        for (var index = 0; index < 7; index++)
         {
-            claimed[index] = reservation.Claim()!;
+            claimed.Add(reservation.Claim(0)!);
             claimed[index].MarkQueued();
         }
+        Assert.Equal([ReceiveFlowState.Running], applied);
 
-        // Returning five unclaimed permits drops 10 -> 5: one Running
-        // transition, applied to the registered socket after the queue turn.
+        claimed.Add(reservation.Claim(0)!);
+        claimed[^1].MarkQueued();
+        Assert.Equal([ReceiveFlowState.Running, ReceiveFlowState.Paused], applied);
         reservation.Dispose();
-        var metrics = queue.GetPressureMetrics();
-        Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, metrics.State);
-        Assert.Equal(1UL, metrics.PausedTransitionCount);
-        Assert.Equal(1UL, metrics.RunningTransitionCount);
-        Assert.Equal(
-            new[] { ReceiveFlowState.Running, ReceiveFlowState.Paused, ReceiveFlowState.Running },
-            applied
-        );
-        Assert.Equal(5UL, queue.GetStatus().QueuedApplicationJobs);
+        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
         foreach (var lease in claimed)
             lease.Dispose();
+        var metrics = queue.GetPressureMetrics();
+        Assert.Equal(1UL, metrics.PausedTransitionCount);
+        Assert.Equal(1UL, metrics.RunningTransitionCount);
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
 
@@ -704,7 +728,7 @@ public sealed class ApplicationJobQueueTests
     }
 
     [Fact]
-    public async Task Reserved_and_queued_permits_drive_one_hysteretic_transition_each()
+    public async Task Queued_jobs_drive_one_hysteretic_transition_each()
     {
         using var queue = CreateQueue(limit: 10);
         var applied = new List<ReceiveFlowState>();
@@ -717,10 +741,8 @@ public sealed class ApplicationJobQueueTests
 
         Assert.Equal([ReceiveFlowState.Running, ReceiveFlowState.Paused], applied);
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
-        leases[0].MarkQueued();
-        Assert.Equal(7UL, queue.GetStatus().ReservedSupplyPermits);
-        Assert.Equal(1UL, queue.GetStatus().QueuedApplicationJobs);
-        Assert.Equal(2, applied.Count);
+        Assert.Equal(0UL, queue.GetStatus().ReservedSupplyPermits);
+        Assert.Equal(8UL, queue.GetStatus().QueuedApplicationJobs);
 
         await leases[0].ReleaseForHandlerStartAsync();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
@@ -740,7 +762,7 @@ public sealed class ApplicationJobQueueTests
     }
 
     [Fact]
-    public async Task Capacity_waiter_and_reserved_to_queued_transfer_do_not_duplicate_flow_updates()
+    public async Task Capacity_waiter_admitted_by_a_release_does_not_duplicate_flow_updates()
     {
         using var queue = CreateQueue(limit: 1);
         var applied = new List<ReceiveFlowState>();
@@ -1086,6 +1108,7 @@ public sealed class ApplicationJobQueueTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
         Assert.Equal(0UL, queue.GetStatus().QueuedApplicationJobs);
+        Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, queue.GetStatus().PressureState);
         Assert.False(Assert.IsAssignableFrom<Task>(handlerTask).IsCompleted);
 
         finish.SetResult();
@@ -1370,7 +1393,8 @@ public sealed class ApplicationJobQueueTests
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: limit
             ),
-            timeProvider: timeProvider
+            timeProvider: timeProvider,
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(limit)
         );
 
     private sealed class CountingDisposable : IDisposable
@@ -1402,4 +1426,41 @@ public sealed class ApplicationJobQueueTests
             return TimeProvider.System.GetTimestamp();
         }
     }
+}
+
+/// <summary>Single permits for tests that stand in for a source or for a waiting job.</summary>
+internal static class ApplicationJobQueueTestAccess
+{
+    /// <summary>The job memory in which this many jobs without a payload fit.</summary>
+    internal static ulong MemoryFor(ulong jobs) =>
+        jobs * ZLinkApplicationJobQueueLease.FixedMemoryBytes;
+
+    /// <summary>The permit of a waiting job without a payload.</summary>
+    internal static ValueTask<ZLinkApplicationJobQueueLease> AcquireAsync(
+        this ZLinkApplicationJobQueue queue,
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobOrigin origin
+    ) => queue.AcquireQueuedAsync(0, cancellationToken, origin);
+
+    /// <summary>The permit of a waiting job, when the source may receive now.</summary>
+    internal static bool TryAcquire(
+        this ZLinkApplicationJobQueue queue,
+        out ZLinkApplicationJobQueueLease? lease,
+        ZLinkApplicationJobOrigin origin
+    )
+    {
+        lease =
+            queue.TryReserveBatch(1, origin) == 0
+                ? null
+                : new ZLinkApplicationJobQueueLease(queue, origin, 0);
+        lease?.MarkQueued();
+        return lease is not null;
+    }
+
+    /// <summary>The permit of one received record that has not entered an owner queue yet.</summary>
+    internal static async ValueTask<ZLinkApplicationJobQueueLease> ReserveOneAsync(
+        this ZLinkApplicationJobQueue queue,
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobOrigin origin
+    ) => (await queue.AcquireBatchAsync(1, cancellationToken, origin)).Claim(0)!;
 }
