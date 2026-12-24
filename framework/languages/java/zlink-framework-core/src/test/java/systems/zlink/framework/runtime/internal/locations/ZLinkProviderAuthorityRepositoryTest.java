@@ -1760,13 +1760,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertEquals(
                         ZLinkObjectCommitResult.COMMITTED,
                         repository
-                                .commit(reserved, readyPayload, null, () -> false)
+                                .commit(reserved, readyPayload, () -> false)
                                 .toCompletableFuture()
                                 .get());
                 assertEquals(
                         ZLinkObjectCommitResult.STALE,
                         repository
-                                .commit(first, readyPayload, null, () -> false)
+                                .commit(first, readyPayload, () -> false)
                                 .toCompletableFuture()
                                 .get());
             }
