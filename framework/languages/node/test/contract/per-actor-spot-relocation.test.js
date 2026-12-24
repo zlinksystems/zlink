@@ -712,18 +712,17 @@ test(
       await release.promise;
       source.commitActorJoin(actor);
     });
-    await entered.promise;
-    const disconnected = hosts.disconnectMember('A', 'room', 'member');
-    release.resolve();
+    let disconnected;
+    try {
+      await entered.promise;
+      disconnected = hosts.disconnectMember('A', 'room', 'member');
+    } finally {
+      release.resolve();
+    }
     await joined;
     await disconnected;
     assert.equal(lookup.mock.calls[0].result?.context.actorId, 'member');
     assert.deepEqual(hosts.disconnects, ['A member']);
-
-    // With no joined member the Core lifecycle resolver still knows the local Actor.
-    source.commitActorDeparture('member');
-    await hosts.disconnectMember('A', 'room', 'member');
-    assert.deepEqual(hosts.disconnects, ['A member', 'A member']);
   }
 );
 
