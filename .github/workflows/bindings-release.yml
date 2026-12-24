@@ -656,7 +656,8 @@ jobs:
 
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          # The Linux ARM64 runner image has no Java 25, so this one is downloaded.
+          distribution: ${{ matrix.platform == 'linux-arm64' && 'corretto' || 'temurin' }}
           java-version: '25'
 
       - uses: actions/download-artifact@v7
