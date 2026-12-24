@@ -786,7 +786,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         received.topic(),
                         null,
                         context.spotId(),
-                        ZLinkDispatchErrorReason.INVALID_FRAME);
+                        ZLinkDispatchErrorReason.INVALID_FRAME,
+                        null);
                 return CompletableFuture.completedFuture(null);
             }
             ParsedPacket packet;
@@ -799,7 +800,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         received.topic(),
                         null,
                         context.spotId(),
-                        ZLinkDispatchErrorReason.INVALID_FRAME);
+                        ZLinkDispatchErrorReason.INVALID_FRAME,
+                        null);
                 return CompletableFuture.completedFuture(null);
             }
             var publishHeader = packet.header();
@@ -820,9 +822,20 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             if (!matchingHandlers.isEmpty()) {
                 ZLinkInboundPayloadOwner payloadOwner =
                         handlerInvoker.payloadOwner(packet.payload(), contentType);
-                Object decoded =
-                        handlerInvoker.deserializeSubscription(
-                                matchingHandlers.get(0), payloadOwner);
+                Object decoded;
+                try {
+                    decoded =
+                            handlerInvoker.deserializeSubscription(
+                                    matchingHandlers.get(0), payloadOwner);
+                } catch (RuntimeException decodeFailure) {
+                    host.reportSpotSubscriptionDropped(
+                            received.topic(),
+                            packet.packetName(),
+                            context.spotId(),
+                            ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED,
+                            decodeFailure);
+                    return CompletableFuture.completedFuture(null);
+                }
                 boolean reuseIngressPermit =
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .current()
@@ -837,25 +850,45 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                             () -> {
                                                 startSpotHandler();
                                                 return host.runWithOutbound(
-                                                        context.dispatchOutbound(),
-                                                        () ->
-                                                                handlerInvoker
-                                                                        .invokeSubscriptionDecoded(
-                                                                                handler,
-                                                                                spotSurface,
-                                                                                received
-                                                                                        .channelName(),
-                                                                                received.topic(),
-                                                                                received.routingId()
-                                                                                        .map(
-                                                                                                Object
-                                                                                                        ::toString),
-                                                                                decoded,
-                                                                                contentType,
-                                                                                metadata,
-                                                                                context
-                                                                                                .handlerInstances()
-                                                                                        ::instance));
+                                                                context.dispatchOutbound(),
+                                                                () ->
+                                                                        handlerInvoker
+                                                                                .invokeSubscriptionDecoded(
+                                                                                        handler,
+                                                                                        spotSurface,
+                                                                                        received
+                                                                                                .channelName(),
+                                                                                        received
+                                                                                                .topic(),
+                                                                                        received.routingId()
+                                                                                                .map(
+                                                                                                        Object
+                                                                                                                ::toString),
+                                                                                        decoded,
+                                                                                        contentType,
+                                                                                        metadata,
+                                                                                        context
+                                                                                                        .handlerInstances()
+                                                                                                ::instance))
+                                                        .handle(
+                                                                (ignored, failure) -> {
+                                                                    // A publish has no caller, so
+                                                                    // this report ends it.
+                                                                    if (failure != null) {
+                                                                        host
+                                                                                .reportSpotSubscriptionDropped(
+                                                                                        received
+                                                                                                .topic(),
+                                                                                        packet
+                                                                                                .packetName(),
+                                                                                        context
+                                                                                                .spotId(),
+                                                                                        ZLinkDispatchErrorReason
+                                                                                                .HANDLER_EXCEPTION,
+                                                                                        failure);
+                                                                    }
+                                                                    return (Void) null;
+                                                                });
                                             });
                     tail =
                             reuseIngressPermit && index == 0
@@ -867,7 +900,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         received.topic(),
                         packet.packetName(),
                         context.spotId(),
-                        ZLinkDispatchErrorReason.HANDLER_MISSING);
+                        ZLinkDispatchErrorReason.HANDLER_MISSING,
+                        null);
             }
             return tail;
         } finally {

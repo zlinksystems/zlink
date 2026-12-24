@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -19,6 +20,7 @@ import systems.zlink.framework.handlers.ZLinkSpotSubscription;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
@@ -63,6 +65,8 @@ final class ZLinkRelocatedPublishTest {
     private static final String CHANNEL = "relocated-events";
     private static final String TOPIC = "orders";
     private static final String UNHANDLED_TOPIC = "unhandled";
+    private static final String FAILING_TOPIC = "failing";
+    private static final String HANDLER_FAILURE = "subscription handler failed";
     private static final String PACKET = "RelocatedStep";
     private static final long WAIT_SECONDS = 5;
 
@@ -121,23 +125,46 @@ final class ZLinkRelocatedPublishTest {
             assertEquals(List.of("message:1", "message:3"), probe.steps);
             String relocated = errors.next();
 
-            target.activation()
-                    .admitTopic(
-                            new ZLinkBackendTopicMessage(
-                                    Optional.of(RoutingId.from("journal-node")),
-                                    CHANNEL,
-                                    UNHANDLED_TOPIC,
-                                    MetadataFrame.getDefaultInstance(),
-                                    parts(
-                                            ZLinkChannelEnvelope.KIND_PUBLISH,
-                                            CHANNEL,
-                                            UNHANDLED_TOPIC,
-                                            2)));
+            target.receive(UNHANDLED_TOPIC, body(2));
             String ordinary = errors.next();
 
             assertTrue(relocated.contains(" reason=no_handler"), relocated);
             assertTrue(relocated.contains(" topic=" + UNHANDLED_TOPIC), relocated);
             assertEquals(ordinary, relocated);
+        }
+    }
+
+    /**
+     * Spot messaging §6.1: a failed Logical Multicast handler is recorded, and the Spot goes on.
+     */
+    @ParameterizedTest
+    @CsvSource({"handler_exception", "decode_error"})
+    void failedPublishIsReportedOnceAndLaterRecordsRun(String reason) throws Exception {
+        boolean handlerFails = reason.equals("handler_exception");
+        String topic = handlerFails ? FAILING_TOPIC : TOPIC;
+        String body = handlerFails ? body(1) : "not json";
+        var probe = new Probe(2);
+        probe.publishRelease.complete(null);
+        try (var target = new UserSpotTarget(ZLinkUserSpotExecutionMode.SPOT_WIDE, probe);
+                var errors = new DispatchErrors(target.spotId)) {
+            target.stage(publish(topic, body), message(target.spotId, 2));
+            target.commit();
+            await(target.open());
+            String relocated = errors.next();
+
+            target.receive(topic, body);
+            String ordinary = errors.next();
+            target.receive(TOPIC, body(3));
+            probe.awaitSteps();
+
+            assertEquals(List.of("message:2", "publish:3"), probe.steps);
+            assertTrue(relocated.contains(" reason=" + reason), relocated);
+            assertTrue(relocated.contains(" topic=" + topic), relocated);
+            if (handlerFails) {
+                assertTrue(relocated.contains(" error_message=" + HANDLER_FAILURE), relocated);
+            }
+            assertEquals(ordinary, relocated);
+            errors.assertNoMore();
         }
     }
 
@@ -198,7 +225,7 @@ final class ZLinkRelocatedPublishTest {
     }
 
     private static WireRecord message(String spotId, int step) {
-        var parts = parts(ZLinkChannelEnvelope.KIND_COMMAND, "", null, step);
+        var parts = parts(ZLinkChannelEnvelope.KIND_COMMAND, "", null, body(step));
         try {
             return ZLinkAcceptedJournalTestRecords.spotMultipart("source-spot", spotId, 0, parts);
         } finally {
@@ -207,7 +234,11 @@ final class ZLinkRelocatedPublishTest {
     }
 
     private static WireRecord publish(String topic, int step) {
-        var parts = parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, step);
+        return publish(topic, body(step));
+    }
+
+    private static WireRecord publish(String topic, String body) {
+        var parts = parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, body);
         try {
             return ZLinkAcceptedJournalTestRecords.publish(CHANNEL, topic, parts);
         } finally {
@@ -215,7 +246,11 @@ final class ZLinkRelocatedPublishTest {
         }
     }
 
-    private static List<Message> parts(int kind, String channelName, String topic, int step) {
+    private static String body(int step) {
+        return "{\"value\":" + step + "}";
+    }
+
+    private static List<Message> parts(int kind, String channelName, String topic, String body) {
         return List.of(
                 ZLinkChannelEnvelope.encodeHeader(
                         ZLinkChannelEnvelope.create(
@@ -226,7 +261,7 @@ final class ZLinkRelocatedPublishTest {
                                 topic,
                                 Map.of(),
                                 null)),
-                Message.from("{\"value\":" + step + "}"));
+                Message.from(body));
     }
 
     private static DefaultZLinkFrameworkOptions options() {
@@ -276,16 +311,18 @@ final class ZLinkRelocatedPublishTest {
         private UserSpotTarget(ZLinkUserSpotExecutionMode mode, Probe probe) throws Exception {
             Probe.current = probe;
             var options = options();
-            options.addRouteMesh(MESH)
-                    .listen("inproc://" + spotId)
-                    .objects()
+            options.addRelocationStore(new InMemoryRelocationStore());
+            var mesh = options.addRouteMesh(MESH).listen("inproc://" + spotId);
+            // A subscribing Spot needs a mesh that takes part in the channel.
+            mesh.channelName(CHANNEL).server();
+            mesh.objects()
                     .server()
                     .addSpotFactory(
                             "room",
                             Room.class,
                             factory -> {
                                 factory.executionMode(mode);
-                                factory.disableRelocation();
+                                factory.recreateOnRelocation();
                             });
             runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
             try {
@@ -346,10 +383,17 @@ final class ZLinkRelocatedPublishTest {
             return owner.openAdmission(staged);
         }
 
-        private SpotActivation activation() {
+        /** Delivers one publish the way the opened Spot receives it from its subscription. */
+        private void receive(String topic, String body) {
             var activation = spots.spotLifecycle().spotActivationFor(spotId);
             assertNotNull(activation);
-            return activation;
+            activation.admitTopic(
+                    new ZLinkBackendTopicMessage(
+                            Optional.of(RoutingId.from("journal-node")),
+                            CHANNEL,
+                            topic,
+                            MetadataFrame.getDefaultInstance(),
+                            parts(ZLinkChannelEnvelope.KIND_PUBLISH, CHANNEL, topic, body)));
         }
 
         @Override
@@ -393,8 +437,13 @@ final class ZLinkRelocatedPublishTest {
 
         private String next() throws InterruptedException {
             String error = errors.poll(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertNotNull(error, "the dropped publish must be reported");
+            assertNotNull(error, "the publish failure must be reported");
             return error;
+        }
+
+        private void assertNoMore() {
+            ZLinkTelemetryTestFence.awaitIdle();
+            assertEquals(List.of(), List.copyOf(errors));
         }
 
         @Override
@@ -438,6 +487,7 @@ final class ZLinkRelocatedPublishTest {
         public void configure() {
             context.handlers().addHandler(RoomMessageHandler.class);
             context.handlers().addHandler(RoomPublishHandler.class);
+            context.handlers().addHandler(FailingPublishHandler.class);
         }
 
         @Override
@@ -479,6 +529,15 @@ final class ZLinkRelocatedPublishTest {
             spot.probe.record("publish:" + step.value());
             spot.probe.publishEntered.complete(null);
             return spot.probe.publishRelease;
+        }
+    }
+
+    @ZLinkSpotSubscription(channelName = CHANNEL, topic = FAILING_TOPIC)
+    public static final class FailingPublishHandler
+            implements ZLinkSpotSubscriptionHandler<Room, Step> {
+        @Override
+        public CompletionStage<Void> handle(Room spot, Step step) {
+            return CompletableFuture.failedFuture(new IllegalStateException(HANDLER_FAILURE));
         }
     }
 
