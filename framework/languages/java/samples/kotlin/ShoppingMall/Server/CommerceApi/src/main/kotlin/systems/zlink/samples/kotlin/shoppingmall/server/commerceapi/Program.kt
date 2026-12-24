@@ -9,7 +9,10 @@ import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.samples.kotlin.shoppingmall.server.commerceapi.handlers.ServerAssertionHandler
 import systems.zlink.samples.kotlin.shoppingmall.server.configuration.CommerceStore
@@ -152,11 +155,16 @@ private fun startObjectRouteReadiness(nodeId: String, meshes: ZLinkRouteMeshRunt
     )
 }
 
+private val httpRequests = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/** Frees the HTTP server's only thread, so an order that waits doesn't hold up the others. */
 private fun HttpExchange.runSafely(json: ObjectMapper, action: suspend () -> Any) {
-    try {
-        writeJson(json, 200, runBlocking { action() })
-    } catch (error: Throwable) {
-        writeJson(json, 500, mapOf("error" to (error.message ?: error.javaClass.simpleName)))
+    httpRequests.launch {
+        try {
+            writeJson(json, 200, action())
+        } catch (error: Throwable) {
+            writeJson(json, 500, mapOf("error" to (error.message ?: error.javaClass.simpleName)))
+        }
     }
 }
 
