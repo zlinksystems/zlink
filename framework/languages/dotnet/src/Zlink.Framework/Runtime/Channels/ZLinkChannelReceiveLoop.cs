@@ -22,6 +22,13 @@ internal sealed class ZLinkChannelReceiveLoop(
     )
     {
         await using var receivePoller = ZLinkBackendSocketPoller.Create(router);
+        var controlReplies = new ZLinkClientServerControlReplyQueue(
+            channelName,
+            router,
+            identity,
+            errorSink,
+            receivePoller.Wake
+        );
         var applicationDispatch =
             new ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork>(
                 $"client-server-application:{channelName}",
@@ -100,40 +107,24 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     .ConfigureAwait(false);
                                 if (ZLinkClientServerControlProtocol.IsControl(received.Parts))
                                 {
-                                    ReplyClientServerControl(
-                                        router,
-                                        received,
-                                        identity,
-                                        errorSink,
-                                        cancellationToken
-                                    );
+                                    ReplyClientServerControl(received, identity, controlReplies);
                                     continue;
                                 }
                                 if (!admitted.Found)
                                     continue;
                                 var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
-                                if (
-                                    !ZLinkClientServerMessageBound.Fits(
-                                        received.Parts,
-                                        admittedMaximumMessageBytes
-                                    )
-                                )
-                                {
-                                    clientServerDispatcher.RejectMessageTooLarge(
-                                        channelName,
-                                        router,
-                                        received,
-                                        applicationDispatch.ReplyGate,
-                                        admittedMaximumMessageBytes
-                                    );
-                                    continue;
-                                }
                                 var owned = received;
-                                var envelope = clientServerDispatcher.ReadHeader(
+                                var tooLarge = !ZLinkClientServerMessageBound.Fits(
                                     received.Parts,
-                                    channelName,
-                                    admission
+                                    admittedMaximumMessageBytes
                                 );
+                                var envelope = tooLarge
+                                    ? default
+                                    : clientServerDispatcher.ReadHeader(
+                                        received.Parts,
+                                        channelName,
+                                        admission
+                                    );
                                 _ = await applicationDispatch
                                     .PostAsync(
                                         new ClientServerDispatchWork(
@@ -144,6 +135,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                             applicationDispatch.ReplyGate,
                                             admittedMaximumMessageBytes,
                                             admission,
+                                            tooLarge,
                                             envelope,
                                             receivedAt
                                         ),
@@ -196,8 +188,16 @@ internal sealed class ZLinkChannelReceiveLoop(
         finally
         {
             // Accepted handlers and their replies finish before the router closes
-            // (client-server channel section 6, step 4).
-            await applicationDispatch.DisposeAsync().ConfigureAwait(false);
+            // (client-server channel section 6, step 4). So do the control replies in progress.
+            var controlRepliesEnded = controlReplies.StopAsync();
+            try
+            {
+                await applicationDispatch.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await controlRepliesEnded.ConfigureAwait(false);
+            }
         }
     }
 
@@ -221,6 +221,18 @@ internal sealed class ZLinkChannelReceiveLoop(
         try
         {
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
+            if (work.TooLarge)
+            {
+                // The permit is held until the rejection is sent, so permits bound these too.
+                clientServerDispatcher.RejectMessageTooLarge(
+                    work.ChannelName,
+                    work.Router,
+                    work.Received,
+                    work.ReplyGate,
+                    work.MaximumMessageBytes
+                );
+                return;
+            }
             await clientServerDispatcher
                 .DispatchAsync(
                     work.ChannelName,
@@ -240,12 +252,11 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
+    // Runs on the receive thread: it reads the record and hands every reply to the queue.
     internal static void ReplyClientServerControl(
-        IRouterSocket router,
         Received received,
         ZLinkClientServerServerIdentity identity,
-        IZLinkRuntimeFailureReporter errorSink,
-        CancellationToken cancellationToken
+        ZLinkClientServerControlReplyQueue replies
     )
     {
         if (received.RoutingId is not { } sourceRid)
@@ -262,91 +273,36 @@ internal sealed class ZLinkChannelReceiveLoop(
         )
         {
             identity.RecordLivenessProbe(sourceRid);
-            var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
-            if (received.ReplyToken is not null)
-                ReplyOwned(router, sourceRid, received.ReplyToken, ack);
-            else
-                ZLinkUnawaitedSubmit.Observe(
-                    SendOwnedAsync(router, sourceRid, ack, cancellationToken),
-                    nameof(ReplyClientServerControl),
-                    errorSink
-                );
+            replies.PostLivenessAck(sourceRid, received.ReplyToken, probeId);
             return;
         }
-        var snapshot = AwaitStateLane(identity.ReadAsync());
-        var valid = ZLinkClientServerControlProtocol.TryDecodeHello(received.Parts, out var hello);
-        var accepted =
-            valid
+        if (received.ReplyToken is not { } replyToken)
+            return;
+        if (
+            ZLinkClientServerControlProtocol.TryDecodeHello(received.Parts, out var hello)
             && hello is not null
             && StringComparer.Ordinal.Equals(hello.ChannelName, identity.ChannelName.Value)
             && ZLinkClientServerControlProtocol.SecurityIdentityMatches(
                 identity.SecurityIdentity,
                 hello.SecurityIdentity
-            );
-        var negotiatedMaximumMessageBytes = accepted
-            ? Math.Min(
-                hello!.NormalizedEffectiveMaxMessageBytes,
-                identity.NormalizedEffectiveMaxMessageBytes
             )
-            : 0;
-        var reply = accepted
-            ? ZLinkClientServerControlProtocol.EncodeAdmission(
-                identity.ToAdmission(snapshot) with
-                {
-                    NormalizedEffectiveMaxMessageBytes = negotiatedMaximumMessageBytes,
-                }
-            )
-            : ZLinkClientServerControlProtocol.EncodeReject(reason: 1);
-        if (ReplyOwned(router, sourceRid, received.ReplyToken, reply) && accepted)
-            AwaitStateLane(
-                identity.AdmitPeerAsync(
-                    sourceRid,
-                    negotiatedMaximumMessageBytes,
-                    received.RouteGeneration
+        )
+            replies.PostAdmission(
+                sourceRid,
+                replyToken,
+                AwaitStateLane(
+                    identity.BeginAdmissionAsync(
+                        sourceRid,
+                        Math.Min(
+                            hello.NormalizedEffectiveMaxMessageBytes,
+                            identity.NormalizedEffectiveMaxMessageBytes
+                        ),
+                        received.RouteGeneration
+                    )
                 )
             );
-    }
-
-    private static bool ReplyOwned(
-        IRouterSocket router,
-        RoutingId sourceRid,
-        ReplyToken? replyToken,
-        Message reply
-    )
-    {
-        try
-        {
-            if (replyToken is not { } value)
-                return false;
-            router.Reply(sourceRid, value).Message(reply).Submit();
-            return true;
-        }
-        finally
-        {
-            reply.Dispose();
-        }
-    }
-
-    private static async ValueTask SendOwnedAsync(
-        IRouterSocket router,
-        RoutingId sourceRid,
-        Message message,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await router
-                .Send(sourceRid)
-                .Message(message)
-                .Async(cancellationToken)
-                .EnsureAcceptedAsync()
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            message.Dispose();
-        }
+        else
+            replies.PostReject(sourceRid, replyToken);
     }
 
     // The subscriber bundle closes its SUB after this logical source ends.
@@ -579,6 +535,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkChannelReplyGate ReplyGate,
         uint MaximumMessageBytes,
         ZLinkApplicationJobQueueLease Admission,
+        bool TooLarge,
         (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error) Envelope,
         DateTimeOffset ReceivedAt
     );

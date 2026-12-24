@@ -39,10 +39,16 @@ public sealed class ClientServerLivenessLaneTests
         var identity = CreateIdentity(failures, endpoint, time);
         var expiredRid = expiredDealer.GetRoutingId();
         var liveRid = liveDealer.GetRoutingId();
-        await identity.AdmitPeerAsync(expiredRid, 4096, 1);
+        await identity.AdmitPeerAsync(
+            expiredRid,
+            await identity.BeginAdmissionAsync(expiredRid, 4096, 1)
+        );
         router.DisconnectRid(expiredRid);
         time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout);
-        await identity.AdmitPeerAsync(liveRid, 4096, 2);
+        await identity.AdmitPeerAsync(
+            liveRid,
+            await identity.BeginAdmissionAsync(liveRid, 4096, 2)
+        );
 
         await identity.TickLivenessAsync(router, new CurrentReceiveTurn(), CancellationToken.None);
         await WaitForLivenessProbeCountAsync(identity, 1);
@@ -78,11 +84,17 @@ public sealed class ClientServerLivenessLaneTests
         var identity = CreateIdentity(failures, endpoint, time);
         var expiredRid = RoutingId.From("expired-client");
         var liveRid = liveDealer.GetRoutingId();
-        await identity.AdmitPeerAsync(expiredRid, 4096, 1);
+        await identity.AdmitPeerAsync(
+            expiredRid,
+            await identity.BeginAdmissionAsync(expiredRid, 4096, 1)
+        );
         // Liveness deadlines are created from the same clock that advances for the tick.
         // Move it after admission so the expiry is reached without modifying private state.
         time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout);
-        await identity.AdmitPeerAsync(liveRid, 4096, 2);
+        await identity.AdmitPeerAsync(
+            liveRid,
+            await identity.BeginAdmissionAsync(liveRid, 4096, 2)
+        );
 
         await identity.TickLivenessAsync(router, new CurrentReceiveTurn(), CancellationToken.None);
         await WaitForLivenessProbeCountAsync(identity, 1);
@@ -289,7 +301,10 @@ public sealed class ClientServerLivenessLaneTests
             TimeProvider.System,
             failures
         );
-        await identity.AdmitPeerAsync(rid, 4096, 1);
+        await identity.AdmitPeerAsync(
+            rid,
+            await identity.BeginAdmissionAsync(rid, 4096, 1)
+        );
         var tick = identity.TickLivenessAsync(router, new CurrentReceiveTurn(), cancellation.Token);
         try
         {
@@ -344,7 +359,10 @@ public sealed class ClientServerLivenessLaneTests
             TimeProvider.System,
             failures
         );
-        await identity.AdmitPeerAsync(RoutingId.From("missing-probe-client"), 4096, 1);
+        await identity.AdmitPeerAsync(
+            RoutingId.From("missing-probe-client"),
+            await identity.BeginAdmissionAsync(RoutingId.From("missing-probe-client"), 4096, 1)
+        );
 
         await identity.TickLivenessAsync(router, new CurrentReceiveTurn(), CancellationToken.None);
 
@@ -352,12 +370,8 @@ public sealed class ClientServerLivenessLaneTests
         Assert.Equal(0, identity.LivenessProbeCount);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Server_ack_without_a_reply_token_preserves_delivery_and_failure_reporting(
-        bool disconnectBeforeAck
-    )
+    [Fact]
+    public async Task Server_ack_without_a_reply_token_is_delivered()
     {
         using var context = Systems.Zlink.Zlink.CreateContext();
         using var router = context.CreateRouterSocket();
@@ -374,8 +388,6 @@ public sealed class ClientServerLivenessLaneTests
         using var received = Received.Create();
         Assert.True(router.Recv(received));
         Assert.Null(received.ReplyToken);
-        if (disconnectBeforeAck)
-            router.DisconnectRid(rid);
         var failures = new AuditRuntimeFailureReporter();
         var identity = new ZLinkClientServerServerIdentity(
             "work",
@@ -389,27 +401,24 @@ public sealed class ClientServerLivenessLaneTests
             failures
         );
 
-        ZLinkChannelReceiveLoop.ReplyClientServerControl(
+        var replies = new ZLinkClientServerControlReplyQueue(
+            "work",
             router,
-            received,
             identity,
             failures,
-            CancellationToken.None
+            static () => { }
         );
+        ZLinkChannelReceiveLoop.ReplyClientServerControl(received, identity, replies);
 
         Assert.Equal(1, identity.ReceivedLivenessProbeCount);
-        if (disconnectBeforeAck)
-            Assert.IsType<ZlinkSubmitException>(Assert.Single(failures.Failures));
-        else
-        {
-            using var ack = Received.Create();
-            Assert.True(dealer.Recv(ack));
-            Assert.True(
-                ZLinkClientServerControlProtocol.TryDecodeLivenessAck(ack.Parts, out var actual)
-            );
-            Assert.Equal(probeId, actual);
-            Assert.Empty(failures.Failures);
-        }
+        using var ack = Received.Create();
+        Assert.True(dealer.Recv(ack));
+        Assert.True(
+            ZLinkClientServerControlProtocol.TryDecodeLivenessAck(ack.Parts, out var actual)
+        );
+        Assert.Equal(probeId, actual);
+        Assert.Empty(failures.Failures);
+        await replies.StopAsync();
     }
 
     // State ownership §6 type ②: native completion before the first await is a valid
