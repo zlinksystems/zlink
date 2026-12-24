@@ -141,11 +141,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        version: ['0.36.2.100', '0.36.2.102']
+        version: ['0.36.2.100', '0.36.2.103']
         runs: ['4:50 16:50 16:1 16:20', '16:0 16:0 16:0 16:0 16:0', '4:50 16:50 4:50 16:50', '16:1 16:20 16:1 16:20']
         include:
-          - { os: windows-2022, version: '0.36.2.102', runs: '4:50 16:50 16:1 16:0' }
-          - { os: ubuntu-24.04, version: '0.36.2.102', runs: '4:50 16:50 16:1 16:0' }
+          - { os: windows-2022, version: '0.36.2.103', runs: '4:50 16:50 16:1 16:0' }
+          - { os: ubuntu-24.04, version: '0.36.2.103', runs: '4:50 16:50 16:1 16:0' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -171,14 +171,14 @@ jobs:
         with: { dotnet-version: 8.0.x }
       - run: |
           cp -r tools-tmp/app tools-tmp/feed "$RUNNER_TEMP/"; cd "$RUNNER_TEMP/app"; dotnet nuget add source "$RUNNER_TEMP/feed" -n local
-          dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.102 -o out | tail -3
+          dotnet build -c Release -nologo -v q -p:FrameworkVersion=0.36.2.103 -o out | tail -3
           for o in 0 3 0 3; do echo "open $o"; OPEN=$o PROBE=1 timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16; done
   tcphold:
     if: ${{ inputs.tcphold || inputs.kick }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022, ubuntu-24.04]
+        os: ${{ fromJSON(inputs.kick && '["windows-2025","windows-2022","ubuntu-24.04"]' || '["windows-2025","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
@@ -213,7 +213,7 @@ jobs:
             [ $m = cut ] && (sleep 5; sudo iptables -I INPUT -i lo -p tcp --sport $p -j DROP; sudo iptables -I INPUT -i lo -p tcp --dport $p -j DROP; echo "$p cut") &
           done; done
           if [ "$RUNNER_OS" = Windows ]; then
-            cp /c/Windows/System32/{vcruntime140,vcruntime140_1,msvcp140}.dll . ; tag=ltsc${{ matrix.os == 'windows-2025' && '2025' || '2022' }}; docker pull -q mcr.microsoft.com/windows/servercore:$tag
+            cp /c/Windows/System32/{vcruntime140,msvcp140,concrt140}*.dll . ; ldd tcphold.exe zlink*.dll libzlink*.dll | grep -vi "system32.*\(kernel\|ntdll\)"; tag=ltsc${{ matrix.os == 'windows-2025' && '2025' || '2022' }}; docker pull -q mcr.microsoft.com/windows/servercore:$tag
             netsh advfirewall set allprofiles state off | tail -1
             for rt in 15000 0; do p=$((p+1)); echo "$p: cut maxrt $rt"; HOLD_HOST='*' ./tcphold server $p $rt 90 > s$p.log 2>&1 &
               ip=$(docker network inspect nat -f '{{(index .IPAM.Config 0).Gateway}}'); MSYS2_ARG_CONV_EXCL='*' docker run -d --name c$p -e HOLD_HOST=$ip -v "$(cygpath -w "$PWD"):C:\r" mcr.microsoft.com/windows/servercore:$tag 'C:\r\tcphold.exe' client $p $rt 85 keep

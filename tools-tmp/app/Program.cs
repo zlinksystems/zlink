@@ -44,6 +44,7 @@ if (probeMs > 0)
     _ = Task.Run(async () => { while (true) { await Task.Delay(probeMs); if (open3 && Volatile.Read(ref probesOpen) >= 3) continue; Interlocked.Increment(ref probesOpen); _ = Task.Run(async () => { var from = Stopwatch.GetTimestamp(); await (Task)call.Invoke(found, [Interlocked.Increment(ref id), generation, liveness, CancellationToken.None])!; var ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds; Interlocked.Increment(ref probes); if (ms > 300) Interlocked.Increment(ref slowProbes); lock (call) longestProbe = Math.Max(longestProbe, ms); Interlocked.Decrement(ref probesOpen); }); } });
 }
 var t0 = Stopwatch.GetTimestamp(); double Now() => Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+var beats = 0L; new Thread(() => { var was = Now(); while (true) { Thread.Sleep(10); beats++; var n = Now(); if (n - was > 150) Console.WriteLine($"  timer thread stopped {n - was:F0} ms, from {was:F0} to {n:F0}"); was = n; } }) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
 long last = 0, big = 0, small = 0, bad = 0; var done = false; var gate = new object(); var stacks = 0; var gaps = 0; var lines = 0;
 void Seen() { lock (gate) { var now = (long)Now(); if (last > 0 && now - last > 300 && ++gaps <= 12) Console.WriteLine($"  gap {now - last} ms, from {last} to {now}"); last = now; } }
 async Task One(int size)
@@ -74,7 +75,7 @@ while (Now() < seconds * 1000)
 }
 Volatile.Write(ref done, true);
 foreach (var (k, n) in kinds) Console.WriteLine($"  QUEUES while nothing was answered: {n} x {k}");
-Console.WriteLine($"RESULT x{bigs} probe {probeMs} ms: probes {probes}, over 300 ms {slowProbes}, longest {longestProbe:F0} ms; gaps {gaps}; big {big}, small {small}, bad {bad} in {seconds} s");
+Console.WriteLine($"RESULT x{bigs} probe {probeMs} ms: probes {probes}, over 300 ms {slowProbes}, longest {longestProbe:F0} ms; gaps {gaps}; big {big}, small {small}, bad {bad} in {seconds} s; timer turns {beats}");
 Environment.Exit(0);
 public sealed record Ask(int Size);
 public sealed record Answer(string Text);
