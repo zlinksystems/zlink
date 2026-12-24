@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { RoutingId } = require('@zlink-systems/zlink');
@@ -33,6 +34,8 @@ const {
   encodeServiceInstanceAuthorityPayload,
   rewriteServiceAuthorityOwner
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+
+const repeats = repeatCount(100);
 
 function executionPolicy(runtime, owner) {
   return {
@@ -1748,8 +1751,8 @@ for (const kind of ['actor', 'user_spot', 'instance_spot']) {
 
 for (const provider of [false, true]) {
   for (const loss of ['replaced-token', 'preserve-rejected']) {
-    test(`queued ownership loss is NotFound (${provider}/${loss}) repeated 100 times`, async (t) => {
-      for (let iteration = 0; iteration < 100; iteration++) {
+    test(`queued ownership loss is NotFound (${provider}/${loss}) repeated ${repeats} times`, async (t) => {
+      for (let iteration = 0; iteration < repeats; iteration++) {
         await t.test(String(iteration), async (t) => {
           const s = await fixture(t, provider, 'actor', 10, (error) =>
             serial.discardPendingApplication(error)

@@ -32,13 +32,14 @@ int main (int argc, char **argv)
         verify_forwarded_request_return_dispatches_without_source_operation ();
         return 0;
     }
-    verify_host_send_forwarding_allocations ();
     if (argc == 2 && std::string_view (argv[1]) == "--returned-request-dispatch") {
         verify_forwarded_request_return_dispatches_without_source_operation ();
         return 0;
     }
-    if (argc == 2 && std::string_view (argv[1]) == "--send-forwarding-allocations")
+    if (argc == 2 && std::string_view (argv[1]) == "--send-forwarding-allocations") {
+        verify_host_send_forwarding_allocations ();
         return 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--send-payload-lifetime") {
         verify_public_host_dispatches_one_application_record_per_turn ();
         return 0;
@@ -120,6 +121,7 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "--preparation-cleanup-terminal") {
         return verify_remote_user_spot_create_close_terminal_once (true) ? 0 : 1;
     }
+    verify_host_send_forwarding_allocations ();
     if (!verify_remote_user_spot_create_close_terminal_once (true))
         return 1;
     verify_actor_create_does_not_replay_after_reciprocal_handover ();

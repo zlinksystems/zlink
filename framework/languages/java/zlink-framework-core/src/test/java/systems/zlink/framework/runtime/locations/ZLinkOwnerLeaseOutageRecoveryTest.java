@@ -59,6 +59,7 @@ import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -259,7 +260,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             try (var target = new RetainedHost("target", source.endpoint(), backing)) {
                 if (prepared) target.calls = RetainedHost::refuseCommit;
                 else target.state.refuseRestore = true;
-                assertNotEquals(ZLinkFrameworkRelocationOutcome.RELOCATED, source.relocate(target));
+                var deadline =
+                        prepared ? RetainedHost.REFUSED_COMMIT_DEADLINE : RetainedHost.DEADLINE;
+                assertNotEquals(
+                        ZLinkFrameworkRelocationOutcome.RELOCATED,
+                        source.relocate(target, deadline));
                 assertEquals(prepared, target.refusedCommits.get() > 0);
                 source.awaitSteady(ids);
                 source.expectKept(ids);
@@ -289,7 +294,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                             RetainedHost.refuseCommit(
                                                     host, method, arguments, call));
                         };
-                var relocation = source.startRelocation(target);
+                var relocation =
+                        source.startRelocation(target, RetainedHost.REFUSED_COMMIT_DEADLINE);
                 try {
                     get(prepared);
                     source.failRenewal();
@@ -477,6 +483,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         static final String MEMBER = "member";
         static final String LOBBY_ACTOR = "lobby-actor";
         static final String[] OBJECTS = {ROOM, INSTANCE, MEMBER, LOBBY_ACTOR};
+        static final Duration DEADLINE = Duration.ofSeconds(15);
+
+        /** A refused commit ends a relocation only at its deadline. */
+        static final Duration REFUSED_COMMIT_DEADLINE = Duration.ofSeconds(5);
+
         static final StoreCalls PASS = (host, method, arguments, call) -> call.get();
 
         /** Store time stands still, so a slow run cannot expire a lease. */
@@ -735,7 +746,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         private String authority(ZLinkAuthorityReadResult read) {
             if (!(read instanceof ZLinkAuthoritySnapshot found)) return String.valueOf(read);
-            return "lease generation "
+            return "node "
+                    + found.allocation().descriptor().rid()
+                    + ", allocation "
+                    + found.allocation().state()
+                    + ", lease generation "
                     + found.ownerLeaseGeneration()
                     + ", relocation "
                     + (found.relocation() == null ? null : found.relocation().phase())
@@ -764,17 +779,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         ZLinkFrameworkRelocationOutcome relocate(RetainedHost target) throws Exception {
-            return startRelocation(target).get(60, TimeUnit.SECONDS).outcome();
+            return relocate(target, DEADLINE);
         }
 
-        CompletableFuture<ZLinkFrameworkRelocationResult> startRelocation(RetainedHost target)
+        ZLinkFrameworkRelocationOutcome relocate(RetainedHost target, Duration deadline)
                 throws Exception {
+            return startRelocation(target, deadline).get(60, TimeUnit.SECONDS).outcome();
+        }
+
+        CompletableFuture<ZLinkFrameworkRelocationResult> startRelocation(
+                RetainedHost target, Duration deadline) throws Exception {
             for (var pair : java.util.List.of(this, target)) pair.awaitPeer();
             return host.relocate(
                             new ZLinkFrameworkRelocationOptions(
                                     ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
                                     null,
-                                    Duration.ofSeconds(15)))
+                                    deadline))
                     .toCompletableFuture();
         }
 
@@ -804,7 +824,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                 ? ZLinkAuthorityKeyCodec.spot(id)
                                 : ZLinkAuthorityKeyCodec.actor(id);
                 awaitCondition(
-                        id + " did not become steady on " + rid,
+                        () ->
+                                id
+                                        + " did not become steady on "
+                                        + rid
+                                        + ": "
+                                        + observed(
+                                                () ->
+                                                        provider.read(key, () -> false)
+                                                                .thenApply(this::authority)),
                         () ->
                                 provider.read(key, () -> false).toCompletableFuture().join()
                                                 instanceof ZLinkAuthoritySnapshot snapshot
@@ -1925,7 +1953,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void fiveThousandRetainedExecutionsHaveConstantChecksAndSingleCollection() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new Fixture(provider, true)) {

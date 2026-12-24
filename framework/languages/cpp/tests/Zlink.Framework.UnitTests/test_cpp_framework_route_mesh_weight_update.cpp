@@ -710,11 +710,11 @@ struct channel_flow_handler_t
     void send (const std::string &, const zlink::framework::route_message_context_t &) {}
 };
 
-class ChannelMessageFlow : public ::testing::TestWithParam<bool>
+class RouteMeshMessageFlow : public ::testing::TestWithParam<bool>
 {
 };
 
-TEST_P (ChannelMessageFlow, RouteMeshRequestAndSendRecordAllReceiverStages)
+TEST_P (RouteMeshMessageFlow, RouteMeshRequestAndSendRecordAllReceiverStages)
 {
     using namespace zlink::framework;
     auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
@@ -835,6 +835,6 @@ TEST_P (ChannelMessageFlow, RouteMeshRequestAndSendRecordAllReceiverStages)
     target.close ();
 }
 
-INSTANTIATE_TEST_SUITE_P (Modes, ChannelMessageFlow, ::testing::Values (false, true));
+INSTANTIATE_TEST_SUITE_P (Modes, RouteMeshMessageFlow, ::testing::Values (false, true));
 
 } // namespace

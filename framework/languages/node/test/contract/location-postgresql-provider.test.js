@@ -420,21 +420,26 @@ check('PostgreSQL expires a cursor used by another provider instance', async (f)
 check('PostgreSQL closes expired snapshots after five monotonic minutes', async (f, t) => {
   const name = uniqueName('expiring-snapshot');
   const store = f.createLocation(appEndpoint(f.endpoint, name));
-  await write(store, [put('a'), put('b')]);
   const original = performance.now.bind(performance);
   let elapsed = 0;
   t.mock.method(performance, 'now', () => original() + elapsed);
+  // The mocked clearTimeout cannot stop the real idle timer of a pooled connection, so every
+  // connection used below leaves its pool before the mock or joins it after.
+  const sql = await f.sql.connect();
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
+    await write(store, [put('a'), put('b')]);
     const first = await store.scan({ prefix: '', limit: 1 });
-    assert.ok(await waiting(f.sql, name, 'ClientRead'));
+    assert.ok(await waiting(sql, name, 'ClientRead'));
     elapsed += 300001;
     t.mock.timers.tick(300001);
+    // The expiry timer closes the snapshot before another scan could.
+    await waitFor(async () => !(await waiting(sql, name, 'ClientRead')));
     const second = await store.scan({ prefix: '', limit: 1, cursor: first.value.nextCursor });
     assert.equal(second.kind, 'expired');
-    await waitFor(async () => !(await waiting(f.sql, name, 'ClientRead')));
   } finally {
     t.mock.timers.reset();
+    sql.release();
   }
 });
 

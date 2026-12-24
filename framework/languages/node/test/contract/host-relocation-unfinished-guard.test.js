@@ -17,6 +17,7 @@ const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 function deferred() {
   let resolve;
@@ -183,6 +184,7 @@ test(
     class App {}
     Injectable()(Room);
 
+    const hostClock = fixedRidHostClock(t);
     async function start(rid) {
       const builder = nest
         .zlinkFramework()
@@ -207,6 +209,7 @@ test(
         abortOnError: false
       });
       apps.push(app);
+      hostClock.passRidRelease(500);
       const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
       const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
       const descriptor = await until(async () =>

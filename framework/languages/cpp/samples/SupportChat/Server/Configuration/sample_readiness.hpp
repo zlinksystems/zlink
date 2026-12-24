@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <utility>
 
@@ -29,7 +30,8 @@ class sample_readiness_service_t final : public framework::hosted_service_t
 
     framework::task_t<void> start (framework::service_provider_t &) override
     {
-        std::cout << "supportchat-ready kind=" << _kind << " node=" << _node_name << std::endl;
+        std::osyncstream (std::cout)
+          << "supportchat-ready kind=" << _kind << " node=" << _node_name << std::endl;
         co_return;
     }
 
@@ -114,8 +116,8 @@ class spot_route_readiness_service_t final : public framework::hosted_service_t
           });
         if (!support_peer_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "supportchat-ready kind=spot-route node=" << node_name << " mesh=" << mesh_name
-                  << std::endl;
+        std::osyncstream (std::cout) << "supportchat-ready kind=spot-route node=" << node_name
+                                     << " mesh=" << mesh_name << std::endl;
     }
 
     std::string _mesh_name;

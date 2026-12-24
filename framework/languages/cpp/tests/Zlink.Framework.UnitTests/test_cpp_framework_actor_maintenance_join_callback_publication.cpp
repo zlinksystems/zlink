@@ -12,6 +12,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@ struct publication_observation_t
 {
     fw::task_completion_source_t<fw::authority_snapshot_t> at_callback;
     fw::task_completion_source_t<void> handler_entered;
+    std::atomic<int> handler_calls{0};
     fw::task_completion_source_t<void> release_handler;
     fw::task_completion_source_t<void> normalization_started;
     fw::task_completion_source_t<void> release_normalization;
@@ -85,6 +87,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     };
     evidence->before_room_probe_reply = [publication] () -> fw::task_t<void> {
         EXPECT_TRUE (publication->at_callback.task ().await_ready ());
+        ++publication->handler_calls;
         publication->handler_entered.complete (fw::result_t<void>::success ());
         co_await publication->release_handler.task ();
     };
@@ -115,14 +118,17 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     if (capture_request) {
         const auto admission = evidence->join_admission_entered.task ().result_for (wait_budget);
         ASSERT_TRUE (admission && *admission);
+        const auto node =
+          fw::detail::spot_node_runtime_t (
+            fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+              .front ()
+              ->spot_state)
+            .native_node ();
+        const auto accepted_before_request = kernel_accepted (*node).result ().value ();
         request.emplace (client.request (fw::actor_id_t (actor_id), probe_t{71})
                            .timeout (wait_budget)
                            .async<probe_t> ());
-        {
-            std::unique_lock lock (evidence->mutex);
-            ASSERT_TRUE (evidence->changed.wait_for (
-              lock, wait_budget, [&] { return evidence->ordinary_posts == 1; }));
-        }
+        ASSERT_TRUE (wait_kernel_accepted (*node, accepted_before_request + 1));
         evidence->release_join_admission.complete (fw::result_t<void>::success ());
     }
 
@@ -212,6 +218,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         const auto reply = request->result_for (wait_budget);
         ASSERT_TRUE (reply && *reply);
         EXPECT_EQ (reply->value ().value, 71);
+        EXPECT_EQ (publication->handler_calls, 1);
     } else {
         EXPECT_FALSE (publication->handler_entered.task ().await_ready ());
     }

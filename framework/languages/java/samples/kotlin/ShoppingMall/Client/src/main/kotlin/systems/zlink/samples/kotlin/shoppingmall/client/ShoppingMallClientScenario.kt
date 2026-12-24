@@ -99,13 +99,10 @@ class ShoppingMallClientScenario(
 
     private suspend fun runConcurrentIdempotency(): StartOrderRes = coroutineScope {
         val request = StartOrderReq("cart-success", "addr-office", "pm-ok", "order-concurrent-001")
-        val first = async { runCatching { start(apiA, request) } }
-        val second = async { runCatching { start(apiB, request) } }
-        val resultA = first.await().getOrNull()
-        val resultB = second.await().getOrNull()
-        ensure(resultA != null || resultB != null)
-        val result = resultA ?: requireNotNull(resultB)
-        ensure(resultA == null || resultB == null || resultA.orderId == resultB.orderId)
+        val first = async { start(apiA, request) }
+        val second = async { start(apiB, request) }
+        val result = first.await()
+        ensure(result.orderId == second.await().orderId)
         ensure(
             waitForStatus(apiA, result.orderId, OrderStatuses.Confirmed).status ==
                 OrderStatuses.Confirmed
@@ -131,7 +128,7 @@ class ShoppingMallClientScenario(
     }
 
     private suspend inline fun <reified T> post(base: String, path: String, body: Any): T {
-        val request = ZLinkHttpClient.create(base).post(path)
+        val request = ZLinkHttpClient.create(base).post(path).timeout(SampleTimings.RequestTimeout)
         if (body !is String || body.isNotEmpty()) request.body(body)
         return request.fetch()
     }

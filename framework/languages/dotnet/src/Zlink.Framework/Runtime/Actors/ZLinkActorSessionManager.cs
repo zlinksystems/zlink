@@ -84,16 +84,7 @@ internal sealed partial class ZLinkActorSessionManager(
         var parent = state.Activation;
         // Disposal clears the frames that a relocation holds, so their requests are answered first.
         var rejection = nativeActor is { } source
-            ? runtime
-                .RejectHeldRelocationFramesAsync(
-                    source,
-                    state.Handoff.ExpireSourceCapture(source, onlyIfCapturing: true),
-                    new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.NotFound,
-                        "The object no longer owns execution."
-                    )
-                )
-                .AsTask()
+            ? runtime.RejectHeldRelocationFramesAsync(state, source, onlyIfCapturing: true).AsTask()
             : Task.CompletedTask;
         return state.InvalidateRuntimeGenerationAfterDispatchesAsync(
             expectedActivation: null,

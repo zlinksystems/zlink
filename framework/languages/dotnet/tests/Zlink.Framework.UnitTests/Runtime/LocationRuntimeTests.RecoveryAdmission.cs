@@ -973,12 +973,12 @@ public sealed partial class LocationRuntimeTests
             .AsTask();
         // A first message that yielded frees the queue, so the second one ends before it resumes.
         if (yields)
-            await AssertNotFoundAsync(second);
+            await AssertFailsWithAsync(ZLinkFrameworkErrorKind.NotFound, second);
         Assert.False(probe.FirstMessageFinished.Task.IsCompleted);
         probe.ReleaseFirstMessage.SetResult();
         await probe.FirstMessageFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (!yields)
-            await AssertNotFoundAsync(second);
+            await AssertFailsWithAsync(ZLinkFrameworkErrorKind.NotFound, second);
         Assert.False(secondRan);
         // The activation cannot write its completion with the old token, and still ends in a discard.
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1022,7 +1022,7 @@ public sealed partial class LocationRuntimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task NewOwnerToken_HeldRequestOfADiscardedSourceEndsWithNotFound(bool member)
+    public async Task NewOwnerToken_HeldRequestOfADiscardedSourceEndsWithUnavailable(bool member)
     {
         await using var recovery = await RecoveryRequests.StartAsync();
         var runtime = recovery.Host.Runtime;
@@ -1058,7 +1058,7 @@ public sealed partial class LocationRuntimeTests
         await runtime.RestoreStandaloneActorRelocationSourceAsync(actor, "discarded-authority");
 
         // The request itself allows 30 seconds, so this answer is not its timeout.
-        await AssertNotFoundAsync(held);
+        await AssertFailsWithAsync(ZLinkFrameworkErrorKind.Unavailable, held);
         Assert.Equal(1, instance.Messages);
         await recovery.AssertAcceptedAsync();
 
@@ -1131,9 +1131,9 @@ public sealed partial class LocationRuntimeTests
         await recovery.AssertAcceptedAsync();
     }
 
-    private static async Task AssertNotFoundAsync(Task work) =>
+    private static async Task AssertFailsWithAsync(ZLinkFrameworkErrorKind kind, Task work) =>
         Assert.Equal(
-            ZLinkFrameworkErrorKind.NotFound,
+            kind,
             (
                 await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     work.WaitAsync(TimeSpan.FromSeconds(10))

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -24,6 +23,7 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
 import systems.zlink.stream.connector.ZLinkStreamDispatchMode;
@@ -75,7 +75,7 @@ final class ZLinkAcceptedSessionSendCloseTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void acceptedSendReachesActorAfterTransportClose() throws Exception {
         runSend(true, false, false);
     }

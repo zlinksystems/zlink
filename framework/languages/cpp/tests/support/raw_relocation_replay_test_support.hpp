@@ -2,21 +2,11 @@
 
 #pragma once
 
+#include "raw_mesh_node_owner_test_access.hpp"
 #include "../../framework/src/runtime/mesh/raw_mesh_node_owner.hpp"
 #include "../../framework/src/runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <cassert>
-
-namespace zlink::framework::runtime::mesh
-{
-struct raw_mesh_node_owner_test_access_t
-{
-    static std::string owner_key (const std::vector<std::uint8_t> &routing_id)
-    {
-        return raw_mesh_node_owner_t::owner_key (routing_id);
-    }
-};
-} // namespace zlink::framework::runtime::mesh
 
 namespace zlink::framework::tests
 {

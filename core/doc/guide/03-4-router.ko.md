@@ -186,8 +186,8 @@ zlink_multipart_close(parts, part_count);
 
 DEALER peer로 보내는 reply는 DEALER-ROUTER Application connection의 FIFO, HWM과 PAUSED
 state를 공유하므로 `ZLINK_SUBMIT_BACKPRESSURED`가 될 수 있다. ROUTER peer로 보내는 reply는
-ROUTER-ROUTER Completion lane을 사용한다. 성공한 reply 제출만 token을 소비하며 request
-lifecycle이 유효하면 실패한 완전한 시도를 재시도할 수 있다.
+ROUTER-ROUTER Completion lane을 사용한다. 성공한 제출은 token을 소비하고,
+token은 REQUEST가 들어온 연결 쌍과도 함께 끝난다. 그 전에 실패한 시도는 완전한 reply로 재시도할 수 있다.
 
 > 참고: `core/tests/integration/test_zmp_request_reply.cpp`,
 > `core/tests/integration/test_zmp_request_reply_router_recv_surface.cpp`

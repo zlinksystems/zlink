@@ -1,7 +1,5 @@
-import java.util.Base64
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
-import org.gradle.plugins.signing.SigningExtension
 
 plugins {
     idea
@@ -15,6 +13,16 @@ val zlinkWireDir = layout.projectDirectory.dir("../../runtime/wire").asFile
 extra["zlinkWireDir"] = zlinkWireDir
 
 val singleWorker = providers.environmentVariable("ZLINK_SINGLE_WORKER").orNull == "true"
+
+// -Pzlink.testShard=<i>/<n> runs only shard i of the zlink-framework-core test classes; CI gives
+// each shard to its own machine (scripts/ci/framework-java-test.sh). Without it every class runs.
+val coreTestShard = providers.gradleProperty("zlink.testShard").orNull?.let { value ->
+    val (index, count) = requireNotNull(Regex("""(\d+)/(\d+)""").matchEntire(value)) {
+        "zlink.testShard must be <i>/<n>, but was '$value'"
+    }.destructured.let { (i, n) -> i.toInt() to n.toInt() }
+    require(index < count) { "zlink.testShard must satisfy 0 <= i < n, but was '$value'" }
+    index to count
+}
 
 group = "systems.zlink"
 version = providers.fileContents(layout.projectDirectory.file("VERSION"))
@@ -53,8 +61,6 @@ val testEventsJar by tasks.registering(Jar::class) {
     from(compileTestEvents.flatMap { it.destinationDirectory })
     from("gradle/test-events/src/main/resources")
 }
-val signingKey = providers.environmentVariable("SIGNING_KEY").orNull
-val signingPassphrase = providers.environmentVariable("SIGNING_PASSPHRASE").orNull
 val centralBundleDir = providers.environmentVariable("MAVEN_CENTRAL_BUNDLE_DIR").orNull
 
 subprojects {
@@ -167,16 +173,35 @@ subprojects {
                     ),
                 )
             }
+            // ZLinkTestRepeat reads this in the test JVM.
+            inputs.property("testFull", providers.environmentVariable("ZLINK_TEST_FULL").orElse(""))
+            if (coreTestShard != null && name == "test" && project.name == "zlink-framework-core") {
+                val (index, count) = coreTestShard
+                inputs.property("zlink.testShard", "$index/$count")
+                // A nested class file (Outer$Inner.class) belongs to the shard of its outer class.
+                exclude { file ->
+                    !file.isDirectory && file.path.endsWith(".class") &&
+                        Math.floorMod(
+                            file.path.removeSuffix(".class").substringBefore('$').replace('/', '.').hashCode(),
+                            count,
+                        ) != index
+                }
+            }
             systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
-            val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile
+            val testEvents = layout.buildDirectory.dir("test-events/$name").get().asFile
             val crashDirectory = layout.buildDirectory.dir("jvm-crashes/$name").get().asFile
             jvmArgs("-XX:ErrorFile=${crashDirectory.resolve("hs_err_pid%p.log").absolutePath}")
-            systemProperty("zlink.test.events.file", testEvents.absolutePath)
+            systemProperty("zlink.test.events.dir", testEvents.absolutePath)
             doFirst {
-                testEvents.parentFile.mkdirs()
-                testEvents.writeText("")
+                testEvents.deleteRecursively()
+                testEvents.mkdirs()
                 crashDirectory.mkdirs()
+            }
+            // The core tests are most of the test time. On a CI machine with 4 cores two processes halved
+            // it, and three were slower than two.
+            if (name == "test" && project.name == "zlink-framework-core") {
+                maxParallelForks = 2
             }
             if (singleWorker || name == "integrationTest") {
                 maxParallelForks = 1
@@ -209,9 +234,6 @@ subprojects {
                 classpath = sourceSet.runtimeClasspath
                 shouldRunAfter(tasks.named("test"))
                 useJUnitPlatform()
-                if (taskName == "integrationTest") {
-                    forkEvery = 1
-                }
             }
             tasks.named("check") {
                 dependsOn(taskName)
@@ -225,7 +247,6 @@ subprojects {
     }
 
     plugins.withId("maven-publish") {
-        pluginManager.apply("signing")
         extensions.configure<PublishingExtension> {
             publications {
                 create<MavenPublication>("mavenJava") {
@@ -303,18 +324,6 @@ subprojects {
                             password = configuredPassword.orElse(githubToken).orNull
                         }
                     }
-                }
-            }
-        }
-        afterEvaluate {
-            extensions.configure<SigningExtension> {
-                isRequired = false
-                if (!signingKey.isNullOrBlank() && !signingPassphrase.isNullOrBlank()) {
-                    useInMemoryPgpKeys(
-                        String(Base64.getDecoder().decode(signingKey)),
-                        signingPassphrase,
-                    )
-                    sign(extensions.getByType<PublishingExtension>().publications)
                 }
             }
         }

@@ -439,21 +439,14 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             : ZlinkStreamHeaderFlags.HasRequestSeq;
         if (metadata.Count != 0)
             flags |= ZlinkStreamHeaderFlags.HasMetadata;
-        var header = new ZlinkStreamHeader(
-            kind,
-            ZlinkStreamCodec.Json,
-            flags,
-            requestSeq,
-            packetName,
-            metadata,
-            ZlinkStreamCorrelation.Next()
-        );
-        byte[] payload;
+        var correlationId = ZlinkStreamCorrelation.Next();
+        ZlinkStreamEncodedPayload encoded;
         try
         {
-            payload = ZLinkEnvelopeCodec.EncodeJsonBytes(
+            encoded = ZLinkStreamPacketPayloadCodec.Encode(
                 message,
-                message?.GetType() ?? typeof(TMessage)
+                typeof(TMessage),
+                runtime.Registration.Codecs
             );
         }
         catch (Exception failure) when (runtime.Flow.DispatchErrorsEnabled)
@@ -468,16 +461,25 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
                     ZLinkDispatchErrorAction.FailCaller,
                     packetName,
                     ActorId: actorId,
-                    CorrelationId: header.CorrelationId,
+                    CorrelationId: correlationId,
                     Exception: failure.GetBaseException()
                 )
             );
             throw;
         }
+        var header = new ZlinkStreamHeader(
+            kind,
+            encoded.Codec,
+            flags,
+            requestSeq,
+            packetName,
+            metadata,
+            correlationId
+        );
         return
         [
             Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
-            Message.From(payload),
+            Message.From(encoded.Payload.Span),
         ];
     }
 

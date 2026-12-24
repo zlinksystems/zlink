@@ -9,9 +9,6 @@ function inMemoryFixture() {
   const location = new ZLinkInMemoryProviderLocationStore(() => new Date(now));
   return {
     location,
-    advanceClockTo(target) {
-      now = Number(target);
-    },
     atStoreTime(target, apply) {
       now = Number(target);
       return apply({ location });

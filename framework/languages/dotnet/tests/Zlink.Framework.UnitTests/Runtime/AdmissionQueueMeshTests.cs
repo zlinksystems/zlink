@@ -59,6 +59,8 @@ public sealed class AdmissionQueueMeshTests
             Assert.Same(second.PositionPushed.Task, pushOrComplete);
             Assert.Equal(1, Volatile.Read(ref probe.Entered));
             Assert.Equal(1, Volatile.Read(ref probe.Active));
+            Assert.Equal(0, Volatile.Read(ref second.Tickets));
+            Assert.Equal(0, Volatile.Read(ref third.Tickets));
 
             probe.ReleaseFirst.TrySetResult();
             await Task.WhenAll(firstAdmission, secondAdmission, thirdAdmission).WaitAsync(token);
@@ -79,7 +81,8 @@ public sealed class AdmissionQueueMeshTests
         HandlerProbe probe,
         bool isServer,
         int? globalLimit = 1,
-        IZLinkSpotClient? spotClient = null
+        IZLinkSpotClient? spotClient = null,
+        TimeProvider? timeProvider = null
     )
     {
         var path = Environment.GetEnvironmentVariable("ZLINK_ADMISSION_QUEUE_TEST_FLOW");
@@ -90,6 +93,8 @@ public sealed class AdmissionQueueMeshTests
                 services.AddZLinkFramework(options =>
                 {
                     options.DisableImplicitHandlerAutoRegistration();
+                    if (timeProvider is not null)
+                        options.UseTestTimeProvider(timeProvider);
                     if (path is not null)
                         options
                             .ConfigureDispatch()
@@ -199,6 +204,7 @@ public sealed class AdmissionQueueMeshTests
     internal sealed class Peer(TcpClient socket) : IDisposable
     {
         private ulong _seq;
+        internal int Tickets;
         internal TaskCompletionSource PositionPushed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Queued { get; } =
@@ -285,8 +291,16 @@ public sealed class AdmissionQueueMeshTests
                                     },
                             body.RootElement.GetRawText()
                         );
-                        if (delivery.Name == ZlinkStreamHeaderCodec.AdmissionTicketName)
+                        // The enqueue Response has no name and carries a ticket or a position.
+                        var hasTicket =
+                            delivery.Kind == ZlinkStreamMessageKind.Response
+                                ? body.RootElement.TryGetProperty("ticket", out _)
+                                : delivery.Name == ZlinkStreamHeaderCodec.AdmissionTicketName;
+                        if (hasTicket)
+                        {
                             ticket = body.RootElement.GetProperty("ticket").GetString();
+                            Interlocked.Increment(ref Tickets);
+                        }
                         else
                             RecordPosition(delivery.Kind, body.RootElement);
                     }

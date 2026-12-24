@@ -258,7 +258,7 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeOwnerCleanup)
         FAIL () << "owner lease release did not start";
     }
     ASSERT_TRUE (*started);
-    const auto status = cleanup.wait_for (cleanup_timeout + std::chrono::seconds (1));
+    const auto status = cleanup.wait_for (cleanup_timeout + std::chrono::milliseconds (100));
     EXPECT_EQ (std::future_status::timeout, status);
     store.complete_pending_release ();
     EXPECT_FALSE (cleanup.get ());
@@ -285,7 +285,7 @@ TEST (ZLinkFrameworkLocationRuntime, HostCleanupUsesShutdownDeadline)
 
     auto shutdown = host.shutdown (deadline);
     auto completed = zlink::framework::detail::observe_task_result_for (
-      shutdown, deadline + std::chrono::seconds (1), std::stop_token{});
+      shutdown, deadline + std::chrono::milliseconds (100), std::stop_token{});
     EXPECT_FALSE (completed.has_value ());
     store.complete_pending_release ();
     completed = zlink::framework::detail::observe_task_result_for (

@@ -195,7 +195,7 @@ static_assert (std::is_same_v<decltype (std::declval<session_actor_t &> ()
                               request_task_t<message_t>>);
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     detail::configure_stream_dispatch_executor ();
     struct executor_guard_t
@@ -294,4 +294,5 @@ int main ()
         return 6;
     }
     std::cout << "Session typed encode and encoded relay/send/reply byte preservation: passed\n";
+    return 0;
 }

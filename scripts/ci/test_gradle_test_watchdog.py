@@ -1,156 +1,85 @@
-"""Exercise the Java workflow's watchdog command from its configured cwd."""
+"""Checks that the watchdog ends stuck test processes, and only those."""
 
 import os
-from pathlib import Path
-import re
-import select
-import signal
 import subprocess
 import tempfile
-import time
 import unittest
+from pathlib import Path
+
+WATCHDOG = Path(__file__).resolve().parent / "gradle-test-watchdog.sh"
+QUIET = 2
 
 
-ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github/workflows/framework-java.yml"
+def event(kind, test):
+    return f"2026-01-01T00:00:00Z\t{kind}\t[id:{test}]\t{test}()\t\n"
 
 
-class GradleTestWatchdogTests(unittest.TestCase):
+@unittest.skipIf(os.name == "nt", "ends a POSIX process")
+class GradleTestWatchdogTest(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
-        self.bin = self.directory / "bin"
-        self.bin.mkdir()
-        self.env = dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
-        self.env["PATH"] = str(self.bin) + os.pathsep + self.env["PATH"]
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.events = self.root / "module/build/test-events/test"
+        self.events.mkdir(parents=True)
+        # Stands for a test process: the command below waits for it, as Gradle does.
+        self.process = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(self.process.wait)
+        self.addCleanup(self.process.kill)
+        self.log = self.events / f"{self.process.pid}.log"
+        self.tool("jstack", 'echo "THREAD DUMP of $2"')
+        self.tool("jps", f'echo "1 org.gradle.launcher.GradleMain"; [ ! -e {self.root}/no-process ] && '
+                         f"grep -q '^State:.[^ZX]' /proc/{self.process.pid}/status && "
+                         f'echo "{self.process.pid} worker.org.gradle.process.internal.worker.GradleWorkerMain"')
 
     def tool(self, name, body):
-        path = self.bin / name
-        path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
+        path = self.root / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def start_watchdog(self, output):
-        workflow = WORKFLOW.read_text()
-        step = workflow.split(
-            "- name: Run Framework Java core, integration and Spring starter tests", 1
-        )[1].split("\n      - name:", 1)[0]
-        cwd = re.search(r"working-directory: (.+)", step).group(1).strip()
-        script = re.search(r"run: bash (\S+)", step).group(1)
-        suite = (ROOT / cwd / script).read_text()
-        command = re.search(
-            r'^\s*(bash .+gradle-test-watchdog\.sh[^\n]+) &$', suite, re.MULTILINE
-        ).group(1)
-        # Retain the workflow's executable path and output argument; shorten observation only.
-        command = command.replace(" 3600 600 ", " 0 1 ")
-        log = (output.parent / (output.name + ".log")).open("w+")
-        self.addCleanup(log.close)
-        process = subprocess.Popen(
-            ["bash", "-c", command],
-            cwd=ROOT / cwd,
-            env=dict(self.env, dump_dir=str(output)),
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+    def run_watchdog(self, command):
+        return subprocess.run(["bash", str(WATCHDOG), str(QUIET), str(self.root / "dumps"), "bash", "-c", command],
+                              cwd=self.root, capture_output=True, text=True, timeout=50,
+                              env=dict(os.environ, PATH=f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}"))
 
-        def stop():
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-            process.wait(timeout=10)
+    def assert_left_alone(self, result):
+        self.assertIsNone(self.process.poll())
+        self.assertNotIn("STUCK", result.stdout)
+        self.assertFalse((self.root / "dumps").exists())
 
-        self.addCleanup(stop)
-        return process, log
+    def assert_ended(self):
+        # A zombie still answers "kill -0", so the command looks at the state of the process.
+        # Any other state is a live process: one that has just started is running, not sleeping.
+        result = self.run_watchdog(f"while grep -q '^State:.[^ZX]' /proc/{self.process.pid}/status; do sleep 0.1; done; exit 3")
+        self.assertEqual(3, result.returncode)
+        self.assertEqual(-9, self.process.wait(5))
+        dump = (self.root / f"dumps/{self.process.pid}.txt").read_text()
+        self.assertIn(dump, result.stdout)
+        self.assertIn(f"THREAD DUMP of {self.process.pid}", dump)
+        return dump
 
-    def wait_for_dump(self, output, process, log):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            dumps = list(output.glob("*.txt"))
-            if dumps and "DUMP_COMPLETE" in dumps[0].read_text():
-                return dumps
-            if process.poll() is not None:
-                break
-            time.sleep(0.01)
-        log.seek(0)
-        self.fail(f"watchdog exit={process.poll()}, dump absent: {log.read()}")
+    def test_a_process_stuck_in_a_test_is_dumped_and_ended(self):
+        self.log.write_text(event("STARTED", "done") + event("ENDED", "done") + event("STARTED", "stuck"))
+        dump = self.assert_ended()
+        self.assertIn("stuck()", dump)
+        self.assertNotIn("done()", dump)
 
-    def test_workflow_path_produces_dump_40_times(self):
-        self.tool(
-            "jps",
-            'if [[ -e "$WATCHDOG_BASELINE" ]]; then\n'
-            '  echo "99999 worker.org.gradle.process.internal.worker.GradleWorkerMain"\n'
-            'else touch "$WATCHDOG_BASELINE"; fi\n',
-        )
-        self.tool("jstack", '[[ "$*" == "-l 99999" ]]\necho DUMP_COMPLETE\n')
-        failures = 0
-        for iteration in range(1, 41):
-            self.env["WATCHDOG_BASELINE"] = str(self.directory / f"baseline-{iteration}")
-            with self.subTest(iteration=iteration):
-                process, log = self.start_watchdog(self.directory / f"dumps-{iteration}")
-                try:
-                    dumps = self.wait_for_dump(
-                        self.directory / f"dumps-{iteration}", process, log
-                    )
-                    self.assertEqual(1, len(dumps))
-                except AssertionError:
-                    failures += 1
-                    raise
-                finally:
-                    if process.poll() is None:
-                        os.killpg(process.pid, signal.SIGTERM)
-                    process.wait(timeout=10)
-        print(f"SUMMARY attempts=40 failures={failures} passed={40 - failures}", flush=True)
+    def test_a_process_stuck_outside_its_tests_is_ended(self):
+        self.assert_ended()
 
-    def test_real_jvm_dump_and_no_target_control(self):
-        self.tool(
-            "jps",
-            'touch "$WATCHDOG_BASELINE"\n'
-            'if [[ -e "$WATCHDOG_TARGET_FILE" ]]; then\n'
-            '  echo "$(cat "$WATCHDOG_TARGET_FILE") worker.org.gradle.process.internal.worker.GradleWorkerMain"\n'
-            'fi\n',
-        )
-        self.env.update(
-            WATCHDOG_TARGET_FILE=str(self.directory / "target"),
-            WATCHDOG_BASELINE=str(self.directory / "baseline"),
-        )
-        self.tool("jstack", '"$JAVA_HOME/bin/jstack" "$@"\necho DUMP_COMPLETE\n')
-        output = self.directory / "real-dumps"
-        process, log = self.start_watchdog(output)
-        deadline = time.monotonic() + 15
-        while not (self.directory / "baseline").exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue((self.directory / "baseline").exists())
-        source = self.directory / "WatchdogSleeper.java"
-        source.write_text(
-            'class WatchdogSleeper { public static void main(String[] args) throws Exception { '
-            'System.out.println("READY"); Thread.sleep(120000); } }\n'
-        )
-        jvm = subprocess.Popen(
-            ["java", str(source)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        )
+    def test_a_process_that_logs_events_is_left_alone(self):
+        self.log.write_text(event("STARTED", "class"))
+        line = event("STARTED", "next").strip()
+        self.assert_left_alone(self.run_watchdog(f"for i in $(seq {QUIET + 3}); do echo '{line}' >> '{self.log}'; sleep 1; done"))
 
-        def stop_jvm():
-            jvm.terminate()
-            jvm.wait(timeout=10)
-            jvm.stdout.close()
+    def test_a_process_that_just_started_is_left_alone(self):
+        (self.root / "no-process").touch()
+        self.assert_left_alone(self.run_watchdog(f"sleep {QUIET + 2}; rm no-process; sleep 1"))
 
-        self.addCleanup(stop_jvm)
-        self.assertTrue(select.select([jvm.stdout], [], [], 15)[0], "JVM did not become ready")
-        self.assertEqual(b"READY\n", jvm.stdout.readline())
-        (self.directory / "target").write_text(str(jvm.pid))
-        dumps = self.wait_for_dump(output, process, log)
-        dump = dumps[0].read_text()
-        self.assertIn("Full thread dump", dump)
-        self.assertIn("java.lang.Thread.sleep", dump)
-        print(dump, flush=True)
-        print("REAL_JVM Full thread dump and java.lang.Thread.sleep confirmed", flush=True)
-        self.tool("jps", "exit 0\n")
-        output = self.directory / "no-target"
-        process, log = self.start_watchdog(output)
-        time.sleep(1.2)
-        self.assertIsNone(process.poll())
-        self.assertEqual([], list(output.glob("*.txt")))
-        print("NO_TARGET dumps=0", flush=True)
+    def test_the_status_of_the_command_is_returned(self):
+        self.assertEqual(0, self.run_watchdog("exit 0").returncode)
+        self.assertEqual(7, self.run_watchdog("exit 7").returncode)
 
 
 if __name__ == "__main__":

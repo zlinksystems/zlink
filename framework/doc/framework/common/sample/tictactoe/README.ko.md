@@ -22,8 +22,8 @@ relocation 뒤 완료되는 pending request의 recovery record를 보관한다. 
 admission, board, turn, win/draw 판정과 actor destroy 정책을 소유한다.
 
 범위는 room creation부터 시작한다. Host와 guest가 한 판을 완료하고 observer가 Wins 100 milestone을
-확인한 뒤, 두 player가 각각 `LeaveGameMsg`를 보내고 Runner가 두 Actor가 각각 Entry Spot에서
-destroy되었음을 확인하면 끝난다. 다음 기능은 제외한다.
+확인한 뒤, 두 player가 각각 `LeaveGameMsg`를 보내고 Runner가 두 Actor를 각각 Entry Spot에서
+없애기로 확정된 것을 확인하면 끝난다. 다음 기능은 제외한다.
 
 - 실제 account provider, ranking과 persistent match history
 - 자동 peer discovery와 service registry
@@ -74,7 +74,7 @@ RID를 security identity처럼 사용하는 경로는 허용하지 않는다.
 | join | join payload의 PlayerInfo.Level이 RequiredLevel 이상인지 room owner가 판정한다. | Sample policy |
 | multicast | milestone은 publish이며 publish 완료를 game result로 사용하지 않는다. | Framework + Sample |
 | disconnect | Physical stream disconnect가 발생하면 Framework는 bound Actor의 current Spot에서 disconnected lifecycle callback을 실행하고 binding을 정리한다. 이 동작은 leave, membership 변경과 destroy를 시작하지 않는다. | Framework lifecycle |
-| 검증 | Client가 response·notify·milestone payload를 확인하고 Runner가 각 Actor의 destroy 완료를 확인한다. | Sample self-check |
+| 검증 | Client가 response·notify·milestone payload를 확인하고 Runner가 각 Actor를 없애기로 확정된 것을 확인한다. | Sample self-check |
 
 ### 2.3 Bingo와의 선택 기준
 
@@ -291,7 +291,7 @@ Game 종료 뒤 player Actor cleanup은 각 player가 보낸 `LeaveGameMsg`마�
 3. Framework는 Room Spot의 `onLeaveActor`를 호출한 뒤 Actor를 Entry Spot으로 이동시키고 Entry
    Spot의 `onJoinedActor`를 호출한다.
 4. Entry Spot은 Actor의 destroy 표시를 확인하고 Entry Spot context의 `destroyActor`를 호출한다.
-5. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot의 destroy가 끝났는지 확인한다.
+5. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot에서 없애기로 확정됐는지 확인한다.
 
 `LeaveGameMsg`의 send 완료에는 destroy 결과가 포함되지 않는다. 따라서 client는 one-way send의
 response를 기다리지 않고 runner가 server lifecycle evidence를 별도로 확인한다. Physical STREAM
@@ -397,9 +397,10 @@ member이면 Room Spot handler는 membership을 바꾸지 않고 current session
 
 State를 확인한 뒤 host와 guest는 각각 `LeaveGameMsg`를 보낸다. Room Spot은 message를 보낸 Actor에
 destroy 표시를 남기고 public leave를 호출한다. Framework가 Actor를 Entry Spot으로 이동시키면 Entry
-Spot이 `destroyActor`를 호출한다. `LeaveGameMsg`는 one-way이므로 client의 send 완료만으로 destroy
-완료를 판단하지 않는다. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot의 destroy가
-끝났는지 별도로 확인한다.
+Spot이 `destroyActor`를 호출한다. `LeaveGameMsg`는 one-way이므로 client의 send 완료만으로 destroy가
+확정됐다고 판단하지 않는다. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot에서 없애기로
+확정됐는지 별도로 확인한다. `destroyActor`는 확정된 때에 돌아오며 남은 정리는 기다리지 않는다
+([Actor 모델 §6.8](../../spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-tictactoe-disconnect.html" title="Disconnect와 destroy" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/sample-tictactoe-disconnect.html" target="_blank">↗ 크게 보기</a></p>
@@ -493,7 +494,7 @@ entrySpotRegistry.register(PlayerWinMilestoneHandler)
     ActorRef를 bind하면 같은 RoomId의 `JoinGameMsg`를 다시 보낸다. Current session으로 받은
     `JoinGameNotify`의 `GameState`가 이전 최종 state와 같은지 확인한다.
 11. Host와 guest가 각각 one-way `LeaveGameMsg`를 보낸다. Runner는 각 Actor가 Room에서 leave하고
-    Entry Spot으로 이동한 뒤 destroy되었는지 확인한다.
+    Entry Spot으로 이동한 뒤 없애기로 확정됐는지 확인한다.
 12. response와 push에 NodeRid, ActorRef, endpoint route가 포함되지 않는지 확인한다.
 13. push 대기는 connector public wait interface와 bounded timeout을 사용한다.
 
@@ -557,7 +558,7 @@ Server evidence는 Play node가 출력하며 client scenario가 끝난 뒤 확�
 | --- | --- | --- |
 | reconnect한 client가 existing Actor에 binding됐다 | `tictactoe-lifecycle actor-bound actor=<ActorId>` | `player-x` 1 |
 | `LeaveGameMsg` 처리가 끝났다 | `tictactoe-lifecycle leave-completed actor=<ActorId>` | `player-x` 1, `player-o` 1 |
-| Actor destroy가 끝났다 | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
+| Actor를 없애기로 확정됐다 | `tictactoe-lifecycle actor-destroy-complete actor=<ActorId>` | `player-x` 1, `player-o` 1 |
 | Observer는 destroy되지 않는다 | `tictactoe-lifecycle actor-destroy-complete actor=observer` | 0 |
 
 `tictactoe-lifecycle` 행은 두 Play node 로그를 합쳐 센다. 어느 player가 어느 node에 배치되는지는

@@ -185,14 +185,13 @@ native_intake_fixture_t::~native_intake_fixture_t ()
     core_context->term ();
 }
 
-fw::runtime::mesh::service_mailbox_record_t
-native_intake_fixture_t::actor_record (std::uint64_t sequence,
-                                       std::uint64_t authority_generation) const
+fw::runtime::mesh::service_mailbox_record_t native_intake_fixture_t::actor_record (
+  std::uint64_t sequence, std::uint64_t authority_generation, std::string target) const
 {
     namespace wire = fw::runtime::protocol;
     namespace mesh = fw::runtime::mesh;
     auto source = zlink::routing_id_t::from (source_id).to_bytes ();
-    const wire::actor_route_fence_t fence{actor_id, 1, rid, 1, authority_generation, 1};
+    const wire::actor_route_fence_t fence{target, 1, rid, 1, authority_generation, 1};
     fw::runtime::messaging::envelope_header_t envelope;
     envelope.kind = fw::runtime::messaging::message_kind_t::command;
     envelope.channel_name = mesh_name;
@@ -202,7 +201,7 @@ native_intake_fixture_t::actor_record (std::uint64_t sequence,
       wire::actor_message_header_t{{1, sequence}, 0, std::nullopt, {}, fence},
       wire::application_payload_t::from_parts (std::move (parts).take_items ()));
     return mesh::service_mailbox_record_t::from_parts (
-      mesh::service_mailbox_t::application_owner (fw::runtime::host::owner_kind_t::actor, actor_id),
+      mesh::service_mailbox_t::application_owner (fw::runtime::host::owner_kind_t::actor, target),
       mesh::service_mailbox_domain_t::application, std::move (record_parts), std::move (source), {},
       1);
 }

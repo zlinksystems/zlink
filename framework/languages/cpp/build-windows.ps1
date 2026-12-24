@@ -131,17 +131,26 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON",
     "-Dzlink_DIR=$CoreCMakeDir",
     "-DCMAKE_CXX_FLAGS=/EHsc /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00",
-    "-DCMAKE_CXX_FLAGS_RELEASE=/Od /DNDEBUG",
+    # /Ob1 expands functions declared inline. Their copies in every object made the objects half
+    # again as large and the link of each program almost twice as long; compiling takes 6% longer.
+    "-DCMAKE_CXX_FLAGS_RELEASE=/Od /Ob1 /DNDEBUG",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT=$LocalPackageRoot",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX=$CorePrefix",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=$CoreVersion",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=$BindingVersion",
     "-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=$TestsEnabled",
+    # Without the issuer the connect token tests are replaced by one that reports a skip.
+    "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 ) + $ImportedConfigurationMaps
+if ($IncludeTests) {
+    # Without /DEBUG the linker folds equal functions and drops unused ones by default. Nobody ships
+    # the test programs, and that took half of every link.
+    $ConfigureArguments += "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:NOREF /OPT:NOICF"
+}
 Invoke-ZlinkCMake -FailureMessage "C++ Framework configure failed" -Arguments $ConfigureArguments
 
 if ($Target.Count -gt 0) {
@@ -150,17 +159,18 @@ if ($Target.Count -gt 0) {
     ) + $Target
     Invoke-ZlinkCMake -FailureMessage "C++ Framework target build failed" -Arguments $BuildArguments
 } else {
+    # The default build includes every sample. Do not build them again by name: that starts MSBuild
+    # once per target, and each start compiles the whole framework again while the compiler cache
+    # hook keeps file tracking off. Only check that the default build leaves none out.
+    $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
+    $DefaultBuild = Get-Content -Raw -LiteralPath (Join-Path $BuildDir "ALL_BUILD.vcxproj")
+    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\$_.vcxproj") })
+    if ($MissingSamples.Count -gt 0) {
+        throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
+    }
     Invoke-ZlinkCMake -FailureMessage "C++ Framework build failed" -Arguments @(
         "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel"
     )
-
-    # Server sample targets are intentionally EXCLUDE_FROM_ALL. Build every
-    # client and server target so a successful default build cannot omit them.
-    $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
-    $SampleBuildArguments = @(
-        "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel", "--target"
-    ) + $SampleTargets
-    Invoke-ZlinkCMake -FailureMessage "C++ Framework sample build failed" -Arguments $SampleBuildArguments
 }
 
 if ($Install) {

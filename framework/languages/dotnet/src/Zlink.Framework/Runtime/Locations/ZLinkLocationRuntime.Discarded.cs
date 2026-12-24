@@ -194,9 +194,9 @@ internal sealed partial class ZLinkLocationRuntime
 
     /// <summary>
     /// Ends a relocation that settled on this host. When the record still names an owner token that
-    /// was replaced meanwhile, the object is fenced first, so the work that the reopen hands back
-    /// ends with NotFound, and it is discarded afterwards. The second check covers a token that is
-    /// replaced while the object opens.
+    /// was replaced meanwhile, the object is fenced first, so no work that the reopen hands back
+    /// starts, and it is discarded afterwards. The second check covers a token that is replaced
+    /// while the object opens.
     /// </summary>
     internal async ValueTask ReopenRelocatedAsync(object execution, Func<ValueTask> reopen)
     {

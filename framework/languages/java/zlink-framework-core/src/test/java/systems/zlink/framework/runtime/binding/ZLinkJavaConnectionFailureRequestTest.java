@@ -12,8 +12,8 @@ import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -21,10 +21,9 @@ import java.util.concurrent.TimeUnit;
 final class ZLinkJavaConnectionFailureRequestTest {
     @Test
     void actualConnectionRefusalTerminatesJoinBeforeItsOriginalDeadline() throws Exception {
-        try (var listener = new ServerSocket(0);
-                var context = Zlink.createContext();
+        try (var context = Zlink.createContext();
                 var source = new ZLinkJavaRawMeshNode(context, "failed-owner")) {
-            var endpoint = "tcp://127.0.0.1:" + listener.getLocalPort();
+            var endpoint = "tcp://127.0.0.1:" + ZLinkTestPorts.unused();
             var owner = RoutingId.from("closed-owner");
             source.setRoutingId(RoutingId.from("join-source"));
             source.setBind("tcp://127.0.0.1:0");
@@ -37,8 +36,6 @@ final class ZLinkJavaConnectionFailureRequestTest {
                             ZLinkMeshNodeObjectRole.SERVER)
                     .toCompletableFuture()
                     .join();
-            // Release the refusal target only after the source has bound its ephemeral port.
-            listener.close();
             source.connectPeer(endpoint, owner);
             var join =
                     new ZLinkInternalMeshNode.CanonicalActorJoinRequest(

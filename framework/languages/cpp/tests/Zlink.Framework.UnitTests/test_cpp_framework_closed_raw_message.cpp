@@ -20,7 +20,7 @@ bool check (bool condition, const char *what)
 }
 }
 
-int main ()
+int main (int, char **)
 {
     detail::actor_gateway_runtime_t gateway;
     std::size_t dispatched = 0;
