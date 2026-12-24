@@ -2,6 +2,19 @@
 # of these instead of building Core; `sources` below stays for every platform,
 # option and version that has no such build.
 binaries:
+  "1.34.0":
+    linux-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.0/libzlink-linux-x64.tar.gz"
+      sha256: "f76e1c264ade188ce24b512a90288866f3982f46a8710ac865eb3dbbb7877591"
+    linux-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.0/libzlink-linux-arm64.tar.gz"
+      sha256: "61d6883e0e9d46ea568adbd15aa89400b901a48481fd34a8310f21340789788f"
+    macos-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.0/libzlink-macos-arm64.tar.gz"
+      sha256: "dc4c8c9f048969a3096d280cbcfbd7fb47878fe524af9728d0473b57c670f307"
+    windows-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.0/libzlink-windows-x64.tar.gz"
+      sha256: "81c90c1a54f1af5c8bd83c679e1246198bfc1b94dc5cf83d23e5f973b8a6da3f"
   "1.33.0":
     linux-x64:
       url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/libzlink-linux-x64.tar.gz"
@@ -420,6 +433,9 @@ binaries:
       sha256: "acd5614c43ca431fbd528cbe726d36d86ce62ee5758be671ebfe3d34637d9046"
 
 sources:
+  "1.34.0":
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.0/zlink-1.34.0-source.tar.gz"
+    sha256: "3d47135d79839fcfe07e0fbcb44b53255731ceab6a92279c940739d1d215534b"
   "1.33.0":
     url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/zlink-1.33.0-source.tar.gz"
     sha256: "fd13303c3bf7992b7e8392cfa936c1129821651aebb714c732fcebadc2bc91c6"
