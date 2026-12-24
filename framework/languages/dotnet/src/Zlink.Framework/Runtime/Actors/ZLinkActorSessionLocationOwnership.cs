@@ -4,7 +4,7 @@ namespace Zlink.Framework.Runtime.Actors;
 
 internal sealed partial class ZLinkActorSessionManager
 {
-    private const string SelfTeardownOperationName = "actor-self-teardown";
+    private const string TeardownOperationName = "actor-teardown";
 
     public async ValueTask RollbackTransferredActorAsync(
         string actorId,
@@ -232,120 +232,28 @@ internal sealed partial class ZLinkActorSessionManager
         ZLinkActorRuntimeState state,
         ZLinkBackendActorRef nativeActor,
         ZLinkActorTeardownOperation transaction,
-        CancellationToken cancellationToken,
-        bool publishClosing = false
+        CancellationToken cancellationToken
     )
     {
-        var authority = publishClosing ? LocationLifecycle?.ActorOwnership : null;
         if (transaction.OwnsExecution)
         {
-            var closingPublished = false;
-            if (transaction.Closing is not null)
-            {
-                try
-                {
-                    closingPublished = await authority!
-                        .PublishClosingAsync(state, nativeActor)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception failure)
-                {
-                    await state
-                        .ExecuteLockedAsync(
-                            () => state.FinishClosingOnLane(transaction, failure),
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                    throw;
-                }
-
-                await state
-                    .ExecuteLockedAsync(
-                        () => state.FinishClosingOnLane(transaction, null),
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
-            }
-
-            var teardown = state.BeginHandlerActivationAsyncCompletion(async () =>
-            {
-                var nativeDestroyed = transaction.NativeAlreadyDestroyed;
-                try
-                {
-                    if (!nativeDestroyed)
-                    {
-                        var node =
-                            getActorSpotNode()
-                            ?? throw new InvalidOperationException(
-                                $"Actor '{state.ActorId}' teardown cannot confirm native destruction without a SpotNode."
-                            );
-                        await DestroyNativeActorAttemptAsync(node, nativeActor, cancellationToken)
-                            .ConfigureAwait(false);
-                        await state
-                            .ExecuteLockedAsync(
-                                () => state.MarkNativeDestroyed(transaction),
-                                CancellationToken.None
-                            )
-                            .ConfigureAwait(false);
-                        nativeDestroyed = true;
-                    }
-
-                    await state.DisposeHandlerActivationAsync().ConfigureAwait(false);
-
-                    if (state.TryGetBoundSession(out var session))
-                        runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
-
-                    if (LocationLifecycle is { } lifecycle)
-                        await lifecycle
-                            .ActorOwnership.ReleaseActorAsync(
-                                state.RuntimeActorId,
-                                nativeActor.Generation,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
-
-                    await state
-                        .ExecuteLockedAsync(
-                            () =>
-                            {
-                                _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
-                                state.CompleteTeardownAttemptOnLane(transaction);
-                            },
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
-                catch (Exception failure)
-                {
-                    await state
-                        .ExecuteLockedAsync(
-                            () =>
-                                state.FailTeardownAttempt(
-                                    transaction,
-                                    nativeDestroyed,
-                                    failure,
-                                    keepTerminal: closingPublished
-                                ),
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                    return failure;
-                }
-                return null;
-            });
-
-            if (teardown.RequiresDispatchRelease)
-            {
-                _ = ObserveDeferredActorTeardownAsync(
+            var teardown = state.BeginHandlerActivationAsyncCompletion(
+                PrepareActorTeardown(
                     state,
                     nativeActor,
-                    teardown.Completion,
-                    !closingPublished
-                );
+                    transaction,
+                    callerTurnEnd: null,
+                    closingPublished: false,
+                    cancellationToken
+                )
+            );
+            if (state.OwnsCurrentDispatch)
+            {
+                _ = ObserveActorTeardownAsync(state, nativeActor, teardown, reconcile: true);
                 return;
             }
 
-            await teardown.Completion.ConfigureAwait(false);
+            await teardown.ConfigureAwait(false);
         }
 
         var completion =
@@ -360,18 +268,114 @@ internal sealed partial class ZLinkActorSessionManager
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sharedFailure).Throw();
     }
 
-    private async Task ObserveDeferredActorTeardownAsync(
+    /// <summary>
+    /// Runs steps 2 to 4 of Actor model §6.8 after the Actor's accepted turns and
+    /// <paramref name="callerTurnEnd"/>, and returns their failure.
+    /// </summary>
+    private Func<ValueTask<Exception?>> PrepareActorTeardown(
+        ZLinkActorRuntimeState state,
+        ZLinkBackendActorRef nativeActor,
+        ZLinkActorTeardownOperation transaction,
+        Task? callerTurnEnd,
+        bool closingPublished,
+        CancellationToken cancellationToken
+    ) =>
+        async () =>
+        {
+            if (callerTurnEnd is not null)
+                await callerTurnEnd.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            var nativeDestroyed = transaction.NativeAlreadyDestroyed;
+            try
+            {
+                if (!nativeDestroyed)
+                {
+                    var node =
+                        getActorSpotNode()
+                        ?? throw new InvalidOperationException(
+                            $"Actor '{state.ActorId}' teardown cannot confirm native destruction without a SpotNode."
+                        );
+                    await DestroyNativeActorAttemptAsync(node, nativeActor, cancellationToken)
+                        .ConfigureAwait(false);
+                    await state
+                        .ExecuteLockedAsync(
+                            () => state.MarkNativeDestroyed(transaction),
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                    nativeDestroyed = true;
+                }
+
+                await state.DisposeHandlerActivationAsync().ConfigureAwait(false);
+
+                if (state.TryGetBoundSession(out var session))
+                    runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
+
+                if (LocationLifecycle is { } lifecycle)
+                    await lifecycle
+                        .ActorOwnership.ReleaseActorAsync(
+                            state.RuntimeActorId,
+                            nativeActor.Generation,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+
+                await state
+                    .ExecuteLockedAsync(
+                        () =>
+                        {
+                            if (state.Actor is { } instance)
+                                runtime.ForgetDiscardedActorMembership(
+                                    instance,
+                                    null,
+                                    nativeActor.NodeRid
+                                );
+                            _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
+                            state.CompleteTeardownAttemptOnLane(transaction);
+                        },
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception failure)
+            {
+                await state
+                    .ExecuteLockedAsync(
+                        () =>
+                            state.FailTeardownAttempt(
+                                transaction,
+                                nativeDestroyed,
+                                failure,
+                                keepTerminal: closingPublished
+                            ),
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+                return failure;
+            }
+            return null;
+        };
+
+    private async Task ObserveActorTeardownAsync(
         ZLinkActorRuntimeState state,
         ZLinkBackendActorRef nativeActor,
         Task<Exception?> completion,
         bool reconcile
     )
     {
-        if (await completion.ConfigureAwait(false) is { } failure)
+        Exception? failure;
+        try
         {
-            runtime.ErrorSink.ReportRuntimeTaskException(SelfTeardownOperationName, failure);
+            failure = await completion.ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!runtime.ShutdownToken.IsCancellationRequested)
+        {
+            failure = exception;
+        }
+        if (failure is not null)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(TeardownOperationName, failure);
             if (reconcile)
-                StartActorTeardownReconciliation(state, nativeActor, SelfTeardownOperationName);
+                StartActorTeardownReconciliation(state, nativeActor, TeardownOperationName);
         }
     }
 

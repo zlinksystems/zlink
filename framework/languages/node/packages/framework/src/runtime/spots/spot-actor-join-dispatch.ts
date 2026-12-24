@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 import type {
   RoutingId,
   ZLinkActor,
@@ -155,9 +156,10 @@ export class ZLinkSpotActorJoinDispatch {
   async dispatchSubscriptionRecord(
     topic: string,
     parts: readonly RuntimeMessage[],
-    sourceRid: RoutingId | null
+    sourceRid: RoutingId | null,
+    applicationMetadata?: ServiceMetadataWire | null
   ): Promise<void> {
-    await this.subscriptions.dispatchRecord(topic, parts, sourceRid);
+    await this.subscriptions.dispatchRecord(topic, parts, sourceRid, applicationMetadata);
   }
 
   dispose(): void {

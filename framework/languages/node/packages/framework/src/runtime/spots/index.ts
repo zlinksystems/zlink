@@ -2055,7 +2055,8 @@ export class DefaultZLinkSpotManager {
         activation.actorDispatch!.dispatchSubscriptionRecord(
           record.topic!,
           record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null
+          record.sourceNodeRid as unknown as RoutingId | null,
+          record.applicationMetadata
         );
       await (admit === undefined ? dispatch() : admit(dispatch));
       return;
@@ -3357,20 +3358,16 @@ export class DefaultZLinkSpotManager {
       );
     }
     if (!recovery.completionRequested) return;
+    // Command 28 carries a present reply, also an empty one, in one outer framework-multipart
+    // part. The accepted target admission still owns the inner typed content
+    // type, which the process-local completion keeps for application decode.
     const outerReplyContentType =
-      admittedReply.byteLength === 0
-        ? recovery.replyContentType
-        : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
+      outcome.replyContentType === undefined ? undefined : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
     if (recovery.replyContentType !== outerReplyContentType) {
       throw new Error(
         `Actor Join recovery '${recovery.request.handoffId}' changed its reply content type.`
       );
     }
-    // Command 28 carries a present reply in one outer framework-multipart
-    // part. The accepted target admission still owns the inner typed content
-    // type, which the process-local completion keeps for application decode.
-    const admittedContentType =
-      admittedReply.byteLength === 0 ? recovery.replyContentType : outcome.replyContentType;
     const transfer = this.options.actorTransferRuntime;
     if (transfer === undefined) {
       throw new Error('Canonical Actor Join recovery requires the Actor transfer runtime.');
@@ -3380,7 +3377,7 @@ export class DefaultZLinkSpotManager {
       recovery.operationId,
       admitted.actorRef,
       recovery.reply,
-      admittedContentType
+      outcome.replyContentType
     );
     this.formalRemoteActorAdmissions.attachDeferredJoinCompletion(
       recovery.request.handoffId,

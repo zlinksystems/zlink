@@ -1199,17 +1199,30 @@ export class ZLinkStreamSessionRuntime {
       // record (spec 26 §2.2) and confuse the peer's reply matching.
       return;
     }
+    let duplicate: unknown;
     try {
       const result = await this.context.submitReply(
         header,
         ZLinkStreamMessageKind.Error,
         new Map(),
         false,
-        boundSessionErrorPayload(error)
+        boundSessionErrorPayload(error),
+        this.context.dispatchHeader === header
+          ? () => {
+              if (this.context.dispatchHeader !== header) return;
+              try {
+                this.context.claimReply(header);
+              } catch (failure) {
+                duplicate = failure;
+                throw failure;
+              }
+            }
+          : undefined
       );
       requireOneWayCompletion(result, 'Client stream error reply');
       this.traceFrameWritten(ZLinkStreamMessageKind.Error, header.name, header.correlationId);
     } catch (replyError) {
+      if (replyError === duplicate) return;
       this.options.onError?.(replyError);
     }
   }

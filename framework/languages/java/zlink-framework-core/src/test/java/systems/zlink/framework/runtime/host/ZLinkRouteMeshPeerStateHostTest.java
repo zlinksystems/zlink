@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.host;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
@@ -39,15 +41,56 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
-/**
- * Two real hosts: after one host completes {@code Relocate} ({@code Relocated}), the other host's
- * RouteMesh status reports it as {@code DRAINING} both while connected and after transport loss,
- * without counting it as ready or degrading the RouteMesh.
- */
-final class ZLinkRouteMeshDrainingPeerHostTest {
-    private static final String MESH = "draining-host-mesh";
+/** Two real hosts: the state that one host's RouteMesh status reports for the other host. */
+final class ZLinkRouteMeshPeerStateHostTest {
+    private static final String MESH = "peer-state-host-mesh";
     private static final Duration WAIT = Duration.ofSeconds(15);
 
+    /** The host with the lower RID connects. A lost peer is reported alike on either side. */
+    @ParameterizedTest(name = "observer connects={0}")
+    @ValueSource(booleans = {true, false})
+    void lostPeerIsNotConnectedUntilLocationRemovesIt(boolean observerConnects) throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var relocationStore = new InMemoryRelocationStore();
+        var observerRid = RoutingId.from(observerConnects ? "host-a" : "host-b");
+        var lostRid = RoutingId.from(observerConnects ? "host-b" : "host-a");
+
+        try (var observer = start(options(store, relocationStore, observerRid));
+                var lost = start(options(store, relocationStore, lostRid))) {
+            var observed = observe(observer);
+            awaitStatus(
+                    observed,
+                    status ->
+                            status.isReady() && peerState(status, lostRid) == ZLinkPeerState.READY,
+                    "initial READY peer");
+
+            // The peer's transport ends without an announcement; its descriptor stays in Location.
+            lost.monitoringMeshNode(MESH).close();
+            var disconnected =
+                    awaitStatus(
+                            observed,
+                            status -> peerState(status, lostRid) == ZLinkPeerState.NOT_CONNECTED,
+                            "NOT_CONNECTED after the connection ended");
+            assertEquals(1, disconnected.peers().size());
+            assertEquals(
+                    Optional.of(ZLinkTopologyReason.NO_READY_PEER),
+                    findPeer(disconnected, lostRid).unavailableReason());
+            assertEquals(0, disconnected.readyPeerCount());
+            assertEquals(ZLinkTopologyState.DEGRADED, disconnected.state());
+            assertFalse(disconnected.isReady());
+            assertFalse(observer.routeMeshRuntime().isReady(MESH));
+
+            lost.close();
+            var removed =
+                    awaitStatus(
+                            observed,
+                            status -> status.peers().isEmpty() && status.isReady(),
+                            "READY after Location removed the peer");
+            assertEquals(ZLinkTopologyState.READY, removed.state());
+        }
+    }
+
+    /** The announcement decides the state while the peer is connected and after transport loss. */
     @Test
     void relocatedPeerIsDrainingWhileConnectedAndAfterDisconnectWithoutDegrading()
             throws Exception {
@@ -60,31 +103,7 @@ final class ZLinkRouteMeshDrainingPeerHostTest {
         var observer = start(options(store, relocationStore, observerRid));
         var relocating = start(options(store, relocationStore, relocatingRid));
         try {
-            var observed = new LinkedBlockingQueue<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>();
-            var subscriptionReady = new CountDownLatch(1);
-            observer.routeMeshRuntime()
-                    .observe(MESH, 64)
-                    .subscribe(
-                            new Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>() {
-                                @Override
-                                public void onSubscribe(Flow.Subscription subscription) {
-                                    subscription.request(Long.MAX_VALUE);
-                                    subscriptionReady.countDown();
-                                }
-
-                                @Override
-                                public void onNext(
-                                        ZLinkObservedStatus<ZLinkMeshNodeSnapshot> item) {
-                                    observed.add(item);
-                                }
-
-                                @Override
-                                public void onError(Throwable throwable) {}
-
-                                @Override
-                                public void onComplete() {}
-                            });
-            assertTrue(subscriptionReady.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+            var observed = observe(observer);
 
             // Wait via status signal until both hosts are connected and peer is READY.
             var initialReady =
@@ -161,6 +180,35 @@ final class ZLinkRouteMeshDrainingPeerHostTest {
             relocating.close();
             observer.close();
         }
+    }
+
+    private static LinkedBlockingQueue<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>> observe(
+            ZLinkFrameworkRuntime observer) throws InterruptedException {
+        var observed = new LinkedBlockingQueue<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>();
+        var subscriptionReady = new CountDownLatch(1);
+        observer.routeMeshRuntime()
+                .observe(MESH, 64)
+                .subscribe(
+                        new Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>() {
+                            @Override
+                            public void onSubscribe(Flow.Subscription subscription) {
+                                subscription.request(Long.MAX_VALUE);
+                                subscriptionReady.countDown();
+                            }
+
+                            @Override
+                            public void onNext(ZLinkObservedStatus<ZLinkMeshNodeSnapshot> item) {
+                                observed.add(item);
+                            }
+
+                            @Override
+                            public void onError(Throwable throwable) {}
+
+                            @Override
+                            public void onComplete() {}
+                        });
+        assertTrue(subscriptionReady.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        return observed;
     }
 
     private static ZLinkMeshNodeSnapshot awaitStatus(

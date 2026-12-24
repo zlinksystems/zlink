@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/timers/async_delay.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <exception>
 #include <cassert>

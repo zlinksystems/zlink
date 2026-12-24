@@ -140,8 +140,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     }
 
     CompletionStage<Void> failActivationPreparation(Throwable failure) {
-        return dispatchQueue.completeActivationPreparation(
-                null, failure, () -> CompletableFuture.completedFuture(null));
+        return dispatchQueue.discardActivationPreparation(failure);
     }
 
     // Only the registry's initializing operation has submitted a cold message.
@@ -198,7 +197,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return awaitQuiescence()
                 .thenCompose(
                         ignored ->
-                                dispatchQueue.enqueuePreviouslyAccepted(
+                                ZLinkSpotCloseCallAccess.enqueueClosing(
+                                        dispatchQueue,
                                         () -> host.runWithOutbound(outbound, operation)));
     }
 

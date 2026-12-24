@@ -202,7 +202,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                         assertTrue(
                                 callback.atNanos() - deadline >= 0,
                                 "source callback before deadline");
-                        assertTrue(callback.backlogPending(), "source backlog at settlement");
+                        assertFalse(callback.backlogFailed(), "source backlog at settlement");
                     },
                     () -> {
                         assertEquals(1, records.size(), "stop deadline Join diagnostics");
@@ -216,7 +216,11 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                                         "Relocation unit is unsettled at the host stop deadline"),
                                 record);
                     },
-                    () -> assertFalse(evidence.backlogRan.get(), "source backlog during shutdown"),
+                    () -> {
+                        // Host relocation §14: the undecided unit's backlog neither fails nor runs.
+                        await(evidence.backlog);
+                        assertFalse(evidence.backlogRan.get(), "source backlog during shutdown");
+                    },
                     () ->
                             assertEquals(
                                     List.of(),
@@ -330,7 +334,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     }
 
     private record SourceCompletion(
-            ZLinkActorJoinCompletion completion, long atNanos, boolean backlogPending) {}
+            ZLinkActorJoinCompletion completion, long atNanos, boolean backlogFailed) {}
 
     private static final class SettlementStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
@@ -432,7 +436,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                         new SourceCompletion(
                                 completion,
                                 System.nanoTime(),
-                                backlog != null && !backlog.isDone()));
+                                backlog != null && backlog.isCompletedExceptionally()));
             } else {
                 observations.target.complete(completion);
             }

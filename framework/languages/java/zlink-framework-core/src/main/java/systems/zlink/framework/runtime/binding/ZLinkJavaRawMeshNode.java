@@ -2078,7 +2078,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         0,
                                         0,
                                         automatic.observedAtMs()));
-                    } else {
+                    } else if (peerState == MeshPeerState.DRAINING) {
+                        // A peer known only from Location that is not connected has no row here:
+                        // these rows describe connections. Monitoring lists it.
                         peers.add(
                                 new MeshPeerEntry(
                                         rid,
@@ -2114,7 +2116,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         ignoredIntent,
                         ignoredAutomatic,
                         ignoredHostState) -> {
-                    topology.addPeer(rid, peerState);
+                    // Spec 01-runtime-monitoring §5: a peer that lost its connection is not
+                    // connected, whichever side connects it.
+                    boolean lost =
+                            peerState == MeshPeerState.CONNECTING
+                                    && descriptor == null
+                                    && knownPeerChannels.containsKey(rid);
+                    topology.addPeer(rid, lost ? MeshPeerState.CLOSED : peerState);
                     if (peerState == MeshPeerState.ADMITTED) {
                         var channels = descriptor.channels();
                         for (int index = 0; index < channelNames.size(); index++) {
@@ -2190,10 +2198,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     if (!rid.equals(routingId)
                             && !observation.peers().containsKey(rid)
                             && !hasExpectedPeer(rid)
-                            && !automaticNotRequiredPeers.containsKey(rid)
-                            && ZLinkTopologyRuntimeProjection.isDraining(expectation.hostState())) {
+                            && !automaticNotRequiredPeers.containsKey(rid)) {
                         visitor.accept(
-                                rid, MeshPeerState.DRAINING, null, 0, null, null, expectation);
+                                rid,
+                                ZLinkTopologyRuntimeProjection.isDraining(expectation.hostState())
+                                        ? MeshPeerState.DRAINING
+                                        : MeshPeerState.CLOSED,
+                                null,
+                                0,
+                                null,
+                                null,
+                                expectation);
                     }
                 });
     }

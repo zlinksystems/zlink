@@ -491,7 +491,10 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             Supplier<CompletionStage<Boolean>> run,
             ZLinkSpotCloseReason reason,
             long registeredOwnerGeneration) {
-        if (!hasExpectedNodeGeneration()) return CompletableFuture.completedFuture(false);
+        // An activation that ended before Ready leaves no incarnation to close
+        // (06-spot-address-messaging §7).
+        if (inStateLane(() -> authorityFence == null || resourcesClosed))
+            return CompletableFuture.completedFuture(false);
         CloseStart start =
                 inStateLane(
                         () -> {
@@ -511,8 +514,6 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         if (start.retryIdle()) return CompletableFuture.completedFuture(false);
         // A Close requested during preparation acquires its authority fence before this turn.
         if (registeredOwnerGeneration == -1) {
-            var rejection = host.spotHostAdmissionFailure(context.spotId());
-            if (rejection != null) return CompletableFuture.failedFuture(rejection);
             context.retainClose(expectedAuthorityOwnerGeneration(), coordinator);
         }
         return run.get()

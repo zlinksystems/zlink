@@ -779,6 +779,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                     .thenRun(() -> enqueueFirst.apply(backendSpot, new CompletableFuture<>()));
         }
 
+        @FunctionalInterface
+        interface JoinAdmission {
+            CompletionStage<Void> admit(
+                    Runnable register, Supplier<CompletionStage<Void>> openQueue);
+        }
+
         default CompletionStage<Void> activate(
                 String stableType,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
@@ -788,9 +794,13 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                                 ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                         enqueueFirst,
                 boolean request,
-                java.util.function.Supplier<CompletionStage<Void>> admitJoined) {
+                JoinAdmission admitJoined) {
             return activate(stableType, route, backendSpot, deadlineUnixMs, enqueueFirst)
-                    .thenCompose(ignored -> admitJoined.get());
+                    .thenCompose(
+                            ignored ->
+                                    admitJoined.admit(
+                                            () -> {},
+                                            () -> CompletableFuture.completedFuture(null)));
         }
 
         default CompletionStage<Void> admitExisting(

@@ -78,8 +78,8 @@ public final class ZLinkEndedInstanceCreationCleanup {
         }
         var node = meshNodes.get(authority.meshName());
         return node != null
-                && node.routingId().equals(authority.nodeRid())
-                && node.lifecycleGeneration() != authority.nodeGeneration();
+                && (!node.routingId().equals(authority.nodeRid())
+                        || node.lifecycleGeneration() != authority.nodeGeneration());
     }
 
     private CompletionStage<Void> release(Map<String, String> endedCreations) {
