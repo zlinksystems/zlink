@@ -1459,7 +1459,8 @@ task_t<location_page_t<location_topology_entry_t>>
 store_location_runtime_query_t::list_topology (location_topology_filter_t filter,
                                                location_page_request_t page)
 {
-    auto rows = co_await _store->list_mesh_nodes (filter.mesh_name.value_or (""), {});
+    auto rows =
+      co_await _store->live_page (_store->query_mesh_nodes (filter.mesh_name.value_or (""), {}));
     std::vector<location_topology_entry_t> entries;
     entries.reserve (rows.items.size ());
     for (const auto &row : rows.items) {
@@ -1486,7 +1487,7 @@ store_location_runtime_query_t::list_service_summaries (location_service_summary
     location_page_request_t descriptor_page;
     do {
         auto listed = co_await await_result (
-          _store->list_stored_mesh_nodes (filter.mesh_name.value_or (""), descriptor_page));
+          _store->query_mesh_nodes (filter.mesh_name.value_or (""), descriptor_page));
         if (!listed.has_value ())
             co_return detail::propagate_failure<summary_page_t> (
               listed, "Location Store MeshNode lookup failed");
@@ -1637,7 +1638,7 @@ store_location_runtime_query_t::scan_object_locations (location_object_filter_t 
 task_t<std::optional<location_object_entry_t>>
 store_location_runtime_query_t::find_object (authority_key_t key, std::string global_id)
 {
-    auto read = co_await _store->read_authority (std::move (key));
+    auto read = co_await _store->query_authority (std::move (key));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (snapshot == nullptr)
         co_return std::optional<location_object_entry_t>{};
@@ -2049,7 +2050,8 @@ store_location_resolvers_t::creation_target_is_live (const object_creation_targe
     const auto rid = zlink::routing_id_t::from (std::string (target.node_rid.value ()));
     location_page_request_t page;
     do {
-        const auto descriptors = co_await _store->list_stored_mesh_nodes (target.mesh_name, page);
+        const auto descriptors =
+          co_await _store->list_mesh_nodes_without_lease (target.mesh_name, page);
         if (std::any_of (
               descriptors.items.begin (), descriptors.items.end (), [&] (const auto &descriptor) {
                   return descriptor.rid == rid

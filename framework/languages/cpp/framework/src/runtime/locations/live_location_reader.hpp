@@ -77,16 +77,7 @@ class live_location_reader_t final
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
     {
-        try {
-            auto result =
-              co_await _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
-            co_await filter_live (result.items);
-            co_return std::move (result);
-        }
-        catch (const std::invalid_argument &error) {
-            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
-              framework_error_kind_t::internal_failure, error.what ());
-        }
+        return live_page (_store->list_mesh_nodes (std::move (mesh_name), std::move (page)));
     }
 
     struct mesh_source_t
@@ -250,12 +241,25 @@ class live_location_reader_t final
     }
 
   public:
-    /* Every stored descriptor, including those whose owner lease is gone.
-     * Location runtime §7.4 service summaries classify these by the lease. */
+    // Application read of every stored descriptor, for a caller that checks the owner lease itself.
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_stored_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    list_mesh_nodes_without_lease (std::string mesh_name, location_page_request_t page = {})
     {
         return _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
+    }
+
+    /* Location runtime §7.4: only the operational queries call the two query reads. They report
+     * what the Store holds, so a closed owner admission does not end them and a failed Store read
+     * is Unavailable. The descriptors include those whose owner lease is gone. */
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    query_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    {
+        return _store->list_mesh_nodes_core (std::move (mesh_name), std::move (page));
+    }
+
+    task_t<authority_read_result_t> query_authority (authority_key_t key)
+    {
+        return _store->read_stored_authority (std::move (key));
     }
 
     task_t<authority_read_result_t> read_authority (authority_key_t key)
@@ -279,6 +283,21 @@ class live_location_reader_t final
                                                       std::size_t limit)
     {
         return _store->list_authorities (std::move (prefix), std::move (cursor), limit);
+    }
+
+    // Keeps the listed descriptors whose owner lease is live.
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    live_page (task_t<location_page_t<mesh_node_descriptor_t>> listed)
+    {
+        try {
+            auto result = co_await std::move (listed);
+            co_await filter_live (result.items);
+            co_return std::move (result);
+        }
+        catch (const std::invalid_argument &error) {
+            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
+              framework_error_kind_t::internal_failure, error.what ());
+        }
     }
 
   private:
