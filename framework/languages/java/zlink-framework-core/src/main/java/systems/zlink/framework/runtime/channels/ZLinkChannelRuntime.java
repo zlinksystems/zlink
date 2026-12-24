@@ -1417,6 +1417,11 @@ public final class ZLinkChannelRuntime
         return dispatchRegistry.awaitQuiescence();
     }
 
+    /** Completes when every ClientServer request that left this host has its result. */
+    public CompletionStage<Void> awaitSentRequests() {
+        return sockets.awaitSentRequests();
+    }
+
     private void closeCore(Long deadline, Runnable onSubmissionDeadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         boolean terminatedWithinDeadline = true;
