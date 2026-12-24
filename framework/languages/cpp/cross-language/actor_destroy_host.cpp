@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../tests/support/locked_value.hpp"
 #include "../tests/support/provider_location_repository_test_access.hpp"
 #include "actor_destroy_host.hpp"
 #include "location_store_observation.hpp"
@@ -657,9 +658,9 @@ class store_t final : public fw::location_store_t
     events_t &events;
     fw::store_key_t key;
     std::atomic_bool valid_closing{false}, invalid_closing{false};
-    std::atomic<std::shared_ptr<const fw::authority_snapshot_t>> original;
-    std::atomic<std::shared_ptr<const fw::store_version_t>> closing_version;
-    std::atomic<std::shared_ptr<create_observation_t>> creation;
+    fw::test::locked_value_t<std::shared_ptr<const fw::authority_snapshot_t>> original;
+    fw::test::locked_value_t<std::shared_ptr<const fw::store_version_t>> closing_version;
+    fw::test::locked_value_t<std::shared_ptr<create_observation_t>> creation;
     submission_hold_t cas_hold, delete_hold;
     std::mutex lease_mutex;
     std::condition_variable lease_drained;
