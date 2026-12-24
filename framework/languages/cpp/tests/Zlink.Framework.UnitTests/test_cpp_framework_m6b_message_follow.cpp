@@ -4,6 +4,7 @@
 #include "../support/m6b_cases.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/actor_transfer_coordinator.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <atomic>
 #include <cassert>

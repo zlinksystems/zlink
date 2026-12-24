@@ -35,9 +35,9 @@ public sealed partial class UnhandledDispatchPolicyTests
     }
 
     [Fact]
-    public async Task SpotSubscription_MalformedUnknownTopic_DoesNotEmitPublishFlowMonitoring()
+    public async Task SpotSubscription_OffModeUnknownTopic_DoesNotEmitPublishFlowMonitoring()
     {
-        var result = await ObserveUnknownSpotSubscriptionAsync(malformed: true);
+        var result = await ObserveUnknownSpotSubscriptionAsync();
 
         Assert.Null(result.Received);
         Assert.Null(result.Terminal);
@@ -45,15 +45,98 @@ public sealed partial class UnhandledDispatchPolicyTests
         Assert.Empty(result.LogMessages);
     }
 
-    [Fact]
-    public async Task SpotSubscription_OffModeUnknownTopic_DoesNotEmitPublishFlowMonitoring()
+    public enum InvalidPublish
     {
-        var result = await ObserveUnknownSpotSubscriptionAsync(malformed: false);
+        NoParts,
+        HeaderOnly,
+        ExtraPart,
+        BrokenHeader,
+    }
 
-        Assert.Null(result.Received);
-        Assert.Null(result.Terminal);
-        Assert.Equal(0, result.DispatchCount);
-        Assert.Empty(result.LogMessages);
+    [Theory]
+    [InlineData(InvalidPublish.NoParts, "events")]
+    [InlineData(InvalidPublish.HeaderOnly, "events")]
+    [InlineData(InvalidPublish.ExtraPart, "events")]
+    [InlineData(InvalidPublish.BrokenHeader, "events")]
+    [InlineData(InvalidPublish.ExtraPart, "unknown")]
+    [InlineData(InvalidPublish.BrokenHeader, "unknown")]
+    public async Task SpotSubscription_InvalidFrame_IsReportedOnceAndDropped(
+        InvalidPublish invalid,
+        string topic
+    )
+    {
+        var registry = new ZLinkSpotSubscriptionRegistry();
+        var spot = new CapturingSpot();
+        registry.Add("events", "events", typeof(TestSubscriptionHandler));
+        registry.Bind(new TestSubscriptionSpot(), spot, ["events"]);
+        var valid = ZLinkEnvelopeCodec.EncodeParts(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Publish,
+                "events",
+                nameof(TestSubscriptionEvent),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "invalid-publish",
+                null,
+                topic,
+                null,
+                null
+            )
+            {
+                FlowId = TestFlowId,
+                FlowOrigin = ZLinkFlowOrigin.Application,
+            },
+            new TestSubscriptionEvent("payload"),
+            typeof(TestSubscriptionEvent),
+            null
+        );
+        IReadOnlyList<Message> parts = invalid switch
+        {
+            InvalidPublish.NoParts => [],
+            InvalidPublish.HeaderOnly => [valid[0]],
+            InvalidPublish.ExtraPart => [valid[0], valid[1], Message.From("extra")],
+            _ => [Message.From("{"), valid[1]],
+        };
+        spot.NextSubscriptionMessage = new ZLinkBackendSubscribeMessage("events", topic, parts);
+        var options = new ZLinkDispatchOptionsModel();
+        options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Detailed);
+        var logger = new CapturingLogger<ZLinkSpotSubscriptionRegistry>();
+        var handled = 0;
+
+        await registry.DrainAsync(
+            spot,
+            null,
+            new ZLinkDispatchErrorReporter(options, logger),
+            logger,
+            (_, _, _, _) =>
+            {
+                handled++;
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+        ZLinkMessageParts.DisposeAll(valid);
+
+        Assert.Equal(0, handled);
+        MessageFlowDeliveryTests.WaitForDelivery();
+        var error = Assert.Single(
+            logger.Messages,
+            message => message.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+        );
+        Assert.Contains("surface=spot", error);
+        Assert.Contains("kind=send", error);
+        Assert.Contains($"topic={topic}", error);
+        Assert.Contains("reason=invalid_frame", error);
+        Assert.Contains("action=drop", error);
+        // A header that could be read identifies the dropped message.
+        var readable = invalid is InvalidPublish.HeaderOnly or InvalidPublish.ExtraPart;
+        Assert.Equal(
+            readable,
+            error.Contains($"packet={nameof(TestSubscriptionEvent)}", StringComparison.Ordinal)
+        );
+        Assert.Equal(readable, error.Contains("corr=invalid-publish", StringComparison.Ordinal));
+        Assert.Equal(readable, error.Contains($"flow={TestFlowId}", StringComparison.Ordinal));
+        // An unreadable header gets no flow of its own.
+        Assert.Equal(readable, error.Contains(" flow=", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -806,9 +889,7 @@ public sealed partial class UnhandledDispatchPolicyTests
 
     private const string TestFlowId = "0196f7c2-4cb4-7cc8-89d4-2d6aee6fca2d";
 
-    private static async Task<SpotSubscriptionObservation> ObserveUnknownSpotSubscriptionAsync(
-        bool malformed
-    )
+    private static async Task<SpotSubscriptionObservation> ObserveUnknownSpotSubscriptionAsync()
     {
         using var observer = new CapturingMessageFlowObserver();
         var options = new ZLinkDispatchOptionsModel();
@@ -857,34 +938,17 @@ public sealed partial class UnhandledDispatchPolicyTests
             FlowId = TestFlowId,
             FlowOrigin = ZLinkFlowOrigin.Application,
         };
-        IReadOnlyList<Message> CreateParts()
-        {
-            if (!malformed)
-                return ZLinkEnvelopeCodec.EncodeParts(
-                    header,
-                    new TestSubscriptionEvent("payload"),
-                    typeof(TestSubscriptionEvent),
-                    null
-                );
-
-            return
-            [
-                Message.From(
-                    System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                        header,
-                        ZLinkJsonSerializerOptions.Default
-                    )
-                ),
-                Message.From("{}"),
-            ];
-        }
-
         var dispatchCount = 0;
         try
         {
             for (var attempt = 0; attempt < 100 && !observer.HasTerminal; attempt++)
             {
-                var parts = CreateParts();
+                var parts = ZLinkEnvelopeCodec.EncodeParts(
+                    header,
+                    new TestSubscriptionEvent("payload"),
+                    typeof(TestSubscriptionEvent),
+                    null
+                );
                 try
                 {
                     TryPublishParts(publisher, "events.child", parts);

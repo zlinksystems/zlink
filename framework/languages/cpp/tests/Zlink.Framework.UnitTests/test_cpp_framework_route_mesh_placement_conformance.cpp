@@ -23,6 +23,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>

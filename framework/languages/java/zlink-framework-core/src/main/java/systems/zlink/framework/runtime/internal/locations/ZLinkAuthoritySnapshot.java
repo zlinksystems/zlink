@@ -108,9 +108,7 @@ public record ZLinkAuthoritySnapshot(
         if (allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR)
             return actor != null && actor.state() == ZLinkActorAuthorityPayloadCodec.State.READY;
         var spot = decodedAuthority.spot();
-        return spot != null
-                && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY
-                && spot.activationRecoveryState().isEmpty();
+        return spot != null && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY;
     }
 
     public boolean actorClosing() {
