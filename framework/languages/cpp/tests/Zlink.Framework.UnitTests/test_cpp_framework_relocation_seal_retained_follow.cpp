@@ -565,7 +565,13 @@ TEST (FrameworkRelocationSealContract, exhausted_follow_request_settles_original
                  .accept_local (owner, accepted, mesh::service_mailbox_record_t{}, taken_original,
                                 [&] (const auto &reply) {
                                     ++terminals;
-                                    EXPECT_FALSE (reply);
+                                    EXPECT_EQ (reply
+                                                 ? detail::decode_actor_reply (
+                                                     runtime::messaging::message_parts_t (
+                                                       protocol::decode_application_parts (*reply)))
+                                                     .error_kind ()
+                                                 : framework_error_kind_t::internal_failure,
+                                               framework_error_kind_t::unavailable);
                                     return true;
                                 })
                  .result ()

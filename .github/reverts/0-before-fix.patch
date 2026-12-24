@@ -1,0 +1,334 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.cpp
+@@ -3,7 +3,6 @@
+ #include "runtime/stateful/raw_stateful_dispatch.hpp"
+ 
+ #include "runtime/actors/actor_gateway_runtime.hpp"
+-#include "runtime/channels/channel_reply_writer.hpp"
+ #include "runtime/stateful/accepted_actor_record.hpp"
+ #include "runtime/protocol/service_record_codec.hpp"
+ #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+@@ -137,38 +136,15 @@
+     const std::function<stateful_error_t ()> *_release;
+ };
+ 
+-using payload_terminal_t =
+-  std::function<bool (const std::optional<protocol::application_payload_t> &)>;
+-
+-// A terminal that accepts only a payload receives the failure as its owner's error reply.
+-protocol::application_payload_t
+-failure_reply (object_kind_t owner, std::uint32_t terminal_result, std::uint32_t failure_code)
+-{
+-    const auto error = messaging::request_failure_mapper_t{}.reply_header_exception (
+-      terminal_result, failure_code, "Relocated request");
+-    const messaging::envelope_header_t request;
+-    const auto header = detail::channel_reply_writer_t{}.create_error_header ({}, request, error);
+-    const auto parts =
+-      owner == object_kind_t::actor
+-        ? detail::encode_actor_reply (header, zlink::message_t{})
+-        : messaging::envelope_codec_t{}.encode_raw_body_parts (header, zlink::message_t{});
+-    return protocol::application_payload_t::from_parts (parts.items ());
+-}
+-
+ void reply_failure_then_release_claim (mesh::raw_mesh_node_owner_t &transport,
+                                        mesh::service_mailbox_record_t request,
+                                        std::uint32_t terminal_result,
+                                        std::uint32_t failure_code,
+-                                       accepted_mailbox_reservation_t claim,
+-                                       object_kind_t owner = object_kind_t::actor,
+-                                       const payload_terminal_t &terminal = {})
++                                       accepted_mailbox_reservation_t claim)
+ {
+     mailbox_claim_release_guard_t release (std::move (claim));
+     try {
+-        if (terminal)
+-            (void) terminal (failure_reply (owner, terminal_result, failure_code));
+-        else
+-            (void) transport.reply_failure (request, terminal_result, failure_code);
++        (void) transport.reply_failure (request, terminal_result, failure_code);
+     }
+     catch (...) {
+     }
+@@ -1500,20 +1476,19 @@
+     }
+     bool delivered = false;
+     try {
+-        const bool succeeded = relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+-        const auto terminal_result =
+-          succeeded
+-            ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
+-            : relay.terminal_result;
+-        const auto failure_code = static_cast<std::uint32_t> (relay.failure_code);
+-        if (succeeded && reply)
+-            delivered = relocated_terminal ? relocated_terminal (reply)
+-                                           : _transport->reply (*reply_source, *reply);
++        if (relocated_terminal)
++            delivered = relocated_terminal (
++              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK ? reply
++                                                                                : std::nullopt);
++        else if (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && reply)
++            delivered = _transport->reply (*reply_source, *reply);
+         else
+-            delivered =
+-              relocated_terminal
+-                ? relocated_terminal (failure_reply (owner.kind, terminal_result, failure_code))
+-                : _transport->reply_failure (*reply_source, terminal_result, failure_code);
++            delivered = _transport->reply_failure (
++              *reply_source,
++              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
++                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
++                : relay.terminal_result,
++              static_cast<std::uint32_t> (relay.failure_code));
+     }
+     catch (...) {
+         delivered = false;
+@@ -1576,21 +1551,9 @@
+     return discard_owner_pending (owner, false);
+ }
+ 
+-stateful_error_t
+-raw_stateful_dispatch_t::fail_pending_unavailable (const object_ref_t &owner,
+-                                                   const std::vector<turn_record_t> &captured)
+-{
+-    const auto discarded = discard_owner_pending (owner, true);
+-    // Work that the Spot execution queue accepted before the seal has no pending entry. Its
+-    // accepted record keeps the original reply route.
+-    const auto failure = messaging::request_failure_mapper_t{}
+-                           .target_failure_reply (framework_error_kind_t::unavailable)
+-                           .value ();
+-    for (const auto &turn : captured)
+-        if (turn.accepted_owner)
+-            (void) turn.accepted_owner->complete_native (
+-              failure_reply (owner.kind, failure.terminal_result, failure.failure_code));
+-    return discarded;
++stateful_error_t raw_stateful_dispatch_t::fail_pending_unavailable (const object_ref_t &owner)
++{
++    return discard_owner_pending (owner, true);
+ }
+ 
+ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_ref_t &owner,
+@@ -1602,7 +1565,6 @@
+         std::uint64_t sequence;
+         accepted_mailbox_reservation_t claim;
+         std::optional<mesh::service_mailbox_record_t> request;
+-        payload_terminal_t terminal;
+     };
+     std::vector<cleanup_t> cleanup;
+     {
+@@ -1633,8 +1595,7 @@
+             cleanup.push_back ({entry->first.sequence, std::move (entry->second.mailbox_claim),
+                                 reply_unavailable && entry->second.request
+                                   ? std::make_optional (std::move (entry->second.transport))
+-                                  : std::nullopt,
+-                                std::move (entry->second.relocated_terminal)});
++                                  : std::nullopt});
+             entry = _pending.erase (entry);
+         }
+     }
+@@ -1646,7 +1607,7 @@
+                                    .value ();
+             reply_failure_then_release_claim (*_transport, std::move (*item.request),
+                                               failure.terminal_result, failure.failure_code,
+-                                              std::move (item.claim), owner.kind, item.terminal);
++                                              std::move (item.claim));
+         } else {
+             mailbox_claim_release_guard_t release (std::move (item.claim));
+         }
+--- a/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.hpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.hpp
+@@ -206,11 +206,9 @@
+     void release_relocated_payloads (const object_ref_t &owner,
+                                      const std::vector<turn_record_t> &committed);
+     /* The expired-owner relocation terminal (28 §4.4): each pending request
+-     * of the owner, and each request in the work its seal captured, gets one
+-     * Unavailable terminal on its original reply route, then every pending
+-     * record is dropped as by discard_pending. */
+-    stateful_error_t fail_pending_unavailable (const object_ref_t &owner,
+-                                               const std::vector<turn_record_t> &captured = {});
++     * of the owner gets one Unavailable terminal on its original reply
++     * route, then every pending record is dropped as by discard_pending. */
++    stateful_error_t fail_pending_unavailable (const object_ref_t &owner);
+     stateful_error_t discard_pending (const object_ref_t &owner, std::uint64_t sequence);
+ 
+   private:
+--- a/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
+@@ -452,7 +452,8 @@
+     _committed_terminal = std::move (terminal);
+ }
+ 
+-void maintenance_runtime_t::attach_unavailable_terminal (committed_terminal_t terminal) noexcept
++void maintenance_runtime_t::attach_unavailable_terminal (
++  std::function<void (const object_ref_t &)> terminal) noexcept
+ {
+     _unavailable_terminal = std::move (terminal);
+ }
+@@ -553,19 +554,7 @@
+             participants.push_back (sealed.owner);
+         const auto settlement = co_await settle_relocation (state, std::move (participants), true);
+         if (settlement.outcome != relocation_authority_t::source_preserved) {
+-            if (before_ready) {
+-                state->metric->complete (settlement.outcome);
+-                co_return stateful_error_t::generation_stale;
+-            }
+-            // The unit is still sealed. Its ingress hold ends as it does after cutover.
+-            const auto &coordinator = state->context.coordinator;
+-            auto boundary = _objects.begin_relocation_boundary (
+-              state->seal_attempt.seal.token, {},
+-              {coordinator.owner_id, coordinator.lease_generation, coordinator.node_routing_id,
+-               coordinator.node_generation});
+-            if (boundary.first == stateful_error_t::none)
+-                state->batch = std::move (boundary.second);
+-            (void) co_await apply_relocation_settlement (state, settlement);
++            state->metric->complete (settlement.outcome);
+             co_return stateful_error_t::generation_stale;
+         }
+     }
+@@ -877,6 +866,7 @@
+ task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
+ maintenance_runtime_t::apply_relocation_settlement (
+   const std::shared_ptr<relocation_terminal_state_t> &state,
++  const std::vector<object_ref_t> &participants,
+   const source_relocation_settlement_t &settled)
+ {
+     const auto token = state->seal_attempt.seal.token;
+@@ -936,9 +926,9 @@
+              * good; each pending request gets Unavailable once. */
+             (void) co_await _objects.finalize_relocation_cutover (token, deliver);
+             if (_unavailable_terminal) {
+-                for (const auto &captured : state->seal_attempt.seal.participants) {
++                for (const auto &participant : participants) {
+                     try {
+-                        _unavailable_terminal (captured.owner, captured.pending_application);
++                        _unavailable_terminal (participant);
+                     }
+                     catch (...) {
+                     }
+@@ -1284,7 +1274,7 @@
+     state->permit.reset ();
+     const std::vector<object_ref_t> participants{state->source};
+     const auto settled = co_await settle_relocation (state, participants);
+-    const auto applied = co_await apply_relocation_settlement (state, settled);
++    const auto applied = co_await apply_relocation_settlement (state, participants, settled);
+     const auto terminal = applied.first;
+     const auto reason = applied.second;
+     state->result.emplace (
+@@ -1453,7 +1443,6 @@
+       },
+       {state->context.coordinator.owner_id, state->context.coordinator.lease_generation,
+        state->context.coordinator.node_routing_id, state->context.coordinator.node_generation});
+-    state->batch = batch;
+     auto failure = relocation_reason_t::restore_failed;
+     const auto records =
+       boundary_error == stateful_error_t::none
+@@ -1516,10 +1505,11 @@
+           std::chrono::duration<double> (state->cutover_terminal_at - state->sealed_at).count ());
+     cutover_result.value ();
+     state->target_owner = target_owner;
++    state->batch = batch;
+     state->records = *records;
+     state->cutover_record = cutover;
+     const auto settled = co_await settle_relocation (state, sources);
+-    const auto applied = co_await apply_relocation_settlement (state, settled);
++    const auto applied = co_await apply_relocation_settlement (state, sources, settled);
+     const auto terminal = applied.first;
+     const auto reason = applied.second;
+     if (terminal == relocation_terminal_t::completed)
+@@ -2040,12 +2030,10 @@
+           if (_stateful_dispatch)
+               _stateful_dispatch->release_relocated_payloads (owner, committed);
+       });
+-    maintenance.attach_unavailable_terminal (
+-      [this] (const stateful::object_ref_t &owner,
+-              const std::vector<stateful::turn_record_t> &captured) {
+-          if (_stateful_dispatch)
+-              (void) _stateful_dispatch->fail_pending_unavailable (owner, captured);
+-      });
++    maintenance.attach_unavailable_terminal ([this] (const stateful::object_ref_t &owner) {
++        if (_stateful_dispatch)
++            (void) _stateful_dispatch->fail_pending_unavailable (owner);
++    });
+ }
+ 
+ void public_host_runtime_t::configure_relocation (
+--- a/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.hpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.hpp
+@@ -616,7 +616,7 @@
+     void bind_delay_owner (detail::delay_owner_t &owner) noexcept { _delay_owner = &owner; }
+     /* Expired-owner terminal (28 §4.4): replies Unavailable once to each
+      * pending request of the object and drops its accepted records. */
+-    void attach_unavailable_terminal (committed_terminal_t terminal) noexcept;
++    void attach_unavailable_terminal (std::function<void (const object_ref_t &)> terminal) noexcept;
+     void attach_committed_terminal (committed_terminal_t terminal) noexcept;
+ 
+     void configure_metrics (std::shared_ptr<runtime::relocation_metrics_t> metrics)
+@@ -730,6 +730,7 @@
+                        bool before_cutover = false);
+     task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
+     apply_relocation_settlement (const std::shared_ptr<relocation_terminal_state_t> &state,
++                                 const std::vector<object_ref_t> &participants,
+                                  const source_relocation_settlement_t &settled);
+     void retain_message_follow (std::shared_ptr<relocation_terminal_state_t> state);
+     /* SafeToShutdown must observe a relocation unit as pending from the
+@@ -777,7 +778,7 @@
+     relocation_limits_t _limits;
+     observer_t _observer;
+     detail::delay_owner_t *_delay_owner = nullptr;
+-    committed_terminal_t _unavailable_terminal;
++    std::function<void (const object_ref_t &)> _unavailable_terminal;
+     committed_terminal_t _committed_terminal;
+     /* route_convergence metric + SafeToShutdown obligation count, held
+      * separately from `this` in a shared_ptr: the retention coroutine in
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_source_settlement.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_source_settlement.cpp
+@@ -88,9 +88,7 @@
+         relocation.bind_delay_owner (delays);
+         outcome_t outcome;
+         relocation.attach_unavailable_terminal (
+-          [&outcome] (const object_ref_t &owner, const auto &) {
+-              outcome.unavailable.push_back (owner);
+-          });
++          [&outcome] (const object_ref_t &owner) { outcome.unavailable.push_back (owner); });
+         const auto teardown_deadline = std::chrono::steady_clock::now () + restore_after;
+         eligible_relocation_unit_t::canonical_wire_context_t wire{
+           .relocation = {0x61, 0x62},
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_source_settlement_chain.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_source_settlement_chain.cpp
+@@ -516,8 +516,7 @@
+         std::vector<std::uint64_t> forwarded_generations;
+         relocation.attach_committed_terminal (
+           [&] (const object_ref_t &, const auto &) { ++committed; });
+-        relocation.attach_unavailable_terminal (
+-          [&] (const object_ref_t &, const auto &) { ++unavailable; });
++        relocation.attach_unavailable_terminal ([&] (const object_ref_t &) { ++unavailable; });
+         eligible_relocation_unit_t::canonical_wire_context_t wire{
+           .relocation = {0x1878, 1},
+           .target_attempt_generation = 1,
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_retained_follow.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_retained_follow.cpp
+@@ -565,13 +565,7 @@
+                  .accept_local (owner, accepted, mesh::service_mailbox_record_t{}, taken_original,
+                                 [&] (const auto &reply) {
+                                     ++terminals;
+-                                    EXPECT_EQ (reply
+-                                                 ? detail::decode_actor_reply (
+-                                                     runtime::messaging::message_parts_t (
+-                                                       protocol::decode_application_parts (*reply)))
+-                                                     .error_kind ()
+-                                                 : framework_error_kind_t::internal_failure,
+-                                               framework_error_kind_t::unavailable);
++                                    EXPECT_FALSE (reply);
+                                     return true;
+                                 })
+                  .result ()
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_native_spot_seal.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_native_spot_seal.cpp
+@@ -627,7 +627,7 @@
+         answers.at (id).second.push_back (value);
+     };
+     const auto pump_until = [&] (const auto &done) {
+-        const auto deadline = std::chrono::steady_clock::now () + 2s;
++        const auto deadline = std::chrono::steady_clock::now () + 1s;
+         while (!done () && std::chrono::steady_clock::now () < deadline) {
+             (void) requester.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+             (void) host->dispatch_ready (publish).result ().value ();

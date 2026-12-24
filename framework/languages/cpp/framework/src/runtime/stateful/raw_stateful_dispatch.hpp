@@ -206,9 +206,11 @@ class raw_stateful_dispatch_t
     void release_relocated_payloads (const object_ref_t &owner,
                                      const std::vector<turn_record_t> &committed);
     /* The expired-owner relocation terminal (28 §4.4): each pending request
-     * of the owner gets one Unavailable terminal on its original reply
-     * route, then every pending record is dropped as by discard_pending. */
-    stateful_error_t fail_pending_unavailable (const object_ref_t &owner);
+     * of the owner, and each request in the work its seal captured, gets one
+     * Unavailable terminal on its original reply route, then every pending
+     * record is dropped as by discard_pending. */
+    stateful_error_t fail_pending_unavailable (const object_ref_t &owner,
+                                               const std::vector<turn_record_t> &captured = {});
     stateful_error_t discard_pending (const object_ref_t &owner, std::uint64_t sequence);
 
   private:

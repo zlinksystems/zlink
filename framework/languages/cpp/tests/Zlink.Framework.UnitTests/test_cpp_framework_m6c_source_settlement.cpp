@@ -88,7 +88,9 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         relocation.bind_delay_owner (delays);
         outcome_t outcome;
         relocation.attach_unavailable_terminal (
-          [&outcome] (const object_ref_t &owner) { outcome.unavailable.push_back (owner); });
+          [&outcome] (const object_ref_t &owner, const auto &) {
+              outcome.unavailable.push_back (owner);
+          });
         const auto teardown_deadline = std::chrono::steady_clock::now () + restore_after;
         eligible_relocation_unit_t::canonical_wire_context_t wire{
           .relocation = {0x61, 0x62},

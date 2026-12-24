@@ -1,0 +1,34 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
+@@ -553,19 +553,7 @@
+             participants.push_back (sealed.owner);
+         const auto settlement = co_await settle_relocation (state, std::move (participants), true);
+         if (settlement.outcome != relocation_authority_t::source_preserved) {
+-            if (before_ready) {
+-                state->metric->complete (settlement.outcome);
+-                co_return stateful_error_t::generation_stale;
+-            }
+-            // The unit is still sealed. Its ingress hold ends as it does after cutover.
+-            const auto &coordinator = state->context.coordinator;
+-            auto boundary = _objects.begin_relocation_boundary (
+-              state->seal_attempt.seal.token, {},
+-              {coordinator.owner_id, coordinator.lease_generation, coordinator.node_routing_id,
+-               coordinator.node_generation});
+-            if (boundary.first == stateful_error_t::none)
+-                state->batch = std::move (boundary.second);
+-            (void) co_await apply_relocation_settlement (state, settlement);
++            state->metric->complete (settlement.outcome);
+             co_return stateful_error_t::generation_stale;
+         }
+     }
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_native_spot_seal.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_native_spot_seal.cpp
+@@ -627,7 +627,7 @@
+         answers.at (id).second.push_back (value);
+     };
+     const auto pump_until = [&] (const auto &done) {
+-        const auto deadline = std::chrono::steady_clock::now () + 2s;
++        const auto deadline = std::chrono::steady_clock::now () + 1s;
+         while (!done () && std::chrono::steady_clock::now () < deadline) {
+             (void) requester.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+             (void) host->dispatch_ready (publish).result ().value ();

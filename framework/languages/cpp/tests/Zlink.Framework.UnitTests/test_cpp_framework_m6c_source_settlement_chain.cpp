@@ -516,7 +516,8 @@ void test_source_settlement_after_subsequent_moves (test_context_t &test)
         std::vector<std::uint64_t> forwarded_generations;
         relocation.attach_committed_terminal (
           [&] (const object_ref_t &, const auto &) { ++committed; });
-        relocation.attach_unavailable_terminal ([&] (const object_ref_t &) { ++unavailable; });
+        relocation.attach_unavailable_terminal (
+          [&] (const object_ref_t &, const auto &) { ++unavailable; });
         eligible_relocation_unit_t::canonical_wire_context_t wire{
           .relocation = {0x1878, 1},
           .target_attempt_generation = 1,

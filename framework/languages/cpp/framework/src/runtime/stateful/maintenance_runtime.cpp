@@ -452,8 +452,7 @@ void maintenance_runtime_t::attach_committed_terminal (committed_terminal_t term
     _committed_terminal = std::move (terminal);
 }
 
-void maintenance_runtime_t::attach_unavailable_terminal (
-  std::function<void (const object_ref_t &)> terminal) noexcept
+void maintenance_runtime_t::attach_unavailable_terminal (committed_terminal_t terminal) noexcept
 {
     _unavailable_terminal = std::move (terminal);
 }
@@ -554,7 +553,19 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover 
             participants.push_back (sealed.owner);
         const auto settlement = co_await settle_relocation (state, std::move (participants), true);
         if (settlement.outcome != relocation_authority_t::source_preserved) {
-            state->metric->complete (settlement.outcome);
+            if (before_ready) {
+                state->metric->complete (settlement.outcome);
+                co_return stateful_error_t::generation_stale;
+            }
+            // The unit is still sealed. Its ingress hold ends as it does after cutover.
+            const auto &coordinator = state->context.coordinator;
+            auto boundary = _objects.begin_relocation_boundary (
+              state->seal_attempt.seal.token, {},
+              {coordinator.owner_id, coordinator.lease_generation, coordinator.node_routing_id,
+               coordinator.node_generation});
+            if (boundary.first == stateful_error_t::none)
+                state->batch = std::move (boundary.second);
+            (void) co_await apply_relocation_settlement (state, settlement);
             co_return stateful_error_t::generation_stale;
         }
     }
@@ -866,7 +877,6 @@ std::optional<std::uint64_t> maintenance_runtime_t::committed_message_follow_tar
 task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
 maintenance_runtime_t::apply_relocation_settlement (
   const std::shared_ptr<relocation_terminal_state_t> &state,
-  const std::vector<object_ref_t> &participants,
   const source_relocation_settlement_t &settled)
 {
     const auto token = state->seal_attempt.seal.token;
@@ -926,9 +936,9 @@ maintenance_runtime_t::apply_relocation_settlement (
              * good; each pending request gets Unavailable once. */
             (void) co_await _objects.finalize_relocation_cutover (token, deliver);
             if (_unavailable_terminal) {
-                for (const auto &participant : participants) {
+                for (const auto &captured : state->seal_attempt.seal.participants) {
                     try {
-                        _unavailable_terminal (participant);
+                        _unavailable_terminal (captured.owner, captured.pending_application);
                     }
                     catch (...) {
                     }
@@ -1274,7 +1284,7 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
     state->permit.reset ();
     const std::vector<object_ref_t> participants{state->source};
     const auto settled = co_await settle_relocation (state, participants);
-    const auto applied = co_await apply_relocation_settlement (state, participants, settled);
+    const auto applied = co_await apply_relocation_settlement (state, settled);
     const auto terminal = applied.first;
     const auto reason = applied.second;
     state->result.emplace (
@@ -1443,6 +1453,7 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
       },
       {state->context.coordinator.owner_id, state->context.coordinator.lease_generation,
        state->context.coordinator.node_routing_id, state->context.coordinator.node_generation});
+    state->batch = batch;
     auto failure = relocation_reason_t::restore_failed;
     const auto records =
       boundary_error == stateful_error_t::none
@@ -1505,11 +1516,10 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
           std::chrono::duration<double> (state->cutover_terminal_at - state->sealed_at).count ());
     cutover_result.value ();
     state->target_owner = target_owner;
-    state->batch = batch;
     state->records = *records;
     state->cutover_record = cutover;
     const auto settled = co_await settle_relocation (state, sources);
-    const auto applied = co_await apply_relocation_settlement (state, sources, settled);
+    const auto applied = co_await apply_relocation_settlement (state, settled);
     const auto terminal = applied.first;
     const auto reason = applied.second;
     if (terminal == relocation_terminal_t::completed)
@@ -2030,10 +2040,12 @@ void public_host_runtime_t::attach_relocation_terminals (
           if (_stateful_dispatch)
               _stateful_dispatch->release_relocated_payloads (owner, committed);
       });
-    maintenance.attach_unavailable_terminal ([this] (const stateful::object_ref_t &owner) {
-        if (_stateful_dispatch)
-            (void) _stateful_dispatch->fail_pending_unavailable (owner);
-    });
+    maintenance.attach_unavailable_terminal (
+      [this] (const stateful::object_ref_t &owner,
+              const std::vector<stateful::turn_record_t> &captured) {
+          if (_stateful_dispatch)
+              (void) _stateful_dispatch->fail_pending_unavailable (owner, captured);
+      });
 }
 
 void public_host_runtime_t::configure_relocation (

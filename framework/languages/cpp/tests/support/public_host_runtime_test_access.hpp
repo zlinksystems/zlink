@@ -77,6 +77,21 @@ struct public_host_runtime_test_access_t
                                           stateful::retained_relocation_source_t{}, dispatch);
     }
 
+    static task_t<stateful::stateful_error_t> dispatch_ready_instance (
+      public_host_runtime_t &host,
+      const protocol::instance_activation_recovery_t &command,
+      const mesh::service_mailbox_t::claim_handle_t &slot,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
+    {
+        return host.dispatch_ready_instance_spot (command, slot, std::move (reply_target));
+    }
+
+    static void attach_relocation_terminals (public_host_runtime_t &host,
+                                             stateful::maintenance_runtime_t &maintenance)
+    {
+        host.attach_relocation_terminals (maintenance);
+    }
+
     static task_t<bool> dispatch_bound_session_send (public_host_runtime_t &host,
                                                      mesh::service_mailbox_record_t &record)
     {

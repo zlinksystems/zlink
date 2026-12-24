@@ -3,6 +3,7 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
@@ -136,15 +137,38 @@ class application_claim_release_guard_t final
     const std::function<stateful_error_t ()> *_release;
 };
 
+using payload_terminal_t =
+  std::function<bool (const std::optional<protocol::application_payload_t> &)>;
+
+// A terminal that accepts only a payload receives the failure as its owner's error reply.
+protocol::application_payload_t
+failure_reply (object_kind_t owner, std::uint32_t terminal_result, std::uint32_t failure_code)
+{
+    const auto error = messaging::request_failure_mapper_t{}.reply_header_exception (
+      terminal_result, failure_code, "Relocated request");
+    const messaging::envelope_header_t request;
+    const auto header = detail::channel_reply_writer_t{}.create_error_header ({}, request, error);
+    const auto parts =
+      owner == object_kind_t::actor
+        ? detail::encode_actor_reply (header, zlink::message_t{})
+        : messaging::envelope_codec_t{}.encode_raw_body_parts (header, zlink::message_t{});
+    return protocol::application_payload_t::from_parts (parts.items ());
+}
+
 void reply_failure_then_release_claim (mesh::raw_mesh_node_owner_t &transport,
                                        mesh::service_mailbox_record_t request,
                                        std::uint32_t terminal_result,
                                        std::uint32_t failure_code,
-                                       accepted_mailbox_reservation_t claim)
+                                       accepted_mailbox_reservation_t claim,
+                                       object_kind_t owner = object_kind_t::actor,
+                                       const payload_terminal_t &terminal = {})
 {
     mailbox_claim_release_guard_t release (std::move (claim));
     try {
-        (void) transport.reply_failure (request, terminal_result, failure_code);
+        if (terminal)
+            (void) terminal (failure_reply (owner, terminal_result, failure_code));
+        else
+            (void) transport.reply_failure (request, terminal_result, failure_code);
     }
     catch (...) {
     }
@@ -1476,19 +1500,20 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
     }
     bool delivered = false;
     try {
-        if (relocated_terminal)
-            delivered = relocated_terminal (
-              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK ? reply
-                                                                                : std::nullopt);
-        else if (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && reply)
-            delivered = _transport->reply (*reply_source, *reply);
+        const bool succeeded = relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+        const auto terminal_result =
+          succeeded
+            ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
+            : relay.terminal_result;
+        const auto failure_code = static_cast<std::uint32_t> (relay.failure_code);
+        if (succeeded && reply)
+            delivered = relocated_terminal ? relocated_terminal (reply)
+                                           : _transport->reply (*reply_source, *reply);
         else
-            delivered = _transport->reply_failure (
-              *reply_source,
-              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
-                : relay.terminal_result,
-              static_cast<std::uint32_t> (relay.failure_code));
+            delivered =
+              relocated_terminal
+                ? relocated_terminal (failure_reply (owner.kind, terminal_result, failure_code))
+                : _transport->reply_failure (*reply_source, terminal_result, failure_code);
     }
     catch (...) {
         delivered = false;
@@ -1551,9 +1576,21 @@ stateful_error_t raw_stateful_dispatch_t::discard_pending (const object_ref_t &o
     return discard_owner_pending (owner, false);
 }
 
-stateful_error_t raw_stateful_dispatch_t::fail_pending_unavailable (const object_ref_t &owner)
+stateful_error_t
+raw_stateful_dispatch_t::fail_pending_unavailable (const object_ref_t &owner,
+                                                   const std::vector<turn_record_t> &captured)
 {
-    return discard_owner_pending (owner, true);
+    const auto discarded = discard_owner_pending (owner, true);
+    // Work that the Spot execution queue accepted before the seal has no pending entry. Its
+    // accepted record keeps the original reply route.
+    const auto failure = messaging::request_failure_mapper_t{}
+                           .target_failure_reply (framework_error_kind_t::unavailable)
+                           .value ();
+    for (const auto &turn : captured)
+        if (turn.accepted_owner)
+            (void) turn.accepted_owner->complete_native (
+              failure_reply (owner.kind, failure.terminal_result, failure.failure_code));
+    return discarded;
 }
 
 stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_ref_t &owner,
@@ -1565,6 +1602,7 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
         std::uint64_t sequence;
         accepted_mailbox_reservation_t claim;
         std::optional<mesh::service_mailbox_record_t> request;
+        payload_terminal_t terminal;
     };
     std::vector<cleanup_t> cleanup;
     {
@@ -1595,7 +1633,8 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
             cleanup.push_back ({entry->first.sequence, std::move (entry->second.mailbox_claim),
                                 reply_unavailable && entry->second.request
                                   ? std::make_optional (std::move (entry->second.transport))
-                                  : std::nullopt});
+                                  : std::nullopt,
+                                std::move (entry->second.relocated_terminal)});
             entry = _pending.erase (entry);
         }
     }
@@ -1607,7 +1646,7 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
                                    .value ();
             reply_failure_then_release_claim (*_transport, std::move (*item.request),
                                               failure.terminal_result, failure.failure_code,
-                                              std::move (item.claim));
+                                              std::move (item.claim), owner.kind, item.terminal);
         } else {
             mailbox_claim_release_guard_t release (std::move (item.claim));
         }

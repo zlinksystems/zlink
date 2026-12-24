@@ -616,7 +616,7 @@ class maintenance_runtime_t
     void bind_delay_owner (detail::delay_owner_t &owner) noexcept { _delay_owner = &owner; }
     /* Expired-owner terminal (28 §4.4): replies Unavailable once to each
      * pending request of the object and drops its accepted records. */
-    void attach_unavailable_terminal (std::function<void (const object_ref_t &)> terminal) noexcept;
+    void attach_unavailable_terminal (committed_terminal_t terminal) noexcept;
     void attach_committed_terminal (committed_terminal_t terminal) noexcept;
 
     void configure_metrics (std::shared_ptr<runtime::relocation_metrics_t> metrics)
@@ -730,7 +730,6 @@ class maintenance_runtime_t
                        bool before_cutover = false);
     task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
     apply_relocation_settlement (const std::shared_ptr<relocation_terminal_state_t> &state,
-                                 const std::vector<object_ref_t> &participants,
                                  const source_relocation_settlement_t &settled);
     void retain_message_follow (std::shared_ptr<relocation_terminal_state_t> state);
     /* SafeToShutdown must observe a relocation unit as pending from the
@@ -778,7 +777,7 @@ class maintenance_runtime_t
     relocation_limits_t _limits;
     observer_t _observer;
     detail::delay_owner_t *_delay_owner = nullptr;
-    std::function<void (const object_ref_t &)> _unavailable_terminal;
+    committed_terminal_t _unavailable_terminal;
     committed_terminal_t _committed_terminal;
     /* route_convergence metric + SafeToShutdown obligation count, held
      * separately from `this` in a shared_ptr: the retention coroutine in
