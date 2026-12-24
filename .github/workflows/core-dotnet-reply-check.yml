@@ -207,11 +207,12 @@ jobs:
           done; done
           if [ "$RUNNER_OS" = Windows ]; then
             cp /c/Windows/System32/{vcruntime140,vcruntime140_1,msvcp140}.dll . ; tag=ltsc${{ matrix.os == 'windows-2025' && '2025' || '2022' }}; docker pull -q mcr.microsoft.com/windows/nanoserver:$tag
+            netsh advfirewall set allprofiles state off | tail -1
             for rt in 15000 0; do p=$((p+1)); echo "$p: cut maxrt $rt"; HOLD_HOST='*' ./tcphold server $p $rt 90 > s$p.log 2>&1 &
               ip=$(docker network inspect nat -f '{{(index .IPAM.Config 0).Gateway}}'); MSYS2_ARG_CONV_EXCL='*' docker run -d --name c$p -e HOLD_HOST=$ip -v "$(cygpath -w "$PWD"):C:\r" mcr.microsoft.com/windows/nanoserver:$tag 'C:\r\tcphold.exe' client $p $rt 85 keep
               (sleep 10; docker network disconnect nat c$p; echo "$p cut") & done
           fi
-          sleep 105; show s*.log c*.log; [ "$RUNNER_OS" = Windows ] && for c in $(docker ps -aq); do docker logs $c | grep -v 'send result'; done; pkill -CONT tcphold; exit 0
+          sleep 105; for f in s21002.log s21007.log; do echo "-- times $f"; grep 'send result 0' $f | awk '{t=int($5); if (t!=l) print; l=t}'; done; show s*.log c*.log; [ "$RUNNER_OS" = Windows ] && for c in $(docker ps -aq); do echo "== container $c"; docker logs $c 2>&1 | head -20; done; [ "$RUNNER_OS" = Windows ] || pkill -CONT tcphold; exit 0
   javarepeat:
     if: ${{ inputs.javarepeat }}
     strategy:
