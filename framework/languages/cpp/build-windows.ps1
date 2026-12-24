@@ -141,6 +141,8 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=$BindingVersion",
     "-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=$TestsEnabled",
+    # Without the issuer the connect token tests are replaced by one that reports a skip.
+    "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
