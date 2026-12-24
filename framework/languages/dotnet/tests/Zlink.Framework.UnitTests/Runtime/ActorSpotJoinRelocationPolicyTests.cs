@@ -1,8 +1,10 @@
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using ProtobufExtension = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -114,6 +116,94 @@ public sealed class ActorSpotJoinRelocationPolicyTests(Xunit.Abstractions.ITestO
                     EnabledActorType,
                     static factory => factory.RecreateOnRelocation()
                 );
+        }
+    }
+
+    [Theory]
+    [InlineData("local", false)]
+    [InlineData("local", true)]
+    [InlineData("deferred", false)]
+    [InlineData("deferred", true)]
+    [InlineData("remote-rejected", false)]
+    [InlineData("remote-rejected", true)]
+    [InlineData("remote-saved", false)]
+    [InlineData("remote-saved", true)]
+    public async Task ActorJoin_Preserves_Empty_Protobuf_Reply(string path, bool hasReply)
+    {
+        await using var target = await SpotCloseHost.StartAsync(
+            actorRelocationEnabled: true,
+            configureCodecs: static codecs => codecs.Use(ProtobufExtension.Default)
+        );
+        var spot = await target.CreateSpotAsync();
+        var reply = hasReply
+            ? ZLinkMessage.FromEncoded(
+                "application/x-protobuf",
+                ReadOnlyMemory<byte>.Empty,
+                target.Runtime.Registration.Codecs
+            )
+            : null;
+        target.State.OnJoin = _ =>
+            path == "remote-rejected"
+                ? ZLinkSpotActorJoinResult.Reject(reply)
+                : ZLinkSpotActorJoinResult.Accept(reply);
+
+        if (path is "local" or "deferred")
+        {
+            var actorId = await target.CreateActorAsync();
+            var actor = await AssertLocalActorAsync(target, actorId);
+            if (path == "local")
+            {
+                var accepted = Assert.IsType<ZLinkActorJoinResult.Accepted>(
+                    await target.Runtime.JoinActorAsync(spot.SpotId, actor, ZLinkMessage.Empty)
+                );
+                AssertReply(ReferenceEquals(accepted.Reply, ZLinkMessage.Empty) ? null : accepted.Reply);
+                return;
+            }
+
+            await target.JoinActorAsync(spot.SpotId, actorId);
+            var completion = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await target.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(completion.Reply);
+            return;
+        }
+
+        await using var source = await SpotCloseHost.StartAsync(
+            target.Store,
+            registerUserSpotFactory: false,
+            actorRelocationEnabled: true,
+            configureCodecs: static codecs => codecs.Use(ProtobufExtension.Default)
+        );
+        using var peerDeadline = new CancellationTokenSource(Wait);
+        await Task.WhenAll(
+            source.WaitForPeerAsync(target, peerDeadline.Token),
+            target.WaitForPeerAsync(source, peerDeadline.Token)
+        );
+        var remoteActor = await source.CreateActorAsync();
+        await AssertLocalActorAsync(source, remoteActor);
+        await source.JoinActorAsync(spot.SpotId, remoteActor);
+
+        if (path == "remote-rejected")
+        {
+            var rejected = Assert.IsType<ZLinkActorJoinCompletion.Rejected>(
+                await source.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(rejected.Reply);
+        }
+        else
+        {
+            var accepted = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await target.State.JoinCompletion.Task.WaitAsync(Wait)
+            );
+            AssertReply(accepted.Reply);
+        }
+
+        void AssertReply(ZLinkMessage? received)
+        {
+            if (hasReply)
+                Assert.Equal(new StringValue(), Assert.NotNull(received).Decode<StringValue>());
+            else
+                Assert.Null(received);
         }
     }
 

@@ -270,7 +270,7 @@ internal sealed class ZLinkDeferredActorJoin(
                             completion = new ZLinkActorJoinCompletion.Accepted(
                                 _operationId,
                                 accepted.Actor,
-                                accepted.Reply.IsEmpty ? null : accepted.Reply
+                                ReferenceEquals(accepted.Reply, ZLinkMessage.Empty) ? null : accepted.Reply
                             );
                             break;
                         case ZLinkActorJoinResult.Accepted:
@@ -279,7 +279,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         case ZLinkActorJoinResult.Rejected rejected:
                             completion = new ZLinkActorJoinCompletion.Rejected(
                                 _operationId,
-                                rejected.Reply.IsEmpty ? null : rejected.Reply
+                                ReferenceEquals(rejected.Reply, ZLinkMessage.Empty) ? null : rejected.Reply
                             );
                             break;
                     }

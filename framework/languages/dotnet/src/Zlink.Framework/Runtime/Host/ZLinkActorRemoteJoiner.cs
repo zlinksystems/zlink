@@ -1414,7 +1414,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
             var reply = new ZLinkRemoteActorAdmissionReply(
                 join.JoinResultCode == 0,
-                application.ContentType,
+                replyParts.Count == 0 ? null : application.ContentType,
                 application.Payload.ToArray(),
                 ReservationToken: handoffId,
                 ReservedPayloadBytes: predictedPayloadBytes,
@@ -1427,9 +1427,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                 // The ZLJR saved-work row (command 40) fences this as the
                 // fixed outer service-wire profile, not the reply's actual
                 // typed content type — see ZLinkRemoteActorAdmissionReply.
-                RecoveryReplyContentType: ServiceWireValidator
-                    .CONSTANTS
-                    .frameworkMultipartContentType
+                RecoveryReplyContentType: replyParts.Count == 0
+                    ? null
+                    : ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
             );
             return new CanonicalAdmission(reply, handoffId);
         }
