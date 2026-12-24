@@ -319,8 +319,7 @@ final class ZLinkChannelRouteDispatcher {
                                 .thenAccept(
                                         reply -> {
                                             try {
-                                                ZLinkChannelDispatchReporter.replyAndClose(
-                                                        router, received, reply);
+                                                errors.replyAndClose(router, received, reply);
                                             } catch (RuntimeException replyFailure) {
                                                 errors.report(
                                                         ZLinkDispatchErrorSurface

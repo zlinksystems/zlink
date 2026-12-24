@@ -121,7 +121,7 @@ public final class ZLinkChannelRuntime
     private final ZLinkMonitoringBackendAdapter fanoutMonitoringBackend;
     private final LongSupplier nanoTime;
     private final ZLinkDispatchErrorReporter dispatchErrors;
-    private final ZLinkChannelDispatchReporter dispatchReporter;
+    final ZLinkChannelDispatchReporter dispatchReporter;
     final ZLinkChannelMessageDispatcher messageDispatcher;
     private final ZLinkChannelRouteDispatcher routeDispatcher;
     private final Map<String, List<String>> fanoutApplicationTopics;
@@ -1457,6 +1457,8 @@ public final class ZLinkChannelRuntime
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
+            // The deadline ends the wait for handlers, not a reply submit already in the binding.
+            dispatchReporter.closeReplies().toCompletableFuture().join();
             closeSpotRouteBridges();
             sockets.closeAll(deadline);
             if (ownsContext) {

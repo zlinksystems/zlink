@@ -645,6 +645,11 @@ class ZLinkClientServerDrainOrderTest {
         }
 
         @Override
+        public void wakeReceive() {
+            inner.wakeReceive();
+        }
+
+        @Override
         public boolean recv(Received target, ZLinkBackendRecvMode mode) {
             boolean got = inner.recv(target, mode);
             if (got) {
