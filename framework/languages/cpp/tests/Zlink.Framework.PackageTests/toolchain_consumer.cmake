@@ -116,7 +116,7 @@ expect_works(debug framework_app Debug)
 
 if(APPLE)
   configure_app(old-target ${ninja} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
-  expect_refused(old-target connector_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
+  expect_told(old-target connector_app Release "need macOS" "CMAKE_OSX_DEPLOYMENT_TARGET")
   return()
 endif()
 

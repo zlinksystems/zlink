@@ -80,10 +80,13 @@ def macos(prefix: Path) -> str:
     target = newest(inspect(["otool", "-l"], libraries, r"^\s*minos ([\d.]+)"), "macOS")
     version = ".".join(map(str, target))
     major, minor, patch = (*target, 0, 0)[:3]
-    return refuse(
+    # An application for an older version can still link, and work on a new enough macOS, so this
+    # only tells.
+    return tell(
         f"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < {major * 10000 + minor * 100 + patch}",
         f"need macOS {version} or later, and this application is built for an older version. "
-        f"Set CMAKE_OSX_DEPLOYMENT_TARGET to {version}, or build ZLink from source.")
+        f"It can run only on macOS {version} or later. Set CMAKE_OSX_DEPLOYMENT_TARGET to {version}, "
+        "or build ZLink from source.")
 
 
 def windows(prefix: Path) -> str:

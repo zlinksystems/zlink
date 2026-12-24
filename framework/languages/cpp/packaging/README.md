@@ -30,8 +30,9 @@ combinations requires separate validation.
 requirements from the libraries of an archive and writes them into
 `include/zlink/stream_connector/detail/package_requirements.hpp`. `zlink/json.hpp`, which every
 main header includes, includes that file when it exists, so an unsuitable toolchain stops at the
-compiler with the reason. A toolchain that can work, such as `/MT` or an older GCC on a new
-distribution, only gets a notice. An installation built from source has no such file.
+compiler with the reason. A toolchain that can work, such as `/MT`, an older GCC on a new
+distribution or an older macOS deployment target, only gets a notice. An installation built from
+source has no such file.
 `tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake` checks both sides.
 
 ## STREAM connect token verification (UDP issuer)
