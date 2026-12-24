@@ -1026,11 +1026,13 @@ bypasses this permit; ordinary receive cannot gain a bypass after classification
 Every other application, control, or malformed ordinary ingress record acquires a
 permit before receive/claim. An application record releases it at the handler's first
 instruction; a control or malformed record releases it immediately after internal
-processing. When capacity is unavailable, a cancellable wait propagates backpressure;
+processing. When the memory of the waiting jobs reaches its limit, or the combined number of STREAM, PUB/SUB, and
+Classic fanout reaches its limit ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory)), a cancellable wait propagates backpressure;
 there is no generic capacity reject, drop, polling, busy-spin, or unbounded bypass queue.
 
-At or above the configured pause boundary, the number of permits in use changes the host pressure state to
-`paused`; at or below the configured resume boundary, it changes the state to `running`. The default
+At or above the configured pause boundary, the number of jobs that wait for a handler to start changes the host pressure
+state to `paused`; at or below the configured resume boundary, it changes the state to `running`. Permits secured in advance
+are not part of this number. The default
 percentages are 80 and 60, and the current state is kept between the boundaries. This is an
 absolute flow state applied to supported sockets; it does not directly change route readiness
 or transport liveness.

@@ -285,11 +285,10 @@ void zlink::mailbox_t::end_command_wait_observation ()
     zlink_assert (prior != 0);
 }
 
-int zlink::mailbox_t::wait_for_command_signal (
-  int timeout_,
-  const uint64_t *observed_epoch_,
-  const std::atomic<uint64_t> *receive_epoch_,
-  uint64_t observed_receive_epoch_)
+int zlink::mailbox_t::wait_for_command_signal (int timeout_,
+                                               const uint64_t *observed_epoch_,
+                                               const std::atomic<uint64_t> *progress_epoch_,
+                                               uint64_t observed_progress_epoch_)
 {
 #ifdef ZLINK_BUILD_TESTS
     _test_wait_for_command_signal_count.fetch_add (1, std::memory_order_release);
@@ -307,13 +306,12 @@ int zlink::mailbox_t::wait_for_command_signal (
       observed_epoch_ ? *observed_epoch_
                       : _command_wait_epoch.load (std::memory_order_acquire);
     const auto progress_observed = [&] {
-        return _command_wait_epoch.load (std::memory_order_acquire)
-                 != observed_epoch
+        return _command_wait_epoch.load (std::memory_order_acquire) != observed_epoch
                || _command_pending_hint.load (std::memory_order_acquire)
                || _command_wait_signal_pending
-               || (receive_epoch_
-                   && receive_epoch_->load (std::memory_order_seq_cst)
-                        != observed_receive_epoch_);
+               || (progress_epoch_
+                   && progress_epoch_->load (std::memory_order_seq_cst)
+                        != observed_progress_epoch_);
     };
     if (progress_observed ()) {
         _command_wait_signal_pending = false;

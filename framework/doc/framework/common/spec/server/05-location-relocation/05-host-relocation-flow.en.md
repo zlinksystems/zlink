@@ -457,7 +457,7 @@ observed in that deployment as input, not a formula.
 
 This batch order isn't an Application Job Queue capacity chunk. Each target's
 pre-dispatch temporary queue and saved work form an ordered durable backlog owned by a
-retained-byte owner; permit handoff for staging ingress and runnable callbacks follows [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). So a compatible target whose job limit is smaller than an aggregate backlog
+retained-byte owner; permit handoff for staging ingress and runnable callbacks follows [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). So a compatible target whose `MaxQueuedApplicationJobs` is smaller than an aggregate backlog
 executes it progressively instead of failing the aggregate as a capacity blocker or
 leaving members at the source.
 
