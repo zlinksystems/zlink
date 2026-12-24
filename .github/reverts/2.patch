@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime.cpp
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime.cpp
+@@ -638,7 +638,7 @@
+         _session_journal_terminals.clear ();
+     });
+     _sessions.drop_held_relays (message_flow_reason_t::shutdown);
+-    _options.mesh.runtime_failures->capture ([&] { _transport->close (); });
++    _transport->close ();
+     (void) _objects.retire_population_metrics_async ();
+     _local_dispatch_completion_lane.run_sync ([&] { _local_application_dispatches.clear (); });
+     _lifecycle_configuration_lane.run_sync ([&] {

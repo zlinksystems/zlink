@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+index 109b75f647..17b14aaabb 100644
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+@@ -529,8 +529,6 @@ void stream_host_service_t::listener_t::close_core_resources (
+     {
+         std::lock_guard lock (_core_socket_mutex);
+         if (_core_socket) {
+-            (void) _runtime_failures->capture (
+-              [&] { apply_shutdown_linger (*_core_socket, deadline); });
+             (void) _core_socket->close ();
+             _core_socket.reset ();
+         }
