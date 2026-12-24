@@ -324,30 +324,20 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         await loop.WaitUntilHeldAsync(Task.WhenAll(calls.Select(static call => call.Sent)));
         var requests = calls.Select(static call => call.Reply).ToArray();
 
-        // Fill the queue, and stand in line for every permit the held loop will return.
-        var taken = jobs.TryReserveBatch(int.MaxValue);
-        var line = Enumerable
-            .Range(0, (int)jobs.GetStatus().ReservedSupplyPermits - taken)
-            .Select(_ =>
-                jobs.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote).AsTask()
-            )
-            .ToArray();
-        Assert.NotEmpty(line);
+        // Only memory stops this source. With it full, the loop cannot start another batch.
+        var full = jobs.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
         await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
         // This also outlasts the time budget of the held read batch, which is 1 ms.
         await GiveTimeToEndEarlyAsync(shutdown);
         loop.Release();
 
-        // Once the line has every permit, the loop has none left to read with. Over its time
-        // budget it read one request at most.
-        var permits = await Task.WhenAll(line).WaitAsync(Guard);
+        // Over its time budget the held batch read one request at most, and now the loop waits.
+        await WaitUntilAsync(() => jobs.GetStatus().CapacityWaiters == 1);
         Assert.InRange(requests.Count(static request => !request.IsCompleted), 2, 3);
         Assert.False(shutdown.IsCompleted);
 
-        jobs.ReleaseReserved(taken);
-        foreach (var permit in permits)
-            permit.Dispose();
+        full.Dispose();
         foreach (var request in requests)
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await FailureKindAsync(request));
         Assert.Null(await shutdown.WaitAsync(Guard));

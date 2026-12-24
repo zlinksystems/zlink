@@ -25,7 +25,8 @@ public sealed class BlockingSubmitTests
             case "handler":
                 using (
                     var queue = new ZLinkApplicationJobQueue(
-                        new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+                        new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+                        jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
                     )
                 )
                 using (
