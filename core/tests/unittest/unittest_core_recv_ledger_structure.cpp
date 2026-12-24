@@ -1184,7 +1184,8 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
 void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
 {
     const size_t k_clients = 8;
-    const size_t k_payload_bytes = 4096;
+    // static: MSVC wants a capture for a local constant used inside the lambdas.
+    static const size_t k_payload_bytes = 4096;
     const size_t poll_rate = static_cast<size_t> (zlink::inbound_poll_rate);
     const size_t per_active_burst = (poll_rate / 2) + 1;
     // One extra message sent after per_active_burst is decoded forces the

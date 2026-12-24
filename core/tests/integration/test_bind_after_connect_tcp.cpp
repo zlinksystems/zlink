@@ -11,7 +11,7 @@ void test_x ()
     void *sc = test_context_socket (ZLINK_SOCKET_DEALER);
 
     char endpoint[MAX_SOCKET_STRING];
-    test_bind (sb, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    test_bind_own_port (sb, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_unbind (sb, endpoint));
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sc, endpoint));

@@ -289,25 +289,18 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # Build test executables
     make -j"$(sysctl -n hw.ncpu)"
 
-    # Run tests with ctest. Tests labelled "serial" are run one at a time
-    # (they assert short time bounds or reuse a port); the rest run in parallel. Any
+    # ctest itself runs the tests that need the machine for themselves (RUN_SERIAL) alone.
+    # The script leaves out what core/tests/ci-exclusions.txt names for macOS. Any other
     # failure fails the build, like the Linux and Windows CI jobs.
     CTEST_JOBS="$(sysctl -n hw.ncpu)"
     # Default per-test limit for tests without their own TIMEOUT property: about twice the
     # slowest passing test on the macOS Intel runner (26 s, test_router_reciprocal_handover_lanes,
     # runs 49116722160 and 49138777834). A stalled test fails alone instead of holding the job.
     CTEST_DEFAULT_TIMEOUT_SECONDS=60
-    CTEST_COMMON=(--output-on-failure --no-tests=error --timeout "${CTEST_DEFAULT_TIMEOUT_SECONDS}")
-    if [ -n "${ZLINK_CTEST_EXCLUDE_REGEX:-}" ]; then
-        echo "Excluding tests matching regex: ${ZLINK_CTEST_EXCLUDE_REGEX}"
-        CTEST_COMMON+=(--exclude-regex "${ZLINK_CTEST_EXCLUDE_REGEX}")
-    fi
-    ctest "${CTEST_COMMON[@]}" -L serial -j1 || {
-        echo "Serial tests failed (see Testing/Temporary/LastTestsFailed.log)."
-        exit 1
-    }
-    ctest "${CTEST_COMMON[@]}" -LE serial "-j${CTEST_JOBS}" || {
-        echo "Parallel tests failed (see Testing/Temporary/LastTestsFailed.log)."
+    python3 "$REPO_ROOT/scripts/ci/core-ctest.py" --os macos \
+        --output-on-failure --no-tests=error \
+        --timeout "$CTEST_DEFAULT_TIMEOUT_SECONDS" --parallel "$CTEST_JOBS" || {
+        echo "Tests failed (see Testing/Temporary/LastTestsFailed.log)."
         exit 1
     }
 
