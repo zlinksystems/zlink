@@ -18,7 +18,10 @@ import type { OperationHandle } from './operation-registry';
 import type { RequestRuntime } from './request-runtime';
 import { inspectRuntime } from '../internal-observation';
 import { constants as osConstants } from 'node:os';
-import { ApplicationIngressRecordOwner } from '../application-jobs/application-ingress-record-owner';
+import {
+  ApplicationIngressRecordOwner,
+  type IngressRecordPort
+} from '../application-jobs/application-ingress-record-owner';
 import type {
   ApplicationJobPermitPort,
   ApplicationJobReceiveRotationPort,
@@ -41,7 +44,7 @@ import {
   type PendingOperation
 } from './operation-registry';
 import { ServiceLivenessRegistry, type ServiceLivenessTick } from './service-liveness-registry';
-import { ServiceMailbox, type ServiceMailboxRecord } from './service-mailbox';
+import { partsByteLength, ServiceMailbox, type ServiceMailboxRecord } from './service-mailbox';
 import {
   ServiceTopologyRegistry,
   validateDescriptor,
@@ -903,7 +906,11 @@ export class RawServiceMeshRuntime {
     this.serviceIngressAccepts = accepts;
   }
 
-  reserveLocalIngress(signal?: AbortSignal): Promise<ApplicationIngressRecordOwner> {
+  /** Admits one job made on this host; `payloadBytes` is what its queue entry retains. */
+  reserveLocalIngress(
+    payloadBytes: number,
+    signal?: AbortSignal
+  ): Promise<ApplicationIngressRecordOwner> {
     const waitSignal =
       signal === undefined
         ? this.applicationJobStop.signal
@@ -915,13 +922,33 @@ export class RawServiceMeshRuntime {
         signal?.addEventListener('abort', () => permit.releaseAfterInternalProcessing(), {
           once: true
         });
-        resolve(
-          ApplicationIngressRecordOwner.create(this.applicationJobQueue, permit, { close() {} })
-        );
+        resolve(this.ownIngress(permit, { close() {} }, payloadBytes));
       };
       const permit = this.applicationJobQueue.acquireOrResume(reserve, reject, waitSignal, 'local');
       if (permit !== undefined) reserve(permit);
     });
+  }
+
+  /** Admits a durable record this host already retains, so it never waits. */
+  takeResidentIngress(payloadBytes: number): ApplicationIngressRecordOwner {
+    return this.ownIngress(
+      this.applicationJobQueue.takeResident('remote'),
+      { close() {} },
+      payloadBytes
+    );
+  }
+
+  private ownIngress(
+    permit: ApplicationJobPermitPort,
+    record: IngressRecordPort,
+    payloadBytes: number
+  ): ApplicationIngressRecordOwner {
+    return ApplicationIngressRecordOwner.create(
+      this.applicationJobQueue,
+      permit,
+      record,
+      payloadBytes
+    );
   }
 
   async sendService(targetNodeRoutingId: string, parts: readonly Uint8Array[]): Promise<boolean> {
@@ -1192,6 +1219,7 @@ export class RawServiceMeshRuntime {
     permit ??= rotation?.take();
     if (permit === undefined && this.receiveAcquisition === undefined) {
       permit = this.acquireReceivePermit();
+      if (permit === undefined) this.liveness.stopReading(nowMs);
     }
     if (permit === undefined) return 'noData';
     if (this.closed) {
@@ -1199,6 +1227,7 @@ export class RawServiceMeshRuntime {
       permit.releaseStorage?.();
       return 'noData';
     }
+    this.liveness.startReading(nowMs);
     let received: ZLinkRawReceivedRecord | undefined;
     try {
       received = router.receive(true);
@@ -1212,11 +1241,7 @@ export class RawServiceMeshRuntime {
       permit.releaseStorage?.();
       return 'noData';
     }
-    const applicationJobOwner = ApplicationIngressRecordOwner.create(
-      this.applicationJobQueue,
-      permit,
-      received
-    );
+    const applicationJobOwner = this.ownIngress(permit, received, partsByteLength(received.parts));
     let result: RawServicePumpResult | Promise<RawServicePumpResult>;
     try {
       result = this.processReceived(received, nowMs, applicationJobOwner);
@@ -1287,12 +1312,7 @@ export class RawServiceMeshRuntime {
     result: RawServicePumpResult
   ): RawServicePumpResult {
     try {
-      if (observe !== undefined) {
-        let bytes = 0;
-        for (let index = 0; index < received.parts.length; index += 1)
-          bytes += received.parts[index]!.byteLength;
-        observe(received.sourceRid, bytes);
-      }
+      observe?.(received.sourceRid, owner.payloadBytes);
       return result;
     } finally {
       owner.close();
@@ -1591,7 +1611,7 @@ export class RawServiceMeshRuntime {
     header: RouteMeshIngressRecord,
     applicationJobOwner: ApplicationIngressRecordOwner,
     sourceNodeGeneration: bigint
-  ): RawServicePumpResult | Promise<RawServicePumpResult> {
+  ): RawServicePumpResult {
     const { command, wire } = header;
     if (isBareInfrastructureControl(command)) {
       const ingress: RawServiceIngressRecord = {
@@ -1619,26 +1639,15 @@ export class RawServiceMeshRuntime {
       payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>;
     };
     const owner = channelName === undefined ? this.nodeMailboxOwner : `channel:${channelName}`;
-    const job = applicationJobOwner.acquire('application');
-    return job instanceof Promise
-      ? this.enqueuePendingOrdinaryRecord(
-          job,
-          received,
-          fields,
-          owner,
-          correlation,
-          command,
-          payloadDescriptor
-        )
-      : this.enqueueOrdinaryRecord(
-          received,
-          fields,
-          owner,
-          correlation,
-          command,
-          payloadDescriptor,
-          job
-        );
+    return this.enqueueOrdinaryRecord(
+      received,
+      fields,
+      owner,
+      correlation,
+      command,
+      payloadDescriptor,
+      applicationJobOwner.acquire('application')
+    );
   }
 
   receiveLocalInfrastructureControl(parts: readonly Buffer[]): boolean {
@@ -1661,30 +1670,6 @@ export class RawServiceMeshRuntime {
       domain: 'infrastructure',
       ingress
     });
-  }
-
-  private enqueuePendingOrdinaryRecord(
-    pending: Promise<
-      import('../application-jobs/application-ingress-record-owner').ApplicationJobRecordLease
-    >,
-    received: ZLinkRawReceivedRecord,
-    fields: readonly Buffer[],
-    owner: string,
-    correlation: bigint | undefined,
-    command: number,
-    payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>
-  ): Promise<RawServicePumpResult> {
-    return pending.then((permit) =>
-      this.enqueueOrdinaryRecord(
-        received,
-        fields,
-        owner,
-        correlation,
-        command,
-        payloadDescriptor,
-        permit
-      )
-    );
   }
 
   private enqueueOrdinaryRecord(
@@ -1949,14 +1934,13 @@ export class RawServiceMeshRuntime {
             ) as PendingOperation<RawServiceRequestResult>);
       const parts = [header, encodedPayload];
       void (async () => {
-        const applicationJobOwner = await this.reserveLocalIngress(pending.signal);
+        const applicationJobOwner = await this.reserveLocalIngress(
+          partsByteLength(parts),
+          pending.signal
+        );
         try {
           if (!pending.isPending()) return;
-          const applicationJob = await applicationJobOwner.acquire('application', pending.signal);
-          if (!pending.isPending()) {
-            applicationJob.close();
-            return;
-          }
+          const applicationJob = applicationJobOwner.acquire('application');
           const accepted = this.mailbox.tryEnqueue({
             owner: `node:${this.descriptor.nodeRoutingId}`,
             domain: 'application',

@@ -61,7 +61,7 @@ import {
 } from './raw-service-mesh-runtime';
 import { decodeRouteMeshIngress } from './route-mesh-service-wire';
 import type { ServiceInstanceActivationRecoveryEnvelope } from './service-instance-activation-recovery-codec';
-import type { ServiceMailboxRecord } from './service-mailbox';
+import { partsByteLength, type ServiceMailboxRecord } from './service-mailbox';
 import { type ServiceMetadataWire } from './service-metadata-codec';
 import { serviceApplicationPayload, type ServiceWireValue } from './service-wire-protobuf';
 import {
@@ -256,9 +256,8 @@ export type ServiceRelocationActorIngressRouter = (
 export interface ServiceSpotTargetAdmission {
   readonly activation: import('../spots/spot-activation-state').ZLinkSpotActivation;
   readonly confirmed: Promise<boolean>;
-  readonly preparePermit?: (
-    signal: AbortSignal
-  ) => Promise<import('../application-jobs/contracts').ApplicationJobPermitPort>;
+  /** Counts one relocated record as a waiting job when it can run. */
+  readonly preparePermit?: () => import('../application-jobs/contracts').ApplicationJobPermitPort;
 }
 
 export type ServiceRelocationRequest =
@@ -1173,7 +1172,7 @@ export class ServiceStatefulRuntime {
       payloadFrame
     ];
     const wire = decodeRouteMeshIngress(parts, envelope.operationKind === 'request').wire;
-    const applicationJobOwner = await this.raw.reserveLocalIngress();
+    const applicationJobOwner = this.raw.takeResidentIngress(partsByteLength(parts));
     const terminal = this.activationTerminalCompletion(target, route);
     try {
       const admitted = this.enqueueActivatedInstanceSpot(
@@ -1650,7 +1649,8 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     sourceSpotId = this.nodeRid
   ): Promise<void> {
-    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload);
+    const header = encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload);
+    await this.enqueueLogicalMulticast(header, channelName, topic, sourceSpotId, payload);
     const targets = this.raw.topology
       .peers()
       .filter(
@@ -1659,7 +1659,6 @@ export class ServiceStatefulRuntime {
             (channel) => channel.name === channelName && channel.weight > 0
           ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
       );
-    const header = encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload);
     const payloadFrame = payloadView(payload.payload);
     const reporter = this.dispatchErrors;
     const captureFailures = reporter?.captureEnabled() === true;
@@ -2232,7 +2231,7 @@ export class ServiceStatefulRuntime {
     };
     if (actor.nodeRid === this.nodeRid) {
       void (async () => {
-        const applicationJobOwner = await this.raw.reserveLocalIngress();
+        const applicationJobOwner = await this.raw.reserveLocalIngress(0);
         try {
           const route =
             actorAuthority === undefined ? this.actorFence(actor) : { actor, ...actorAuthority };
@@ -2824,17 +2823,25 @@ export class ServiceStatefulRuntime {
           }
         );
       }
-      case 'logicalMulticast':
-        await this.enqueueLogicalMulticastFrame(
+      case 'logicalMulticast': {
+        const payload = serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!);
+        this.enqueueLogicalMulticastFrame(
+          encodeLogicalMulticastHeader(
+            record.channelName,
+            record.topic,
+            record.sourceSpotId,
+            payload
+          ),
           record.channelName,
           record.topic,
           record.sourceSpotId,
-          serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!),
+          payload,
           ingress.sourceRoutingId,
           requireApplicationJobOwner(ingress),
           metadataFrame
         );
         return 'application';
+      }
       case 'actorDestroy':
         if (
           record.actor.actor.nodeRid === this.nodeRid &&
@@ -4756,15 +4763,19 @@ export class ServiceStatefulRuntime {
   }
 
   private async enqueueLogicalMulticast(
+    header: Buffer,
     channelName: string,
     topic: string,
     sourceSpotId: string,
     payload: ServiceApplicationPayload,
     sourceNodeRid = this.nodeRid
   ): Promise<void> {
-    const applicationJobOwner = await this.raw.reserveLocalIngress();
+    const applicationJobOwner = await this.raw.reserveLocalIngress(
+      header.byteLength + payload.payload.byteLength
+    );
     try {
-      await this.enqueueLogicalMulticastFrame(
+      this.enqueueLogicalMulticastFrame(
+        header,
         channelName,
         topic,
         sourceSpotId,
@@ -4777,7 +4788,9 @@ export class ServiceStatefulRuntime {
     }
   }
 
-  private async enqueueLogicalMulticastFrame(
+  /** Every target job retains the same header and payload. */
+  private enqueueLogicalMulticastFrame(
+    header: Buffer,
     channelName: string,
     topic: string,
     sourceSpotId: string,
@@ -4785,7 +4798,7 @@ export class ServiceStatefulRuntime {
     sourceNodeRid: string,
     applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>,
     metadataFrame?: ServiceMetadataWire
-  ): Promise<void> {
+  ): void {
     const targets = [...this.subscriptions.entries()]
       .filter(([, values]) =>
         [...values].some((value) => {
@@ -4801,14 +4814,11 @@ export class ServiceStatefulRuntime {
     for (const spotId of targets) {
       const spot = this.registry.spot(spotId);
       if (spot === undefined) continue;
-      const applicationJob = await applicationJobOwner.acquire('application');
+      const applicationJob = applicationJobOwner.acquire('application');
       const accepted = this.raw.mailbox.tryEnqueue({
         owner: `spot:${spotId}`,
         domain: 'application',
-        parts: [
-          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload),
-          payloadView(payload.payload)
-        ],
+        parts: [header, payloadView(payload.payload)],
         sourceRoutingId: sourceNodeRid,
         stateful: {
           receiveKind: ReceiveKind.SpotMulticast,
@@ -4836,7 +4846,7 @@ export class ServiceStatefulRuntime {
   ): void {
     let terminalAttempted = false;
     void (async () => {
-      const applicationJobOwner = await this.raw.reserveLocalIngress();
+      const applicationJobOwner = await this.raw.reserveLocalIngress(0);
       let accepted = false;
       try {
         const applicationJob = applicationJobOwner.takeInitial('infrastructure');
@@ -5207,7 +5217,7 @@ export class ServiceStatefulRuntime {
         }
       };
       void (async () => {
-        const applicationJobOwner = await this.raw.reserveLocalIngress();
+        const applicationJobOwner = await this.raw.reserveLocalIngress(header.byteLength);
         try {
           if (!pending.isPending()) {
             await pending.promise;
@@ -5241,7 +5251,7 @@ export class ServiceStatefulRuntime {
     this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
       const localParts = copyRetainedServiceFrames(parts);
-      const applicationJobOwner = await this.raw.reserveLocalIngress();
+      const applicationJobOwner = await this.raw.reserveLocalIngress(partsByteLength(localParts));
       if (captureZLinkExecutionTurn() !== undefined) {
         //  The sender is inside a Spot serial turn. Running ingress inline
         //  would inherit that turn, so a send to an object of the same
@@ -5313,7 +5323,10 @@ export class ServiceStatefulRuntime {
       parts = copyRetainedServiceFrames(parts);
       const deadlineUnixMs = BigInt(Date.now() + Math.max(0, timeoutMs));
       void (async () => {
-        const applicationJobOwner = await this.raw.reserveLocalIngress(pending.signal);
+        const applicationJobOwner = await this.raw.reserveLocalIngress(
+          partsByteLength(parts),
+          pending.signal
+        );
         try {
           if (!pending.isPending()) return;
           const localIngress: RawServiceIngressRecord = {

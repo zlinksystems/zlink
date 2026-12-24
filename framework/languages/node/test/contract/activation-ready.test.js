@@ -467,7 +467,8 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   const job = ApplicationIngressRecordOwner.create(
     queue,
     await queue.acquire(undefined, 'remote'),
-    { close() {} }
+    { close() {} },
+    0
   );
   t.after(() => {
     for (const gate of Object.values(release)) gate.resolve();
