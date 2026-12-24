@@ -1,0 +1,34 @@
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/index.ts a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 0368ff1716..249fa353ab 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -2994,19 +2993,6 @@ export class DefaultZLinkSpotManager {
+   ): Promise<void> {
+     const spotId = owner.spotId as unknown as RoutingId | null;
+     const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
+-    if (
+-      record.kindData?.kind === 'actorControl' &&
+-      record.kindData.lifecycleKind === ActorLifecycleKind.Disconnected
+-    ) {
+-      const actorId = record.kindData.currentActor?.actorId;
+-      if (activation !== undefined && actorId !== undefined) {
+-        const actor = activation.resolveJoinedActor(actorId);
+-        if (actor !== undefined) {
+-          await activation.serial.executeForMember(() => activation.spot.onDisconnectActor?.(actor));
+-        }
+-      }
+-      return;
+-    }
+     if (activation?.domain.kind === 'user') {
+       await activation.serial.executeLifecycleOperation(() =>
+         this.dispatchMeshSpotControlCore(meshName, owner, record)
+@@ -3105,6 +3091,9 @@ export class DefaultZLinkSpotManager {
+         activation.commitActorDeparture(actor.context.actorId);
+         return;
+       }
++      if (control.lifecycleKind === ActorLifecycleKind.Disconnected) {
++        await activation.spot.onDisconnectActor?.(actor);
++      }
+     });
+   }
+ 
