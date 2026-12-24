@@ -5520,7 +5520,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             var existing =
                     systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                             .transferToQueuedJob();
-            return runQueuedApplicationJob(existing, operation);
+            return runQueuedApplicationJob(
+                    existing,
+                    () -> {
+                        ensureOwnerAdmissionOpen();
+                        return operation.get();
+                    });
         }
         return admitNewApplicationJob(destination, origin, payloadBytes, operation);
     }
