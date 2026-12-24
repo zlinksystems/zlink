@@ -526,9 +526,21 @@ for (const api of ['context', 'manager']) {
     `a destroy called in an Actor turn and an Entry Spot turn belongs to both (${api})`,
     TEST,
     async (t) => {
+      const handlerEnded = deferred();
+      // Registered before the host's own cleanup, which waits for the callback turn.
+      t.after(() => handlerEnded.resolve());
       const host = await startHost(t);
       const destroyed = deferred();
-      const handlerEnded = deferred();
+      const refuseCreation = async () => {
+        await assert.rejects(
+          bounded(host.getOrCreate(), 'GetOrCreate refused'),
+          destroyedInTurn(ZLinkFrameworkErrorKind.InvalidOperation)
+        );
+        await assert.rejects(
+          bounded(host.create(), 'Create refused'),
+          destroyedInTurn(ZLinkFrameworkErrorKind.AlreadyExists)
+        );
+      };
       let spotTurn;
       const handler = host.startActorTurn(TARGET, async () => {
         spotTurn = host.startInheritedSpotTurn(async () => {
@@ -537,16 +549,11 @@ for (const api of ['context', 'manager']) {
           destroyed.resolve();
           await handlerEnded.promise;
           assert.equal(currentZLinkActorExecution(), undefined);
-          await assert.rejects(
-            bounded(host.getOrCreate(), 'GetOrCreate refused'),
-            destroyedInTurn(ZLinkFrameworkErrorKind.InvalidOperation)
-          );
-          await assert.rejects(
-            bounded(host.create(), 'Create refused'),
-            destroyedInTurn(ZLinkFrameworkErrorKind.AlreadyExists)
-          );
+          await refuseCreation();
         });
         await bounded(Promise.race([destroyed.promise, spotTurn.result]), 'destroy returned');
+        // The Actor's handler turn is still open here and is outside the callback turn.
+        await refuseCreation();
       });
       await handler.result;
       // The reply leaves before the turn ends, so wait for the Actor's queue itself.

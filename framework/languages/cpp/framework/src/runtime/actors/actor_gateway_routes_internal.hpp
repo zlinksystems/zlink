@@ -90,7 +90,7 @@ class bound_session_delivery_fence_t
     {
         if (!_sealed || _pending != 0 || !_settled)
             return;
-        settled = std::move (_settled);
+        settled = std::exchange (_settled, {});
         terminal.emplace (_failure ? std::move (*_failure) : result_t<void>::success ());
     }
 

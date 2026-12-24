@@ -457,6 +457,7 @@ cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
 cmake --build "$build_dir" --parallel "$build_jobs"
 cmake --install "$build_dir"
+"$python_command" "$script_dir/collect-licenses.py" "$conan_dir/graph.json" "$prefix"
 
 libraries=(zlink_framework zlink_framework_locations_redis zlink_http_client zlink_stream_connector)
 # Check defined exports, not imports from other shipped libraries. A zlink type
@@ -500,10 +501,12 @@ case "$platform" in
     fi
     ;;
   macos-arm64)
-    verify_macos_relative_reference() {
+    macos_install_name() {
+      otool -D "$1" | tail -n +2 | head -n1
+    }
+    verify_macos_dependency() {
       local binary="$1"
-      local reference_kind="$2"
-      local reference="$3"
+      local reference="$2"
       local dependency_path
       local rpath
       local rpath_found=0
@@ -527,37 +530,47 @@ case "$platform" in
             in_rpath && $1 == "path" { print $2; in_rpath = 0 }
           ')
           ((rpath_found)) || {
-            echo "missing LC_RPATH for $reference_kind in $(basename "$binary"): $reference" >&2
+            echo "missing LC_RPATH for a dependency in $(basename "$binary"): $reference" >&2
             exit 1
           }
           dependency_path="$prefix/lib/${reference#@rpath/}"
           ;;
         *)
-          echo "non-relocatable $reference_kind in $(basename "$binary"): $reference" >&2
+          echo "non-relocatable dependency in $(basename "$binary"): $reference" >&2
           exit 1
           ;;
       esac
 
       [[ -e "$dependency_path" ]] || {
-        echo "unresolved $reference_kind in clean prefix: $(basename "$binary") -> $reference" >&2
+        echo "unresolved dependency in clean prefix: $(basename "$binary") -> $reference" >&2
         exit 1
       }
     }
     for library in "${libraries[@]}"; do
       binary="$(find "$prefix/lib" -maxdepth 1 -type f -name "lib${library}.*dylib" | head -n1)"
       [[ -n "$binary" ]] || { echo "missing shared library: lib${library}.dylib" >&2; exit 1; }
-      install_name="$(otool -D "$binary" | tail -n +2 | head -n1)"
-      verify_macos_relative_reference "$binary" "install name" "$install_name"
       exports="$(nm -gU "$binary" | awk '{print $NF}')"
       verify_framework_exports "$library" "$exports" '^__Z.*5zlink'
     done
+    # A program takes over the install name of what it links. A library that a CMake target names
+    # therefore needs @rpath: in a program, @loader_path is the folder of the program.
+    linked_libraries="$(sed -n 's|.*IMPORTED_LOCATION[A-Z_]* "${_IMPORT_PREFIX}/lib/\([^"]*[.]dylib\)".*|\1|p' \
+      "$prefix"/lib/cmake/*/*Targets*.cmake | sort -u)"
+    [[ -n "$linked_libraries" ]] || { echo "no CMake target names a dylib" >&2; exit 1; }
+    while IFS= read -r library; do
+      install_name="$(macos_install_name "$prefix/lib/$library")"
+      [[ "$install_name" == @rpath/* && -e "$prefix/lib/${install_name#@rpath/}" ]] || {
+        echo "programs link $library, so its install name must be @rpath/<file>: $install_name" >&2
+        exit 1
+      }
+    done <<<"$linked_libraries"
     while IFS= read -r binary; do
-      install_name="$(otool -D "$binary" | tail -n +2 | head -n1)"
-      verify_macos_relative_reference "$binary" "install name" "$install_name"
+      install_name="$(macos_install_name "$binary")"
       while IFS= read -r dependency; do
         case "$dependency" in
-          /usr/lib/*|/System/Library/*) ;;
-          *) verify_macos_relative_reference "$binary" "dependency" "$dependency" ;;
+          # otool -L lists a library's own install name first; it is not a dependency.
+          "$install_name"|/usr/lib/*|/System/Library/*) ;;
+          *) verify_macos_dependency "$binary" "$dependency" ;;
         esac
       done < <(otool -L "$binary" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d ' ' -f1)
     done < <(find "$prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
@@ -672,7 +685,8 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
-# Build and run the quickstart against the unpacked archive, as a consumer does. The archive's own
+# Build and run the quickstart against the unpacked archive, as a consumer does: in a folder of its
+# own, so that a library the program only finds beside itself is missed here. The archive's own
 # paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
 archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
 quickstart_pids=()
@@ -694,12 +708,11 @@ fi
 cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="$cxx_compiler" \
-  -DCMAKE_PREFIX_PATH="$archive_prefix" \
-  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
+  -DCMAKE_PREFIX_PATH="$archive_prefix"
 cmake --build "$quickstart_build" --parallel "$build_jobs"
-"$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
+"$quickstart_build/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
 quickstart_pids+=($!)
-"$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
+"$quickstart_build/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
 quickstart_pids+=($!)
 quickstart_ok=0
 for _ in $(seq 1 60); do

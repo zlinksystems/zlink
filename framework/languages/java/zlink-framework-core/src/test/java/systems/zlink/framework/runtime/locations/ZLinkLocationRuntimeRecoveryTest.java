@@ -1305,7 +1305,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             ignored -> CompletableFuture.completedFuture(null),
                             () -> null,
                             disposed::incrementAndGet);
-            freshIncarnation.ready().toCompletableFuture().join();
+            freshIncarnation
+                    .ready(
+                            ZLinkLocationRuntimeTestAccess.committed(
+                                    ZLinkAuthorityKeyCodec.actor("isolated"),
+                                    runtime.currentOwnerToken()))
+                    .toCompletableFuture()
+                    .join();
             assertEquals(0, disposed.get());
         }
     }
@@ -1392,7 +1398,10 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                         ? localCompletion
                                         : CompletableFuture.completedFuture(null);
                             })
-                    .ready()
+                    .ready(
+                            ZLinkLocationRuntimeTestAccess.committed(
+                                    ZLinkAuthorityKeyCodec.actor("isolated"),
+                                    runtime.currentOwnerToken()))
                     .toCompletableFuture()
                     .join();
 

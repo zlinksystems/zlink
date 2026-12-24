@@ -68,6 +68,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
@@ -5273,9 +5274,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     @Override
     public CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            ZLinkAuthoritySnapshot committed,
+            Throwable failure) {
         return ((ZLinkJavaRawSpotNode) spotNode())
-                .instanceActivationRecoveryCompleted(route, failure);
+                .instanceActivationRecoveryCompleted(route, committed, failure);
     }
 
     @Override
@@ -6263,7 +6266,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (acceptedCommand == CommandCase.COMMAND_NOT_SET) {
                 if (currentSource != null) {
                     rejectProtocolRecord(inbound, protocolSurface(wireRecord), wireRecord);
-                } else if (wireRecord == null) {
+                } else if (wireRecord == null && !isRouterProbe(inbound)) {
                     observeProtocolError(inbound);
                 }
             }
@@ -6329,6 +6332,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             inbound.close();
             throw failure;
         }
+    }
+
+    /**
+     * A ROUTER with {@code probe(true)} sends one empty part first on each new connection, so that
+     * the peer learns the route before {@code HELLO} arrives. It carries no service record.
+     */
+    private static boolean isRouterProbe(ZLinkJavaRawServicePort.Inbound inbound) {
+        if (inbound.requestSequence() != null) return false;
+        var parts = inbound.received().parts();
+        return parts.size() == 1 && parts.getFirst().size() == 0;
     }
 
     static CommandTransfer ingressTransfer(ServiceWireV1.ServiceRecord record) {
