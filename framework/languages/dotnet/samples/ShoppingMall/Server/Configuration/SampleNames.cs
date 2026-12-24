@@ -24,7 +24,8 @@ public static class OrderStatuses
 public static class SampleTimings
 {
     public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(5);
-    public static readonly TimeSpan WorkflowTimeout = TimeSpan.FromSeconds(8);
+    public static readonly TimeSpan WorkflowTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan WorkflowRetryDelay = TimeSpan.FromMilliseconds(1500);
 }
 
 public sealed record SampleTopology(
