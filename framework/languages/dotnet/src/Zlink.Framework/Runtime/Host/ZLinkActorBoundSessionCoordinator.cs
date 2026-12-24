@@ -870,7 +870,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         cancellationToken.ThrowIfCancellationRequested();
         var state = _getState(actorId);
         if (
-            state.TryGetBoundSessionForOutbound(out var session)
+            state.ResolveBoundSessionPush(close: false).Route is { } session
             && string.Equals(session.BindingToken, expectedBindingToken, StringComparison.Ordinal)
         )
         {
