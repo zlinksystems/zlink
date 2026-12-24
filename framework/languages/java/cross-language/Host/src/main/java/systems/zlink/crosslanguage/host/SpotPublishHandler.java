@@ -17,6 +17,13 @@ public final class SpotPublishHandler
         this.sink = sink;
     }
 
+    // The runtime calls the overload with the context.
+    @Override
+    public CompletionStage<Void> handle(RelocationUserSpot spot, TestHostPublishedEvent event) {
+        return CompletableFuture.failedFuture(
+                new IllegalStateException("a publish must carry its context"));
+    }
+
     @Override
     public CompletionStage<Void> handle(
             RelocationUserSpot spot, TestHostPublishedEvent event, ZLinkPublishMessageContext context) {
