@@ -91,7 +91,7 @@ Types the application inherits to build are split from context the framework han
 | `spot_create_response_t` | A creation callback's accept / reject |
 | `spot_actor_join_result_t` | A join admission's accept / reject |
 | `spot_closing_context_t` | Deadline info handed in while closing |
-| `spot_handler_registry_t` · `instance_spot_handler_registry_t` | Registers handlers inside `configure ()` |
+| `spot_handler_registry_t` | Registers handlers inside `configure ()` |
 | `spot_relocation_adapter_t<TSpot>` | The adapter that packs and unpacks state |
 | `spot_relocation_ready_call_t` · `spot_relocation_ready_completion_t` | The relocation-ready signal and its result |
 | `user_spot_factory_builder_t` · `instance_spot_factory_builder_t` | Specifying policy at registration |

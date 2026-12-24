@@ -310,6 +310,9 @@ Framework는 표의 처리 owner에서 `OnRelocationReadyCompleted`를 다음 ap
 열기 전에 호출하며, `Continued`이면 source가 다음 job 전에 호출한다. Callback이 완료되면 보류한
 message와 timer를 다시 처리한다. Application은 다음 round를 이 callback에서 시작할 수 있다.
 
+**닫히기 시작한 Spot에 남은 등록은 callback 없이 끝낸다.** 다음 application job이 없기 때문이다. Relocation이 완료되어 물러나는
+source도 같다. 이때 `Relocated`는 target만 알린다. 닫기보다 먼저 `Continued`로 정해진 등록은 닫기 전에 callback을 호출한다.
+
 Callback은 Spot interface의 기본 no-op 구현이다. `ApplicationSignaled`를 선택해도
 override를 강제하지 않는다. 정상 실행에서는 readiness 등록마다 logical completion
 하나를 만든다. Callback 실행 중 process가 종료되면 완료를 확인할 수 없으므로
