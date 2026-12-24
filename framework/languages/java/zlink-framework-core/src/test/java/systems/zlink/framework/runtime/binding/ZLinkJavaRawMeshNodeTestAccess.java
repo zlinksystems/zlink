@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -133,10 +132,22 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                         failure);
     }
 
-    public static CompletionStage<Void> recoverInstanceSpot(
-            ZLinkInternalMeshNode node,
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
-        return ((ZLinkJavaRawSpotNode) node.spotNode()).recoverInstanceSpot(envelope, route);
+    public static CompletionStage<Void> activateReservedInstanceSpot(
+            systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode node,
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            String type,
+            long deadline) {
+        return ((ZLinkJavaRawSpotNode) ((ZLinkJavaRawMeshNode) node).spotNode())
+                .instanceSpots
+                .activate(
+                        route.targetSpotId(),
+                        type,
+                        route,
+                        deadline,
+                        (spot, admitted) -> {
+                            admitted.complete(null);
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .thenApply(ignored -> null);
     }
 }

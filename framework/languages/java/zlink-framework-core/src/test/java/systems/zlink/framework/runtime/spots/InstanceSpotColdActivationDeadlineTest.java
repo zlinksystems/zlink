@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.google.protobuf.ByteString;
-
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -24,7 +22,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResul
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -47,7 +45,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -307,26 +304,16 @@ final class InstanceSpotColdActivationDeadlineTest {
                                     Message.from(envelopeHeader),
                                     serializer.serializeOwned(new Echo("expired-entry"))));
             var envelope =
-                    new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                    new ZLinkInstanceActivationRequest(
                             spotId,
                             TYPE,
                             MESH,
                             descriptor.rid(),
                             descriptor.lifecycleGeneration(),
-                            "1",
-                            RoutingId.from("source"),
-                            1,
-                            Optional.empty(),
                             true,
-                            1,
-                            1,
-                            1L,
-                            EXPIRED_DEADLINE_MS,
-                            MetadataFrame.getDefaultInstance(),
-                            application.descriptor(),
-                            ByteString.copyFrom(application.payloadForCodec()));
+                            EXPIRED_DEADLINE_MS);
             // Reserve while the deadline is still in the future, then commit READY in the store
-            // without registering a local activation so recoverInstanceSpot hits
+            // without registering a local activation so activation hits
             // activateInstanceSpotTarget on the READY && ACTIVE owner branch.
             ZLinkSpotRuntimeTestAccess.reserveInstanceSpotTarget(spots, envelope)
                     .toCompletableFuture()
@@ -387,8 +374,8 @@ final class InstanceSpotColdActivationDeadlineTest {
 
             clock.setMillis(AFTER_DEADLINE_MS);
             var stage =
-                    ZLinkJavaRawMeshNodeTestAccess.recoverInstanceSpot(
-                            meshNode, envelope, readyRoute);
+                    ZLinkJavaRawMeshNodeTestAccess.activateReservedInstanceSpot(
+                            meshNode, readyRoute, TYPE, EXPIRED_DEADLINE_MS);
             Throwable failure =
                     assertThrows(
                             ExecutionException.class,

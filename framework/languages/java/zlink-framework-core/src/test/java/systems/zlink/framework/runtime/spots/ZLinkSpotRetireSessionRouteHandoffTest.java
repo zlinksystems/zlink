@@ -141,7 +141,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                                                         ZLinkAuthoritySnapshot
                                                                                 .class,
                                                                         value);
-                                                        assertTrue(snapshot.relocation().aborted());
+                                                        assertFalse(
+                                                                snapshot.relocation().aborted(),
+                                                                "source restoration precedes the Aborted record");
                                                         return spotRuntime
                                                                 .spotLifecycle()
                                                                 .spotActivationFor(SPOT_ID)
