@@ -303,13 +303,6 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
         return result_t<submission_t>::failure (framework_error_kind_t::not_found,
                                                 "spot context is not registered");
     }
-    if (parts.empty ()) {
-        report_spot_dispatch_error (
-          _state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
-          dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop, std::nullopt,
-          topic, std::string (context._state->spot_id));
-        return result_t<submission_t>::success (std::nullopt);
-    }
     /* Fan-out wire envelope (flow-correlation §4.1): the decoded header
      * carries the publisher's flow pair, so every subscriber line — including
      * skip/drop lines — shares the tree's flow id. Framework publish records
@@ -318,13 +311,13 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
     /* flow-correlation §4: at Off the publisher's flow pair is neither
      * validated nor materialized from the fan-out envelope. */
     const bool capture_flow = detail::message_flow_tracer_t (_state->dispatch).flow_tracing ();
-    zlink::message_t body = parts.front ();
+    zlink::message_t body;
     std::optional<std::string> flow_id;
     std::optional<flow_origin_t> flow_origin;
     std::optional<std::string> packet_name;
     std::string channel_name;
     std::string content_type = runtime::messaging::envelope_codec_t::default_content_type;
-    bool report_decode_failure = false;
+    bool decoded = false;
     if (parts.size () == 2) {
         const runtime::messaging::message_parts_t envelope_parts{std::vector (parts)};
         auto header = codec.decode_header (envelope_parts, capture_flow);
@@ -338,13 +331,10 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
             if (!header.value ().message_name.empty ()) {
                 packet_name = header.value ().message_name;
             }
-        } else {
-            report_decode_failure = true;
+            decoded = true;
         }
-    } else {
-        report_decode_failure = true;
     }
-    if (report_decode_failure) {
+    if (!decoded) {
         report_spot_dispatch_error (
           _state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
           dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop, packet_name, topic,

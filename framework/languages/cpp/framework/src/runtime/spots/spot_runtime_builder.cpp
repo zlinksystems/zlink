@@ -612,7 +612,7 @@ publish_call_t spot_publisher_client_t::publish_raw (std::string channel_name,
               header.flow_origin = flow->origin;
           }
           const runtime::messaging::envelope_codec_t codec;
-          std::vector<zlink::message_t> parts{codec.encode_header (header), std::move (payload)};
+          std::vector<zlink::message_t> parts{codec.encode_header (header), payload};
           auto publisher = native_node->entry_spot ();
           if (capture) {
               const auto mesh_name = state->lane.run_sync ([&] { return state->snapshot.name; });
