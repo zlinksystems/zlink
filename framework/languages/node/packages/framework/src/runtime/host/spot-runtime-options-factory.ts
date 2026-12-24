@@ -265,6 +265,8 @@ export class ZLinkSpotRuntimeOptionsFactory {
           lifecycleGeneration: result.spot.status().lifecycleGeneration,
           setSubscription: (channelName: string, topic: string) =>
             result.spot.setSubscription(channelName, topic),
+          unsetSubscription: (channelName: string, topic: string) =>
+            result.spot.unsetSubscription(channelName, topic),
           dispose: () => {
             if (result.created) result.spot.close();
           }
