@@ -433,13 +433,21 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     };
     const auto fail_packet = [&] (int failure_errno_) {
         state.reset ();
-        unsigned char source_rid_bytes[sizeof (source_rid_)];
-        put_uint32 (source_rid_bytes, source_rid_);
-        event_disconnected (source_pipe_->get_endpoint_pair (),
-                            ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
-                            source_rid_bytes, sizeof (source_rid_bytes));
+        const endpoint_uri_pair_t endpoint_pair =
+          source_pipe_->get_endpoint_pair ();
+        source_pipe_->close_stream_route ();
+        const bool emit =
+          source_pipe_->try_claim_transport_disconnected_event (
+            endpoint_pair.connection_id.load ());
         source_pipe_->terminate (false);
         _fq.deactivate (source_pipe_);
+        if (emit) {
+            unsigned char source_rid_bytes[sizeof (source_rid_)];
+            put_uint32 (source_rid_bytes, source_rid_);
+            event_disconnected (endpoint_pair,
+                                ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
+                                source_rid_bytes, sizeof (source_rid_bytes));
+        }
         errno = failure_errno_;
         return -1;
     };
@@ -848,7 +856,11 @@ int zlink::stream_t::xsend (
         route_shard_t &shard = route_shard_for (routing_id);
 
         pipe_t *const out = find_route (shard, routing_id);
-        if (!out) {
+        uint64_t pair_id = 0;
+        uint64_t pair_generation = 0;
+        if (!out || out->stream_route_closed () || !out->is_lifecycle_active ()
+            || !stream_exact_target_identity (out, &pair_id,
+                                              &pair_generation)) {
             errno = EHOSTUNREACH;
             return -1;
         }
@@ -880,7 +892,12 @@ int zlink::stream_t::xsend (
             const uint32_t routing_id = get_uint32 (static_cast<unsigned char *> (msg_->data ()));
             route_shard_t &shard = route_shard_for (routing_id);
             pipe_t *const route_pipe = find_route (shard, routing_id);
-            if (!route_pipe) {
+            uint64_t pair_id = 0;
+            uint64_t pair_generation = 0;
+            if (!route_pipe || route_pipe->stream_route_closed ()
+                || !route_pipe->is_lifecycle_active ()
+                || !stream_exact_target_identity (route_pipe, &pair_id,
+                                                  &pair_generation)) {
                 errno = EHOSTUNREACH;
                 return -1;
             }
@@ -979,7 +996,7 @@ int zlink::stream_t::xsend_routed (
     const uint32_t routing_id = get_uint32 (target_rid_->data);
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const out = find_route (shard, routing_id);
-    if (!out) {
+    if (!out || out->stream_route_closed () || !out->is_lifecycle_active ()) {
         errno = EHOSTUNREACH;
         return -1;
     }
@@ -1130,7 +1147,8 @@ uint64_t zlink::stream_t::xsend_writable_target_room (
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
-    if (!route_pipe || !route_pipe->is_lifecycle_active ())
+    if (!route_pipe || route_pipe->stream_route_closed ()
+        || !route_pipe->is_lifecycle_active ())
         return 0;
     uint64_t pair_id = 0;
     uint64_t pair_generation = 0;
@@ -1149,7 +1167,12 @@ bool zlink::stream_t::xsend_writable_target_known (
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
-    return route_pipe && route_pipe->is_lifecycle_active ();
+    uint64_t pair_id = 0;
+    uint64_t pair_generation = 0;
+    return route_pipe && !route_pipe->stream_route_closed ()
+           && route_pipe->is_lifecycle_active ()
+           && stream_exact_target_identity (route_pipe, &pair_id,
+                                            &pair_generation);
 }
 
 bool zlink::stream_t::xsend_writable_target_for_pipe (

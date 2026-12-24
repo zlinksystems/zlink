@@ -57,6 +57,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  Following functions are the interface exposed towards the engine.
     void flush ();
     void rollback ();
+    void clear_transport_connection_id ();
     void engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_);
     void engine_ready ();
     //  Engine calls this once the READY finish (including the ROUTER peer

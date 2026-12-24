@@ -21,6 +21,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - On Windows, the CMake package lists the two OpenSSL DLLs that `zlink.dll` loads. An application that copies `$<TARGET_RUNTIME_DLLS>` beside its program now also starts on a machine without its own OpenSSL (#849).
 - Closing a socket while it is still connecting no longer frees a connection attempt before the operating system has finished it. The late completion could use freed memory; this affected tcp, ipc, tls and ws (#56).
 - On Windows, child processes no longer inherit the TCP, TLS, WebSocket and UDP sockets that Core opens or accepts. A child started with inherited handles kept a port listening after its socket was closed, and `zlink_ctx_term()` could wait until that child ended (#790).
+- On disconnect, Core now flushes received data and clears the connection ID before emitting `DISCONNECTED` (across ASIO TCP/TLS/WS/IPC, UDP listener, and STREAM packet failure paths), and STREAM `xsend` and writable-target checks reject closed or cleared routes so `zlink_send_rid` immediately after `DISCONNECTED` returns `ZLINK_SUBMIT_NOT_CONNECTED` instead of accepting and dropping the message (#908).
 
 ### Changed
 

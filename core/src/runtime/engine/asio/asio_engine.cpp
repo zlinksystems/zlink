@@ -27,8 +27,36 @@
 #endif
 
 #include <array>
+#ifdef ZLINK_BUILD_TESTS
+#include <atomic>
+#endif
 #include <cstring>
 #include <sstream>
+
+#ifdef ZLINK_BUILD_TESTS
+namespace
+{
+std::atomic<zlink::asio_engine_disconnected_test_hook_fn>
+  asio_engine_disconnected_test_hook (NULL);
+std::atomic<void *> asio_engine_disconnected_test_hook_userdata (NULL);
+}
+
+void zlink::test_set_asio_engine_disconnected_hook (
+  asio_engine_disconnected_test_hook_fn hook_, void *userdata_)
+{
+    if (!hook_) {
+        asio_engine_disconnected_test_hook.store (NULL,
+                                                  std::memory_order_release);
+        asio_engine_disconnected_test_hook_userdata.store (
+          NULL, std::memory_order_release);
+        return;
+    }
+    asio_engine_disconnected_test_hook_userdata.store (
+      userdata_, std::memory_order_release);
+    asio_engine_disconnected_test_hook.store (hook_,
+                                              std::memory_order_release);
+}
+#endif
 
 // Debug logging for ASIO engine - enable with -DZLINK_ASIO_DEBUG=1
 #if defined(ZLINK_ASIO_DEBUG)
@@ -402,6 +430,10 @@ void zlink::asio_engine_t::terminate ()
     _connection_facade.terminating = true;
     _connection_facade.callback_guard.reset ();
 
+    if (_connection_facade.session) {
+        _connection_facade.session->flush ();
+        _connection_facade.session->clear_transport_connection_id ();
+    }
     emit_disconnected (
       _connection_facade.socket && _connection_facade.socket->is_ctx_terminated ()
         ? ZLINK_DISCONNECT_CTX_TERM
@@ -1810,8 +1842,15 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     session->connection_attempt_failed (normalized_error, stage, kind,
                                         static_cast<uint32_t> (disconnect_reason),
                                         _endpoint_uri_pair.connection_id);
-    emit_disconnected (disconnect_reason);
     session->flush ();
+    session->clear_transport_connection_id ();
+    emit_disconnected (disconnect_reason);
+#ifdef ZLINK_BUILD_TESTS
+    if (const asio_engine_disconnected_test_hook_fn hook =
+          asio_engine_disconnected_test_hook.load (std::memory_order_acquire))
+        hook (asio_engine_disconnected_test_hook_userdata.load (
+          std::memory_order_acquire));
+#endif
     unplug ();
     session->engine_error (!_connection_facade.handshaking, reason_);
 
