@@ -23,9 +23,10 @@ JOBS = {
     "framework-release": {
         "resolve": (ANY, EVERY_RUN),
         "check-mirror-access": (ANY, PUBLISHING_RUN),
-        "build-node-udp-issuer-windows": ("node", EVERY_RUN),
+        "build-node-native": ("node", EVERY_RUN),
         "test-node": ("node", EVERY_RUN),
         "build-node": ("node", EVERY_RUN),
+        "check-node-native": ("node", EVERY_RUN),
         "examples-node": ("node", EVERY_RUN),
         "publish-node": ("node", PUBLISHING_RUN),
         "wait-tutorial-node": ("node", PUBLISHING_RUN),

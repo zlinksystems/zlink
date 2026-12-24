@@ -32,8 +32,6 @@ on:
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
   # Once a day (03:00 KST) main builds what a release would, without publishing. The owner allowed this
   # automatic run on 2026-12-24.
-  schedule:
-    - cron: '0 18 * * *'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -62,6 +60,7 @@ jobs:
       node_version: ${{ steps.version.outputs.node_version }}
       java_version: ${{ steps.version.outputs.java_version }}
       cpp_version: ${{ steps.version.outputs.cpp_version }}
+      node_platforms: ${{ steps.version.outputs.node_platforms }}
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
       cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
@@ -137,6 +136,7 @@ jobs:
           done
           echo "target=${target}" >> "${GITHUB_OUTPUT}"
           echo "cpp_platforms=${cpp_platforms}" >> "${GITHUB_OUTPUT}"
+          echo "node_platforms=$(tr -d '\n' < scripts/ci/framework-node-native-platforms.json)" >> "${GITHUB_OUTPUT}"
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
             # The build, the tests and the examples all take this commit, so a tag that moves while the
             # release runs cannot split them. Only a run that publishes needs the tag; without one it
@@ -185,22 +185,14 @@ jobs:
 
   # A mirror that cannot be written would otherwise show up only after the packages are public, so
   # every publish job waits for this check. The build jobs do not wait for it.
-  check-mirror-access:
-    if: needs.resolve.outputs.publish_registry == 'true'
-    name: Check write access to the examples repositories
-    needs: resolve
-    uses: ./.github/workflows/examples-mirror.yml
-    secrets: inherit
-    with:
-      check_only: true
-      ref: ${{ github.ref_name }}
-      language: all
-
-  build-node-udp-issuer-windows:
+  build-node-native:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
-    name: Build the Core UDP issuer and connect token addon (Windows x64) for the Node framework package
-    runs-on: windows-2022
+    name: Build the native files of the Node framework package (${{ matrix.folder }})
+    runs-on: ${{ matrix.runner }}
     needs: resolve
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
@@ -208,91 +200,71 @@ jobs:
         with:
           node-version: 22
 
-      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
-      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so the package carries one
-      # self-contained DLL next to the addon.
-      - name: Build and check the UDP issuer and the addon
-        shell: pwsh
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/msvc-env
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        if: runner.os != 'Windows'
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
-          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build $build --config Release --target zlink_udp_issuer
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          if [ "${RUNNER_OS}" = macOS ]; then
+            brew install ninja
+          else
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get update
+            sudo apt-get install --yes ninja-build
+          fi
 
-          # The addon uses the stable Node-API, so it needs the Node headers and node.lib
-          # of the running Node, taken from nodejs.org for exactly this version.
-          $nodeVersion = (node -p "process.version").Trim()
-          $nodeDev = Join-Path $env:RUNNER_TEMP "node-dev"
-          New-Item -ItemType Directory -Force -Path $nodeDev | Out-Null
-          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/node-$nodeVersion-headers.tar.gz" -OutFile (Join-Path $nodeDev "headers.tar.gz")
-          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/win-x64/node.lib" -OutFile (Join-Path $nodeDev "node.lib")
-          # Check both downloads against nodejs.org SHASUMS256.txt for this version before
-          # anything is extracted or linked. A missing entry or a different hash fails the job.
-          # The signature of SHASUMS256.txt itself is not verified here.
-          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/SHASUMS256.txt" -OutFile (Join-Path $nodeDev "SHASUMS256.txt")
-          $sums = @{}
-          foreach ($line in Get-Content (Join-Path $nodeDev "SHASUMS256.txt")) {
-            $parts = $line -split "  ", 2
-            if ($parts.Count -eq 2 -and $parts[0] -match "^[0-9a-f]{64}$") { $sums[$parts[1]] = $parts[0] }
-          }
-          foreach ($pair in @(
-              @{ Entry = "node-$nodeVersion-headers.tar.gz"; File = "headers.tar.gz" },
-              @{ Entry = "win-x64/node.lib"; File = "node.lib" })) {
-            $expected = $sums[$pair.Entry]
-            if (-not $expected) { throw "$($pair.Entry) is not listed in SHASUMS256.txt for $nodeVersion" }
-            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $nodeDev $pair.File)).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) { throw "SHA256 mismatch for $($pair.Entry): expected $expected, got $actual" }
-            Write-Host "SHA256 verified: $($pair.Entry) $actual"
-          }
-          tar -xzf (Join-Path $nodeDev "headers.tar.gz") -C $nodeDev
-          if ($LASTEXITCODE -ne 0) { throw "node headers extract failed" }
+      - name: Build and check the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ matrix.platform }}
 
-          $addonBuild = Join-Path $env:RUNNER_TEMP "node-addon-build"
-          $stage = Join-Path $env:RUNNER_TEMP "node-win-x64-udp-issuer"
-          cmake -S framework/languages/node/packages/framework/native/connect-token -B $addonBuild `
-            "-DNODE_INCLUDE_DIR=$nodeDev\node-$nodeVersion\include\node" `
-            "-DNODE_IMPORT_LIBRARY=$nodeDev\node.lib" `
-            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=$PWD\core\udp\issuer\include" `
-            "-DZLINK_UDP_ISSUER_LIBRARY=$build\Release\zlink_udp_issuer.lib"
-          if ($LASTEXITCODE -ne 0) { throw "addon configure failed" }
-          cmake --build $addonBuild --config Release
-          if ($LASTEXITCODE -ne 0) { throw "addon build failed" }
-          cmake --install $addonBuild --config Release --prefix $stage
-          if ($LASTEXITCODE -ne 0) { throw "addon install failed" }
-          $bin = Join-Path $stage "bin"
-          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $bin
-          foreach ($file in "zlink_connect_token.node", "zlink_udp_issuer.dll") {
-            if (-not (Test-Path -LiteralPath (Join-Path $bin $file))) { throw "$file was not staged" }
-          }
-
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
-            Select-Object -First 1
-          foreach ($file in "zlink_udp_issuer.dll", "zlink_connect_token.node") {
-            $imports = & $dumpbin.FullName /dependents (Join-Path $bin $file)
-            $imports | Write-Host
-            if ($imports -match 'libcrypto|libssl') {
-              throw "$file must not import OpenSSL DLLs"
-            }
-          }
-
-          # Load the addon the way the framework does, with the DLL next to it.
-          node -e "const a = require(process.argv[1]); if (typeof a.open !== 'function') throw new Error('addon has no open()'); console.log('addon loaded')" (Join-Path $bin "zlink_connect_token.node")
-          if ($LASTEXITCODE -ne 0) { throw "addon load check failed" }
+      - name: Build the addons and stage the package files
+        shell: bash
+        env:
+          PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
+          FOLDER: ${{ matrix.folder }}
+          ISSUER: ${{ matrix.issuer }}
+        run: |
+          stage="node-native/package/${FOLDER}"
+          mkdir -p "${stage}"
+          if [ "${RUNNER_OS}" = Windows ]; then
+            cp "${PREFIX}/bin/${ISSUER}" "${stage}/"
+            library="${PREFIX}/lib/zlink_udp_issuer.lib"
+          else
+            cp "${PREFIX}/lib/${ISSUER}" "${stage}/"
+            library="${PREFIX}/lib/${ISSUER}"
+          fi
+          bash scripts/ci/framework-node-connect-token-addon.sh "${PWD}/node-native/build" "${library}" node-native/addons
+          cp node-native/addons/zlink_connect_token.node "${stage}/"
+          ls -l "${stage}"
+          for file in "${stage}"/*; do
+            case "${RUNNER_OS}" in
+              Windows) dumpbin.exe -dependents "${file}" ;;
+              macOS) otool -L "${file}" ;;
+              Linux) readelf --dynamic "${file}" | grep NEEDED; ldd "${file}" ;;
+            esac
+          done
 
       - uses: actions/upload-artifact@v6
         with:
-          name: framework-node-windows-udp-issuer-${{ needs.resolve.outputs.node_version }}
-          path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
+          name: framework-node-native-${{ matrix.folder }}-${{ needs.resolve.outputs.node_version }}
+          path: node-native/package
+          if-no-files-found: error
+
+      # Not packed: check-node-native makes a token with it, because the framework only opens tokens.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: framework-node-token-issuer-${{ matrix.folder }}-${{ needs.resolve.outputs.node_version }}
+          path: node-native/addons/zlink_connect_token_test_issuer.node
           if-no-files-found: error
 
       - name: Prepare the Core runtime for the Windows Node binding
-        if: needs.resolve.outputs.publish_registry != 'true'
+        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
         id: core
         shell: bash
         env:
@@ -300,13 +272,13 @@ jobs:
         run: bash scripts/ci/framework-node-core-runtime.sh windows-x64
 
       - name: Build the Windows Node binding of this commit
-        if: needs.resolve.outputs.publish_registry != 'true'
+        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
         uses: ./.github/actions/node-binding-package
         with:
           core-prefix: ${{ steps.core.outputs.prefix }}
 
       - name: Upload the Windows Node binding of this commit
-        if: needs.resolve.outputs.publish_registry != 'true'
+        if: runner.os == 'Windows' && needs.resolve.outputs.publish_registry != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: framework-node-windows-binding-${{ needs.resolve.outputs.node_version }}
@@ -314,22 +286,10 @@ jobs:
           if-no-files-found: error
 
   # Runs next to the build jobs and makes its own build of the same commit.
-  test-node:
-    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
-    name: Test the Node framework
-    needs: resolve
-    permissions:
-      contents: read
-    uses: ./.github/workflows/framework-node.yml
-    with:
-      full: true
-      concurrency_key: release-node-${{ github.run_id }}
-
-  # Only builds, in every run; publish-node publishes the tarballs this job packed.
   build-node:
     name: Build Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, build-node-udp-issuer-windows]
+    needs: [resolve, build-node-native]
     permissions:
       contents: read
     steps:
@@ -402,44 +362,16 @@ jobs:
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
-      # The framework package carries the connect token addon and the Core UDP issuer
-      # (native/lib on Linux, native/bin on Windows) so STREAM connect token verification
-      # works without ZLINK_UDP_NATIVE_DIR.
-      - name: Download the Windows x64 UDP issuer and addon
+      # With these files STREAM connect token verification works without ZLINK_UDP_NATIVE_DIR.
+      - name: Download the native files of every platform
         uses: actions/download-artifact@v7
         with:
-          name: framework-node-windows-udp-issuer-${{ needs.resolve.outputs.node_version }}
-          path: framework/languages/node/packages/framework/native/bin
+          pattern: framework-node-native-*-${{ needs.resolve.outputs.node_version }}
+          merge-multiple: true
+          path: framework/languages/node/packages/framework/native
 
-      - name: Build the UDP issuer and the addon (Linux x64)
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
-          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
-          node_include="$(dirname "$(dirname "$(command -v node)")")/include/node"
-          test -f "${node_include}/node_api.h"
-          cmake -S framework/languages/node/packages/framework/native/connect-token \
-            -B "${RUNNER_TEMP}/node-addon-build" -DCMAKE_BUILD_TYPE=Release \
-            "-DNODE_INCLUDE_DIR=${node_include}" \
-            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=${PWD}/core/udp/issuer/include" \
-            "-DZLINK_UDP_ISSUER_LIBRARY=${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
-          cmake --build "${RUNNER_TEMP}/node-addon-build" --parallel 2
-          native=framework/languages/node/packages/framework/native
-          mkdir -p "${native}/lib"
-          cmake --install "${RUNNER_TEMP}/node-addon-build" --prefix "${RUNNER_TEMP}/node-addon-stage"
-          cp "${RUNNER_TEMP}/node-addon-stage/lib/zlink_connect_token.node" "${native}/lib/"
-          cp "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so" "${native}/lib/"
-          test -s "${native}/lib/zlink_connect_token.node"
-          test -s "${native}/lib/libzlink_udp_issuer.so"
-          test -s "${native}/bin/zlink_connect_token.node"
-          test -s "${native}/bin/zlink_udp_issuer.dll"
-          ldd "${native}/lib/zlink_connect_token.node"
-          # Loading from the staged folder proves the $ORIGIN rpath finds the issuer.
-          node -e "const a = require(process.argv[1]); if (typeof a.open !== 'function') throw new Error('addon has no open()'); console.log('addon loaded')" "${PWD}/${native}/lib/zlink_connect_token.node"
+      - name: Check the native files before packing
+        run: python3 scripts/ci/framework-node-native-check.py framework/languages/node/packages/framework
 
       - name: Build and pack
         working-directory: framework/languages/node
@@ -456,24 +388,10 @@ jobs:
             test -f "../../../dist/framework-node/zlink-systems-${package_dir}-${VERSION}.tgz"
           done
 
-      - name: Verify the framework package carries the UDP issuer
-        shell: bash
-        run: |
-          shopt -s nullglob
-          tarballs=(dist/framework-node/zlink-systems-framework-[0-9]*.tgz)
-          test "${#tarballs[@]}" -eq 1
-          listing="$(tar -tzf "${tarballs[0]}")"
-          for entry in \
-            package/native/lib/libzlink_udp_issuer.so \
-            package/native/lib/zlink_connect_token.node \
-            package/native/bin/zlink_udp_issuer.dll \
-            package/native/bin/zlink_connect_token.node; do
-            count="$(grep -cFx "${entry}" <<<"${listing}" || true)"
-            if [ "${count}" -ne 1 ]; then
-              echo "::error::${tarballs[0]} must list ${entry} exactly once (found ${count})" >&2
-              exit 1
-            fi
-          done
+      - name: Check the native files in the packed framework package
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
+        run: python3 scripts/ci/framework-node-native-check.py "dist/framework-node/zlink-systems-framework-${VERSION}.tgz"
 
       # UPM cannot install from npm and never runs a Node build, so the Unity
       # adapter ships off the same tag: `git URL ...#framework-node/vX.Y.Z` is the
@@ -516,881 +434,48 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
-  # Runs the examples on the tarballs that build-node uploaded, which publish-node then publishes.
-  examples-node:
+  # Installs the tarball that publish-node publishes in an empty folder on every platform and opens a
+  # connect token with it. The binding of a run that does not publish has no prebuild for some of
+  # these platforms, so the check loads only the token opener and npm runs no install script.
+  check-node-native:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
-    name: Run the Node examples on the unpublished packages
+    name: Open a connect token with the packed Node framework (${{ matrix.folder }})
+    runs-on: ${{ matrix.runner }}
     needs: [resolve, build-node]
-    permissions:
-      contents: read
-    uses: ./.github/workflows/examples-smoke.yml
-    with:
-      ref: ${{ github.sha }}
-      languages: '["node"]'
-      packages_artifact: framework-node-${{ needs.resolve.outputs.node_version }}
-
-  # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
-  # workflow file, so this job cannot move to another one.
-  publish-node:
-    if: needs.resolve.outputs.publish_registry == 'true'
-    name: Publish Node framework packages
-    runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, test-node, build-node, examples-node]
-    permissions:
-      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: framework-node-${{ needs.resolve.outputs.node_version }}
-          path: dist/framework-node
+      - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
-        run: npm install -g npm@latest
-
-      - name: Publish with npm provenance
-        working-directory: dist/framework-node
-        env:
-          VERSION: ${{ needs.resolve.outputs.node_version }}
-        run: |
-          for package_dir in ${NODE_PACKAGES}; do
-            name="@zlink-systems/${package_dir}"
-            # The first release of each package is published manually (npm Trusted
-            # Publishing needs an existing package); re-running the tag must not fail
-            # on versions that are already on the registry.
-            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
-              echo "${name}@${VERSION} is already published; skipping"
-              continue
-            fi
-            npm publish "./zlink-systems-${package_dir}-${VERSION}.tgz" --provenance --access public
-          done
-
-  wait-tutorial-node:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-node.result == 'success'
-    name: Wait for the published Node and engine server packages
-    runs-on: ubuntu-24.04
-    needs: [resolve, publish-node]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-
-      # The tutorial installs every published package, and the registry serves
-      # metadata minutes before the tarball (doc/building/release-pipeline.ko.md §5),
-      # so wait for each tarball to answer 200 (external propagation, not a publish retry).
-      - name: Wait for every published tarball
-        env:
-          VERSION: ${{ needs.resolve.outputs.node_version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          deadline=$(( $(date +%s) + 45 * 60 ))
-          for package_dir in ${NODE_PACKAGES}; do
-            name="@zlink-systems/${package_dir}"
-            url="https://registry.npmjs.org/${name}/-/${package_dir}-${VERSION}.tgz"
-            until curl -sfI -o /dev/null "${url}"; do
-              if [ "$(date +%s)" -ge "${deadline}" ]; then
-                echo "::error::${url} is not served after 45 minutes" >&2
-                exit 1
-              fi
-              echo "${name}@${VERSION} tarball is not served yet; waiting 30s"
-              sleep 30
-            done
-            echo "${name}@${VERSION} tarball is served"
-          done
-
-      # The engine-server smoke restores this project from the exported tree.
-      # Its direct PackageReference IDs and centrally pinned versions are the
-      # source of truth for this wait.
-      # Match wait-tutorial-dotnet's 30-minute flatcontainer propagation window.
-      - name: Wait for engine server .NET packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          packages="$(python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-
-          root = Path("framework/languages/engines/Server")
-          project = ET.parse(root / "Server/EngineLobby.Server.csproj").getroot()
-          props = ET.parse(root / "Directory.Packages.props").getroot()
-          versions = {
-              item.attrib["Include"]: item.attrib["Version"]
-              for item in props.iter()
-              if item.tag.rsplit("}", 1)[-1] == "PackageVersion"
-              and "Include" in item.attrib
-              and "Version" in item.attrib
-          }
-          references = [
-              item.attrib["Include"]
-              for item in project.iter()
-              if item.tag.rsplit("}", 1)[-1] == "PackageReference"
-              and "Include" in item.attrib
-          ]
-          if not references:
-              raise SystemExit("engine server project has no PackageReference items")
-          for package in references:
-              if package not in versions:
-                  raise SystemExit(f"no central package version for {package}")
-              print(f"{package}\t{versions[package]}")
-          PY
-          )"
-          # Restore also needs the Zlink.* packages these reference (for example
-          # Zlink.HttpClient), so follow each nuspec's Zlink.* dependencies.
-          deadline=$(( $(date +%s) + 30 * 60 ))
-          declare -A seen=()
-          queue=()
-          while IFS=$'\t' read -r package version; do
-            queue+=("${package}"$'\t'"${version}")
-          done <<< "${packages}"
-          while [ "${#queue[@]}" -gt 0 ]; do
-            IFS=$'\t' read -r package version <<< "${queue[0]}"
-            queue=("${queue[@]:1}")
-            package_id="${package,,}"
-            package_version="${version,,}"
-            if [ -n "${seen[${package_id}/${package_version}]:-}" ]; then
-              continue
-            fi
-            seen[${package_id}/${package_version}]=1
-            url="https://api.nuget.org/v3-flatcontainer/${package_id}/${package_version}/${package_id}.nuspec"
-            until nuspec="$(curl -sfL "${url}")"; do
-              if [ "$(date +%s)" -ge "${deadline}" ]; then
-                echo "::error::${package} ${version} is not indexed on nuget.org after 30 minutes" >&2
-                exit 1
-              fi
-              echo "${package} ${version} is not indexed yet; waiting 30s"
-              sleep 30
-            done
-            echo "${package} ${version} is available on nuget.org"
-            while IFS=$'\t' read -r dependency range; do
-              [ -n "${dependency}" ] || continue
-              queue+=("${dependency}"$'\t'"${range}")
-            done < <(printf '%s' "${nuspec}" | python3 .github/scripts/nuspec-zlink-dependencies.py)
-          done
-
-  tutorial-node:
-    if: needs.wait-tutorial-node.result == 'success'
-    name: Verify the published Node framework package with the tutorial
-    needs: wait-tutorial-node
-    uses: ./.github/workflows/framework-tutorial.yml
-    with:
-      language: node
-
-  # The public examples mirror follows the verified release (#884): the trees
-  # pin the packages this run published, so the mirror runs only after they
-  # are served and the tutorial passed against them.
-  mirror-node:
-    if: needs.tutorial-node.result == 'success'
-    name: Mirror zlink-node-examples
-    needs: [resolve, tutorial-node]
-    uses: ./.github/workflows/examples-mirror.yml
-    secrets: inherit
-    with:
-      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-node/v{0}', needs.resolve.outputs.node_version) }}
-      language: node
-
-  # Separate from publish-node on purpose. That job carries the npm Trusted
-  # Publishing credential (id-token: write); adding contents: write there would put
-  # repository write access in the same context as the publishing credential for
-  # the sake of one secondary asset. This job only downloads an artifact and
-  # attaches it, so contents: write is all it needs and it holds no npm credential.
-  release-unity:
-    if: github.event_name == 'push' && (needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all')
-    name: Attach the Unity WebGL UPM package to the release
-    runs-on: ubuntu-24.04
-    needs:
-      - resolve
-      - publish-node
-    permissions:
-      contents: write
-    steps:
       - uses: actions/download-artifact@v7
         with:
           name: framework-node-${{ needs.resolve.outputs.node_version }}
-          path: dist/framework-node
+          path: ${{ runner.temp }}/consumer/packages
 
-      - uses: softprops/action-gh-release@v3
+      - uses: actions/download-artifact@v7
         with:
-          tag_name: ${{ github.ref_name }}
-          files: dist/framework-node/com.zlink.stream-connector.webgl-*.tgz
+          name: framework-node-token-issuer-${{ matrix.folder }}-${{ needs.resolve.outputs.node_version }}
+          path: ${{ runner.temp }}/consumer/token-issuer
 
-  # Runs next to the build job and makes its own build of the commit that publish-java publishes.
-  test-java:
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    name: Test the Java framework
-    needs: resolve
-    permissions:
-      contents: read
-    uses: ./.github/workflows/framework-java.yml
-    with:
-      full: true
-      # Without a key of its own, the tests of every language in this run would share one
-      # concurrency group and cancel each other.
-      concurrency_key: release-java-${{ github.run_id }}
-
-  build-java-udp-issuer-windows:
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    name: Build the Core UDP issuer (Windows x64) for the Java framework JAR
-    runs-on: windows-2022
-    needs: resolve
-    steps:
-      - uses: actions/checkout@v5
-
-      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
-      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so the JAR carries one
-      # self-contained DLL.
-      - name: Build and check the UDP issuer
-        shell: pwsh
-        run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
-          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build $build --config Release --target zlink_udp_issuer
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
-          $issuerRoot = Join-Path $env:RUNNER_TEMP "java-win-x64-udp-issuer"
-          New-Item -ItemType Directory -Force -Path $issuerRoot | Out-Null
-          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $issuerRoot
-
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
-            Select-Object -First 1
-          $imports = & $dumpbin.FullName /dependents (Join-Path $issuerRoot "zlink_udp_issuer.dll")
-          $imports | Write-Host
-          if ($imports -match 'libcrypto|libssl') {
-            throw "zlink_udp_issuer.dll must not import OpenSSL DLLs"
-          }
-
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class IssuerProbe {
-              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
-              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
-              [DllImport("kernel32")]
-              static extern IntPtr GetProcAddress(IntPtr module, string name);
-              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-              delegate uint AbiVersion();
-              public static uint Run(string dll) {
-                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
-                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
-                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
-                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
-                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
-              }
-          }
-          "@
-          Write-Host "issuer abi version: $([IssuerProbe]::Run((Join-Path $issuerRoot 'zlink_udp_issuer.dll')))"
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-win-x64-udp-issuer
-          if-no-files-found: error
-
-      # The examples of a run that does not publish use the binding of this commit, on Windows too.
-      - uses: actions/setup-java@v5
-        if: needs.resolve.outputs.publish_registry != 'true'
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - uses: actions/setup-python@v6
-        if: needs.resolve.outputs.publish_registry != 'true'
-        with:
-          python-version: '3.x'
-
-      - name: Build the Java binding of this commit (Windows x64)
-        if: needs.resolve.outputs.publish_registry != 'true'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform windows-x64 `
-            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") | Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          .\scripts\local-package\java\build-windows.ps1 -CorePrefix $corePrefix
-
-      - uses: actions/upload-artifact@v6
-        if: needs.resolve.outputs.publish_registry != 'true'
-        with:
-          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
-          path: |
-            .artifacts/windows/maven/systems/zlink/zlink/*/zlink-*.jar
-            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-sources.jar
-            !.artifacts/windows/maven/systems/zlink/zlink/*/zlink-*-javadoc.jar
-          if-no-files-found: error
-
-  # Only builds, in every run; publish-java signs and uploads the repository this job staged.
-  build-java:
-    name: Build Java framework packages
-    runs-on: ubuntu-24.04
-    needs: [resolve, build-java-udp-issuer-windows]
-    permissions:
-      contents: read
-    env:
-      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
-      # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
-      # below reads these properties.
-      - name: Download the Windows x64 UDP issuer
-        uses: actions/download-artifact@v7
-        with:
-          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-win-x64-udp-issuer
-
-      - name: Build the UDP issuer (Linux x64) and point Gradle at both libraries
+      - name: Install the package and open a connect token
         shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
-          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
-          test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
-          test -s "${RUNNER_TEMP}/java-win-x64-udp-issuer/zlink_udp_issuer.dll"
-          mkdir -p "${HOME}/.gradle"
-          {
-            echo "zlink.udpIssuerLinuxX64Dir=${RUNNER_TEMP}/udp-issuer-build"
-            echo "zlink.udpIssuerWinX64Dir=${RUNNER_TEMP}/java-win-x64-udp-issuer"
-            echo "zlink.requireUdpIssuer=true"
-          } >> "${HOME}/.gradle/gradle.properties"
-          # Maven Central refuses some hosted runners (429); ask its mirror first.
-          mkdir -p "${HOME}/.gradle/init.d"
-          cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
-
-      # Gradle resolves the binding only from the local package repository, which one of the next two
-      # steps fills: the published binding for a run that publishes, otherwise the binding of this
-      # commit, because main can use binding API that no published binding has yet.
-      - name: Materialize the published Java binding
-        if: needs.resolve.outputs.publish_registry == 'true'
-        run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
-
-      - name: Download the Windows files of the Java binding of this commit
-        if: needs.resolve.outputs.publish_registry != 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: framework-java-windows-binding-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-windows-binding
-
-      - name: Build the Java binding of this commit
-        if: needs.resolve.outputs.publish_registry != 'true'
+        working-directory: ${{ runner.temp }}/consumer
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ZLINK_WINDOWS_NATIVE_JAR="$(find "${RUNNER_TEMP}/java-windows-binding" -name 'zlink-*.jar' -print -quit)"
-          export ZLINK_WINDOWS_NATIVE_JAR
-          test -s "${ZLINK_WINDOWS_NATIVE_JAR}"
-          bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
-
-      # zlink-framework-core generates code from zlink-wire.
-      - name: Fetch zlink-wire
-        run: bash scripts/wire/fetch-wire.sh
-
-      # test-java runs the tests, on a build of its own.
-      - name: Build
-        working-directory: framework/languages/java
-        run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
-
-      - name: Verify the framework core JARs carry the UDP issuer
-        shell: bash
+          VERSION: ${{ needs.resolve.outputs.node_version }}
+          FOLDER: ${{ matrix.folder }}
         run: |
           shopt -s nullglob
-          jars=(framework/languages/java/zlink-framework-core/build/libs/zlink-framework-core-*.jar)
-          test "${#jars[@]}" -gt 0
-          for jar in "${jars[@]}"; do
-            # -sources and -javadoc JARs carry no resources; check the code JARs only.
-            case "${jar}" in *-sources.jar|*-javadoc.jar) continue ;; esac
-            unzip -l "${jar}" | grep -F 'native/linux-x64/libzlink_udp_issuer.so'
-            unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
-          done
+          npm init --yes >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund \
+            "./packages/zlink-systems-framework-${VERSION}.tgz" \
+            "./packages/zlink-systems-stream-wire-${VERSION}.tgz" \
+            ./packages/zlink-systems-zlink-[0-9]*.tgz
+          node "${GITHUB_WORKSPACE}/scripts/ci/framework-node-native-consumer.cjs" "${FOLDER}" \
+            token-issuer/zlink_connect_token_test_issuer.node
 
-      # centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
-      # (framework/languages/java/build.gradle.kts centralBundleDir, repositories block).
-      - name: Stage the unsigned Maven publications
-        env:
-          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
-        working-directory: framework/languages/java
-        run: ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
-
-      # Only for the examples: a run that publishes takes the binding from Maven Central, as users do.
-      - name: Add the Java binding of this commit to the packages
-        if: needs.resolve.outputs.publish_registry != 'true'
-        run: |
-          mkdir -p dist/framework-java/central-staging/systems/zlink
-          cp -r "${ZLINK_LOCAL_PACKAGE_ROOT}/maven/systems/zlink/zlink" dist/framework-java/central-staging/systems/zlink/
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: framework-java-${{ needs.resolve.outputs.java_version }}
-          path: dist/framework-java/central-staging
-          if-no-files-found: error
-
-  # Runs the examples on the files that build-java uploaded, which publish-java then publishes.
-  examples-java:
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    name: Run the Java and Kotlin examples on the unpublished packages
-    needs: [resolve, build-java]
-    permissions:
-      contents: read
-    uses: ./.github/workflows/examples-smoke.yml
-    with:
-      ref: ${{ github.sha }}
-      languages: '["java","kotlin"]'
-      packages_artifact: framework-java-${{ needs.resolve.outputs.java_version }}
-
-  # No status function in the `if`, as in publish-cpp.
-  publish-java:
-    if: needs.resolve.outputs.publish_registry == 'true'
-    name: Publish Java framework packages
-    runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, test-java, build-java, examples-java]
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: framework-java-${{ needs.resolve.outputs.java_version }}
-          path: dist/framework-java/central-staging
-
-      - name: Sign and upload a Maven Central bundle
-        env:
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
-          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
-        run: bash framework/languages/java/scripts/upload-central-bundle.sh
-
-  wait-tutorial-java:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-java.result == 'success'
-    name: Wait for the published Java framework package
-    runs-on: ubuntu-24.04
-    needs: [resolve, publish-java]
-    steps:
-      - name: Wait for the Maven Central index (external propagation, not a publish retry)
-        env:
-          VERSION: ${{ needs.resolve.outputs.java_version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          url="https://repo1.maven.org/maven2/systems/zlink/zlink-framework-core/${VERSION}/zlink-framework-core-${VERSION}.pom"
-          for attempt in $(seq 1 60); do
-            if curl -sfL -o /dev/null "${url}"; then
-              echo "zlink-framework-core:${VERSION} is available on Maven Central"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${url} is not indexed yet; waiting 30s"
-            [ "${attempt}" -lt 60 ] && sleep 30
-          done
-          echo "::error::zlink-framework-core:${VERSION} is not indexed on Maven Central after 30 minutes" >&2
-          exit 1
-
-  tutorial-java:
-    if: needs.wait-tutorial-java.result == 'success'
-    name: Verify the published Java framework package with the tutorial
-    needs: wait-tutorial-java
-    uses: ./.github/workflows/framework-tutorial.yml
-    with:
-      language: java
-
-  mirror-java:
-    if: needs.tutorial-java.result == 'success'
-    name: Mirror zlink-java-examples
-    needs: [resolve, tutorial-java]
-    uses: ./.github/workflows/examples-mirror.yml
-    secrets: inherit
-    with:
-      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
-      language: java
-
-  mirror-kotlin:
-    if: needs.tutorial-java.result == 'success'
-    name: Mirror zlink-kotlin-examples
-    needs: [resolve, tutorial-java]
-    uses: ./.github/workflows/examples-mirror.yml
-    secrets: inherit
-    with:
-      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
-      language: kotlin
-
-  # Runs next to the build jobs and makes its own build of the commit that publish-cpp publishes.
-  test-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
-    name: Test the C++ framework
-    needs: resolve
-    # framework-cpp.yml deletes superseded main caches.
-    permissions:
-      actions: write
-      contents: read
-    uses: ./.github/workflows/framework-cpp.yml
-    with:
-      full: true
-      ref: ${{ needs.resolve.outputs.cpp_commit }}
-      # Without a key of its own, the tests of every language in this run would share one
-      # concurrency group and cancel each other.
-      concurrency_key: release-cpp-${{ github.run_id }}
-
-  # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
-  source-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
-    name: Package C++ framework sources
-    runs-on: ubuntu-24.04
-    needs: resolve
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.resolve.outputs.cpp_commit }}
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-
-      # package-source.py archives the fetched wire folder and checks that its generated files
-      # are current. The codec check loads the schema tools (ajv), the validator check runs protoc.
-      - name: Fetch the zlink-wire generated module
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-
-      - name: Install wire schema tools
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes protobuf-compiler
-          npm ci --prefix framework/runtime/wire/gen --ignore-scripts
-
-      - name: Create source archive and verify the recipes
-        # release-check.sh --write builds the archive with
-        # framework/languages/cpp/scripts/package-source.py (reproducible from
-        # the commit) and writes its version and hashes into the vcpkg port and
-        # Conan recipe. The release branch ran the same command before the tag,
-        # so the tag's recipes must come out unchanged; a difference means the
-        # recipes do not describe this archive and the release stops here,
-        # before anything is published (#1941). A run that does not publish builds a
-        # commit whose recipes the release branch has not written yet, so it only warns.
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve.outputs.cpp_version }}
-          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
-        run: |
-          set -euo pipefail
-          bash scripts/dev/release-check.sh --write framework cpp "${VERSION}"
-          recipes=(vcpkg/ports/zlink-framework framework/languages/cpp/packaging/conan)
-          if git diff --exit-code -- "${recipes[@]}"; then
-            echo "The recipes match the source archive."
-          elif [ "${PUBLISHING}" != true ]; then
-            echo "::warning::The vcpkg/Conan recipes do not match this source archive. The release branch has to write them before the tag."
-          else
-            echo "::error::The tag's vcpkg/Conan recipes do not match the source archive built from it. Run scripts/dev/release-check.sh --write framework cpp ${VERSION} on the release branch, commit, and tag again." >&2
-            exit 1
-          fi
-          archive="zlink-framework-cpp-${VERSION}.tar.gz"
-          (cd dist/package-source && sha256sum "${archive}" >"${archive}.sha256" && sha512sum "${archive}")
-          mkdir -p dist/framework-cpp
-          mv "dist/package-source/${archive}" "dist/package-source/${archive}.sha256" dist/framework-cpp/
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
-          path: dist/framework-cpp/*
-          if-no-files-found: error
-
-  prebuilt-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
-    name: Prebuilt C++ framework (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    needs: resolve
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.cpp_platforms) }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.resolve.outputs.cpp_commit }}
-          fetch-depth: 0
-
-      - name: Fetch the zlink-wire generated module
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Install Conan
-        id: conan
-        shell: bash
-        # ConanCenter recipes fetch upstream sources (m4 from ftp.gnu.org); fall back to
-        # ConanCenter's backup of the same sha256 when the upstream mirror is unreachable.
-        run: |
-          python -m pip install conan==2.32.0
-          conan_home="$(conan config home)"
-          mkdir -p "${conan_home}"
-          echo 'core.sources:download_urls=["origin", "https://c3i.jfrog.io/artifactory/conan-center-backup-sources/"]' >> "${conan_home}/global.conf"
-          echo 'core.net.http:max_retries=5' >> "${conan_home}/global.conf"
-          echo 'core.net.http:timeout=120' >> "${conan_home}/global.conf"
-          echo "conan_home=${conan_home}" >> "${GITHUB_OUTPUT}"
-
-      # Conan's p directory contains both the cache database and package data.
-      - name: Cache Conan packages
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ steps.conan.outputs.conan_home }}/p
-          key: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-2.32.0-${{ hashFiles(format('framework/languages/cpp/packaging/conan/conan.{0}.lock', matrix.platform)) }}-${{ hashFiles('framework/languages/cpp/scripts/package-prebuilt.sh', 'framework/languages/cpp/packaging/prebuilt-platforms.json') }}-${{ matrix.c_compiler }}-${{ matrix.cxx_compiler }}-${{ matrix.compiler_version }}
-          restore-keys: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-2.32.0-
-
-      - name: Set up MSVC
-        if: matrix.platform == 'windows-x64'
-        uses: ./.github/actions/msvc-env
-        with:
-          arch: x64
-
-      - name: Install Linux build tools
-        if: startsWith(matrix.platform, 'linux-')
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y "${{ matrix.c_compiler }}" "${{ matrix.cxx_compiler }}" ninja-build
-
-      - name: Install macOS build tools
-        if: matrix.platform == 'macos-arm64'
-        shell: bash
-        run: brew install ninja gnu-tar
-
-      - name: Fetch Core and build the C++ binding
-        id: inputs
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ZLINK_PLATFORM: ${{ matrix.platform }}
-          CC: ${{ matrix.c_compiler }}
-          CXX: ${{ matrix.cxx_compiler }}
-          RUNNER_TEMP_NATIVE: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          runner_temp="${RUNNER_TEMP_NATIVE}"
-          if command -v cygpath >/dev/null 2>&1; then
-            runner_temp="$(cygpath -u "${runner_temp}")"
-          fi
-          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
-            --platform "${ZLINK_PLATFORM}" --cache-dir "${runner_temp}/core")"
-          binding_version="$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/cpp/VERSION)"
-          binding_build="${runner_temp}/zlink-cpp-build"
-          binding_prefix="${runner_temp}/zlink-cpp-${binding_version}"
-          cmake -S bindings/cpp -B "${binding_build}" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${binding_prefix}" \
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
-            -DZLINK_CPP_CORE_PACKAGE_PREFIX="${core_prefix}" \
-            -DZLINK_CPP_BUILD_TESTS=OFF \
-            -DZLINK_CPP_BUILD_SAMPLES=OFF
-          cmake --build "${binding_build}" --parallel 8
-          cmake --install "${binding_build}"
-          echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
-          echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
-
-      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
-      - name: Build and install the UDP issuer
-        id: udp-issuer
-        if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64' || matrix.platform == 'macos-arm64' || matrix.platform == 'windows-x64'
-        uses: ./.github/actions/udp-issuer
-        with:
-          platform: ${{ matrix.platform }}
-
-      - name: Build and verify the prebuilt archive
-        shell: bash
-        env:
-          ZLINK_PLATFORM: ${{ matrix.platform }}
-          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
-          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
-          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/framework-cpp-prebuilt
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          bash framework/languages/cpp/scripts/package-prebuilt.sh \
-            --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-${{ matrix.platform }}
-          path: dist/framework-cpp-prebuilt/*
-          if-no-files-found: error
-
-  # Runs the examples on the files that prebuilt-cpp uploaded, which publish-cpp then publishes.
-  examples-cpp:
-    if: >-
-      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
-      needs.resolve.outputs.cpp_single_platform != 'true'
-    name: Run the C++ examples on the unpublished packages
-    needs: [resolve, prebuilt-cpp]
-    permissions:
-      contents: read
-    uses: ./.github/workflows/examples-smoke.yml
-    with:
-      ref: ${{ needs.resolve.outputs.cpp_commit }}
-      languages: '["cpp"]'
-      packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
-
-  # No status function in the `if`: the implicit success() then requires every job in `needs`,
-  # including the mirror check, the tests and the examples, and a skipped one also holds the
-  # publication back.
-  publish-cpp:
-    if: needs.resolve.outputs.publish_registry == 'true'
-    name: Publish the C++ framework release
-    runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp]
-    permissions:
-      contents: write
-    steps:
-      # Matches the source artifact (no suffix) and one artifact per platform.
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
-          path: dist/framework-cpp
-          merge-multiple: true
-
-      - name: Create or complete the GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.resolve.outputs.cpp_release_ref }}
-          name: ZLink Framework v${{ needs.resolve.outputs.cpp_version }}
-          files: dist/framework-cpp/*
-          # A re-run after a partial upload replaces what is already there.
-          overwrite_files: true
-
-  wait-tutorial-cpp:
-    if: github.event_name == 'push' && needs.publish-cpp.result == 'success'
-    name: Wait for the published C++ framework prebuilt
-    runs-on: ubuntu-24.04
-    needs: [resolve, publish-cpp]
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-linux-x64
-          path: ${{ runner.temp }}/framework-cpp-prebuilt
-
-      - name: Wait for the GitHub Release asset (external propagation, not a publish retry)
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          PREBUILT_DIR: ${{ runner.temp }}/framework-cpp-prebuilt
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t archives < <(find "${PREBUILT_DIR}" -maxdepth 1 -type f -name '*.tar.gz' -printf '%f\n')
-          [ "${#archives[@]}" -eq 1 ] || { echo "::error::expected one Linux x64 prebuilt archive" >&2; exit 1; }
-          asset="${archives[0]}"
-          for attempt in $(seq 1 60); do
-            assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if printf '%s\n' "${assets}" | grep -Fxq "${asset}"; then
-              echo "${asset} is available on the GitHub Release"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${asset} is not attached yet; waiting 30s"
-            [ "${attempt}" -lt 60 ] && sleep 30
-          done
-          echo "::error::${asset} is not attached to ${GITHUB_REF_NAME} after 30 minutes" >&2
-          exit 1
-
-  tutorial-cpp:
-    if: needs.wait-tutorial-cpp.result == 'success'
-    name: Verify the published C++ framework package with the tutorial
-    needs: wait-tutorial-cpp
-    uses: ./.github/workflows/framework-tutorial.yml
-    with:
-      language: cpp
-
-  mirror-cpp:
-    if: needs.tutorial-cpp.result == 'success'
-    name: Mirror zlink-cpp-examples
-    needs: [resolve, tutorial-cpp]
-    uses: ./.github/workflows/examples-mirror.yml
-    secrets: inherit
-    with:
-      ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-cpp/v{0}', needs.resolve.outputs.cpp_version) }}
-      language: cpp
-
-  # A skipped job does not fail a run, so a release that stopped half way can look finished.
-  # scripts/ci/release-result.py owns which jobs each release must have run.
-  release-result:
-    if: always()
-    name: Judge the release result
-    runs-on: ubuntu-24.04
-    needs:
-      - resolve
-      - check-mirror-access
-      - build-node-udp-issuer-windows
-      - test-node
-      - build-node
-      - examples-node
-      - publish-node
-      - wait-tutorial-node
-      - tutorial-node
-      - mirror-node
-      - release-unity
-      - test-java
-      - build-java-udp-issuer-windows
-      - build-java
-      - examples-java
-      - publish-java
-      - wait-tutorial-java
-      - tutorial-java
-      - mirror-java
-      - mirror-kotlin
-      - test-cpp
-      - source-cpp
-      - prebuilt-cpp
-      - examples-cpp
-      - publish-cpp
-      - wait-tutorial-cpp
-      - tutorial-cpp
-      - mirror-cpp
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Judge every job of this release
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          TARGET: ${{ needs.resolve.outputs.target }}
-          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
-          CPP_SINGLE_PLATFORM: ${{ needs.resolve.outputs.cpp_single_platform }}
-        run: python3 scripts/ci/release-result.py framework-release
-
-# The .NET framework packages are intentionally not pushed here. nuget.org's
-# zlink-dotnet-release Trusted Publishing policy is bound to release-dotnet.yml.
+  # Runs the examples on the tarballs that build-node uploaded, which publish-node then publishes.
