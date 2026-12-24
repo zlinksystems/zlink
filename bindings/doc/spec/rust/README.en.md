@@ -328,7 +328,7 @@ public crate items and re-exports.
   `submit() -> Result<(), SubmitError>` (lossy PUB semantics; under `ZLINK_PUB_OPT_NODROP`, a full
   subscriber immediately returns `Backpressured`).
 - A send Future progresses when the socket-local owner drains a Core `DONTWAIT` completion.
-  `submit_sync()` uses Core `NONE` admission. Future drop detaches only the waiter; a late completion
+  `submit_sync()` uses Core `NONE` admission. Dropping the Future after the submission was accepted detaches only the waiter; a late completion
   releases completion operation state and the native payload.
 - PUB/XPUB `publish` and ROUTER reply retain separate synchronous operation contracts. The raw
   ROUTER/`Received` reply terminal is the one-shot
@@ -550,7 +550,7 @@ Public Spot/Actor shapes are defined by [Framework API](../../../../framework/do
 Rust package information follows its [distribution metadata](../../../rust/Cargo.toml); the Core ABI version follows [Core release metadata](../../../../VERSION).
 
 Rust provides `submit_sync()` returning a blocking `Result` and `submit()` returning a result object (`Result<SendSubmission>`/`Result<RequestSubmission>`: `result` and a boxed `admitted` future, plus a `reply` future for a request).
-Completion-wait lifetime ends through Future drop or executor task abort.
+Completion-wait lifetime ends through Future drop or executor task abort. **In Rust, dropping the Future is the cancellation.** A request is cancelled when both `admitted` and `reply` are dropped; dropping only one lets the request continue. When `admitted` is dropped and only `reply` is awaited, `reply` carries on the resubmission, and when only `reply` is dropped, `admitted` does. The Future that carries it on also has to be polled to make progress. A send is cancelled when `admitted` is dropped. Cancelling an operation that waits for resubmission also withdraws its transmission ([async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation)).
 
 Native completion IDs, `user_context`, and raw drain are not public APIs.
 Submission results follow the [common result projection](../README.en.md#submit-result-projection);

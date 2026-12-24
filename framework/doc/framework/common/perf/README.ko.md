@@ -965,8 +965,8 @@ Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이�
   `receive-thread`를 적는다. Framework와 같은 모양인 `workers`를 기본으로 두고, 그것이 뚜렷하게 느릴 때만
   `receive-thread`를 쓴다. 비교 측정은 적은 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게
   나온 값을 고르게 되기 때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
-- **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본
-  Application job queue 한도와 같다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
+- **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본 profile이
+  프로세서마다 잡는 job 수에서 가져온 값이고, binding 측정만의 한도다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
   send에서 처리 속도가 아니라 받는 속도를 재게 된다.
 - **처리 스레드 수를 Framework의 worker 수에 맞추지 않는다.** Framework가 그 수를 줄여 느려졌을 때 binding도
   함께 느려져 회귀가 보이지 않기 때문이다.
@@ -1928,14 +1928,17 @@ Core budget과 process RSS는 서로 다른 값으로 판정한다.
 RouteMesh의 별도 Completion connection과 ClientServer의 single FIFO·HWM·PAUSED 차이는
 [Queue §3][queue]·[ClientServer §5][clientserver]에 대조하며 동일한 progress 보장을 요구하지 않는다.
 
-### 23.4 Application job queue manual 상한 선택
+### 23.4 Application job queue의 manual job 수 선택
 
-Manual 후보는 public status가 제공하는 permits-in-use sample 분포와 peak를 근거로 정한다.
+이 수는 상대에게 그만 보내라고 알리는 경계를 정한다. STREAM·PUB/SUB·Classic fanout은 셋의 기다리는 job과 미리 확보한 permit을
+합한 수가 여기에 닿으면 새로 받지 않으며, 이미 받은 record에서 생긴 job으로 이 수를 넘을 수 있다. RouteMesh와
+ClientServer가 받기를 멈추는 것은 job memory의 상한이고 설정하지 않는다. Manual 후보는 public status가 제공하는 `queued` sample
+분포와 peak를 근거로 정한다.
 값의 정의는 [Application job queue][queue]를 참조하며 active handler·async wait 수를 더하지 않는다.
 
 ```text
 candidateMaxQueuedApplicationJobs =
-    sampled permits-in-use percentile or observed burst peak
+    sampled queued percentile or observed burst peak
     + operator-selected safety margin
 ```
 
@@ -1955,8 +1958,8 @@ Steady와 burst 각각 throughput·p99·deadline miss·memory 조건을 만족�
 `lossless` workload에서만 missing/duplicate application delivery 0을 요구한다.
 Classic fanout은 ratio·subscriber별 count와 명시한 minDeliveryRatio로 판정한다.
 
-Observed public in-use/peak가 effective limit과 일치하는 범위인지 기록하고 capacity wait·pressure
-counter를 함께 보존한다. 내부 permit leak·source handoff 검증을 perf pass condition으로
+Observed public `queued`와 peak를 effective 값과 함께 기록하고(RouteMesh와 ClientServer에서는 effective 값보다 클 수 있다) capacity
+wait·pressure counter를 함께 보존한다. 내부 permit leak·source handoff 검증을 perf pass condition으로
 대체하지 않는다. 수집한 `zlink.host.core_hwm.*`, `zlink.host.application_job_queue.*`의 이름·
 단위·label은 [소유 metric 계약][metrics]에 맞춰 보존한다.
 

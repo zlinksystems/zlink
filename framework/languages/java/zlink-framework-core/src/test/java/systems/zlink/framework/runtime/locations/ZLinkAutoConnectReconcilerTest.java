@@ -10,6 +10,7 @@ import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.*;
 
 import java.time.Duration;
@@ -167,7 +168,7 @@ final class ZLinkAutoConnectReconcilerTest {
                                 initial.role(),
                                 "inproc://replacement",
                                 initial.weight(),
-                                initial.draining(),
+                                initial.hostState(),
                                 initial.generation(),
                                 initial.metadata(),
                                 initial.capabilities(),
@@ -423,7 +424,7 @@ final class ZLinkAutoConnectReconcilerTest {
                                 ZLinkLocationRole.ROUTER,
                                 "inproc://client-b",
                                 100,
-                                false,
+                                ZLinkFrameworkRuntimeState.SERVING,
                                 3,
                                 Map.of(),
                                 List.of(),
@@ -477,7 +478,7 @@ final class ZLinkAutoConnectReconcilerTest {
                 ZLinkLocationRole.ROUTER,
                 "inproc://" + name,
                 100,
-                false,
+                ZLinkFrameworkRuntimeState.SERVING,
                 9,
                 Map.of(),
                 List.of(),
