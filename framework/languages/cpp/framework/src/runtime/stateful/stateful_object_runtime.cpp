@@ -1033,6 +1033,24 @@ stateful_object_runtime_t::abort_membership_move_on_lane (const membership_token
 }
 
 
+task_t<stateful_error_t> stateful_object_runtime_t::record_membership_async (object_ref_t actor,
+                                                                             std::string spot_id)
+{
+    return _lane.run_task (
+      [this, actor = std::move (actor), spot_id = std::move (spot_id)] () -> stateful_error_t {
+          stateful_error_t error = stateful_error_t::none;
+          auto *record = find_record_locked (actor, error);
+          if (record == nullptr)
+              return error;
+          if (actor.kind != object_kind_t::actor)
+              return stateful_error_t::invalid;
+          if (state_on_lane (*record) == object_state_t::moving)
+              return stateful_error_t::moving;
+          record->membership = spot_id;
+          return stateful_error_t::none;
+      });
+}
+
 std::optional<std::string>
 stateful_object_runtime_t::actor_membership (const object_ref_t &actor) const
 {

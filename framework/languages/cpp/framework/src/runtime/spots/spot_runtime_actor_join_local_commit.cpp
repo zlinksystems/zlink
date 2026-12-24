@@ -252,6 +252,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 || member->state == runtime::actor_authority_state_t::closing)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership is sealed");
+            if (plan.previous_context
+                && snapshot->allocation.target.node_rid.value () != plan.node_rid)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Actor is owned by another MeshNode");
             if (commit_failure)
                 throw framework_exception_t (*commit_failure, "Actor membership commit conflicted");
             const auto kind = target_state.is_entry_spot ()
@@ -376,14 +380,19 @@ spot_node_runtime_t::commit_accepted_actor_join (
     }
     if (actor_transfer_marker_enabled ()) {
         emit_actor_transfer_marker ("location_committed", committed,
-                                    operation_id.empty () ? key : std::move (operation_id),
-                                    context.spot_id (), _state->node_rid);
+                                    operation_id.empty () ? key : operation_id, context.spot_id (),
+                                    _state->node_rid);
     }
 
     if (!created_entry_actor && admission.on_actor_joined) {
-        co_await target_state.run_serial_task ("spot-actor-joined", [&] {
-            return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
-        });
+        const auto joined =
+          co_await runtime::await_result (target_state.run_serial_task ("spot-actor-joined", [&] {
+              return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
+          }));
+        // The membership is committed: a callback failure is reported and the source still leaves.
+        if (!joined)
+            report_actor_join_failure (_state, committed, plan.target_spot_id, operation_id,
+                                       joined);
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};
