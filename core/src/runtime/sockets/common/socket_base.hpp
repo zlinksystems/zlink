@@ -1545,7 +1545,6 @@ class socket_base_t : public own_t,
     };
     completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
-      completion_submit_wait_context_t *wait_or_null_,
       std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_dealer_completion_submit_target (
       completion_submit_wait_context_t &wait_,
@@ -1562,20 +1561,15 @@ class socket_base_t : public own_t,
       void *admission_observer_userdata_,
       request_submit_selection_t *selection_out_,
       std::optional<socket_public_send_scope_t> &send_scope_);
-    //  Fixes the request's target and registers its wait in the current turn.
-    int commit_request_submit_target (
-      request_submit_selection_t *selection_,
-      routed_send_target_key_t *target_out_);
+    int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
       submit_timeout_budget_t &timeout_,
       request_submit_selection_t *selection_,
-      routed_send_target_key_t *target_out_,
       bool *owner_progress_held_);
     int wait_for_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       const request_submit_selection_t &selection_,
-      const routed_send_target_key_t &target_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
       submit_timeout_budget_t &timeout_,

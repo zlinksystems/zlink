@@ -1975,8 +1975,8 @@ enum class blocked_submitter_t
     router_send
 };
 
-const char kBlockedSubmitEndpoint[] = "inproc://submit-wait";
-
+// One blocked submitter and its peer. They use TCP when the context has an I/O
+// thread, and inproc when it has none.
 struct blocked_submit_pair_t
 {
     blocked_submit_pair_t (int io_threads_, blocked_submitter_t kind_, int timeout_ms_) :
@@ -1987,29 +1987,27 @@ struct blocked_submit_pair_t
     {
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                                zlink_ctx_set (get_test_context (), ZLINK_IO_THREADS, io_threads_));
-        const bool from_dealer = kind == blocked_submitter_t::dealer_request;
-        sender = test_context_socket (from_dealer ? ZLINK_SOCKET_DEALER : ZLINK_SOCKET_ROUTER);
+        sender = test_context_socket (from_dealer () ? ZLINK_SOCKET_DEALER : ZLINK_SOCKET_ROUTER);
         receiver = test_context_socket (ZLINK_SOCKET_ROUTER);
         set_routing_id_text (sender, "submit-wait-sender");
         set_routing_id_text (receiver, "submit-wait-receiver");
         if (has_completion_owner)
             TEST_ASSERT_TRUE (as_socket (sender)->acquire_completion_poller (&completion_owner));
-        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, kBlockedSubmitEndpoint));
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, kBlockedSubmitEndpoint));
-        pump ();
-        if (from_dealer)
-            (void) send_public_request (sender, "establish route");
-        else
-            (void) send_router_request_to (sender, rid, "establish route", NULL);
-        (void) receive_router_part_now (receiver);
+        if (io_threads_ == 0) {
+            strcpy (endpoint, "inproc://submit-wait");
+            TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, endpoint));
+        } else
+            bind_loopback_ipv4 (receiver, endpoint, sizeof (endpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, endpoint));
+        // Neither an unanswered request nor a DONTWAIT refusal may precede the
+        // tested submit: the target's removal ends both, and that wakes the
+        // submitter as well.
+        set_send_timeout (0);
+        wait_until_send_returns (ZLINK_SUBMIT_OK);
         TEST_ASSERT_EQUAL_INT (
           ZLINK_CONFIG_OK,
           zlink_socket_set_receive_flow_state (receiver, ZLINK_RECEIVE_FLOW_PAUSED));
-        pump ();
-        // A DONTWAIT refusal would leave a wait token, whose end wakes the
-        // submitter as well.
-        set_send_timeout (0);
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, submit ());
+        wait_until_send_returns (ZLINK_SUBMIT_BACKPRESSURED);
         set_send_timeout (timeout_ms_);
     }
 
@@ -2044,15 +2042,34 @@ struct blocked_submit_pair_t
         }
     }
 
-    zlink_submit_result_t submit ()
+    void wait_until_send_returns (zlink_submit_result_t expected_)
+    {
+        TEST_ASSERT_TRUE (zlink_test_wait_until_step (kBlockedSubmitMilliseconds, 1, [&] {
+            pump ();
+            return send () == expected_;
+        }));
+    }
+
+    bool from_dealer () const { return kind == blocked_submitter_t::dealer_request; }
+
+    zlink_submit_result_t send ()
     {
         zlink_msg_t part;
         init_part (&part, "blocked submit");
+        return from_dealer ()
+                 ? zlink_send (sender, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL)
+                 : zlink_send_rid (sender, &rid, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+    }
+
+    zlink_submit_result_t submit ()
+    {
         if (kind == blocked_submitter_t::router_send)
-            return zlink_send_rid (sender, &rid, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+            return send ();
+        zlink_msg_t part;
+        init_part (&part, "blocked submit");
         zlink_completion_id_t id = 0;
-        return zlink_request (sender, kind == blocked_submitter_t::router_request ? &rid : NULL,
-                              &part, 1, ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id);
+        return zlink_request (sender, from_dealer () ? NULL : &rid, &part, 1,
+                              ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id);
     }
 
     // A submitter sleeps on the submit progress condition when an I/O thread
@@ -2069,6 +2086,7 @@ struct blocked_submit_pair_t
 
     blocked_submitter_t kind;
     zlink_routing_id_t rid;
+    char endpoint[MAX_SOCKET_STRING];
     void *sender;
     void *receiver;
     int completion_owner;
@@ -2157,7 +2175,7 @@ void exercise_target_removal (int io_threads_, blocked_submitter_t kind_, bool b
     blocked_submit_pair_t pair (io_threads_, kind_, -1);
     blocked_submit_call_t call (pair);
     const bool sleeping = pair.wait_until_submitter_sleeps ();
-    const int removed = by_endpoint_ ? zlink_disconnect (pair.sender, kBlockedSubmitEndpoint)
+    const int removed = by_endpoint_ ? zlink_disconnect (pair.sender, pair.endpoint)
                                      : zlink_disconnect_rid (pair.sender, &pair.rid);
     const bool ended = call.finish ();
 
