@@ -4752,7 +4752,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             null,
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
-        bool registerCaptureInstanceSpot = false
+        bool registerCaptureInstanceSpot = false,
+        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null
     )
     {
         var services = new ServiceCollection();
@@ -4815,6 +4816,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     CaptureInstanceSpot.StableType,
                     static factory => factory.RecreateOnRelocation()
                 );
+            configureObjects?.Invoke(mesh, objects);
             if (registerTargetSpot)
                 objects.AddSpotFactory<BehaviorTargetSpot>(
                     spotType ?? SpotType,
@@ -5323,6 +5325,12 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource<Exception> PrepareFailure { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<ulong>? Command40DeadlineOverride { get; set; }
+
+    // Saved work that the source of this test cannot capture itself.
+    internal Func<
+        ZLinkServiceWireCodec.RelocationPrepareRecord,
+        IReadOnlyList<ZLinkServiceWireCodec.FrozenRecord>
+    >? AdditionalSavedWork { get; init; }
     internal TaskCompletionSource CutoverSendStarted { get; } = Signal();
     internal TaskCompletionSource ReleaseCutoverSend { get; } = Signal();
     internal TaskCompletionSource CutoverSendSubmitted { get; } = Signal();
@@ -5506,6 +5514,16 @@ internal sealed class CanonicalRelocationTransportProbe
     {
         if (Command40DeadlineOverride is { } deadline)
             prepare = prepare with { DeadlineUnixMs = deadline() };
+        if (AdditionalSavedWork is { } additional)
+        {
+            payload = AppendSavedWork(payload, additional(prepare));
+            prepare = prepare with
+            {
+                PayloadTotalLength = checked((ulong)payload.TotalLength),
+                PayloadChunkCount = checked((uint)payload.ChunkCount),
+                PayloadChecksumCrc32c = payload.ChecksumCrc32c,
+            };
+        }
         _prepareTransport = transport;
         _prepareTargetNodeRid = targetNodeRid;
         _prepare = prepare;
@@ -5537,6 +5555,48 @@ internal sealed class CanonicalRelocationTransportProbe
         Volatile.Write(ref ReadyReplyTimestamp, Stopwatch.GetTimestamp());
         ReadyReplyReceived.TrySetResult();
         return ready;
+    }
+
+    // The logical stream keeps the saved work after the root and the application states.
+    private static ZLinkRelocationTransferPayload AppendSavedWork(
+        ZLinkRelocationTransferPayload payload,
+        IReadOnlyList<ZLinkServiceWireCodec.FrozenRecord> records
+    )
+    {
+        using var source = new MemoryStream(payload.Encoded.ToArray(), writable: false);
+        using var output = new MemoryStream();
+        var written = false;
+        while (source.Position < source.Length)
+        {
+            var header = Pb.RelocationRecordHeader.Parser.ParseDelimitedFrom(source);
+            var bytes = new byte[checked((int)header.PayloadLength)];
+            source.ReadExactly(bytes);
+            if (header.Root is null && header.ApplicationState is null)
+                WriteSavedWork();
+            Assert.Null(header.SavedWork);
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(output, header, bytes);
+        }
+        WriteSavedWork();
+        return ZLinkRelocationTransferPayload.Create(
+            new ZLinkRelocationEnvelope(Guid.NewGuid(), 1, default, [])
+            {
+                CanonicalLogicalStream = new(output.ToArray()),
+            },
+            payload.ChunkBytes
+        );
+
+        void WriteSavedWork()
+        {
+            if (written)
+                return;
+            written = true;
+            for (var index = 0; index < records.Count; index++)
+                ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                    output,
+                    1,
+                    new(checked((ulong)index + 1), records[index])
+                );
+        }
     }
 
     internal ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> RetryPrepareAsync(
@@ -5606,7 +5666,7 @@ internal sealed class CanonicalRelocationTransportProbe
     }
 
     internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(
-        ZLinkServiceWireCodec.FrozenRecord frozen
+        params ZLinkServiceWireCodec.FrozenRecord[] frozen
     )
     {
         var transport =
@@ -5614,20 +5674,24 @@ internal sealed class CanonicalRelocationTransportProbe
         var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
         Assert.False(ReleaseCutoverSend.Task.IsCompleted);
         Assert.Equal(0UL, cutover.BoundaryRecordCount);
-        ZLinkServiceWireCodec.RelocationDataRecord[] records =
-        [
-            new(
+        var records = frozen
+            .Select(record => new ZLinkServiceWireCodec.RelocationDataRecord(
                 cutover.RelocationId,
                 cutover.TargetAttemptGeneration,
                 cutover.Coordinator,
                 cutover.SenderRole,
                 cutover.Object,
-                frozen
-            ),
-        ];
+                record
+            ))
+            .ToArray();
         var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(records);
-        await SendDataAsync(transport, _targetNodeRid, records[0], CancellationToken.None);
-        _cutover = cutover with { BoundaryRecordCount = 1, BoundaryChecksumCrc32c = checksum };
+        foreach (var record in records)
+            await SendDataAsync(transport, _targetNodeRid, record, CancellationToken.None);
+        _cutover = cutover with
+        {
+            BoundaryRecordCount = checked((ulong)records.Length),
+            BoundaryChecksumCrc32c = checksum,
+        };
     }
 
     internal ValueTask ReplayCutoverAsync(CancellationToken cancellationToken) =>

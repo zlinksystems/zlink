@@ -66,6 +66,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             throw new InvalidDataException(
                 "The inbound SPOT relocation target does not match its envelope."
             );
+        var savedRecords = spotParticipant
+            .AcceptedJobs.Select(job => ZLinkSpotRelocationReplay.Create(job, request.MeshName))
+            .ToArray();
 
         var targetOwnerGeneration = spotParticipant.AuthorityOwnerGeneration;
         async ValueTask<PreparedReservedSpot> PrepareTargetSpotAsync()
@@ -183,7 +186,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 request.TargetNodeLifecycleGeneration,
                 request.TargetOwnerLeaseGeneration,
                 request.TargetAttemptGeneration
-            );
+            )
+            {
+                SavedRecords = savedRecords,
+            };
         }
         catch (Exception primaryFailure)
         {
@@ -623,21 +629,17 @@ internal sealed partial class ZLinkFrameworkRuntime
             authorityOwnerGeneration
         );
         AdmitInboundAggregateActors(stage);
-        var replayJobs = spotParticipant
-            .AcceptedJobs.Concat(stage.SnapshotHeldRecords())
-            .OrderBy(static job => job.AcceptedSequence)
-            .ToArray();
         var terminals = new List<Task> { stage.AdmissionDrainTask! };
         try
         {
-            foreach (var job in replayJobs.Skip(stage.AdmittedSpotJobCount))
+            foreach (var replay in stage.SnapshotReplays().Skip(stage.AdmittedSpotJobCount))
             {
                 var terminal = await stage
-                    .Spot.Activation.AdmitAcceptedRelocationJobAsync(
-                        job,
-                        stage.SourceMeshName,
+                    .Spot.Activation.AdmitRelocationReplayAsync(
+                        replay,
                         stage.TargetAdmissionSeal,
-                        (reply, token) => CompleteAcceptedReplayAsync(stage, job, reply, token),
+                        (reply, token) =>
+                            CompleteAcceptedReplayAsync(stage, replay.Job, reply, token),
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -765,14 +767,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!stage.Envelope.IsCanonicalStream)
-        {
-            if (capturedReply is not null)
-                throw new ZLinkRelocationDataLostException(
-                    "A legacy relocation reply has no exact request-source fence for service-wire relay."
-                );
-        }
-        else if (job.CanonicalRequest is { ReplyRouteId: not 0 })
+        if (job.CanonicalRequest is { ReplyRouteId: not 0 })
         {
             if (capturedReply is null)
                 throw new ZLinkRelocationDataLostException(

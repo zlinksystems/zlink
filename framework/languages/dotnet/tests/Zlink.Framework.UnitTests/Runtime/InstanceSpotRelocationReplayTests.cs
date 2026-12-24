@@ -118,7 +118,15 @@ public sealed partial class EntrySpotActorDispatchTests
                     31,
                     37,
                     1
-                );
+                )
+                {
+                    SavedRecords = Assert
+                        .Single(envelope.Participants)
+                        .AcceptedJobs.Select(static job =>
+                            ZLinkSpotRelocationReplay.Create(job, "entry")
+                        )
+                        .ToArray(),
+                };
                 if (relay)
                 {
                     var data = new ZLinkServiceWireCodec.RelocationDataRecord(
@@ -183,21 +191,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.Empty(spot.Deliveries);
                 var replies = new List<ulong>();
                 var deliveries = new List<Task>();
-                foreach (
-                    var job in stage
-                        .SpotParticipant.AcceptedJobs.Concat(stage.SnapshotHeldRecords())
-                        .OrderBy(static job => job.AcceptedSequence)
-                )
+                foreach (var replay in stage.SnapshotReplays())
                 {
-                    var journal = ZLinkSpotActivation.DecodeRelocationReplayRecord(job, "entry");
+                    var journal = Assert.IsType<ZLinkSpotRelocationReplay.Route>(replay).Journal;
                     Assert.Contains(
                         journal.Metadata!.Items,
                         static item => item.Key == "k" && item.Value == "v"
                     );
                     Assert.Equal("source-room", journal.SpotId);
-                    var delivery = await activation.AdmitAcceptedRelocationJobAsync(
-                        job,
-                        "entry",
+                    var delivery = await activation.AdmitRelocationReplayAsync(
+                        replay,
                         seal,
                         (reply, _) =>
                         {
