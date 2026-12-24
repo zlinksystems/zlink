@@ -30,17 +30,17 @@ internal sealed class ZLinkStreamSessionLiveness
 
         internal long PermitResumedAt => Volatile.Read(ref _permitResumedAt);
 
-        internal async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
-            ValueTask<ZLinkApplicationJobQueueLease> permit
+        internal async ValueTask<ZLinkApplicationJobQueueReservation> WaitForPermitAsync(
+            ValueTask<ZLinkApplicationJobQueueReservation> permit
         )
         {
             var resumedAt = _permitResumedAt;
             Volatile.Write(ref _permitResumedAt, WaitingForPermit);
             try
             {
-                var lease = await permit.ConfigureAwait(false);
+                var reservation = await permit.ConfigureAwait(false);
                 resumedAt = time.GetTimestamp();
-                return lease;
+                return reservation;
             }
             finally
             {

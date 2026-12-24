@@ -318,9 +318,12 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         if (_isDisposed())
             return ValueTask.CompletedTask;
         var (lane, claim) = AcquireActorApplicationAdmission(actorId);
+        // The turn runs in the lane's own execution context, and the handler's first
+        // instruction returns the permit of the record that this call dispatches.
+        var invocation = ZLinkApplicationJobQueueInvocation.CurrentScope;
         return RunClaimedAsync(
             lane,
-            ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
+            ct => ExecuteActorOperationAsync(actorId, operation, state, ct, invocation),
             claim,
             cancellationToken,
             transferred,
@@ -1714,11 +1717,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         string actorId,
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobQueueInvocation.Scope? invocation = null
     )
     {
         if (_isDisposed())
             return;
+        ZLinkApplicationJobQueueInvocation.ContinueOnTurn(invocation);
         using var _ = ZLinkSpotAmbientContext.Push(_activation);
         using var execution = PushExecutionScope(
             actorId,

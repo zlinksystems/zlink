@@ -579,6 +579,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         catch (ObjectDisposedException)
         {
+            submission.TryWithdraw();
             ObserveAbandonedReply(submission.Reply);
             throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
                 $"ClientServer channel '{_channelName}' is shutting down."
@@ -634,6 +635,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
+            // The caller hears its result only after the request can no longer be sent. A
+            // submit that has already started decides by its own result (spec 01 §9).
+            submission.TryWithdraw();
             if (sent)
                 EndSentRequest();
         }
