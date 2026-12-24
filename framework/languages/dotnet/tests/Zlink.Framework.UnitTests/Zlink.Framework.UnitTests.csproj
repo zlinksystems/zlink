@@ -402,6 +402,7 @@
         <Compile Include="Runtime/NativeIssuerTestLibrary.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
+        <Compile Include="Runtime/StreamListenOrderTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>
         <Compile Include="Runtime/StreamFrameWriteTests.cs"/>
@@ -426,7 +427,9 @@
         <Compile Include="Runtime/RelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.AggregatePublicationProbe.cs"/>
         <Compile Include="Runtime/AuditRuntimeFailureReporter.cs"/>
+        <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
+        <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>

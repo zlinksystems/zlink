@@ -453,19 +453,40 @@ internal sealed partial class ZLinkFrameworkRuntime
             .ConfigureAwait(false);
     }
 
-    internal async ValueTask NotifyEntrySpotActorLeftAsync(
+    /// <summary>
+    /// Runs OnJoinedActor once for a membership that has already committed. Its failure is recorded
+    /// and does not change the committed result (Actor membership §4). The callback sees the stop of
+    /// its Spot, not the deadline of the move, and only that stop ends the caller.
+    /// </summary>
+    internal async ValueTask NotifyCommittedJoinAsync(
         IZLinkActor actor,
-        RoutingId? targetNodeRid = null,
-        CancellationToken cancellationToken = default
+        string spotId,
+        ZLinkDispatchErrorSurface surface,
+        Func<CancellationToken, ValueTask> callback,
+        CancellationToken stopToken
     )
     {
-        using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
-        if (_state is null)
-            return;
-
-        await _spots
-            .EntrySpotActors.NotifyLeftAsync(_state, actor, targetNodeRid, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await callback(stopToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (!stopToken.IsCancellationRequested)
+        {
+            if (Flow.DispatchErrorsEnabled)
+                Flow.TraceDispatchError(
+                    new ZLinkDispatchFailure(
+                        surface,
+                        ZLinkDispatchMessageKind.Control,
+                        ZLinkDispatchErrorReason.HandlerException,
+                        ZLinkDispatchErrorAction.Drop,
+                        "OnJoinedActor",
+                        SpotId: spotId,
+                        ActorId: actor.Context.ActorId,
+                        Exception: failure
+                    )
+                );
+            ErrorSink.ReportUnhandledCallbackException(failure);
+        }
     }
 
     internal async ValueTask<bool> TryNotifyEntrySpotActorDisconnectedAsync(
