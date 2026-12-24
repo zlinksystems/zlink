@@ -37,10 +37,9 @@ runs:
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md)
         elif [ "${ZLINK_PLATFORM}" = macos-arm64 ]; then
           # The sodium backend keeps the dylib free of OpenSSL references, which
-          # package-prebuilt.sh would reject as non-relocatable. The @loader_path install
-          # name lets the Framework library find the issuer next to it.
+          # package-prebuilt.sh would reject as non-relocatable. The Framework library finds
+          # the issuer next to it through its own rpath, @loader_path.
           crypto_backend=sodium
-          crypto_args=(-DCMAKE_INSTALL_NAME_DIR=@loader_path)
         else
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
@@ -48,7 +47,7 @@ runs:
         fi
         cmake -S core/udp -B "${runner_temp}/udp-issuer-build" -G Ninja \
           -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO="${crypto_backend}" \
-          -DCMAKE_INSTALL_PREFIX="${issuer_prefix}" "${crypto_args[@]}"
+          -DCMAKE_INSTALL_PREFIX="${issuer_prefix}" ${crypto_args[@]+"${crypto_args[@]}"}
         cmake --build "${runner_temp}/udp-issuer-build" --target zlink_udp_issuer
         cmake --install "${runner_temp}/udp-issuer-build"
         find "${issuer_prefix}" -type f | sort
