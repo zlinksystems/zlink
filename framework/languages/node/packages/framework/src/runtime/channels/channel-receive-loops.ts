@@ -480,12 +480,12 @@ export class ZLinkChannelReceiveLoop {
     return awaitWithAbort(this.pending.waitForZero(), signal);
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await awaitWithAbort(this.pending.waitForZero(), signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -663,12 +663,12 @@ export class ZLinkSubscriberReceiveLoop {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await awaitWithAbort(this.pending.waitForZero(), signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -875,12 +875,12 @@ export class ZLinkRouteReceiveLoop {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero();
+      await awaitWithAbort(this.pending.waitForZero(), signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
