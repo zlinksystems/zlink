@@ -4,6 +4,7 @@ on:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
       node: { description: Run the Node application, default: false, type: boolean }
+      headers: { description: Compile one header, default: false, type: boolean }
       packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
       queues: { description: Run the application with queue sizes, default: false, type: boolean }
       probe: { description: Run the one-thread check, default: false, type: boolean }
@@ -12,7 +13,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers }}
     strategy:
       fail-fast: false
       matrix:
@@ -154,3 +155,11 @@ jobs:
           dotnet build -c Release -nologo -v q -p:FrameworkVersion=${{ matrix.version }} -o out | tail -3
           grep -oE '"Zlink(\.Framework)?/[0-9.]+"' out/app.deps.json | sort -u
           for r in ${{ matrix.runs }}; do PROBE=${r#*:} timeout 100 dotnet out/app.dll ${{ inputs.seconds }} ${r%:*} || echo "exit $?"; done
+  headers:
+    if: ${{ inputs.headers }}
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - run: |
+          printf '#include <memory_resource>\nint main(){std::pmr::monotonic_buffer_resource r; return r.allocate(8)==nullptr;}\n' > a.cpp
+          for v in 13.3 14.0; do echo "== $v"; clang++ -std=c++20 -mmacosx-version-min=$v -c a.cpp 2>&1 | head -4; done
