@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Host;
@@ -71,6 +72,8 @@ public sealed class PreReadyLogicalMulticastTests
             await provider
                 .GetRequiredService<IZLinkSpotPublisherClient>()
                 .Publish(MeshName, Topic, PublishedMessage)
+                .Metadata("tenant", "blue")
+                .Metadata("trace", "42")
                 .Async();
             Assert.True(SpinWait.SpinUntil(() => !mailbox.Subscriptions.IsEmpty, Hang));
             Assert.True(mailbox.Subscriptions.TryPeek(out var retained));
@@ -154,6 +157,79 @@ public sealed class PreReadyLogicalMulticastTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Publish_Metadata_ReachesReadySpot(bool remote)
+    {
+        var probe = new Probe(false, Outcome.Accept);
+        probe.Release.TrySetResult();
+        probe.StoreRelease.TrySetResult();
+        var services = new ServiceCollection();
+        services.AddSingleton(probe);
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(new ReadyStore(probe));
+            options.AddRelocationStore(new InMemoryRelocationStore());
+            var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
+            mesh.Channel(MeshName).Server();
+            mesh.Objects().Server().AddSpotFactory<CreatingSpot>("metadata-spot", factory => factory.RecreateOnRelocation());
+        });
+        await using var receiver = services.BuildServiceProvider();
+        var host = receiver.GetServices<IHostedService>().OfType<ZLinkFrameworkHostedService>().Single();
+        await host.StartAsync(CancellationToken.None);
+        try
+        {
+            var runtime = receiver.GetRequiredService<ZLinkFrameworkRuntime>();
+            await runtime.GetOrCreateAsync<CreatingSpot>(SpotId).AsTask().WaitAsync(Hang);
+            var target = runtime.GetMeshNodeRuntime(MeshName).Node;
+            var senderServices = new ServiceCollection();
+            if (remote)
+                senderServices.AddZLinkFramework(options =>
+                {
+                    options.AddLocationStore(new ReadyStore(probe));
+                    options.AddRelocationStore(new InMemoryRelocationStore());
+                    var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
+                    mesh.Channel(MeshName).Server();
+                    mesh.Objects().Server();
+                    mesh.PeerConnections.Connect(
+                        target.RoutingId,
+                        Assert.IsType<string>(target.MeshStatus().LocalEndpoint)
+                    );
+                });
+            await using var sender = senderServices.BuildServiceProvider();
+            var peer = sender.GetServices<IHostedService>().OfType<ZLinkFrameworkHostedService>().SingleOrDefault();
+            if (peer is not null)
+                await peer.StartAsync(CancellationToken.None);
+            try
+            {
+                if (remote)
+                    Assert.True(SpinWait.SpinUntil(() => target.MeshStatus().AdmittedPeerCount == 1, Hang));
+                var publisher = (remote ? sender : receiver).GetRequiredService<IZLinkSpotPublisherClient>();
+                await publisher
+                    .Publish(MeshName, Topic, PublishedMessage)
+                    .Metadata(new ZLinkMessageMetadata(new Dictionary<string, string>
+                    {
+                        ["tenant"] = "blue",
+                        ["trace"] = "42",
+                    }))
+                    .Async();
+                Assert.Equal(PublishedMessage, await probe.Delivered.Task.WaitAsync(Hang));
+                await publisher.Publish(MeshName, Topic, PublishedMessage).Async();
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref probe.Handled) == 2, Hang));
+            }
+            finally
+            {
+                if (peer is not null)
+                    await peer.StopAsync(CancellationToken.None).WaitAsync(Hang);
+            }
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None).WaitAsync(Hang);
+        }
+    }
+
     public enum Outcome
     {
         Accept,
@@ -223,6 +299,13 @@ public sealed class PreReadyLogicalMulticastTests
             CancellationToken cancellationToken
         )
         {
+            if (probe.Handled == 0)
+            {
+                Assert.Equal("blue", context.Metadata.Values["tenant"]);
+                Assert.Equal("42", context.Metadata.Values["trace"]);
+            }
+            else
+                Assert.Empty(context.Metadata.Values);
             Interlocked.Increment(ref probe.Handled);
             probe.Delivered.TrySetResult(message);
             return ValueTask.CompletedTask;

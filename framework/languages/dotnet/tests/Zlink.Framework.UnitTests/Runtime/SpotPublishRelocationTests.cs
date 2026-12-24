@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Messaging;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Google.Protobuf;
@@ -11,7 +12,7 @@ using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 namespace Zlink.Framework.UnitTests.Runtime;
 
 /// <summary>
-/// Relocation flow §4.2-§4.4 and §9 on the receiving side. No current source captures a publish,
+/// Relocation flow 짠4.2-짠4.4 and 짠9 on the receiving side. No current source captures a publish,
 /// so these tests add wire records to a real relocation between two hosts.
 /// </summary>
 public sealed class SpotPublishRelocationTests
@@ -137,7 +138,7 @@ public sealed class SpotPublishRelocationTests
         Assert.IsType<InvalidDataException>(
             await move.Transport.TargetCutoverFailure.Task.WaitAsync(Limit)
         );
-        // A retransmitted cutover (§4.4) is refused as well.
+        // A retransmitted cutover (짠4.4) is refused as well.
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             move.Transport.DeliverCapturedCutoverAsync().AsTask()
         );
@@ -320,6 +321,11 @@ public sealed class SpotPublishRelocationTests
                 },
             },
             OperationId = operation == 0 ? null : new() { High = 1, Low = operation },
+            Metadata = body.Case7 is null
+                ? null
+                : ZLinkMeshMetadataCodec.CreateWireMetadata(
+                    new Dictionary<string, string> { ["tenant"] = "blue", ["trace"] = "42" }
+                ),
             Body = body,
         };
         Assert.Null(ServiceWireValidator.Validate(head));
@@ -678,6 +684,11 @@ public sealed class SpotPublishRelocationTests
             CancellationToken cancellationToken
         )
         {
+            if (message.Value == "P")
+            {
+                Assert.Equal("blue", context.Metadata.Values["tenant"]);
+                Assert.Equal("42", context.Metadata.Values["trace"]);
+            }
             steps.Add($"{node.Name}:{message.Value}@{context.ChannelName}/{context.Topic}");
             return ValueTask.CompletedTask;
         }
