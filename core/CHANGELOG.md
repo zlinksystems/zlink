@@ -12,6 +12,11 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `zlink_request()` that waits for its peer to make room sleeps. Before, it could use a full CPU core until room came or `ZLINK_OPT_SNDTIMEO` passed, when no poller received the socket's completions. When the time is up it tries once more, like `zlink_reply()` (#56).
+- In a context with `ZLINK_IO_THREADS` 0, a waiting `zlink_send_rid()` ends as soon as another thread disconnects its peer with `zlink_disconnect_rid()`. Before, it ended after `ZLINK_OPT_SNDTIMEO` (#56).
+
 ## [1.34.0]
 
 ### Added
