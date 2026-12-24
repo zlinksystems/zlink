@@ -197,7 +197,7 @@ jobs:
           set -euo pipefail
           git ls-files -z | xargs -0 touch -h -c -d 2001-01-01
           find framework/runtime/wire -exec touch -h -d 2001-01-01 {} +
-          plan="$(ninja -C "${CPP_BUILD_DIR}" -n zlink_cpp_cross_language_host test_cpp_framework_spot_close_conformance | tail -n 3)"
+          plan="$(ninja -C "${CPP_BUILD_DIR}" -n zlink_cpp_cross_language_host | tail -n 3)"
           echo "${plan}"
           [[ "${plan}" == *"no work to do"* ]] || echo "::warning::C++ 빌드가 최신이 아니다. join-completion-owner가 다시 컴파일한다"
           # The product sources equal the built tree; only the host differs.
