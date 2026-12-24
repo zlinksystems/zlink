@@ -38,6 +38,7 @@ internal sealed class ReadySignalHostedService(
             or "actor-destroy-owner"
             or "actor-destroy-caller"
             or "entry-spot-source"
+            or "actor-reply-owner"
             or "entry-spot-target"
             or "user-spot-source"
             or "user-spot-target" => (
