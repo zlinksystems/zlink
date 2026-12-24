@@ -601,8 +601,8 @@ task_t<bool> spot_node_runtime_t::activate_session_relocation_route (const std::
     const auto native = co_await native_node_async ();
     if (!native)
         co_return false;
-    co_return co_await native->route_session_remote (
-      zlink::routing_id_t::from (route.session_owner_node_routing_id), std::move (route));
+    const auto session_owner = zlink::routing_id_t::from (route.session_owner_node_routing_id);
+    co_return co_await native->route_session_remote (session_owner, std::move (route));
 }
 
 std::optional<std::string> spot_node_runtime_t::resolve_actor_type (std::string_view actor_id) const

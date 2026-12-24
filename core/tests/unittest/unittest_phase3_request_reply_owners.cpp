@@ -608,6 +608,249 @@ void run_cyclic_reply_worker (void *router_, size_t request_count_,
     }
 }
 
+// Ends the pair of dealer_ and lets its router finish the pipe termination.
+bool close_and_wait_for_reply_targets (
+  void *router_,
+  void *dealer_,
+  const std::shared_ptr<zlink::socket_reqrep_internal::socket_request_reply_state_t> &state_,
+  size_t expected_slots_)
+{
+    test_context_socket_close_zero_linger (dealer_);
+    return zlink_test_wait_until (kWaitMilliseconds, [&] {
+        zlink_pollitem_t item = {router_, 0, ZLINK_POLLIN, 0};
+        (void) zlink_poll (&item, 1, 0, NULL);
+        std::lock_guard<std::mutex> lock (state_->mutex);
+        return state_->reply_target_slots == expected_slots_;
+    });
+}
+
+void test_pair_end_returns_idle_and_checked_out_reply_capacity ()
+{
+    namespace reqrep = zlink::socket_reqrep_internal;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    set_routing_id_text (dealer, "reply-pair-end-peer");
+    set_routing_id_text (router, "reply-pair-end-router");
+    contract_socket_pair_t pair (dealer, router);
+    (void) send_public_request (dealer, "checked-out");
+    const router_part_t checked_out = receive_router_part_now (router);
+    (void) send_public_request (dealer, "idle");
+    const router_part_t idle = receive_router_part_now (router);
+
+    const std::shared_ptr<reqrep::socket_request_reply_state_t> state =
+      as_socket (router)->request_reply_state ();
+    reqrep::router_reply_target_t target;
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_EQUAL_UINT64 (2, state->reply_target_slots);
+        TEST_ASSERT_EQUAL_INT (
+          reqrep::router_reply_target_take_ok,
+          reqrep::take_router_reply_target_locked (state.get (), checked_out.reply_token,
+                                                   &checked_out.source_rid, &target));
+    }
+    TEST_ASSERT_TRUE (close_and_wait_for_reply_targets (router, dealer, state, 1));
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_EQUAL_UINT64 (1, state->reply_target_checkouts);
+        TEST_ASSERT_TRUE (state->router_reply_targets.find (idle.reply_token)
+                          == state->router_reply_targets.end ());
+    }
+
+    // A submit that fails for another reason must not bring the token back.
+    reqrep::restore_router_reply_target (state, checked_out.reply_token);
+    target.pipe->release_lifetime_ref ();
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_EQUAL_UINT64 (0, state->reply_target_slots);
+        TEST_ASSERT_EQUAL_UINT64 (0, state->reply_target_checkouts);
+        TEST_ASSERT_TRUE (state->router_reply_targets.empty ());
+        for (size_t i = 0;
+             i != reqrep::socket_request_reply_state_t::router_reply_alias_bucket_count; ++i)
+            TEST_ASSERT_NULL (state->router_reply_alias_buckets[i]);
+    }
+    test_context_socket_close_zero_linger (router);
+}
+
+void test_pair_end_redrives_request_blocked_on_reply_capacity ()
+{
+    namespace reqrep = zlink::socket_reqrep_internal;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *holder = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *blocked = test_context_socket (ZLINK_SOCKET_DEALER);
+    const char *const endpoint = "inproc://reply-pair-end-redrive";
+    set_routing_id_text (holder, "reply-capacity-holder");
+    set_routing_id_text (blocked, "reply-capacity-blocked");
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (holder, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (blocked, endpoint));
+    zlink_pollitem_t item = {router, 0, ZLINK_POLLIN, 0};
+    (void) send_public_request (holder, "holder");
+    TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, kWaitMilliseconds, NULL));
+    TEST_ASSERT_NOT_EQUAL (0, receive_router_part_now (router).reply_token);
+
+    // Fill the registry around the one real token.
+    const std::shared_ptr<reqrep::socket_request_reply_state_t> state =
+      as_socket (router)->request_reply_state ();
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_EQUAL_UINT64 (1, state->reply_target_slots);
+        state->reply_target_slots = reqrep::max_reply_target_slots;
+    }
+    (void) send_public_request (blocked, "blocked");
+    TEST_ASSERT_EQUAL_INT (0, zlink_poll (&item, 1, 50, NULL));
+
+    test_context_socket_close_zero_linger (holder);
+    TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, kWaitMilliseconds, NULL));
+    const router_part_t request = receive_router_part_now (router);
+    TEST_ASSERT_EQUAL_STRING ("blocked", request.payload.c_str ());
+    TEST_ASSERT_NOT_EQUAL (0, request.reply_token);
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_EQUAL_UINT64 (reqrep::max_reply_target_slots, state->reply_target_slots);
+        TEST_ASSERT_EQUAL_UINT64 (1, state->router_reply_targets.size ());
+        state->reply_target_slots = state->router_reply_targets.size ();
+    }
+    test_context_socket_close_zero_linger (blocked);
+    test_context_socket_close_zero_linger (router);
+}
+
+void end_pipe_after_prefix (void *pipe_)
+{
+    static_cast<zlink::pipe_t *> (pipe_)->terminate (false);
+}
+
+// The pair ends between the lookup of its pipe and the last write.
+void test_pair_end_inside_reply_write_is_not_connected ()
+{
+    namespace reqrep = zlink::socket_reqrep_internal;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    set_routing_id_text (dealer, "reply-write-end-peer");
+    set_routing_id_text (router, "reply-write-end-router");
+    contract_socket_pair_t pair (dealer, router);
+    (void) send_public_request (dealer, "ends-inside-write");
+    const router_part_t request = receive_router_part_now (router);
+    const std::shared_ptr<reqrep::socket_request_reply_state_t> state =
+      as_socket (router)->request_reply_state ();
+    zlink::pipe_t *pipe = NULL;
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        pipe = state->router_reply_targets.find (request.reply_token)->second.pipe;
+    }
+
+    zlink_msg_t reply[2];
+    init_part (&reply[0], "prefix");
+    init_part (&reply[1], "final");
+    reqrep::test_set_request_reply_write_after_prefix_hook (&end_pipe_after_prefix, pipe);
+    const zlink_submit_result_t result =
+      zlink_reply (router, &request.source_rid, request.reply_token, reply, 2);
+    const int error = zlink_errno ();
+    reqrep::test_set_request_reply_write_after_prefix_hook (NULL, NULL);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, result);
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, error);
+    {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        TEST_ASSERT_TRUE (state->router_reply_targets.empty ());
+        TEST_ASSERT_EQUAL_UINT64 (0, state->reply_target_slots);
+    }
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
+
+// The wait of a reply can expire while another turn owner applies the recovery
+// of its pair. The reply then succeeds, and on its own pair, not the selected
+// one.
+void test_expired_reply_finds_recovery_applied_before_its_turn ()
+{
+    namespace reqrep = zlink::socket_reqrep_internal;
+    // Long enough for a busy host to see the reply wait before it times out.
+    const int timeout_ms = 1000;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const char *const endpoint = "inproc://reply-timeout-recovery";
+    const int handover = ZLINK_RID_DUPLICATE_HANDOVER;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RID_DUPLICATE_POLICY, &handover, sizeof (handover)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_SNDTIMEO,
+                                                              &timeout_ms, sizeof (timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+    zlink_pollitem_t input = {router, 0, ZLINK_POLLIN, 0};
+
+    // The second socket takes the RID over, and both of them are paused.
+    void *dealers[2];
+    zlink::pipe_t *pipes[2];
+    router_part_t request;
+    std::shared_ptr<reqrep::socket_request_reply_state_t> state;
+    for (int i = 1; i >= 0; --i) {
+        dealers[i] = test_context_socket (ZLINK_SOCKET_DEALER);
+        set_routing_id_text (dealers[i], "reply-timeout-peer");
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealers[i], endpoint));
+        (void) send_public_request (dealers[i], "blocked");
+        TEST_ASSERT_EQUAL_INT (1, zlink_poll (&input, 1, kWaitMilliseconds, NULL));
+        const router_part_t received = receive_router_part_now (router);
+        if (i == 1)
+            request = received;
+        state = as_socket (router)->request_reply_state ();
+        std::lock_guard<std::mutex> lock (state->mutex);
+        pipes[i] = state->router_reply_targets.find (received.reply_token)->second.pipe;
+    }
+    for (int i = 0; i != 2; ++i) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (
+                                                  dealers[i], ZLINK_RECEIVE_FLOW_PAUSED));
+        TEST_ASSERT_TRUE (zlink_test_wait_until (kWaitMilliseconds, [&] {
+            (void) zlink_poll (&input, 1, 0, NULL);
+            return pipes[i]->remote_flow_paused ();
+        }));
+    }
+
+    zlink_submit_result_t result = ZLINK_SUBMIT_INTERNAL_ERROR;
+    std::thread waiter ([&] {
+        zlink_msg_t reply;
+        init_part (&reply, "blocked-reply");
+        result = zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
+        zlink_msg_close (&reply);
+    });
+    // A free turn with the token checked out means that the reply waits.
+    std::optional<zlink::socket_public_send_scope_t> turn;
+    const bool waiting = zlink_test_wait_until (kWaitMilliseconds, [&] {
+        if (!as_socket (router)->begin_complete_send_scope (&turn))
+            return false;
+        bool checked_out = false;
+        {
+            std::lock_guard<std::mutex> lock (state->mutex);
+            checked_out = state->reply_target_checkouts == 1;
+        }
+        if (!checked_out)
+            turn.reset ();
+        return checked_out;
+    });
+    // Past the deadline of the reply, which needs this turn to return.
+    std::this_thread::sleep_for (std::chrono::milliseconds (timeout_ms + 500));
+    (void) zlink_socket_set_receive_flow_state (dealers[1], ZLINK_RECEIVE_FLOW_RUNNING);
+    const bool resumed = zlink_test_wait_until (kWaitMilliseconds, [&] {
+        (void) as_socket (router)->process_submit_commands ();
+        return !pipes[1]->remote_flow_paused ();
+    });
+    turn.reset ();
+    waiter.join ();
+
+    TEST_ASSERT_TRUE (waiting);
+    TEST_ASSERT_TRUE (resumed);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    // The command owner of the dealer delivers the completion in its own time.
+    zlink_completion_t completion;
+    init_empty_completion (&completion);
+    TEST_ASSERT_TRUE (zlink_test_wait_until_step (kWaitMilliseconds, 1, [&] {
+        return zlink_completion_recv (dealers[1], &completion, ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK;
+    }));
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+    zlink_completion_close (&completion);
+    for (int i = 0; i != 2; ++i)
+        test_context_socket_close_zero_linger (dealers[i]);
+    test_context_socket_close_zero_linger (router);
+}
+
 void test_logical_rid_revoke_returns_checked_out_reply_capacity_once ()
 {
     namespace reqrep = zlink::socket_reqrep_internal;
@@ -832,8 +1075,9 @@ void check_multipart_reply_final_hwm (bool recover_credit_)
         submit ();
         TEST_ASSERT_EQUAL_INT (EAGAIN, submit_errno);
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
-        // The wait passes a whole-millisecond budget to the mailbox.
-        TEST_ASSERT_TRUE (elapsed >= std::chrono::milliseconds (sndtimeo - 1));
+        // The wait takes whole milliseconds and so ends just before the
+        // deadline. The reply must not end with it.
+        TEST_ASSERT_TRUE (elapsed >= std::chrono::milliseconds (sndtimeo));
         receive_dealer_data_now (dealer, payload.c_str ());
     }
     assert_part_consumed (&reply[0]);
@@ -1490,6 +1734,237 @@ void test_blocking_receive_wakes_registered_waiter ()
 void test_blocking_receive_wakes_after_reply_slot_redrive ()
 {
     exercise_blocking_receive (blocking_receive_schedule_t::reply_slot_redrive);
+}
+
+enum class blocked_submit_t
+{
+    reply,
+    send,
+    request_without_peer,
+    request
+};
+
+enum class submit_wake_t
+{
+    close,
+    context_shutdown,
+    room,
+    room_being_drained
+};
+
+struct drain_probe_t
+{
+    drain_probe_t () : socket (NULL), submitter (NULL) {}
+
+    zlink::socket_base_t *socket;
+    one_shot_barrier_t *submitter;
+};
+
+// Runs in the turn of the thread that took the command. It lets the submitter
+// go to sleep while the command is off the queue but not yet applied.
+void release_submitter_inside_drain (void *data_, int, bool, bool)
+{
+    drain_probe_t &probe = *static_cast<drain_probe_t *> (data_);
+    if (!probe.submitter)
+        return;
+    probe.submitter->release ();
+    probe.submitter = NULL;
+    // A submitter that saw the command does not sleep; it waits for this turn.
+    (void) zlink_test_wait_until_step (
+      200, 1, [&] { return probe.socket->test_command_waiter_count () != 0; });
+}
+
+// Nobody but the callers drains this socket. The first submitter stops between
+// its empty drain and its sleep. Meanwhile something ends the wait, and another
+// thread consumes the notification. The first submitter must still see it.
+void exercise_blocked_submit_wake (blocked_submit_t kind_, submit_wake_t wake_)
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_ctx_set (get_test_context (), ZLINK_IO_THREADS, 0));
+    const char *const endpoint = "inproc://blocked-submit-wake";
+    void *const router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *const dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    set_routing_id_text (router, "wake-router");
+    set_routing_id_text (dealer, "wake-dealer");
+    const bool from_router = kind_ == blocked_submit_t::reply || kind_ == blocked_submit_t::send;
+    void *const submitter = from_router ? router : dealer;
+    void *const peer = from_router ? dealer : router;
+    zlink::socket_base_t *const core = as_socket (submitter);
+    int completion_owner = 0;
+    TEST_ASSERT_TRUE (as_socket (dealer)->acquire_completion_poller (&completion_owner));
+    const auto pump = [&] {
+        for (int i = 0; i != 4; ++i) {
+            contract_socket_pair_t::pump_owner (as_socket (router));
+            contract_socket_pair_t::pump_owner (as_socket (dealer));
+        }
+    };
+    router_part_t requests[2];
+    if (kind_ == blocked_submit_t::request_without_peer) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+    } else {
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+        pump ();
+        for (int i = 0; i != 2; ++i) {
+            (void) send_public_request (dealer, "request");
+            requests[i] = receive_router_part_now (router);
+        }
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (peer, ZLINK_RECEIVE_FLOW_PAUSED));
+        pump ();
+        zlink_msg_t probe;
+        init_part (&probe, "probe");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          from_router ? zlink_send_rid (router, &requests[0].source_rid, &probe, 1,
+                                        ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL)
+                      : zlink_send (dealer, &probe, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+        assert_part_consumed (&probe);
+    }
+    const int infinite = -1;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (submitter, ZLINK_OPT_SNDTIMEO,
+                                                              &infinite, sizeof (infinite)));
+    zlink::mailbox_t *const mailbox = static_cast<zlink::mailbox_t *> (core->get_mailbox ());
+    (void) mailbox->wait_for_command_signal (0);
+
+    zlink_submit_result_t results[2] = {ZLINK_SUBMIT_INTERNAL_ERROR, ZLINK_SUBMIT_INTERNAL_ERROR};
+    int errors[2] = {0, 0};
+    std::atomic<bool> done[2];
+    done[0] = done[1] = false;
+    blocking_receive_barrier_t gate (blocking_receive_schedule_t::after_drain);
+    const auto submit = [&] (int index_) {
+        if (index_ == 0)
+            zlink::test_set_blocking_receive_hook (&blocking_receive_barrier_hook, &gate);
+        zlink_msg_t part;
+        (void) zlink_msg_init_size (&part, 8);
+        memset (zlink_msg_data (&part), 0, 8);
+        zlink_completion_id_t id = 0;
+        if (kind_ == blocked_submit_t::reply)
+            results[index_] = zlink_reply (router, &requests[index_].source_rid,
+                                           requests[index_].reply_token, &part, 1);
+        else if (kind_ == blocked_submit_t::send)
+            results[index_] = zlink_send_rid (router, &requests[index_].source_rid, &part, 1,
+                                              ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+        else
+            results[index_] =
+              zlink_request (dealer, NULL, &part, 1, ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id);
+        errors[index_] = zlink_errno ();
+        zlink_msg_close (&part);
+        done[index_].store (true, std::memory_order_release);
+    };
+    const auto finished = [&] (int index_) {
+        return zlink_test_wait_until_step (
+          kWaitMilliseconds, 1, [&] { return done[index_].load (std::memory_order_acquire); });
+    };
+
+    std::thread first (submit, 0);
+    const bool stopped = gate.barrier.wait_until_entered (kWaitMilliseconds);
+    // The second submitter sleeps and takes the notification.
+    const bool drained_here = wake_ == submit_wake_t::room_being_drained;
+    std::thread second;
+    bool second_sleeps = true;
+    if (!drained_here) {
+        second = std::thread (submit, 1);
+        second_sleeps = zlink_test_wait_until_step (
+          kWaitMilliseconds, 1, [&] { return core->test_command_waiter_count () != 0; });
+    }
+
+    int woken = 0;
+    drain_probe_t probe;
+    if (wake_ == submit_wake_t::close) {
+        as_socket (dealer)->release_completion_poller (&completion_owner);
+        woken = zlink_close (submitter);
+    } else if (wake_ == submit_wake_t::context_shutdown)
+        woken = zlink_ctx_shutdown (get_test_context ());
+    else {
+        woken = zlink_socket_set_receive_flow_state (peer, ZLINK_RECEIVE_FLOW_RUNNING);
+        contract_socket_pair_t::pump_owner (as_socket (peer));
+    }
+    bool second_done = true;
+    if (drained_here) {
+        probe.socket = core;
+        probe.submitter = &gate.barrier;
+        core->test_set_receive_command_sync_probe_hook (&release_submitter_inside_drain, &probe);
+        (void) core->test_process_commands_only ();
+        core->test_set_receive_command_sync_probe_hook (NULL, NULL);
+    } else
+        second_done = finished (1);
+    // Take a signal that is left over, as one more waiter would.
+    (void) mailbox->wait_for_command_signal (0);
+    gate.barrier.release ();
+    const bool first_done = finished (0);
+
+    // End the test if a wake was lost. The callers still pin the socket.
+    for (int i = 0; i != 2; ++i)
+        if (!(i == 0 ? first_done : second_done)) {
+            mailbox->signal ();
+            if (!finished (i))
+                (void) zlink_ctx_shutdown (get_test_context ());
+        }
+    first.join ();
+    if (second.joinable ())
+        second.join ();
+
+    if (wake_ == submit_wake_t::close && woken == ZLINK_CLOSE_OK)
+        test_context_socket_mark_closed (submitter);
+    TEST_ASSERT_TRUE_MESSAGE (stopped, "the first submitter did not reach its sleep");
+    TEST_ASSERT_TRUE_MESSAGE (second_sleeps, "the second submitter did not sleep");
+    TEST_ASSERT_EQUAL_INT (0, woken);
+    TEST_ASSERT_TRUE_MESSAGE (second_done, "the second submitter missed the wake");
+    TEST_ASSERT_TRUE_MESSAGE (first_done, "the first submitter missed the wake");
+    const bool room = wake_ == submit_wake_t::room || drained_here;
+    for (int i = 0; i != (drained_here ? 1 : 2); ++i) {
+        TEST_ASSERT_EQUAL_INT (room ? ZLINK_SUBMIT_OK : ZLINK_SUBMIT_TERMINATED, results[i]);
+        if (!room)
+            TEST_ASSERT_EQUAL_INT (wake_ == submit_wake_t::close ? ESHUTDOWN : ETERM, errors[i]);
+    }
+
+    if (wake_ != submit_wake_t::close)
+        as_socket (dealer)->release_completion_poller (&completion_owner);
+    test_context_socket_close_zero_linger (peer);
+    if (wake_ != submit_wake_t::close)
+        test_context_socket_close_zero_linger (submitter);
+}
+
+void test_blocked_reply_sees_close_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::reply, submit_wake_t::close);
+}
+
+void test_blocked_reply_sees_context_shutdown_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::reply, submit_wake_t::context_shutdown);
+}
+
+void test_blocked_reply_sees_room_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::reply, submit_wake_t::room);
+}
+
+void test_blocked_reply_sees_room_that_is_being_drained ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::reply, submit_wake_t::room_being_drained);
+}
+
+void test_blocked_send_sees_close_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::send, submit_wake_t::close);
+}
+
+void test_request_without_peer_sees_context_shutdown_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::request_without_peer,
+                                  submit_wake_t::context_shutdown);
+}
+
+void test_blocked_request_sees_close_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::request, submit_wake_t::close);
+}
+
+void test_blocked_request_sees_room_before_its_sleep ()
+{
+    exercise_blocked_submit_wake (blocked_submit_t::request, submit_wake_t::room);
 }
 
 enum class simple_receive_kind_t
@@ -2916,6 +3391,16 @@ int main ()
     UNITY_BEGIN ();
     if (should_run_phase3_request_test ("test_handover_resolves_queued_reply_before_pair_failure"))
         RUN_TEST (test_handover_resolves_queued_reply_before_pair_failure);
+    if (should_run_phase3_request_test (
+          "test_pair_end_returns_idle_and_checked_out_reply_capacity"))
+        RUN_TEST (test_pair_end_returns_idle_and_checked_out_reply_capacity);
+    if (should_run_phase3_request_test ("test_pair_end_redrives_request_blocked_on_reply_capacity"))
+        RUN_TEST (test_pair_end_redrives_request_blocked_on_reply_capacity);
+    if (should_run_phase3_request_test ("test_pair_end_inside_reply_write_is_not_connected"))
+        RUN_TEST (test_pair_end_inside_reply_write_is_not_connected);
+    if (should_run_phase3_request_test (
+          "test_expired_reply_finds_recovery_applied_before_its_turn"))
+        RUN_TEST (test_expired_reply_finds_recovery_applied_before_its_turn);
     if (should_run_phase3_request_test ("test_logical_rid_revoke_returns_checked_out_reply_capacity_once"))
         RUN_TEST (test_logical_rid_revoke_returns_checked_out_reply_capacity_once);
     if (should_run_phase3_request_test ("test_router_reply_whole_record_runtime_failure_retains_token"))
@@ -2944,6 +3429,24 @@ int main ()
         RUN_TEST (test_blocking_receive_wakes_registered_waiter);
     if (should_run_phase3_request_test ("test_blocking_receive_wakes_after_reply_slot_redrive"))
         RUN_TEST (test_blocking_receive_wakes_after_reply_slot_redrive);
+    if (should_run_phase3_request_test ("test_blocked_reply_sees_close_before_its_sleep"))
+        RUN_TEST (test_blocked_reply_sees_close_before_its_sleep);
+    if (should_run_phase3_request_test (
+          "test_blocked_reply_sees_context_shutdown_before_its_sleep"))
+        RUN_TEST (test_blocked_reply_sees_context_shutdown_before_its_sleep);
+    if (should_run_phase3_request_test ("test_blocked_reply_sees_room_before_its_sleep"))
+        RUN_TEST (test_blocked_reply_sees_room_before_its_sleep);
+    if (should_run_phase3_request_test ("test_blocked_reply_sees_room_that_is_being_drained"))
+        RUN_TEST (test_blocked_reply_sees_room_that_is_being_drained);
+    if (should_run_phase3_request_test ("test_blocked_send_sees_close_before_its_sleep"))
+        RUN_TEST (test_blocked_send_sees_close_before_its_sleep);
+    if (should_run_phase3_request_test (
+          "test_request_without_peer_sees_context_shutdown_before_its_sleep"))
+        RUN_TEST (test_request_without_peer_sees_context_shutdown_before_its_sleep);
+    if (should_run_phase3_request_test ("test_blocked_request_sees_close_before_its_sleep"))
+        RUN_TEST (test_blocked_request_sees_close_before_its_sleep);
+    if (should_run_phase3_request_test ("test_blocked_request_sees_room_before_its_sleep"))
+        RUN_TEST (test_blocked_request_sees_room_before_its_sleep);
     if (should_run_phase3_request_test ("test_blocking_pair_recv_observes_progress_after_drain"))
         RUN_TEST (test_blocking_pair_recv_observes_progress_after_drain);
     if (should_run_phase3_request_test ("test_blocking_dealer_recv_common_observes_progress_after_drain"))

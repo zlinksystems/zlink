@@ -217,9 +217,19 @@ internal static class ZLinkFrameworkJsonPayloadCodec
             ZLinkEncodedPayload.FromOwned(Serialize(value, type));
 
         object? IZLinkMessageSerializer.Deserialize(ZLinkEncodedPayload payload, Type type) =>
-            Deserialize(payload.Bytes.Span, type);
+            DeserializeBody(payload.Bytes.Span, type);
 
         object? IZLinkMessageSpanDeserializer.Deserialize(ReadOnlySpan<byte> payload, Type type) =>
-            Deserialize(payload, type);
+            DeserializeBody(payload, type);
+
+        // JSON has no zero-byte document, so an empty body is a null value. What zero bytes
+        // mean is up to each serializer: a Protobuf message with default fields has zero bytes.
+        private static object? DeserializeBody(ReadOnlySpan<byte> payload, Type type)
+        {
+            if (payload.IsEmpty)
+                return type.IsValueType ? Activator.CreateInstance(type) : null;
+
+            return Deserialize(payload, type);
+        }
     }
 }

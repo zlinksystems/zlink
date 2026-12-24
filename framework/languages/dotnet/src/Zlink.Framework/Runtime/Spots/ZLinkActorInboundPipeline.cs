@@ -96,7 +96,7 @@ internal sealed class ZLinkActorInboundPipeline(
         // (sealed for shutdown while the runtime is still running),
         // session_disconnected control frames proceed in the Actor turn and
         // non-control frames end immediately with ShuttingDown.
-        if (runtime.DrainAdmission.IsSealedForShutdown)
+        if (runtime.DrainAdmission.IsTerminallySealed)
         {
             if (runtime.IsStarted)
             {

@@ -1,9 +1,13 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using ProtobufExtension = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -71,6 +75,36 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
             Assert.Throws<InvalidDataException>(() =>
                 ZLinkActorRemoteJoinRecoveryCodec.Decode(stream.ToArray())
             );
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ActorJoin_Preserves_Empty_Protobuf_Reply_In_Saved_Work(bool hasReply)
+    {
+        var codecs = new ZLinkCodecRegistryBuilder();
+        codecs.Use(ProtobufExtension.Default);
+        var saved = CreateRecovery([1, 2, 3], []) with
+        {
+            ReplyContentType = hasReply
+                ? ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
+                : null,
+        };
+        var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(EncodeSavedWork(saved));
+        var received = ZLinkMessage.FromCanonicalActorJoinReply(
+            restored.ReplyContentType,
+            restored.Reply,
+            codecs
+        );
+        if (hasReply)
+        {
+            Assert.NotNull(received);
+            Assert.Equal(new StringValue(), received.Decode<StringValue>());
+        }
+        else
+        {
+            Assert.Null(received);
         }
     }
 

@@ -1404,7 +1404,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                     "Canonical actorJoin application reply is malformed."
                 );
 
-            var application = DecodeCanonicalApplicationReply(join, replyParts);
+            ZLinkApplicationPayloadEnvelope? application =
+                replyParts.Count == 0 ? null : DecodeCanonicalApplicationReply(join, replyParts);
             var handoffId = ZLinkRemoteActorJoinPackets.CreateCanonicalHandoffId(
                 request.Actor.NodeRid,
                 request.Actor.ActorId,
@@ -1414,8 +1415,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
             var reply = new ZLinkRemoteActorAdmissionReply(
                 join.JoinResultCode == 0,
-                application.ContentType,
-                application.Payload.ToArray(),
+                application?.ContentType,
+                application?.Payload.ToArray() ?? [],
                 ReservationToken: handoffId,
                 ReservedPayloadBytes: predictedPayloadBytes,
                 TargetNodeRid: request.TargetNodeRid.ToBytes().ToArray(),
@@ -1427,9 +1428,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                 // The ZLJR saved-work row (command 40) fences this as the
                 // fixed outer service-wire profile, not the reply's actual
                 // typed content type — see ZLinkRemoteActorAdmissionReply.
-                RecoveryReplyContentType: ServiceWireValidator
-                    .CONSTANTS
-                    .frameworkMultipartContentType
+                RecoveryReplyContentType: application is null
+                    ? null
+                    : ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
             );
             return new CanonicalAdmission(reply, handoffId);
         }

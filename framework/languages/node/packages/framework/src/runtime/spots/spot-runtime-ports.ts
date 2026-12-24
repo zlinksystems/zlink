@@ -126,6 +126,7 @@ export interface ZLinkSpotActorHandoffRuntime {
   acceptsDepartedRoute?(
     fence: import('../foundation/service-stateful-wire-codec').ServiceActorRouteFence
   ): boolean;
+  whenMessageFollowSettled?(actorIds: Iterable<string>): Promise<void>;
   capture(
     origin: ApplicationJobOrigin,
     actorId: string,
