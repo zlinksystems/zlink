@@ -457,7 +457,27 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     "The source owner lease expired before SPOT relocation settled.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            if (registration.TimeProvider.GetUtcNow() >= restoreDeadline)
+            if (
+                Environment.GetEnvironmentVariable("DREP_ALT") is "row" or "both"
+                && registration.TimeProvider.GetUtcNow() >= restoreDeadline
+                && read is ZLinkAuthorityReadResult.Found { Snapshot: { Relocation: { } altProgress } altSource }
+            )
+            {
+                var altWrite = await store
+                    .CompareExchangeAuthorityAsync(
+                        spot.AuthorityKey,
+                        altSource.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(altSource.Payload, ZLinkAuthorityGenerationTransition.Preserve, null, null)
+                        {
+                            Relocation = altProgress with { Phase = Pb.RelocationPhase.Aborted },
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (altWrite is ZLinkAuthorityCompareExchangeResult.Stored)
+                    throw new ZLinkCanonicalRelocationDurablyAbortedException("The source kept the unit.");
+            }
+            else if (registration.TimeProvider.GetUtcNow() >= restoreDeadline)
             {
                 ZLinkAggregateAbortResult? abort = null;
                 try
