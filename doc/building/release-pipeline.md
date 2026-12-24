@@ -18,7 +18,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine,
 | Binding Node | `@zlink-systems/zlink` (with linux-x64 and win32-x64 prebuilds) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
 | Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` tag or `publish_registry=true` dispatch | nuget Trusted Publishing (`NuGet/login`, policy `zlink-dotnet-release`) |
-| Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish only builds the dispatched commit and leaves the Release alone | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch (a single `cpp_platform` replaces that platform's files and the source archive, only when `framework-cpp/vA.B.C` already has a public Release) | `GITHUB_TOKEN` |
+| Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish takes the dispatched commit and leaves the Release alone; [§4](#4-how-each-channel-works) lists the checks before a publication | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework/v*` or `framework-node/v*` tag, or `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing (registered per package) |
 | Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework/v*` or `framework-java/v*` tag, or `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework/v*` or `framework-dotnet/v*` tag, or `publish_registry=true` dispatch | nuget Trusted Publishing |
@@ -42,7 +42,7 @@ scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote 
 | Version sync | `scripts/local-package/sync-version.py --write` or `build-wsl.sh --sync-versions` / `--verify-versions` | every release job verifies tag, `VERSION`, and manifests agree | — |
 | Integrated gates | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([README](../../scripts/gate/README.md)) | the CI workflows cover only part of this scope, as a platform matrix; the C++ cross-language tests (`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), the tests inside the sample projects, and .NET `SampleRegressionTests` run only in the local gates | `zlink-work/gates/<tag>/` |
 | Performance | `scripts/perf/perf-ticket.sh submit …` (ticket queue, `perf-queue-runner.sh`) | never in CI | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh` | called by the workflows | — |
+| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
 | Workflows | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. Order
@@ -90,6 +90,11 @@ so the order never inverts.
    `framework/languages/node/perf` and in `tutorial`, `tutorial/StreamClient`, `tutorial/HttpClient`,
    and `quickstart` under `framework/languages/node`, and commit the lockfiles to `main`. The release bump updates only
    `package.json`; a lockfile that points to the new version can be created only after publishing (#1002).
+6. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
+   before the next release starts. A missed one makes the next version, released from `main`, undo the fix. When you start a
+   release, run `git fetch origin` and then `git cherry -v origin/main origin/release/<name>` for each earlier release
+   branch. A line that starts with `+` is a commit whose patch isn't in `main`. Version commits, and commits ported with a
+   conflict, appear there too, so check for each line that the change is in the current `main`.
 
 ```bash
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
@@ -99,18 +104,20 @@ gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publis
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
 
-Without `publish_registry=true`, `framework-release.yml` and `release-dotnet.yml` only build and publish nothing.
-A tag push always publishes. Even without publishing, the .NET, Node, and JVM Framework runs need their pinned
+Without `publish_registry=true`, `framework-release.yml` and `release-dotnet.yml` publish nothing. For C++ such a run
+still runs the full tests and, when it builds all four platforms, the examples on the files it built. A tag push always publishes. Even without publishing, the .NET, Node, and JVM Framework runs need their pinned
 binding on its registry (nuget.org, npm, Maven Central) to build.
 
 ## 4. How each channel works
 
 - **GitHub Release**: `softprops/action-gh-release` creates the per-tag release and uploads assets.
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
-  Release Framework C++ with a tag: a dispatch that publishes runs neither the tutorial check nor the example
-  repository upload. A publishing dispatch with one platform in `cpp_platform` only uploads that platform's
-  files and the source archive (each with its sha256) again to a release that is already public, and fails when
-  there is none.
+  Release Framework C++ with a tag: a dispatch that publishes runs neither the tutorial check that follows a publication
+  (`framework-tutorial.yml`) nor the example repository upload. A publishing run always uploads all four platforms, and only after the full tests (`full` of
+  `framework-cpp.yml`) and the quickstart, tutorial, and seven samples, run on the files to be uploaded (Linux x64 and Windows x64), have
+  succeeded. One platform in `cpp_platform` is accepted only by a run that does not publish, and that run skips the
+  examples. If a publication fails after some of the four platforms' files were uploaded, rerun only the failed job
+  of the same run; it uploads the same files again.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
@@ -190,13 +197,14 @@ binaries built from source on the runner are not byte-identical between runs.
 
 ## 8. CI (verification) workflows
 
-Verification runs separately from releases. **All but two run only on request (`workflow_dispatch`).**
+Verification runs separately from releases. **All but two run only on request (`workflow_dispatch`)**; release workflows also call some of them.
 No verification starts from a schedule. `pr-verify.yml` runs on request and on a push to main.
 `framework-cpp-terminators.yml` runs on a PR to main that changes anything listed in its `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
-uses only the published binding packages and Core release archives (only the Java tests of PR Verify build
+uses only the published binding packages and Core release archives (the C++ tests and the Java tests of PR Verify build
 and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
-not run in CI or releases; for some languages, such as Java and Kotlin, CI compiles them. They are run only by the local gate
+not run in everyday CI; for some languages, such as Java and Kotlin, CI compiles them. A C++ release runs all seven
+before it publishes ([§4](#4-how-each-channel-works)). For the other languages `examples-smoke.yml` below runs some of the samples; all of them are run by the local gate
 (`scripts/gate/framework-gate.sh`), each language's `samples/<name>/run_sample.sh`, and Node
 `npm run test:samples`.
 
@@ -210,7 +218,7 @@ not run in CI or releases; for some languages, such as Java and Kotlin, CI compi
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
-| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push, and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
+| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart, tutorial start and verify, samples; all seven for C++); called by `framework-release.yml` in a run that builds all four C++ platforms, on the files that run built, and by `examples-mirror.yml` before the push, on the published packages; and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin; windows-2025 for cpp |
 | `docs.yml` | documentation site build and deploy | ubuntu |
 
 `framework-java.yml` splits the tests of each platform over several jobs (groups). `layout` in `scripts/ci/framework-java-test.sh` defines the groups of each platform and what each one runs, and the `Compare Linux and Windows Java results` job merges the results of the groups and fails when a test task has no results or a test class ran in two groups. The `framework-java-results-<platform>-<group>` artifact of each group collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.

@@ -167,21 +167,20 @@ destroys an Actor. An Actor in a User Spot first returns to the Entry Spot befor
 The destroy call takes the current instance and does not run membership callbacks again. It clears
 the Framework's registration record and the bound session route.
 
-**The Entry Spot context's destroy call returns once the Actor is recorded as being destroyed.** It is the same wherever
-you call it. From then on the Actor takes no new messages. The call does not wait for the remaining cleanup: finishing
+**A destroy call returns once the Actor is recorded as being destroyed.** The Entry Spot context's call and the Actor
+manager's `destroy` are the same, wherever you call them. From then on the Actor takes no new messages. The call does not wait for the remaining cleanup: finishing
 the work in progress, detaching the session, and deleting the record. If you called it in a callback, handler, or timer,
 the cleanup continues after that ends.
 
-When you have to wait for the cleanup, use the Actor manager's `destroy` from code outside the Entry Spot. When an
-Actor destroys itself in its own handler, or an Entry Spot callback, handler, or timer destroys an Actor there, the Actor
-manager also returns once the Actor is recorded as being destroyed.
+If what comes after the cleanup is creating the Actor with the same ID again, do not wait for the cleanup yourself. Call
+`getOrCreate` outside that callback, handler, or timer; `getOrCreate` waits for the cleanup.
 
 So keep to two rules.
 
 - **When a callback, handler, or timer destroyed an Actor, do not create the same ID again there.** It is still being destroyed, so `create`
   fails at once with `AlreadyExists` and `getOrCreate` with `InvalidOperation`. Create it with `getOrCreate` after
   that callback, handler, or timer ends, for example when the client enters again. If the cleanup is not done yet,
-  `getOrCreate` waits for it and then creates the Actor, while `create` fails with `AlreadyExists`.
+  `create` fails with `AlreadyExists`.
 - **Do not read the return of the call as "the cleanup is done".** If the Actor cannot be recorded as being destroyed,
   the call fails with that error, but a failure in the remaining cleanup is not visible there.
 

@@ -822,7 +822,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     )
     {
         applicationJobAdmission?.MarkQueued();
-        if (await _sessions.TryGetAsync(routingId).ConfigureAwait(false) is { } existing)
+        if (
+            await _sessions.TryGetOrQueuePacketAsync(routingId).ConfigureAwait(false) is
+            { } existing
+        )
         {
             existing.EnqueuePacket(
                 header,
@@ -858,6 +861,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             }
             finally
             {
+                await _sessions.CompleteQueuedPacketAsync(routingId).ConfigureAwait(false);
                 if (!ownershipTransferred)
                 {
                     DisposeRejectedPacket(header, payload);
@@ -871,6 +875,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             return true;
         }
 
+        await _sessions.CompleteQueuedPacketAsync(routingId).ConfigureAwait(false);
         throw new ZLinkStreamPeerAdmissionException("STREAM session ingress queue is closed.");
     }
 

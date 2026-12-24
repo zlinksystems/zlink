@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "testutil.hpp"
+#include "testutil_monitoring.hpp"
 #include "testutil_unity.hpp"
 
 #include <atomic>
@@ -296,7 +297,6 @@ void test_dealer_router_public_request_reply_completion_and_token_consumption ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (dealer, "inproc://phase3-public-request-roundtrip"));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, router);
 
     int request_context = 42;
@@ -560,7 +560,6 @@ void test_router_request_to_dealer_is_rejected_as_peer_type ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (dealer, "inproc://phase3-router-request-dealer"));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, router);
 
     const zlink_routing_id_t dealer_rid = make_rid ("dealer-only");
@@ -595,7 +594,6 @@ void test_dealer_request_with_only_dealer_peer_is_not_connected ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (requester, "inproc://phase3-dealer-only-request"));
-    msleep (SETTLE_TIME);
 
     zlink_msg_t prime;
     init_part (&prime, "prime");
@@ -636,7 +634,6 @@ void test_dealer_dontwait_request_times_out_with_one_request_completion ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (dealer, "inproc://phase3-public-request-timeout"));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, router);
 
     int request_context = 73;
@@ -687,7 +684,6 @@ void test_request_reply_timeout_resolution_is_exactly_once_under_race ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (dealer, "inproc://phase3-request-reply-timeout-race"));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, router);
 
     size_t reply_wins = 0;
@@ -849,14 +845,18 @@ void test_dealer_request_with_only_zero_weight_router_gets_wait_token ()
       zlink_set_router_option (router, ZLINK_ROUTER_OPT_WEIGHT,
                                &zero_weight, sizeof (zero_weight)));
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+    // The DEALER chooses the target, so it must have learned the zero weight.
+    test_monitor_probe_t probe;
+    void *monitor =
+      open_test_monitor_probe (dealer, ZLINK_SOCKET_MONITOR_EVENT_PEER_WEIGHT_CHANGED, &probe);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
-    const std::chrono::steady_clock::time_point weight_deadline =
-      std::chrono::steady_clock::now () + std::chrono::seconds (3);
-    do {
+    TEST_ASSERT_TRUE (zlink_test_wait_until (kWaitMilliseconds, [&] {
         process_socket_commands_through_public_api (router);
         process_socket_commands_through_public_api (dealer);
-        msleep (1);
-    } while (std::chrono::steady_clock::now () < weight_deadline);
+        return test_monitor_probe_count (&probe) >= 1;
+    }));
+    TEST_ASSERT_EQUAL_UINT64 (0, test_monitor_probe_record_at (&probe, 0).value);
+    close_test_monitor_probe (&monitor, &probe);
 
     zlink_msg_t request;
     init_part (&request, "must-not-select-zero-weight");
@@ -914,7 +914,6 @@ void test_admitted_request_completes_not_connected_on_physical_detach_without_re
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (dealer, endpoint));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (first_router, endpoint));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, first_router);
 
     int request_context = 181;
@@ -976,7 +975,6 @@ void test_request_completions_are_drained_once_by_id ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
       zlink_connect (dealer, "inproc://phase3-request-completion-drain"));
-    msleep (SETTLE_TIME);
     prime_router_dealer_route (dealer, router);
 
     int request_contexts[2] = {121, 122};
@@ -1111,7 +1109,6 @@ void test_router_reply_registry_capacity_fair_pollin_and_round_robin_redrive ()
       ZLINK_CONNECT_OK,
       zlink_connect (data_dealer,
                      "inproc://phase3-reply-token-capacity"));
-    msleep (SETTLE_TIME);
     for (size_t i = 0; i != 4; ++i)
         prime_router_dealer_route (fill_dealers[i], router);
     prime_router_dealer_route (first_dealer, router);
