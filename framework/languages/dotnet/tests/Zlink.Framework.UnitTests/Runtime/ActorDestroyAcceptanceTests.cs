@@ -504,10 +504,17 @@ public sealed class ActorDestroyAcceptanceTests
                         state.FinishClosingOnLane(
                             operation,
                             null,
-                            () =>
+                            async () =>
                             {
                                 Interlocked.Increment(ref calls);
-                                return ValueTask.FromResult<Exception?>(null);
+                                await state.ExecuteLockedAsync(
+                                    () =>
+                                    {
+                                        state.CompleteTeardownAttemptOnLane(operation);
+                                    },
+                                    CancellationToken.None
+                                );
+                                return null;
                             }
                         ),
                     CancellationToken.None
@@ -524,11 +531,16 @@ public sealed class ActorDestroyAcceptanceTests
         var failure = await closing!.WaitAsync(DestroyHost.Limit);
         Assert.Equal(stopFirst ? 0 : 1, Volatile.Read(ref calls));
         var result = await terminal!.WaitAsync(DestroyHost.Limit);
-        Assert.IsType<InvalidOperationException>(result);
         if (stopFirst)
+        {
+            Assert.IsType<InvalidOperationException>(result);
             Assert.Same(result, failure);
+        }
         else
+        {
             Assert.Null(failure);
+            Assert.Null(result);
+        }
     }
 
     [Theory]
