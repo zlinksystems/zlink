@@ -9,6 +9,7 @@
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -222,7 +223,7 @@ TEST (RelocationPublishRecord, OnlyAUserSpotParticipantTakesIt)
     EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, instance));
 }
 
-struct room_t
+struct published_room_t
 {
     void sent (const sent_t &message)
     {
@@ -283,8 +284,8 @@ class RelocationPublishReceive : public testing::Test
         state->spot_id = fw::spot_id_t (room_id);
         state->serial_executor = std::make_shared<rt::offload_executor_t> (2, "publish-receive");
         state->spot_instance = room;
-        context.handlers ().add_handler<&room_t::sent> ();
-        context.handlers ().add_subscribe<&room_t::published> (channel, topic);
+        context.handlers ().add_handler<&published_room_t::sent> ();
+        context.handlers ().add_subscribe<&published_room_t::published> (channel, topic);
         ASSERT_TRUE (state->ensure_spot_serial_executor ());
         node->lane
           .run ([this] {
@@ -308,7 +309,7 @@ class RelocationPublishReceive : public testing::Test
                 record.complete_stateful_dispatch ();
         };
         target->configure_relocation (
-          authority, std::make_shared<m6c_test::memory_relocation_repository_t> ());
+          authority, std::make_shared<m6c_test::memory_relocation_repository_t> (), aggregate);
         target->configure_stateful_dispatch (
           [] (sf::accepted_record_authority_query_t)
             -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
@@ -400,7 +401,8 @@ class RelocationPublishReceive : public testing::Test
 
     // Sends the payload and returns whether the target became ready to receive the relay.
     bool restore (const wire::relocation_object_t &object,
-                  const std::vector<wire::stored_frozen_record_t> &saved)
+                  const std::vector<wire::stored_frozen_record_t> &saved,
+                  bool with_member = false)
     {
         relocated = object;
         ++relocation.low;
@@ -418,9 +420,16 @@ class RelocationPublishReceive : public testing::Test
               zlink::routing_id_t::from (from.node_routing_id).to_string ()};
             authority->participant_identities = {
               sf::relocation_participant_identity_t{owner, object.stable_type, std::nullopt}};
+            if (with_member)
+                authority->participant_identities.push_back (
+                  {{sf::object_kind_t::actor, member_id, 1, 1, owner.mesh_name, owner.node_id},
+                   member_type,
+                   std::pair{std::string{room_id}, object.object_generation}});
         }
         wire::relocation_envelope_t envelope{relocation, object, 1,  {{1, false, {}}},
                                              {},         {},     {}, {}};
+        if (with_member)
+            envelope.application_states.push_back ({2, false, {}});
         for (const auto &record : saved)
             envelope.saved_work.push_back ({1, envelope.saved_work.size () + 1, record});
         std::uint32_t checksum = 0;
@@ -452,13 +461,17 @@ class RelocationPublishReceive : public testing::Test
     }
 
     // Relays the records and then the cutover that declares them.
-    void cut_over (const std::vector<wire::stored_frozen_record_t> &boundary)
+    void cut_over (const std::vector<wire::stored_frozen_record_t> &boundary,
+                   std::optional<wire::relocation_object_t> outer = {})
     {
         sf::relocation_boundary_checksum_t checksum;
         for (const auto &record : boundary) {
-            wire::relocation_data_t data{relocation,     sf::first_target_attempt_generation,
-                                         coordinator (), wire::pb::RELOCATION_ROLE_SOURCE,
-                                         relocated,      record};
+            wire::relocation_data_t data{relocation,
+                                         sf::first_target_attempt_generation,
+                                         coordinator (),
+                                         wire::pb::RELOCATION_ROLE_SOURCE,
+                                         outer.value_or (relocated),
+                                         record};
             wire::prepare_relocation_data (data);
             checksum.add (data.frozen_wire_bytes);
             send (data);
@@ -466,6 +479,34 @@ class RelocationPublishReceive : public testing::Test
         send (wire::relocation_cutover_t{relocation, sf::first_target_attempt_generation,
                                          coordinator (), wire::pb::RELOCATION_ROLE_SOURCE,
                                          relocated, boundary.size (), checksum.value ()});
+    }
+
+    void expect_actor_relay (bool with_spot)
+    {
+        const auto unit = with_spot ? room_object () : member_object ();
+        ASSERT_TRUE (restore (unit, {}, with_spot));
+        cut_over ({member_message ()});
+        // The cutover verifies the count and CRC before it stages any turn. Actor Join
+        // and authority adoption run later, so inspect the staged FIFO at that boundary.
+        std::optional<sf::turn_record_t> received;
+        ASSERT_TRUE (pump_until ([&] {
+            const auto actor =
+              target->objects ().find (sf::object_kind_t::actor, member_id, std::nullopt);
+            if (!actor)
+                return false;
+            received = sf::stateful_object_runtime_test_access_t::first_application (
+              target->objects (), *actor);
+            return received.has_value ();
+        }));
+        ASSERT_TRUE (received->frozen_record);
+        EXPECT_EQ (received->frozen_record->record.body ().case_9 ().target_actor ().actor_id (),
+                   member_id);
+        ASSERT_TRUE (pump_until ([&] {
+            if (!with_spot)
+                return commit_attempts () != 0;
+            std::lock_guard lock (aggregate->mutex);
+            return aggregate->commit_count != 0;
+        }));
     }
 
     void send (const wire::relocation_control_t &control)
@@ -507,7 +548,9 @@ class RelocationPublishReceive : public testing::Test
 
     std::shared_ptr<m6c_test::memory_authority_store_t> authority =
       std::make_shared<m6c_test::memory_authority_store_t> ();
-    std::shared_ptr<room_t> room = std::make_shared<room_t> ();
+    std::shared_ptr<m6c_test::memory_aggregate_authority_t> aggregate =
+      std::make_shared<m6c_test::memory_aggregate_authority_t> (authority);
+    std::shared_ptr<published_room_t> room = std::make_shared<published_room_t> ();
     std::shared_ptr<detail::spot_node_builder_state_t> node;
     std::shared_ptr<detail::spot_context_state_t> state;
     fw::spot_context_t context;
@@ -605,4 +648,25 @@ TEST_F (RelocationPublishReceive, ActorParticipantCannotCarryItBeforeTheCutover)
       << "a cutover that declares a refused record must discard the target";
     EXPECT_EQ (commit_attempts (), 0);
 }
+
+TEST_F (RelocationPublishReceive, RelaysMemberActorUsingItsSpotUnit)
+{
+    expect_actor_relay (true);
+}
+
+TEST_F (RelocationPublishReceive, RelaysStandaloneActorUsingItsOwnUnit)
+{
+    expect_actor_relay (false);
+}
+
+TEST_F (RelocationPublishReceive, RejectsMemberAsTheOuterObjectOfASpotRelocation)
+{
+    ASSERT_TRUE (restore (room_object (), {}, true));
+    ASSERT_TRUE (target_holds (member_object ()));
+    cut_over ({member_message ()}, member_object ());
+    EXPECT_TRUE (pump_until ([&] { return !target_holds (member_object ()); }));
+    std::lock_guard lock (aggregate->mutex);
+    EXPECT_EQ (aggregate->commit_count, 0);
+}
+
 } // namespace

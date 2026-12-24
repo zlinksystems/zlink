@@ -201,10 +201,12 @@ struct public_host_runtime_test_access_t
 
     // Relocation source and target.
 
-    static auto cut (public_host_runtime_t &host, std::vector<stateful::object_ref_t> owners)
+    static task_t<bool> cut (public_host_runtime_t &host,
+                             std::vector<stateful::object_ref_t> owners,
+                             std::vector<std::vector<stateful::turn_record_t>> &exported)
     {
         return host.cut_relocation_source (
-          std::move (owners), std::make_shared<stateful::relocation_seal_binding_t> ());
+          std::move (owners), std::make_shared<stateful::relocation_seal_binding_t> (), exported);
     }
 
     static task_t<void> ingest_cut (public_host_runtime_t &host,

@@ -117,7 +117,7 @@ TEST (FrameworkRelocationSealContract, source_lookup_is_shared_by_claim_and_cut)
     auto first = host->accepted_record_authority (query, local, &reader);
     EXPECT_EQ (store.reads, 1);
     EXPECT_FALSE (first.await_ready ());
-    auto cut = mailbox.cut_owners ({key}, {}, [] {});
+    auto cut = mailbox.cut_owners ({key}, {}, [] { return true; });
     ASSERT_TRUE (cut);
     ASSERT_EQ ((*cut)[0].size (), 1u);
     auto cut_query = stateful::claimed_ingress_t::prepare ((*cut)[0][0], &reader, "mesh");

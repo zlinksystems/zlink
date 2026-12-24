@@ -1403,7 +1403,7 @@ bool public_host_runtime_t::register_relocation_target_queue (
                    return true;
                });
            },
-           [] (const protocol::relocation_data_t &) {}});
+           [] (const protocol::relocation_data_t &) {}, prepare.object});
     }
     catch (...) {
         _options.mesh.runtime_failures->report (std::current_exception ());

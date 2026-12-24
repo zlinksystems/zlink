@@ -335,6 +335,8 @@ struct raw_relocation_target_registration_t
     // Stage may consume the data only on success. Rollback receives it after failure or throw.
     std::function<bool (protocol::relocation_data_t &)> stage;
     std::function<void (const protocol::relocation_data_t &)> rollback;
+    // The command 40 identity. A standalone participant is its own unit.
+    protocol::relocation_object_t wire_unit = object;
 };
 
 enum class raw_relocation_delivery_t

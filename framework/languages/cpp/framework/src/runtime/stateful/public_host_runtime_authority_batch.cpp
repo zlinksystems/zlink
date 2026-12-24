@@ -719,6 +719,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     try {
                         co_await _objects.open_subscriptions_async (std::move (restored),
                                                                     std::move (restore));
+                        // Replay already selected the participant from the frozen target.
                         for (auto &[target, data, participant_id] : *verified) {
                             if (!co_await stage_relocation_record (target, data, participant_id,
                                                                    writer, *replies)) {

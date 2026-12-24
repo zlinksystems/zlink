@@ -362,11 +362,7 @@ TEST (FrameworkRelocationSealContract, per_actor_native_publication_and_cut_shar
     auto binding = std::make_shared<stateful::relocation_seal_binding_t> ();
     auto cut = gate->take_application_suffix (
       [binding] { binding->bound.store (true, std::memory_order_release); },
-      [] (const std::function<void ()> &step) {
-          step ();
-          return true;
-      },
-      binding);
+      [] (const std::function<bool ()> &step) { return step (); }, binding);
     EXPECT_FALSE (cut.await_ready ());
     release.set_value ();
     EXPECT_EQ (publishing.get (), 1u);
