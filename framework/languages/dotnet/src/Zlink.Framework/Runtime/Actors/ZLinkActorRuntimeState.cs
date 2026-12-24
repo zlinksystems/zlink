@@ -1593,7 +1593,8 @@ internal sealed class ZLinkActorRuntimeState(
             );
         if (_teardownAttempt is { } existing)
         {
-            existing.CallerTurns.UnionWith(callerTurns ?? []);
+            if (!existing.Terminal.Task.IsCompleted)
+                existing.CallerTurns.UnionWith(callerTurns ?? []);
             return new ZLinkActorTeardownOperation(
                 existing.Terminal.Task,
                 false,
@@ -1634,37 +1635,45 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    /// <summary>
-    /// Gives every caller the result of the Closing CAS (Actor model §6.8). False means the
-    /// teardown does not follow: the CAS failed, or the host stop already ended this attempt.
-    /// </summary>
-    internal bool FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
+    /// <summary>Registers the rest of destroy and settles acceptance (Actor model §6.8).</summary>
+    internal Task<Exception?>? FinishClosingOnLane(
+        ZLinkActorTeardownOperation operation,
+        Exception? failure,
+        Func<Task<Exception?>> startTeardown
+    )
     {
-        if (!IsCurrentTeardownAttempt(operation))
-            return false;
+        if (_dispatchMailbox.IsDisposed || !IsCurrentTeardownAttempt(operation))
+            return null;
         var attempt = _teardownAttempt!;
-        if (failure is null)
-        {
-            FenceTeardownExecution();
-            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
-        }
-        else
+        if (attempt.Closing is null)
+            return startTeardown();
+
+        if (failure is not null)
         {
             _destroyPhase = ZLinkActorDestroyPhase.None;
             _teardownAttempt = null;
             attempt.Terminal.TrySetResult(failure);
+            attempt.Closing.TrySetResult(failure);
+            return null;
         }
-        attempt.Closing!.TrySetResult(failure);
-        return failure is null;
+
+        FenceTeardownExecution();
+        _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
+        var teardown = startTeardown();
+        attempt.Closing.TrySetResult(null);
+        return teardown;
     }
 
-    /// <summary>
-    /// True while a destroy that one of these turns started or joined is running (Actor model
-    /// §6.5).
-    /// </summary>
-    internal bool IsDestroyCalledFromOnLane(object[] turns) =>
+    internal ZLinkActorTeardownOperation? FindDestroyCalledFromOnLane(object[] turns) =>
         _teardownAttempt is { Terminal.Task.IsCompleted: false } attempt
-        && attempt.CallerTurns.Overlaps(turns);
+        && attempt.CallerTurns.Overlaps(turns)
+            ? new ZLinkActorTeardownOperation(
+                attempt.Terminal.Task,
+                false,
+                false,
+                attempt.Closing?.Task
+            )
+            : null;
 
     private void FenceTeardownExecution()
     {
