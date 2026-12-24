@@ -263,9 +263,14 @@ for (const scenario of sameNodeCases) {
     const raw = {
       setServiceIngress() {},
       reserveLocalIngress: async () =>
-        ApplicationIngressRecordOwner.create(queue, await queue.acquire(undefined, 'local'), {
-          close() {}
-        }, 0),
+        ApplicationIngressRecordOwner.create(
+          queue,
+          await queue.acquire(undefined, 'local'),
+          {
+            close() {}
+          },
+          0
+        ),
       topology: { peer: () => undefined },
       mailbox: {
         tryEnqueue(value: unknown) {
