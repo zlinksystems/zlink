@@ -35,7 +35,8 @@ import {
   CHANNEL_JSON_PARSE_OPTIONS,
   unsupportedChannelContentType,
   encodedPayloadFromOwned,
-  selectSerializerWithContentType
+  selectSerializerWithContentType,
+  validateJsonDecodeType
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
 import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
@@ -550,6 +551,7 @@ export function decodeChannelPayload(
       return payload;
     }
     if (contentType === JSON_CONTENT_TYPE) {
+      validateJsonDecodeType(messageType);
       return materializeZLinkMessageValue(
         parseWireJson(payload.toString(), schemaForInboundChannelEnvelope(header, contract)),
         messageType

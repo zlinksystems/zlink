@@ -6,6 +6,7 @@ const { sessionBindingControlPorts } = require('./fixtures/session-binding-contr
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: barrier } = require('node:timers/promises');
+const { ZLinkEncodedPayload } = require('../../packages/framework/dist');
 const zlink = require('@zlink-systems/zlink');
 const {
   encodeChannelHeader,
@@ -870,6 +871,7 @@ for (const boundary of ['source', 'router', 'bridge']) {
             [
               CONTENT_TYPE,
               {
+                serialize: () => ZLinkEncodedPayload.from(Buffer.from('request')),
                 deserialize() {
                   codecs++;
                   return { answer: 42 };
@@ -1061,8 +1063,10 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
     };
     const payload = {
       get value() {
+        // The shared JSON encoder reads a member once through JSON.stringify and once from
+        // its holder. The serialization itself takes `advance` once.
         getterCalls++;
-        now += advance;
+        if (getterCalls === 1) now += advance;
         if (throwing) throw encodingError;
         return 'payload';
       }
@@ -1205,7 +1209,7 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
     assert.deepEqual(rows.map(select), [
       {
         name: 'new',
-        getterCalls: 1,
+        getterCalls: 2,
         now: 20,
         sourceCalls: 1,
         submits: 1,
@@ -1224,7 +1228,7 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
       },
       {
         name: 'existing',
-        getterCalls: 1,
+        getterCalls: 2,
         now: 20,
         sourceCalls: 1,
         submits: 1,
@@ -1319,7 +1323,7 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
       },
       {
         name: 'deadline-50',
-        getterCalls: 1,
+        getterCalls: 2,
         now: 50,
         sourceCalls: 1,
         submits: 0,
@@ -1338,7 +1342,7 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
       },
       {
         name: 'deadline-60',
-        getterCalls: 1,
+        getterCalls: 2,
         now: 60,
         sourceCalls: 1,
         submits: 0,
