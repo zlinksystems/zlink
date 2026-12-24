@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_destroy_end.hpp"
+#include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
@@ -198,8 +199,13 @@ class room_t final : public fw::spot_t<member_t>
     const fw::spot_context_t &context () const noexcept override { return _context; }
     void configure () override
     {
+        _context.handlers ().add_actor_send<&room_t::move> ();
         _context.handlers ().add_subscribe<&room_t::handle> (channel, topic);
         _context.handlers ().add_actor_request<&room_t::probe> ();
+    }
+    void move (member_t &actor, fw::message_context_t &, const move_t &request)
+    {
+        actor.context ().join_spot (fw::spot_id_t (request.target)).defer ();
     }
     fw::task_t<void> handle (const probe_t &) { co_await _shared->run_room_work (); }
     probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
@@ -302,13 +308,48 @@ class ActorLeaveMembership : public testing::Test
             [] (auto &factory) { factory.disable_relocation (); });
     }
 
-    void submit_join ()
+    void open_other_room ()
+    {
+        const auto opened = services->get_required<fw::spot_manager_t> ()
+                              .get_or_create (fw::spot_id_t ("other-room"), room_type)
+                              .async ()
+                              .result_for (signal_limit);
+        ASSERT_TRUE (opened && *opened);
+        other_room = opened->value ().spot;
+    }
+
+    void join_other_room ()
+    {
+        ASSERT_NO_FATAL_FAILURE (open_other_room ());
+        shared->room_joined_work = [this] () -> fw::task_t<void> {
+            next_ran.set ();
+            co_return;
+        };
+        ASSERT_NO_FATAL_FAILURE (send_move ("other-room"));
+        ASSERT_TRUE (next_ran.reached ());
+        ASSERT_NO_FATAL_FAILURE (expect_served (31));
+    }
+
+    void send_move (std::string target)
     {
         const auto sent = services->get_required<fw::actor_client_t> ()
-                            .send (fw::actor_id_t (member_id), move_t{room_id})
+                            .send (fw::actor_id_t (member_id), move_t{std::move (target)})
                             .async ()
                             .result_for (signal_limit);
         ASSERT_TRUE (sent && *sent);
+    }
+
+    void close_room (bool expected)
+    {
+        const auto closed =
+          services->get_required<fw::spot_manager_t> ().close (*room).result_for (signal_limit);
+        ASSERT_TRUE (closed && *closed);
+        ASSERT_EQ (expected, closed->value ());
+    }
+
+    void submit_join ()
+    {
+        ASSERT_NO_FATAL_FAILURE (send_move (room_id));
         ASSERT_TRUE (shared->join_completed.reached ()) << "The Join did not complete";
     }
 
@@ -418,6 +459,7 @@ class ActorLeaveMembership : public testing::Test
     fw::actor_manager_t actors;
     std::optional<fw::actor_ref_t> member;
     std::optional<fw::spot_ref_t> room;
+    std::optional<fw::spot_ref_t> other_room;
     std::optional<fw::spot_id_t> entry_id;
     std::shared_ptr<fw::detail::spot_node_builder_state_t> node;
     std::optional<fw::detail::spot_node_runtime_t> spots;
@@ -498,10 +540,8 @@ TEST_F (ActorLeaveMembership, LetsTheEmptyUserSpotClose)
     const auto call = leave ().result_for (signal_limit);
     ASSERT_TRUE (call && *call);
     ASSERT_TRUE (shared->room_leave_finished.reached ());
-    const auto closed =
-      services->get_required<fw::spot_manager_t> ().close (*room).result_for (signal_limit);
-    ASSERT_TRUE (closed && *closed);
-    EXPECT_TRUE (closed->value ()) << "The User Spot still counts the Actor as its member";
+    ASSERT_NO_FATAL_FAILURE (close_room (true))
+      << "The User Spot still counts the Actor as its member";
 }
 
 TEST_F (ActorLeaveMembership, FailedCommitKeepsTheMembershipAndRunsNoCallback)
@@ -545,6 +585,155 @@ TEST_F (ActorLeaveMembership, SecondLeaveChangesNothing)
     EXPECT_EQ (1, shared->entry_joined.load ());
     EXPECT_EQ (1, shared->room_left.load ());
     ASSERT_NO_FATAL_FAILURE (expect_served (29));
+}
+
+TEST_F (ActorLeaveMembership, JoinedRoomSurvivesAnOlderLeave)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    before_next_commit ([this] () -> fw::task_t<void> {
+        commit_reached.set ();
+        co_await commit_release.wait ();
+    });
+    const auto leaving = leave ();
+    ASSERT_TRUE (commit_reached.reached ());
+    ASSERT_NO_FATAL_FAILURE (join_other_room ());
+    commit_release.set ();
+    const auto finished = leaving.result_for (signal_limit);
+    ASSERT_TRUE (finished);
+    ASSERT_FALSE (*finished);
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, finished->error_kind ());
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    EXPECT_EQ ("other-room", stored_spot ());
+    EXPECT_EQ (0, shared->entry_joined.load ());
+    EXPECT_EQ (1, shared->room_left.load ());
+}
+
+TEST_F (ActorLeaveMembership, NewRoomKeepsNativeMembershipAfterEntryReturns)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    shared->entry_joined_work = [this] (member_t &) -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+    };
+    const auto leaving = leave ();
+    ASSERT_TRUE (entered.reached ());
+    ASSERT_NO_FATAL_FAILURE (join_other_room ());
+    go.set ();
+    const auto finished = leaving.result_for (signal_limit);
+    ASSERT_TRUE (finished && *finished);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    const auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    const auto actor = native->resolve_actor_async (*member).result ().value ();
+    ASSERT_TRUE (actor);
+    EXPECT_EQ ("other-room", native->objects ().actor_membership (*actor));
+    const auto closed =
+      services->get_required<fw::spot_manager_t> ().close (*other_room).result_for (signal_limit);
+    ASSERT_TRUE (closed && *closed);
+    EXPECT_FALSE (closed->value ());
+}
+
+TEST_F (ActorLeaveMembership, AbortedMoveRestoresTheEntryMembership)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    const auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    const auto actor = native->resolve_actor_async (*member).result ().value ();
+    ASSERT_TRUE (actor);
+    auto target = *actor;
+    target.kind = rt::stateful::object_kind_t::user_spot;
+    target.key = "other-room";
+    target.node_id = "other-node";
+    auto &objects = native->objects ();
+    const auto move =
+      objects.begin_remote_membership_move_async (*actor, target).result ().value ();
+    ASSERT_EQ (rt::stateful::stateful_error_t::none, move.first);
+    const auto finished = leave ().result_for (signal_limit);
+    const auto aborted = objects.abort_membership_move_async (move.second).result ().value ();
+    ASSERT_EQ (rt::stateful::stateful_error_t::none, aborted);
+    ASSERT_TRUE (finished && *finished);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    EXPECT_EQ (std::string (*entry_id), objects.actor_membership (*actor));
+}
+
+TEST_F (ActorLeaveMembership, EntryCallbackSeesTheNativeMembership)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    const auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    const auto actor = native->resolve_actor_async (*member).result ().value ();
+    ASSERT_TRUE (actor);
+    shared->entry_joined_work = [this, native, actor] (member_t &) -> fw::task_t<void> {
+        EXPECT_EQ (std::string (*entry_id), native->objects ().actor_membership (*actor));
+        co_return;
+    };
+    const auto finished = leave ().result_for (signal_limit);
+    ASSERT_TRUE (finished && *finished);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+}
+
+TEST_F (ActorLeaveMembership, CloseWhileEntryIsJoiningPreservesTheSourceCallback)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    shared->entry_joined_work = [this] (member_t &) -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+    };
+    const auto leaving = leave ();
+    ASSERT_TRUE (entered.reached ());
+    // The User Spot has no member left, so its Close ends before on_leave_actor is submitted.
+    ASSERT_NO_FATAL_FAILURE (close_room (true));
+    EXPECT_EQ (0, shared->room_left.load ());
+    go.set ();
+    const auto left_room = leaving.result_for (signal_limit);
+    ASSERT_TRUE (left_room && *left_room);
+    ASSERT_TRUE (shared->room_leave_finished.reached ()) << "on_leave_actor did not run";
+    EXPECT_EQ (1, shared->room_left.load ());
+}
+
+TEST_F (ActorLeaveMembership, CloseWhileTheNextRoomIsJoiningPreservesTheSourceCallback)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    ASSERT_NO_FATAL_FAILURE (open_other_room ());
+    shared->room_leave_release.set ();
+    shared->room_joined_work = [this] () -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+    };
+    ASSERT_NO_FATAL_FAILURE (send_move ("other-room"));
+    ASSERT_TRUE (entered.reached ());
+    // A Join keeps the Actor as a member of the source until on_leave_actor is submitted.
+    ASSERT_NO_FATAL_FAILURE (close_room (false));
+    go.set ();
+    ASSERT_TRUE (shared->room_leave_finished.reached ()) << "on_leave_actor did not run";
+    ASSERT_NO_FATAL_FAILURE (expect_served (41));
+    ASSERT_NO_FATAL_FAILURE (close_room (true));
+    EXPECT_EQ (1, shared->room_left.load ());
+}
+
+TEST_F (ActorLeaveMembership, ConcurrentLeavesPublishOnce)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    before_next_commit ([this] () -> fw::task_t<void> {
+        commit_reached.set ();
+        co_await commit_release.wait ();
+    });
+    const auto first = leave ();
+    ASSERT_TRUE (commit_reached.reached ());
+    const auto second = leave ().result_for (signal_limit);
+    commit_release.set ();
+    ASSERT_TRUE (second && *second);
+    const auto finished = first.result_for (signal_limit);
+    ASSERT_TRUE (finished && *finished);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    EXPECT_EQ (1, shared->entry_joined.load ());
+    EXPECT_EQ (1, shared->room_left.load ());
 }
 
 TEST_F (ActorLeaveMembership, DestroyBeforeTheCommitIsRefused)
@@ -674,8 +863,10 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
         instance = node->actor_instances.at (std::string (actor_type) + ":" + actor_id);
     });
     auto context = fw::detail::spot_context_access_t::create (room);
+    // The callbacks are registered for the fixture's Actor type, not for its framework base.
     const auto left =
-      context.leave_actor (*static_cast<actor_t *> (instance.get ())).result_for (signal_limit);
+      context.leave_actor (*static_cast<actor_maintenance_join::actor_t *> (instance.get ()))
+        .result_for (signal_limit);
     ASSERT_TRUE (left && *left);
     auto manager = target_services.get_required<fw::actor_manager_t> ();
     const auto found = manager.find_spot (fw::actor_id_t (actor_id)).result_for (signal_limit);
