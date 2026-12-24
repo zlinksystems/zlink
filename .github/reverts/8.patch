@@ -1,0 +1,138 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.cpp
+@@ -214,16 +214,6 @@
+              registration.application_reply ? &*registration.application_reply : nullptr);
+ }
+ 
+-const service::v1::ActorRouteFence *
+-frozen_actor_target (const service::v1::FrozenRecordBody &body) noexcept
+-{
+-    if (body.has_case_9 ())
+-        return &body.case_9 ().target_actor ();
+-    if (body.has_case_10 ())
+-        return &body.case_10 ().target_actor ();
+-    return nullptr;
+-}
+-
+ }
+ 
+ bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
+@@ -241,11 +231,12 @@
+                && matches (spot.spot_id (), spot.spot_object_generation (),
+                            spot.expected_authority_owner_generation ());
+     };
++    const auto matches_actor = [&] (const service::v1::ActorRouteFence &actor) {
++        return participant.kind == kind_t::actor
++               && matches (actor.actor_id (), actor.actor_object_generation (),
++                           actor.expected_authority_owner_generation ());
++    };
+     const auto &body = frozen.body ();
+-    if (const auto *actor = frozen_actor_target (body))
+-        return participant.kind == kind_t::actor
+-               && matches (actor->actor_id (), actor->actor_object_generation (),
+-                           actor->expected_authority_owner_generation ());
+     switch (body.selected_case_case ()) {
+         case body_t::kCase5:
+             return matches_spot (body.case_5 ().target_spot ());
+@@ -255,6 +246,10 @@
+             // A publish names no target: the participant that carries it is the target. Only a
+             // User Spot subscribes (01-spot-model).
+             return participant.kind == kind_t::user_spot;
++        case body_t::kCase9:
++            return matches_actor (body.case_9 ().target_actor ());
++        case body_t::kCase10:
++            return matches_actor (body.case_10 ().target_actor ());
+         case body_t::kCase14: {
+             const auto &route = body.case_14 ().route ();
+             const auto &spot = route.case_1 ();
+@@ -1887,48 +1882,28 @@
+     };
+     auto work =
+       _lane
+-        .run ([this, &state_key, &record, &data, &activity_guard] {
++        .run ([this, &state_key, &record, &data] {
+             stage_work_t work;
+-            const auto root = _targets.find (state_key);
+-            if (root == _targets.end ()) {
++            const auto found = _targets.find (state_key);
++            if (found == _targets.end ()) {
+                 work.result = raw_relocation_replay_result_t::not_registered;
+                 return work;
+             }
+-            const auto &unit = root->second.registration;
+-            if (root->second.closing || root->second.removing || unit.wire_unit != data.object
+-                || unit.coordinator != data.coordinator
+-                || record.source_routing_id != unit.relocation_source_node_routing_id
+-                || record.source_node_generation != unit.relocation_source_node_generation) {
++            auto &state = found->second;
++            const auto &registration = state.registration;
++            if (registration.coordinator != data.coordinator
++                || record.source_routing_id != registration.relocation_source_node_routing_id
++                || record.source_node_generation != registration.relocation_source_node_generation
++                || !frozen_matches_relocation_participant (data.record.record,
++                                                           registration.object)) {
+                 work.result = raw_relocation_replay_result_t::stale_fence;
+                 return work;
+             }
+-
+-            // The outer identity binds the attempt. A member's frozen target supplies
+-            // its registration key, and Spot work belongs to the unit's own Spot.
+-            auto found = root;
+-            if (const auto *actor = frozen_actor_target (data.record.record.body ());
+-                actor && data.object.kind != protocol::relocation_object_kind_t::actor) {
+-                found = _targets.find (key (data.relocation, data.target_attempt_generation,
+-                                            {protocol::relocation_object_kind_t::actor,
+-                                             {},
+-                                             actor->actor_id (),
+-                                             actor->actor_object_generation (),
+-                                             actor->expected_authority_owner_generation ()}));
+-            }
+-            if (found == _targets.end () || found->second.registration.wire_unit != data.object
+-                || !frozen_matches_relocation_participant (data.record.record,
+-                                                           found->second.registration.object)) {
+-                work.result = raw_relocation_replay_result_t::stale_fence;
+-                return work;
+-            }
+-            auto &state = found->second;
+-            const auto &registration = state.registration;
+             if (state.closing || state.removing) {
+                 work.result = raw_relocation_replay_result_t::stale_fence;
+                 return work;
+             }
+             try {
+-                activity_guard.target = found->first;
+                 work.stage = registration.stage;
+                 work.rollback = registration.rollback;
+                 ++state.active_stages;
+--- a/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.hpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/raw_stateful_dispatch.hpp
+@@ -335,8 +335,6 @@
+     // Stage may consume the data only on success. Rollback receives it after failure or throw.
+     std::function<bool (protocol::relocation_data_t &)> stage;
+     std::function<void (const protocol::relocation_data_t &)> rollback;
+-    // The command 40 identity. A standalone participant is its own unit.
+-    protocol::relocation_object_t wire_unit = object;
+ };
+ 
+ enum class raw_relocation_delivery_t
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+@@ -1403,7 +1403,7 @@
+                    return true;
+                });
+            },
+-           [] (const protocol::relocation_data_t &) {}, prepare.object});
++           [] (const protocol::relocation_data_t &) {}});
+     }
+     catch (...) {
+         _options.mesh.runtime_failures->report (std::current_exception ());
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+@@ -719,7 +719,6 @@
+                     try {
+                         co_await _objects.open_subscriptions_async (std::move (restored),
+                                                                     std::move (restore));
+-                        // Replay already selected the participant from the frozen target.
+                         for (auto &[target, data, participant_id] : *verified) {
+                             if (!co_await stage_relocation_record (target, data, participant_id,
+                                                                    writer, *replies)) {

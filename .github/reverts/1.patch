@@ -1,0 +1,29 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -410,7 +410,8 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover
+   std::uint64_t token,
+   std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver)
+ {
+-    co_return co_await _lane.run_task ([&, this] () -> stateful_error_t {
++    std::function<task_t<void> ()> reopen;
++    const auto result = co_await _lane.run_task ([&, this] () -> stateful_error_t {
+         const auto seal = _relocation_seals.find (token);
+         if (seal == _relocation_seals.end ())
+             return stateful_error_t::not_found;
+@@ -425,12 +426,13 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover
+         }
+         if (deliver)
+             seal->second.deliver = std::move (*deliver);
+-        // The source starts no application work again, so its queues stay sealed until Close
+-        // ends them (§4.2, §10).
+-        seal->second.binding->reopen = {};
++        reopen = std::move (seal->second.binding->reopen);
+         finalize_relocation_source_on_lane (seal->second);
+         return stateful_error_t::none;
+     });
++    if (reopen)
++        co_await reopen ();
++    co_return result;
+ }
+ 
+ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_seal_state_t &seal)

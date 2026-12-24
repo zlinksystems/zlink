@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -393,7 +393,6 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
+                 accepted.accepted_owner->admission.take_over ();
+             }
+             record.barrier_generation = 0;
+-            set_subscription_open (record, true);
+         }
+         seal->second.binding->bound.store (false, std::memory_order_release);
+         reopen = std::move (seal->second.binding->reopen);

@@ -1,0 +1,12 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -341,9 +341,6 @@ stateful_object_runtime_t::begin_relocation_boundary (
+               return {stateful_error_t::backpressured, {}};
+           }
+ 
+-          // The publishes accepted so far are in the batch. No later one matches here (§4.4).
+-          for (const auto &key : seal->second.keys)
+-              set_subscription_open (_objects.at (key), false);
+           seal->second.deliver = std::move (deliver);
+           seal->second.source_fence = std::move (source_fence);
+           seal->second.ingress_phase = relocation_ingress_phase_t::post_boundary;

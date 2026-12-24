@@ -1,0 +1,20 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -585,7 +585,7 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
+                     record.stable_type = frozen.stable_type;
+                     record.state = object_state_t::recovering;
+                     record.restore_identity = identity;
+-                    set_subscription_open (record, false);
++                    set_subscription_open (record, true);
+                     if (target_spot)
+                         record.membership = target_spot->key;
+                     for (const auto &pending : frozen.pending_application) {
+@@ -1033,7 +1033,7 @@ stateful_object_runtime_t::restore_relocation_aggregate (std::vector<frozen_obje
+                         record.stable_type = frozen[index].stable_type;
+                         record.state = object_state_t::recovering;
+                         record.restore_identity = identity;
+-                        set_subscription_open (record, false);
++                        set_subscription_open (record, true);
+                         if (record.reference.kind == object_kind_t::actor && user_spot_key)
+                             record.membership = *user_spot_key;
+                         for (const auto &pending : frozen[index].pending_application) {
