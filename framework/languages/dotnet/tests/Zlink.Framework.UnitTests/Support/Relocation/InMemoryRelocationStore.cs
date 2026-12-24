@@ -13,14 +13,22 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
 {
     private readonly Dictionary<string, DateTimeOffset> _expirations = new(StringComparer.Ordinal);
 
+    // A host calls the store from many Spots at the same time.
     internal Dictionary<string, byte[]> Payloads { get; } = new(StringComparer.Ordinal);
 
-    internal bool Contains(string reference) => Payloads.ContainsKey(reference);
+    internal bool Contains(string reference)
+    {
+        lock (Payloads)
+            return Payloads.ContainsKey(reference);
+    }
 
     internal void Remove(string reference)
     {
-        Payloads.Remove(reference);
-        _expirations.Remove(reference);
+        lock (Payloads)
+        {
+            Payloads.Remove(reference);
+            _expirations.Remove(reference);
+        }
     }
 
     public ValueTask<ZLinkBlobPutResult> PutAsync(
@@ -33,22 +41,25 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
         cancellationToken.ThrowIfCancellationRequested();
         var now = DateTimeOffset.UtcNow;
         var expiresAt = now + retention;
-        if (Payloads.TryGetValue(reference.Value, out var current))
+        lock (Payloads)
         {
-            if (!current.AsSpan().SequenceEqual(payload.Span))
+            if (Payloads.TryGetValue(reference.Value, out var current))
+            {
+                if (!current.AsSpan().SequenceEqual(payload.Span))
+                    return ValueTask.FromResult<ZLinkBlobPutResult>(
+                        new ZLinkBlobPutResult.Conflict(now)
+                    );
+                _expirations[reference.Value] = expiresAt;
                 return ValueTask.FromResult<ZLinkBlobPutResult>(
-                    new ZLinkBlobPutResult.Conflict(now)
+                    new ZLinkBlobPutResult.AlreadyStored(expiresAt, now)
                 );
-            _expirations[reference.Value] = expiresAt;
+            }
+            Payloads.Add(reference.Value, payload.ToArray());
+            _expirations.Add(reference.Value, expiresAt);
             return ValueTask.FromResult<ZLinkBlobPutResult>(
-                new ZLinkBlobPutResult.AlreadyStored(expiresAt, now)
+                new ZLinkBlobPutResult.Stored(expiresAt, now)
             );
         }
-        Payloads.Add(reference.Value, payload.ToArray());
-        _expirations.Add(reference.Value, expiresAt);
-        return ValueTask.FromResult<ZLinkBlobPutResult>(
-            new ZLinkBlobPutResult.Stored(expiresAt, now)
-        );
     }
 
     public ValueTask<ZLinkBlobReadResult> ReadAsync(
@@ -58,15 +69,18 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = DateTimeOffset.UtcNow;
-        return ValueTask.FromResult<ZLinkBlobReadResult>(
-            Payloads.TryGetValue(reference.Value, out var payload)
-                ? new ZLinkBlobReadResult.Found(
-                    payload,
-                    _expirations.GetValueOrDefault(reference.Value, now),
-                    now
-                )
-                : new ZLinkBlobReadResult.Missing(now)
-        );
+        lock (Payloads)
+        {
+            return ValueTask.FromResult<ZLinkBlobReadResult>(
+                Payloads.TryGetValue(reference.Value, out var payload)
+                    ? new ZLinkBlobReadResult.Found(
+                        payload,
+                        _expirations.GetValueOrDefault(reference.Value, now),
+                        now
+                    )
+                    : new ZLinkBlobReadResult.Missing(now)
+            );
+        }
     }
 
     public ValueTask<ZLinkBlobRenewResult> RenewAsync(
@@ -77,15 +91,18 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = DateTimeOffset.UtcNow;
-        if (!Payloads.ContainsKey(reference.Value))
+        lock (Payloads)
+        {
+            if (!Payloads.ContainsKey(reference.Value))
+                return ValueTask.FromResult<ZLinkBlobRenewResult>(
+                    new ZLinkBlobRenewResult.Missing(now)
+                );
+            var expiresAt = now + retention;
+            _expirations[reference.Value] = expiresAt;
             return ValueTask.FromResult<ZLinkBlobRenewResult>(
-                new ZLinkBlobRenewResult.Missing(now)
+                new ZLinkBlobRenewResult.Renewed(expiresAt, now)
             );
-        var expiresAt = now + retention;
-        _expirations[reference.Value] = expiresAt;
-        return ValueTask.FromResult<ZLinkBlobRenewResult>(
-            new ZLinkBlobRenewResult.Renewed(expiresAt, now)
-        );
+        }
     }
 
     public ValueTask DeleteAsync(
@@ -119,23 +136,29 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     {
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = payload.ToArray();
-        if (
-            Payloads.TryGetValue(reference, out var current)
-            && !current.AsSpan().SequenceEqual(bytes)
-        )
-            throw new InvalidDataException("Relocation reference collision.");
-        return ValueTask.FromResult(Store(reference, bytes, retention));
+        lock (Payloads)
+        {
+            if (
+                Payloads.TryGetValue(reference, out var current)
+                && !current.AsSpan().SequenceEqual(bytes)
+            )
+                throw new InvalidDataException("Relocation reference collision.");
+            return ValueTask.FromResult(Store(reference, bytes, retention));
+        }
     }
 
     public ValueTask<ZLinkRelocationReadResult> GetRelocationAsync(
         string reference,
         CancellationToken cancellationToken = default
-    ) =>
-        ValueTask.FromResult<ZLinkRelocationReadResult>(
-            Payloads.TryGetValue(reference, out var payload)
-                ? new ZLinkRelocationReadResult.Found(payload)
-                : new ZLinkRelocationReadResult.Missing()
-        );
+    )
+    {
+        lock (Payloads)
+            return ValueTask.FromResult<ZLinkRelocationReadResult>(
+                Payloads.TryGetValue(reference, out var payload)
+                    ? new ZLinkRelocationReadResult.Found(payload)
+                    : new ZLinkRelocationReadResult.Missing()
+            );
+    }
 
     public ValueTask<ZLinkRelocationRenewResult> RenewRelocationAsync(
         string reference,
@@ -144,11 +167,14 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     )
     {
         var now = DateTimeOffset.UtcNow;
-        return ValueTask.FromResult<ZLinkRelocationRenewResult>(
-            Payloads.ContainsKey(reference)
-                ? new ZLinkRelocationRenewResult.Renewed(now + retention, now)
-                : new ZLinkRelocationRenewResult.Missing()
-        );
+        lock (Payloads)
+        {
+            return ValueTask.FromResult<ZLinkRelocationRenewResult>(
+                Payloads.ContainsKey(reference)
+                    ? new ZLinkRelocationRenewResult.Renewed(now + retention, now)
+                    : new ZLinkRelocationRenewResult.Missing()
+            );
+        }
     }
 
     public ValueTask<ZLinkRelocationDeleteResult> DeleteRelocationAsync(
@@ -157,23 +183,29 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var removed = Payloads.Remove(reference);
-        _expirations.Remove(reference);
-        return ValueTask.FromResult(
-            removed ? ZLinkRelocationDeleteResult.Deleted : ZLinkRelocationDeleteResult.Missing
-        );
+        lock (Payloads)
+        {
+            var removed = Payloads.Remove(reference);
+            _expirations.Remove(reference);
+            return ValueTask.FromResult(
+                removed ? ZLinkRelocationDeleteResult.Deleted : ZLinkRelocationDeleteResult.Missing
+            );
+        }
     }
 
     private ZLinkRelocationStored Store(string reference, byte[] bytes, TimeSpan retention)
     {
-        Payloads[reference] = bytes;
-        var now = DateTimeOffset.UtcNow;
-        _expirations[reference] = now + retention;
-        return new ZLinkRelocationStored(
-            reference,
-            ZLinkCrc32C.Compute(bytes),
-            now + retention,
-            now
-        );
+        lock (Payloads)
+        {
+            Payloads[reference] = bytes;
+            var now = DateTimeOffset.UtcNow;
+            _expirations[reference] = now + retention;
+            return new ZLinkRelocationStored(
+                reference,
+                ZLinkCrc32C.Compute(bytes),
+                now + retention,
+                now
+            );
+        }
     }
 }
