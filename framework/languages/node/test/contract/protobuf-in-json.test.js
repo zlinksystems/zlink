@@ -604,7 +604,6 @@ test('Channel JSON request rejects a declared Protobuf handler before invocation
         calls++;
       }
     },
-    writeReply() {},
     writeError(error) {
       failure = error;
     }
@@ -773,3 +772,203 @@ for (const errorFirst of [true, false]) {
     );
   });
 }
+
+// Dispatches one request and returns what its handler's reply left on the reply path.
+async function dispatchReply(path, value, accepted) {
+  const wire = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const {
+    ZLinkChannelRequestDispatcher,
+    ZLinkRoutePacketDispatcher
+  } = require('../../packages/framework/dist/runtime/channels/channel-dispatchers');
+  const clientServer = path === 'ClientServer';
+  const result = { calls: 0, submissions: [], reports: [] };
+  const dispatchErrors = {
+    flow: { begin() {}, flowCreationEnabled: () => false },
+    report: (event) => result.reports.push(event)
+  };
+  const handler = {
+    handle() {
+      result.calls++;
+      return value;
+    }
+  };
+  const dispatcher =
+    clientServer || path === 'Mesh Channel'
+      ? new ZLinkChannelRequestDispatcher({
+          channelName: 'work',
+          handlers: new Map([['Ask', { handler }]]),
+          dispatchErrors
+        })
+      : new ZLinkRoutePacketDispatcher({
+          routerChannelId: 'work',
+          handlers: [{ kind: 'request', packetName: 'Ask', handler }],
+          dispatchErrors
+        });
+  const router = {
+    reply() {
+      const parts = [];
+      const operation = {
+        message(part) {
+          parts.push(asMessage(part));
+          return operation;
+        },
+        submit() {
+          result.submissions.push(parts);
+          return accepted;
+        }
+      };
+      return operation;
+    }
+  };
+  const received = {
+    parts: wire
+      .encodeChannelEnvelopeParts(
+        1, // ZLinkChannelMessageKind.Request
+        'work',
+        'Ask',
+        { ok: true },
+        1000,
+        undefined,
+        undefined,
+        wire.newChannelCorrelationId(),
+        false,
+        new Map(),
+        clientServer ? 'record' : false
+      )
+      .map(asMessage),
+    sourceNodeRid: 'peer',
+    routingId: 'peer',
+    replyToken: 7n,
+    receivedAt: new Date(),
+    reply(parts) {
+      result.submissions.push(parts.map(asMessage));
+      return accepted ? 0 : 1; // SubmitResult.Ok or a refusal
+    }
+  };
+  if (clientServer || path === 'routed') await dispatcher.dispatch(received, router);
+  else await dispatcher.dispatchMesh(received);
+  result.decode = () =>
+    decodeChannelReply(result.submissions[0], undefined, undefined, 'Ask', clientServer);
+  return result;
+}
+
+for (const path of ['ClientServer', 'Mesh Channel', 'Node direct', 'routed']) {
+  test(path + ' reply that cannot be encoded ends as one error reply', async () => {
+    for (const [value, message] of [
+      [{ body: new ReflectionKept(fields) }, refusal],
+      [{ count: 1n << 100n }, /64-bit integer is outside/]
+    ]) {
+      const { calls, submissions, reports, decode } = await dispatchReply(path, value, true);
+      assert.equal(calls, 1);
+      assert.equal(submissions.length, 1);
+      assert.throws(
+        decode,
+        (error) =>
+          error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+          message.test(error.message)
+      );
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].reason, 'handler_exception');
+      assert.equal(reports[0].action, 'reply_error');
+      assert.match(reports[0].error.message, message);
+    }
+  });
+
+  test(path + ' reply that is not accepted gets no second reply', async () => {
+    const { calls, submissions, reports, decode } = await dispatchReply(path, { ok: true }, false);
+    assert.equal(calls, 1);
+    assert.equal(submissions.length, 1);
+    assert.deepEqual(decode(), { ok: true });
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].reason, 'reply_path_missing');
+    assert.equal(reports[0].action, 'drop');
+  });
+}
+
+test(
+  'Mesh Channel and Node direct requesters receive the reply encoding failure',
+  { timeout: 30000 },
+  async (t) => {
+    const hostClock = fixedRidHostClock(t);
+    const received = [];
+    class CarrierHandler {
+      handle(value) {
+        received.push(value.text);
+        return value.text === 'valid' ? { text: 'valid' } : { body: new ReflectionKept(fields) };
+      }
+    }
+    const requestHandlers = [{ packetName: 'Carrier', handlerType: CarrierHandler }];
+    const locations = { options: { ownerLeaseFencingMarginMs: 1 } };
+    const hosts = [];
+    const start = async (mesh) => {
+      const registration = framework.createFrameworkRegistration({
+        locations,
+        spotNodes: { mesh }
+      });
+      const host = new framework.ZLinkFrameworkRuntimeHost({
+        registration,
+        providerResolver: { resolve: (type) => new type() }
+      });
+      hosts.unshift(host);
+      await host.start();
+      await finishFixedRidHostStartup(
+        host,
+        hostClock,
+        framework.ZLinkFrameworkRuntimeState.Preparing
+      );
+      return { host, registration };
+    };
+    try {
+      const target = await start({
+        router: { routingId: 'target', bind: 'tcp://127.0.0.1:*' },
+        routeRequestHandlers: requestHandlers,
+        meshChannels: { work: { server: true, requestHandlers } }
+      });
+      const endpoint = target.host.requirePrimaryMeshNode().status().localEndpoint;
+      const { host, registration } = await start({
+        router: {
+          routingId: 'caller',
+          bind: 'tcp://127.0.0.1:*',
+          manualPeerConnections: [{ peerRid: 'target', endpoint }]
+        },
+        meshChannels: { work: { client: true } }
+      });
+      const deadline = Date.now() + 10000;
+      while (
+        !host.routeMeshRuntime
+          .snapshot('mesh')
+          .peers.some(
+            (peer) =>
+              String(peer.nodeRid) === 'target' && peer.state === framework.ZLinkPeerState.Ready
+          )
+      ) {
+        assert.ok(Date.now() < deadline, 'the target peer did not become Ready');
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const client = new framework.DefaultZLinkRouteClient(
+        registration,
+        host.routeTransport,
+        host.spotRouterChannelIdForMesh
+      );
+      for (const request of [
+        (packet) => client.requestToChannel('work', packet),
+        (packet) => client.requestToNode('mesh', 'target', packet)
+      ]) {
+        received.length = 0;
+        await assert.rejects(
+          async () => request(new Carrier('refused reply')).timeout(5000).submit(),
+          (error) =>
+            error instanceof framework.ZLinkFrameworkException &&
+            error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+            refusal.test(error.message)
+        );
+        assert.deepEqual(await request(new Carrier('valid')).timeout(5000).submit(), {
+          text: 'valid'
+        });
+        assert.deepEqual(received, ['refused reply', 'valid']);
+      }
+    } finally {
+      for (const host of hosts) await host.stop();
+    }
+  }
+);
