@@ -1,0 +1,263 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const net = require('node:net');
+const test = require('node:test');
+
+const framework = require('../../packages/framework/dist/internal');
+
+const NAME = 'work';
+const SERVER_RID = 'sent-request-server';
+const { ZLinkFrameworkErrorKind: ErrorKind } = framework;
+
+// Neither is reached unless the shutdown waits for something that cannot end.
+const LONG_DEADLINE_MS = 60_000;
+const GUARD = { timeout: 90_000 };
+
+class Work {
+  constructor(step) {
+    this.step = step;
+  }
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function waitUntil(predicate) {
+  while (!predicate()) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+const outcomeOf = (request) =>
+  request.then(
+    (reply) => reply.value,
+    (error) => error.kind ?? error.name
+  );
+
+// A shutdown that ignores the request ends here and fails it. One that waits stays pending,
+// however long this takes.
+const giveTimeToEndEarly = (shutdown) =>
+  Promise.race([shutdown, new Promise((resolve) => setTimeout(resolve, 1000))]);
+
+/** One host. `configure` adds its routes; its requests go out through `request`. */
+async function startHost(configure) {
+  const registration = framework.createFrameworkRegistration(
+    framework.createFrameworkOptions(configure)
+  );
+  const host = new framework.ZLinkFrameworkRuntimeHost({
+    registration,
+    providerResolver: { resolve: (type) => new type() }
+  });
+  await host.start();
+  const client = new framework.DefaultZLinkRouteClient(
+    registration,
+    host.routeTransport,
+    host.spotRouterChannelIdForMesh,
+    host.channelTransport
+  );
+  return {
+    host,
+    request(route, step, timeoutMs = LONG_DEADLINE_MS, signal) {
+      const call =
+        route === 'mesh node'
+          ? client.requestToNode(NAME, SERVER_RID, new Work(step))
+          : client.requestToChannel(NAME, new Work(step));
+      return call.timeout(timeoutMs).submit(signal);
+    },
+    shutdown: (deadlineMs = LONG_DEADLINE_MS) => host.shutdown({ deadlineMs })
+  };
+}
+
+/** The host that asks and the one that answers, connected unless `connect` is false. */
+async function startHosts(t, route, { connect = true, ownHost = false } = {}) {
+  const entered = deferred();
+  const released = deferred();
+  let asking;
+  const WorkHandler = class Work {
+    async handle({ step }) {
+      if (step === 'fail') throw new Error('handler failure');
+      if (step === 'echo') return { value: 'done' };
+      entered.resolve();
+      await released.promise;
+      return { value: step === 'ask own host' ? await outcomeOf(asking.request(route, 'echo')) : 'done' };
+    }
+  };
+  const mesh = route !== 'ClientServer';
+  const addServer = (builder) => {
+    if (mesh) {
+      const node = builder.addRouteMesh(NAME).listen('tcp://127.0.0.1:0').routingId(SERVER_RID);
+      node.addRouteRequestHandler(WorkHandler);
+      node.channel(NAME).server().addRequestHandler(WorkHandler);
+    } else {
+      const server = builder.addClientServerChannel(NAME).server().listen(0);
+      server.setWeight(connect ? 100 : 0).addRequestHandler(WorkHandler);
+      if (ownHost) builder.addClientServerChannel(NAME).client();
+    }
+  };
+  const answering = await startHost(addServer);
+  t.after(async () => {
+    released.resolve();
+    await asking?.host.stop();
+    await answering.host.stop();
+  });
+  const hosts = { entered, released, answering, connect: undefined };
+  const ready = () =>
+    mesh
+      ? asking.host.routeMeshRuntime
+          .snapshot(NAME)
+          .peers.some(({ state }) => state === framework.ZLinkPeerState.Ready)
+      : asking.host.clientServerRuntime
+          .snapshot(NAME)
+          .targets.some(({ state }) => state === framework.ZLinkPeerState.Ready);
+  if (ownHost) {
+    asking = answering;
+    if (!mesh) await waitUntil(ready);
+    return Object.assign(hosts, { asking });
+  }
+  if (!mesh) {
+    const { endpoint } = answering.host.getListenerStatus('clientServer', NAME);
+    asking = await startHost((builder) =>
+      builder.addClientServerChannel(NAME).client().connect(endpoint)
+    );
+    await waitUntil(ready);
+    hosts.connect = () => {
+      answering.host.channelRuntimeOptions.serverChannel(NAME).weight = 100;
+    };
+    return Object.assign(hosts, { asking });
+  }
+  const { endpoint } = answering.host.getListenerStatus('routeMesh', NAME);
+  // Accepts the connection of a peer that never introduces itself.
+  const silent = net.createServer();
+  await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  silent.on('connection', (socket) => socket.on('error', () => {}).unref());
+  t.after(() => silent.close());
+  asking = await startHost((builder) => {
+    const node = builder
+      .addRouteMesh(NAME)
+      .listen('tcp://127.0.0.1:0')
+      .routingId('sent-request-client');
+    node.channel(NAME).client();
+    node
+      .peerConnections()
+      .connect(SERVER_RID, connect ? endpoint : `tcp://127.0.0.1:${silent.address().port}`);
+  });
+  if (connect) await waitUntil(ready);
+  hosts.connect = () =>
+    asking.host.requirePrimaryMeshNode().connectPeer({ endpoint, expectedRid: SERVER_RID });
+  return Object.assign(hosts, { asking });
+}
+
+const ROUTES = ['ClientServer', 'mesh channel', 'mesh node'];
+// A mesh channel request with no peer to go to ends at once instead of waiting to be sent.
+const WAITING_ROUTES = ['ClientServer', 'mesh node'];
+
+function assertStopped(result) {
+  assert.deepEqual(result, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: framework.ZLinkFrameworkTerminationReason.None
+  });
+}
+
+for (const route of ROUTES) {
+  for (const sentLate of WAITING_ROUTES.includes(route) ? [false, true] : [false]) {
+    test(`shutdown waits for the reply to a ${route} request it sent${sentLate ? ' late' : ''}`, GUARD, async (t) => {
+      const hosts = await startHosts(t, route, { connect: !sentLate });
+      const request = hosts.asking.request(route, 'hold');
+      const outcome = outcomeOf(request);
+      if (sentLate) await hosts.connect();
+      await request.admitted;
+      await hosts.entered.promise;
+
+      const shutdown = hosts.asking.shutdown();
+      await giveTimeToEndEarly(shutdown);
+      hosts.released.resolve();
+
+      assert.equal(await outcome, 'done');
+      assertStopped(await shutdown);
+    });
+  }
+
+  for (const [peer, expected] of [
+    ['disconnected', ErrorKind.Unavailable],
+    ['silent', ErrorKind.DeadlineExceeded],
+    ['silent past the shutdown deadline', ErrorKind.ShuttingDown]
+  ]) {
+    test(`shutdown ends when the peer of a ${route} request is ${peer}`, GUARD, async (t) => {
+      const hosts = await startHosts(t, route);
+      const outcome = outcomeOf(
+        hosts.asking.request(route, 'hold', peer === 'silent' ? 2000 : LONG_DEADLINE_MS)
+      );
+      await hosts.entered.promise;
+
+      const shutdownExpiresFirst = expected === ErrorKind.ShuttingDown;
+      const shutdown = hosts.asking.shutdown(shutdownExpiresFirst ? 2000 : LONG_DEADLINE_MS);
+      if (peer === 'disconnected') await hosts.answering.host.stop();
+
+      assert.equal(await outcome, expected);
+      const { reason } = await shutdown;
+      assert.equal(
+        reason,
+        shutdownExpiresFirst
+          ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+          : framework.ZLinkFrameworkTerminationReason.None
+      );
+    });
+  }
+
+  for (const result of ['answered', 'failed', 'expired', 'cancelled']) {
+    test(`a ${route} request that was ${result} is not waited for`, GUARD, async (t) => {
+      const hosts = await startHosts(t, route);
+      const step = { answered: 'echo', failed: 'fail' }[result] ?? 'hold';
+      const cancellation = new AbortController();
+      const outcome = outcomeOf(
+        hosts.asking.request(
+          route,
+          step,
+          result === 'expired' ? 1000 : LONG_DEADLINE_MS,
+          cancellation.signal
+        )
+      );
+      if (step === 'hold') await hosts.entered.promise;
+      if (result === 'cancelled') cancellation.abort();
+      assert.equal(
+        await outcome,
+        {
+          answered: 'done',
+          failed: ErrorKind.InternalFailure,
+          expired: ErrorKind.DeadlineExceeded,
+          cancelled: 'AbortError'
+        }[result]
+      );
+
+      assertStopped(await hosts.asking.shutdown());
+    });
+  }
+}
+
+for (const route of WAITING_ROUTES) {
+  test(`shutdown does not wait for a ${route} request that could not be sent`, GUARD, async (t) => {
+    const hosts = await startHosts(t, route, { connect: false });
+    const outcome = outcomeOf(hosts.asking.request(route, 'echo', 10_000));
+
+    // Waiting for it would have ended it at its own deadline instead.
+    assertStopped(await hosts.asking.shutdown());
+    assert.equal(await outcome, ErrorKind.ShuttingDown);
+  });
+
+  test(`a handler that sends its own host a ${route} request does not stall shutdown`, GUARD, async (t) => {
+    const hosts = await startHosts(t, route, { ownHost: true });
+    const outcome = outcomeOf(hosts.asking.request(route, 'ask own host'));
+    await hosts.entered.promise;
+
+    const shutdown = hosts.asking.shutdown();
+    await giveTimeToEndEarly(shutdown);
+    hosts.released.resolve();
+
+    console.log(`${route} own host: ${await outcome}`);
+    assertStopped(await shutdown);
+  });
+}
