@@ -52,30 +52,4 @@ internal sealed partial class ZLinkActorSessionManager
             )
             .ConfigureAwait(false);
     }
-
-    public async ValueTask RestoreActorSpotAfterFailedCommitAsync(
-        ZLinkSpotActivation failedTarget,
-        ZLinkSpotActivation? previousActivation,
-        IZLinkActor actor,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var state = _actorSessions.GetOrCreate(
-            ZLinkActorId.FromBoundary(actor.Context.ActorId, nameof(actor))
-        );
-        await state
-            .ExecuteLockedAsync(
-                () =>
-                {
-                    if (!ReferenceEquals(state.Activation, failedTarget))
-                        return;
-                    if (previousActivation is null)
-                        state.LeaveSpotIfCurrent(failedTarget);
-                    else
-                        state.JoinSpot(previousActivation);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
 }
