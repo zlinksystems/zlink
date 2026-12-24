@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '@zlink-systems/framework';
+import {
+  protobufMessageTypes,
+  rejectProtobufEncode
+} from '@zlink-systems/stream-wire/internal/json';
 import type { ZLinkHttpClient, ZLinkHttpClientBuilder } from './client';
 import type { HttpRequestSpec } from './runtime/request-performer';
 import {
@@ -138,7 +142,7 @@ export class ZLinkHttpRequestBuilder {
       this.headersValue[HttpHeaderName.ContentType] = contentType;
       return this;
     }
-    this.bodyValue = JSON.stringify(value);
+    this.bodyValue = JSON.stringify(value, rejectProtobufMessage);
     this.headersValue[HttpHeaderName.ContentType] ??= HttpContentType.Json;
     return this;
   }
@@ -382,4 +386,22 @@ function safeJsonReviver(key: string, value: unknown): unknown {
     return undefined;
   }
   return value;
+}
+
+// HTTP request builder §3.5: a typed body refuses Protobuf messages like the framework JSON
+// profile. JSON.stringify has already called toJSON, so `this[key]` is the value before that
+// call and `item` the value after it; either one can be the message.
+function rejectProtobufMessage(this: Record<string, unknown>, key: string, item: unknown): unknown {
+  try {
+    rejectProtobufEncode(
+      protobufMessageTypes.ofValue(this[key]) ?? protobufMessageTypes.ofValue(item)
+    );
+  } catch (cause) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ProtocolError,
+      cause instanceof Error ? cause.message : 'HTTP request JSON body encode failed',
+      cause
+    );
+  }
+  return item;
 }

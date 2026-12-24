@@ -135,6 +135,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
 
+      # Every package build starts with this check, so a version that moves alone breaks them all on main.
+      - name: Core, binding, framework and template versions
+        if: ${{ !cancelled() }}
+        run: python3 scripts/local-package/sync-version.py --check
+
       - name: Framework license headers
         if: ${{ !cancelled() }}
         run: bash scripts/dev/check-spdx-licenses.sh
