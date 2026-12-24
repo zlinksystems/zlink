@@ -10,6 +10,7 @@ generator chooses the configuration after CMake has run. zlink/json.hpp includes
 every main header includes zlink/json.hpp. An installation built from source has no such header.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -28,8 +29,11 @@ def inspect(tool: list[str], libraries: list[Path], pattern: str) -> set[str]:
     found: set[str] = set()
     for library in libraries:
         output = subprocess.run([*tool, str(library)], check=True, capture_output=True,
-                                encoding="utf-8", errors="replace").stdout
-        found.update(re.findall(pattern, output, re.MULTILINE))
+                                encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"}).stdout
+        needs = re.findall(pattern, output, re.MULTILINE)
+        if not needs:
+            raise SystemExit(f"{tool[0]} shows no requirement of {library.name}")
+        found.update(needs)
     return found
 
 
@@ -74,9 +78,10 @@ def linux(prefix: Path) -> str:
 def macos(prefix: Path) -> str:
     libraries = [path for path in (prefix / "lib").glob("*.dylib") if not path.is_symlink()]
     target = newest(inspect(["otool", "-l"], libraries, r"^\s*minos ([\d.]+)"), "macOS")
-    version = f"{target[0]}.{target[1]}"
+    version = ".".join(map(str, target))
+    major, minor, patch = (*target, 0, 0)[:3]
     return refuse(
-        f"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < {target[0] * 10000 + target[1] * 100}",
+        f"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < {major * 10000 + minor * 100 + patch}",
         f"need macOS {version} or later, and this application is built for an older version. "
         f"Set CMAKE_OSX_DEPLOYMENT_TARGET to {version}, or build ZLink from source.")
 
