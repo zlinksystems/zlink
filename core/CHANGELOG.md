@@ -12,10 +12,6 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
-### Fixed
-
-- On Windows, an application that maps its configurations to one value (`CMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release`) and copies `$<TARGET_RUNTIME_DLLS>` configures again. The two OpenSSL DLLs that the CMake package lists since 1.34.0 had no location for the mapped configuration, so CMake stopped (#958).
-
 ## [1.34.0]
 
 ### Added
