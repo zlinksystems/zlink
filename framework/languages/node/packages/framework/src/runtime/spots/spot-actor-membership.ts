@@ -24,6 +24,8 @@ import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '.
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import { ZLinkDispatchErrorReporter } from '../channels';
 import { ZLinkConfigurationException } from '../configuration';
+import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
+import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
@@ -36,6 +38,7 @@ export interface ZLinkSpotActorMembershipOptions {
   ) => ZLinkSpotActivation | undefined;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
+  readonly closeErrorSink?: ZLinkDispatchErrorSink;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
   readonly entrySpotCallbacks?: {
     onLeaveActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void>;
@@ -47,6 +50,33 @@ export interface ZLinkSpotActorMembershipOptions {
   readonly entrySpotIdProvider?: (meshName: string) => string | undefined;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
   readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
+}
+
+/**
+ * OnJoinedActor and OnJoinCompleted run after the Join commit, so their failure is
+ * reported and does not change the committed result.
+ */
+export function reportActorJoinCallbackFailure(
+  sinks: Pick<ZLinkSpotActorMembershipOptions, 'closeErrorSink' | 'dispatchErrors'>,
+  meshName: string,
+  actorId: string,
+  packetName: 'OnJoinedActor' | 'OnJoinCompleted',
+  error: unknown
+): void {
+  sinks.closeErrorSink?.reportRuntimeTaskException(`${packetName} ${actorId}`, error);
+  const reporter = sinks.dispatchErrors;
+  if (reporter?.captureEnabled() === true) {
+    reporter.report({
+      surface: ZLinkDispatchErrorSurface.ActorRelocation,
+      messageKind: ZLinkDispatchMessageKind.Control,
+      reason: dispatchReasonFromError(error),
+      action: ZLinkRuntimeDispatchErrorAction.Drop,
+      packetName,
+      meshName,
+      actorId,
+      error
+    });
+  }
 }
 
 export class ZLinkSpotActorMembership {
@@ -92,21 +122,28 @@ export class ZLinkSpotActorMembership {
       activation.commitActorJoin(actor);
       try {
         await dispatcher.notifyJoinActor(actor);
-      } finally {
-        if (leaveSource === undefined) {
-          void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
-            this.options.dispatchErrors?.report({
-              surface: ZLinkDispatchErrorSurface.SpotActor,
-              messageKind: ZLinkDispatchMessageKind.ActorSend,
-              reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
-              action: ZLinkRuntimeDispatchErrorAction.Drop,
-              actorId: actor.context.actorId,
-              error
-            });
+      } catch (error) {
+        reportActorJoinCallbackFailure(
+          this.options,
+          activation.meshName,
+          actor.context.actorId,
+          'OnJoinedActor',
+          error
+        );
+      }
+      if (leaveSource === undefined) {
+        void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
+          this.options.dispatchErrors?.report({
+            surface: ZLinkDispatchErrorSurface.SpotActor,
+            messageKind: ZLinkDispatchMessageKind.ActorSend,
+            reason: ZLinkRuntimeDispatchErrorReason.HandlerException,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            actorId: actor.context.actorId,
+            error
           });
-        } else {
-          await leaveSource();
-        }
+        });
+      } else {
+        await leaveSource();
       }
     }
     return {
