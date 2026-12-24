@@ -34,12 +34,10 @@ final class ZLinkApplicationJobQueueQueuedContentionTest {
                         OptionalLong.of(TOTAL_PERMITS),
                         new ZLinkApplicationJobQueue.ProcessorCandidates(
                                 THREADS, null, null, null))) {
-            int reserved = queue.reserveRotationBudget(TOTAL_PERMITS);
-            assertEquals(TOTAL_PERMITS, reserved);
             ZLinkApplicationJobQueue.Permit[] permits =
                     new ZLinkApplicationJobQueue.Permit[TOTAL_PERMITS];
             for (int i = 0; i < TOTAL_PERMITS; i++) {
-                permits[i] = queue.takeRotationPermit();
+                permits[i] = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
             }
 
             CyclicBarrier barrier = new CyclicBarrier(THREADS);
@@ -142,12 +140,10 @@ final class ZLinkApplicationJobQueueQueuedContentionTest {
                         new ZLinkApplicationJobQueue.ProcessorCandidates(
                                 THREADS, null, null, null))) {
             for (int r = 0; r < rounds; r++) {
-                int reserved = queue.reserveRotationBudget(permitsCount);
-                assertEquals(permitsCount, reserved);
                 ZLinkApplicationJobQueue.Permit[] permits =
                         new ZLinkApplicationJobQueue.Permit[permitsCount];
                 for (int i = 0; i < permitsCount; i++) {
-                    permits[i] = queue.takeRotationPermit();
+                    permits[i] = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
                 }
 
                 CyclicBarrier barrier = new CyclicBarrier(4);

@@ -2043,8 +2043,9 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     endpoint_uri_pair_t endpoint_pair;
     blob_t routing_id;
     if (pipe_) {
+        // Readiness is recorded under this endpoint's own connection ID. The ID
+        // shared with the engine is already 0 after a disconnect.
         endpoint_pair = pipe_->get_endpoint_pair ();
-        endpoint_pair.connection_id = pipe_->get_transport_connection_id ();
         // A connecting session's I/O thread may still publish the handshake ID.
         pipe_->snapshot_routing_id (&routing_id);
     }

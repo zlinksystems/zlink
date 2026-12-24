@@ -290,7 +290,10 @@ jobs:
           python-version: '3.x'
 
       - name: Export the tree at the ref
-        run: python3 scripts/tutorial/export_examples.py .artifacts/examples "${{ needs.resolve.outputs.ref }}"
+        run: |
+          python3 scripts/tutorial/export_examples.py .artifacts/examples "${{ needs.resolve.outputs.ref }}"
+          # The C++ documents install from packages/. The release has published them before this runs.
+          if [ "${{ matrix.target.id }}" = cpp ]; then test -f "${TREE}/packages/vcpkg/zlink-framework/portfile.cmake"; fi
 
       # One write-only deploy key per configured mirror target.
       - &load_deploy_key

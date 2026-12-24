@@ -28,8 +28,8 @@
     {
       "name": "relocation-transcript",
       "path": "sets/relocation-transcript.json",
-      "record_count": 7,
-      "sha256": "970760d7f78ac83262b67236b3f31ea727f25d6a1f599d58e33f7ae3710e3d26",
+      "record_count": 6,
+      "sha256": "98fd514e17eb3da786ccc0f3aa23e013e172515962d010c19ee02a0d9afa502d",
       "port_completion_bar": "all correlations and generation predicates pass; no source re-resolve/retry evidence."
     },
     {
@@ -78,7 +78,6 @@
   "raw_artifact_roots": [
     "raw/full-reference",
     "raw/g4-reference",
-    "raw/b8-reference",
     "raw/redis-b2-reference",
     "raw/redis-e5-reference",
     "raw/redis-pending-follow-reference",
