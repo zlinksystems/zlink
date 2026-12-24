@@ -1,0 +1,32 @@
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -1804,11 +1804,8 @@
+     actor: ZLinkActor,
+     signal?: AbortSignal
+   ): Promise<void> {
+-    try {
+-      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+-    } finally {
+-      this.completeRelocationSource(actor.context.meshName, spotId);
+-    }
++    await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
++    this.completeRelocationSource(actor.context.meshName, spotId);
+   }
+ 
+   async prepareActorLeaveForTransfer(
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
+@@ -197,11 +197,8 @@
+     const activation = this.requireActivation(spotId);
+     await this.runDeparture(activation, async () => {
+       activation.beginActorTransfer(actor.context.actorId);
+-      try {
+-        await activation.spot.onLeaveActor(actor);
+-      } finally {
+-        activation.commitActorDeparture(actor.context.actorId);
+-      }
++      await activation.spot.onLeaveActor(actor);
++      activation.commitActorDeparture(actor.context.actorId);
+     });
+   }
+ 
