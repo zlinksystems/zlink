@@ -1,5 +1,9 @@
 import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 import type {
+  ServiceSpotPublishTurn,
+  ServiceSpotTargetAdmission
+} from '../foundation/service-stateful-runtime';
+import type {
   RoutingId,
   ZLinkActor,
   ZLinkMessage,
@@ -148,18 +152,35 @@ export class ZLinkSpotActorJoinDispatch {
     });
   }
 
-  configureSubscriptions(registrations: readonly ZLinkSpotHandlerRegistration[]): void {
+  configureHandlers(registrations: readonly ZLinkSpotHandlerRegistration[]): void {
     this.subscriptions.configure(registrations);
     this.routedFrames.configurePacketHandlers(registrations);
+  }
+
+  openSubscriptions(): void {
+    this.subscriptions.open();
+  }
+
+  closeSubscriptions(): void {
+    this.subscriptions.close();
   }
 
   async dispatchSubscriptionRecord(
     topic: string,
     parts: readonly RuntimeMessage[],
     sourceRid: RoutingId | null,
-    applicationMetadata?: ServiceMetadataWire | null
+    applicationMetadata?: ServiceMetadataWire | null,
+    relocationAdmission?: ServiceSpotTargetAdmission,
+    turn?: ServiceSpotPublishTurn
   ): Promise<void> {
-    await this.subscriptions.dispatchRecord(topic, parts, sourceRid, applicationMetadata);
+    await this.subscriptions.dispatchRecord(
+      topic,
+      parts,
+      sourceRid,
+      applicationMetadata,
+      relocationAdmission,
+      turn
+    );
   }
 
   dispose(): void {
