@@ -1,0 +1,30 @@
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/StreamListenOrderTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/StreamListenOrderTests.cs
+@@ -31,6 +31,7 @@
+     [Theory]
+     [InlineData("tcp")]
+     [InlineData("ws")]
++#pragma warning disable CS0162
+     public async Task Connections_made_when_the_addresses_open_get_their_sessions(string scheme)
+     {
+         var nodes = new[] { new ListeningNode(FreePort()), new ListeningNode(FreePort()) };
+@@ -68,7 +69,8 @@
+             .ToArray();
+         try
+         {
+-            await app.StartAsync();
++            await Task.Delay(200);
++            throw new InvalidOperationException("start failed");
+             Assert.All(await Task.WhenAll(clients), static outcome => Assert.Equal("ok", outcome));
+             Assert.Equal(2, opened);
+             Assert.All(
+@@ -147,7 +149,8 @@
+             .ToArray();
+         try
+         {
+-            await app.StartAsync();
++            await Task.Delay(200);
++            throw new InvalidOperationException("start failed");
+             var outcomes = await Task.WhenAll(clients);
+             Assert.Equal(
+                 "48x ok",

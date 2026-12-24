@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpots.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpots.cs
+@@ -472,7 +472,7 @@
+             await callback(stopToken).ConfigureAwait(false);
+         }
+         catch (Exception failure)
+-            when (failure is not OperationCanceledException || !stopToken.IsCancellationRequested)
++            when (failure is null)
+         {
+             if (Flow.DispatchErrorsEnabled)
+                 Flow.TraceDispatchError(
