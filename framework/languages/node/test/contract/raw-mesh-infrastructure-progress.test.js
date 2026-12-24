@@ -1,6 +1,7 @@
 const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { setImmediate: turn } = require('node:timers/promises');
 const {
   RawServiceMeshRuntime
@@ -98,7 +99,7 @@ function harness(options = {}) {
 
 test('ordinary capacity ends only the receive turn while route observation and liveness continue', async () => {
   const h = harness();
-  const held = await h.queue.acquire(undefined, 'remote');
+  const held = holdJobMemory(h.queue);
   let ticks = 0;
   h.runtime.liveness.tick = () => {
     ticks++;
@@ -183,10 +184,10 @@ test('queue grants synchronously or resumes its oldest waiter, without promise t
     const resumes = [];
     const held = h.queue.acquireOrResume((permit) => resumes.push(permit), assert.fail,
       undefined,
-      'remote');
+      'unpausable');
     assert.ok(held);
     assert.equal(
-      h.queue.acquireOrResume((permit) => resumes.push(permit), assert.fail, undefined, 'remote'),
+      h.queue.acquireOrResume((permit) => resumes.push(permit), assert.fail, undefined, 'unpausable'),
       undefined
     );
     assert.equal(resumes.length, 0);
@@ -232,7 +233,7 @@ test('late control SEND faults reach the existing infrastructure task owner', as
 
 test('closing the receive owner cancels its one FIFO acquisition without retaining a grant', async () => {
   const h = harness();
-  const held = await h.queue.acquire(undefined, 'remote');
+  const held = holdJobMemory(h.queue);
   await h.runtime.pumpBatch(true);
   assert.equal(h.queue.snapshot().capacityWaiters, 1n);
   h.runtime.close();
