@@ -114,6 +114,9 @@ struct observations_t
     std::atomic<fw::actor_client_t *> joined_sender{nullptr};
     std::function<fw::task_t<void> (fw::actor_id_t)> joined_view;
     std::function<fw::task_t<void> ()> join_completion_view;
+    // The View the Actor pushes to its bound Session inside OnJoinCompleted, and its result.
+    std::optional<int> completion_push;
+    std::optional<fw::result_t<void>> completion_push_result;
     bool fail_joined_callback = false;
     fw::task_completion_source_t<void> joined_callback_failed;
     std::function<fw::task_t<void> ()> before_room_probe_reply;

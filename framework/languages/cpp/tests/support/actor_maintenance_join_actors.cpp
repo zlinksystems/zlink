@@ -2,6 +2,7 @@
 
 #include "actor_maintenance_join_actors.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework/contracts/codecs/serializer.hpp>
 #include <gtest/gtest.h>
@@ -42,6 +43,12 @@ fw::task_t<void> actor_t::on_join_completed (const fw::actor_join_completion_t &
 {
     if (observations->join_completion_view)
         co_await observations->join_completion_view ();
+    if (observations->completion_push) {
+        auto pushed = co_await fw::runtime::await_result (
+          _context.bound_session ().send (view_t{*observations->completion_push}).async ());
+        std::lock_guard lock (observations->mutex);
+        observations->completion_push_result = std::move (pushed);
+    }
     bool hold = false;
     std::shared_ptr<native_handoff_hold_t> held_suffix;
     const auto current_spot = _context.spot_id ();
