@@ -175,6 +175,7 @@ class WorkflowTest(unittest.TestCase):
         for workflow, publish, gates in (
                 ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
                 ("framework-release", "publish-node", ["test-node", "build-node", "check-node-native", "examples-node"]),
+                ("framework-release", "publish-java", ["test-java", "build-java", "check-java-native", "examples-java"]),
                 ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
             with self.subTest(publish):
                 body = self.job_bodies(workflow)[publish]
@@ -228,7 +229,12 @@ class WorkflowTest(unittest.TestCase):
                 "Download the Windows Node binding of this commit": False,
                 "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
+                "Set up Java for the Windows binding": False,
+                "Build the Java binding of this commit (Windows x64)": False,
+                "Upload the Windows files of the Java binding of this commit": False,
+                "Download the Windows files of the Java binding of this commit": False,
                 "Build the Java binding of this commit": False,
+                "Add the Java binding of this commit to the packages": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
