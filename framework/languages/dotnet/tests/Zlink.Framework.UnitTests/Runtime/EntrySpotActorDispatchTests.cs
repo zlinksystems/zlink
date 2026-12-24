@@ -4017,9 +4017,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 CancellationToken.None
             );
 
-            Assert.True(
-                runtime.TryGetActorBoundSessionForOutbound(actorRef.ActorId, out var bound)
-            );
+            Assert.True(runtime.TryGetActorBoundSession(actorRef.ActorId, out var bound));
             Assert.Equal(authorityGeneration, bound.AuthorityOwnerGeneration);
             Assert.Equal(51UL, bound.OwnerLeaseGeneration);
         }

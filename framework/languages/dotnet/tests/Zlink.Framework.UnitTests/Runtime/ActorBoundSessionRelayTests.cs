@@ -348,9 +348,9 @@ public sealed class ActorBoundSessionRelayTests
             acceptedHighWater: 3
         );
 
-        Assert.False(state.RecordRelocatedSessionAccepted(RoutingId.From("session-a"), 3));
-        Assert.False(state.RecordRelocatedSessionAccepted(RoutingId.From("session-a"), 2));
-        Assert.True(state.RecordRelocatedSessionAccepted(RoutingId.From("session-a"), 4));
+        Assert.False(state.RecordRelocatedSessionAccepted("binding-a", 3));
+        Assert.False(state.RecordRelocatedSessionAccepted("binding-a", 2));
+        Assert.True(state.RecordRelocatedSessionAccepted("binding-a", 4));
         Assert.True(state.TryGetBoundSession(out var current));
         Assert.Equal((ulong)4, current.AcceptedHighWater);
     }
@@ -360,7 +360,7 @@ public sealed class ActorBoundSessionRelayTests
     {
         var state = new ZLinkActorRuntimeState("actor-rebind-high-water");
         _ = Bind(state, "binding-a", "session-a", authorityGeneration: 1, acceptedHighWater: 5);
-        Assert.True(state.RecordRelocatedSessionAccepted(RoutingId.From("session-a"), 6));
+        Assert.True(state.RecordRelocatedSessionAccepted("binding-a", 6));
 
         _ = Bind(state, "binding-a", "session-a", authorityGeneration: 1, acceptedHighWater: 5);
 
