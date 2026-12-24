@@ -178,8 +178,13 @@ ClientServer client는 채널마다 `DEALER` 하나로 여러 Server에 연결�
 |---|---|---|
 | Server process 종료, 연결 reset | Core가 즉시 끊김을 안다. | 선택 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다. Core가 다시 연결한다. |
 | 전원 차단이나 망 단절처럼 끊김이 전달되지 않음 | TCP keepalive와 TCP 재전송 상한 | 15초 안팎에 운영체제가 연결을 끊고, 그 뒤는 위와 같다. |
-| Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. |
-| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 연결을 끊는다. |
+| Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. 표 아래의 예외가 있다. |
+| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. 표 아래의 예외가 있다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 연결을 끊는다. |
+
+**상대가 살아 있어도 읽지 않으면 Linux는 끊을 수 있다.** 보낸 것을 상대가 15초 동안 받지 못하면, Linux는 상대의 운영체제가 응답하고
+있어도 연결을 끊는다. Process가 멈췄거나, 읽지 않거나, 아주 느리게 읽을 때 그렇다. Windows는 이때 끊지 않는다. Client와 Server 어느 쪽이
+읽지 않아도 같으며, 끊긴 뒤는 표의 첫 행과 같다. 먼저 끊기지 않은 연결에 기다리는 reply가
+남아 있으면 두 운영체제에서 모두 [60초 규칙](03-client-server-channel.ko.md#reply-wait-stall)이 적용된다.
 
 Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core option](../../../../../../../core/doc/spec/core/socket/README.ko.md)을
 설정한다. 값은 §2의 5초와 15초에 맞춘 것이며 application이 바꿀 수 없다.
@@ -190,7 +195,7 @@ Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core opti
 | `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | 5초 동안 오가는 것이 없으면 확인을 시작한다. |
 | `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | 5초마다 다시 확인한다. |
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | 두 번 답이 없으면 끊는다. |
-| `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. Linux에서는 상대의 받을 자리가 15초 동안 나지 않아도 끊는다. |
 
 운영체제가 지원하지 않는 항목은 그 운영체제의 기본 동작을 따른다. Windows는 확인 횟수를 바꿀 수 없어(10회) 오가는
 것이 없는 연결의 끊김을 아는 데 1분 안팎이 걸린다. 보낸 것이 있으면 Windows에서도 15초다. IPC와 inproc에는 적용되지 않는다.
