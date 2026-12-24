@@ -33,12 +33,17 @@ public final class ZLinkProtobufMessageRefusal {
     private ZLinkProtobufMessageRefusal() {}
 
     public static Module module() {
+        return module("framework-json-v1");
+    }
+
+    /** {@code codec} is the name the failure shows the application. */
+    public static Module module(String codec) {
         return new SimpleModule("zlink-protobuf-message-refusal") {
             @Override
             public void setupModule(SetupContext context) {
                 // Jackson asks once for each type and keeps the answer.
-                context.addSerializers(refuseMessages(new RefusingSerializer(false)));
-                context.addKeySerializers(refuseMessages(new RefusingSerializer(true)));
+                context.addSerializers(refuseMessages(new RefusingSerializer(codec, false)));
+                context.addKeySerializers(refuseMessages(new RefusingSerializer(codec, true)));
                 context.addDeserializers(
                         new Deserializers.Base() {
                             @Override
@@ -47,7 +52,7 @@ public final class ZLinkProtobufMessageRefusal {
                                     DeserializationConfig config,
                                     BeanDescription bean) {
                                 return isMessage(type.getRawClass())
-                                        ? new RefusingDeserializer(type.getRawClass())
+                                        ? new RefusingDeserializer(codec, type.getRawClass())
                                         : null;
                             }
                         });
@@ -75,16 +80,18 @@ public final class ZLinkProtobufMessageRefusal {
     }
 
     private static final class RefusingSerializer extends JsonSerializer<Object> {
+        private final String codec;
         private final boolean mapKey;
 
-        private RefusingSerializer(boolean mapKey) {
+        private RefusingSerializer(String codec, boolean mapKey) {
+            this.codec = codec;
             this.mapKey = mapKey;
         }
 
         @Override
         public void serialize(Object value, JsonGenerator generator, SerializerProvider provider)
                 throws IOException {
-            throw ZLinkJsonDiagnostic.protobufEncode(generator, value.getClass(), mapKey);
+            throw ZLinkJsonDiagnostic.protobufEncode(generator, value.getClass(), mapKey, codec);
         }
 
         @Override
@@ -99,16 +106,18 @@ public final class ZLinkProtobufMessageRefusal {
     }
 
     private static final class RefusingDeserializer extends JsonDeserializer<Object> {
+        private final String codec;
         private final Class<?> type;
 
-        private RefusingDeserializer(Class<?> type) {
+        private RefusingDeserializer(String codec, Class<?> type) {
+            this.codec = codec;
             this.type = type;
         }
 
         @Override
         public Object deserialize(JsonParser parser, DeserializationContext context)
                 throws IOException {
-            throw ZLinkJsonDiagnostic.protobufDecode(parser, type);
+            throw ZLinkJsonDiagnostic.protobufDecode(parser, type, codec);
         }
 
         // Jackson asks this instead of deserialize for a JSON null. A nullable field may be null,
@@ -117,7 +126,7 @@ public final class ZLinkProtobufMessageRefusal {
         public Object getNullValue(DeserializationContext context) throws JsonMappingException {
             JsonParser parser = context.getParser();
             if (parser.getParsingContext().inRoot()) {
-                throw ZLinkJsonDiagnostic.protobufDecode(parser, type);
+                throw ZLinkJsonDiagnostic.protobufDecode(parser, type, codec);
             }
             return null;
         }
