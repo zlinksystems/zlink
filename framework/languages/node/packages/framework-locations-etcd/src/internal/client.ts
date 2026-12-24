@@ -57,7 +57,7 @@ export function protoDefinition(): loader.PackageDefinition {
 export interface Operation {
   readonly deadline: Date;
   readonly signal?: AbortSignal;
-  /** An abort also cancels the RPC already sent; otherwise it only stops new RPCs (§4.4). */
+  /** An abort also cancels the RPC already sent; otherwise it only stops new RPCs. */
   readonly cancelsSent?: boolean;
 }
 export interface KeyValue {

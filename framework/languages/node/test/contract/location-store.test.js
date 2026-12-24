@@ -81,13 +81,11 @@ test('in-memory location store issues generations and fences owner writes', asyn
   assert.equal((await store.readOwnerLease('owner-b')).kind, 'missing');
 });
 
-test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor observation', async () => {
+test('in-memory MeshNode NEW_CLAIM does not wait for a descriptor that never existed', async () => {
   const storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
-  let monotonicMs = 0;
   const store = new internal.ZLinkInMemoryLocationStore(
     () => new Date(storeNow),
-    () => monotonicMs,
-    5
+    () => 0
   );
   const lease = await store.claimOwnerLease('fixed-mesh-owner', 30_000);
   assert.equal(lease.kind, 'claimed');
@@ -121,16 +119,6 @@ test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor obser
     locationWrites.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
   );
 
-  const unavailable = {
-    name: 'ZLinkFrameworkException',
-    kind: framework.ZLinkFrameworkErrorKind.Unavailable,
-    message: 'MeshNode fixed RID claim is within its release wait'
-  };
-  await assert.rejects(claim(), unavailable);
-  assert.equal(store.ownerLeaseReleaseDelayForTesting.observationCountForTesting, 1);
-  assert.equal((await store.listMeshNodes('play')).items.length, 0);
-
-  monotonicMs = 7;
   assert.equal(
     (
       await store.updateMeshNode(
@@ -140,12 +128,8 @@ test('in-memory MeshNode NEW_CLAIM waits from its first Missing descriptor obser
     ).status,
     locationWrites.ZLinkLocationWriteStatus.IgnoredStale
   );
-  monotonicMs = 14;
-  await assert.rejects(claim(), unavailable);
-  assert.equal(store.ownerLeaseReleaseDelayForTesting.observationCountForTesting, 1);
   assert.equal((await store.listMeshNodes('play')).items.length, 0);
 
-  monotonicMs = 15;
   assert.equal((await claim()).status, locationWrites.ZLinkLocationWriteStatus.Stored);
   assert.equal((await store.listMeshNodes('play')).items.length, 1);
 });
