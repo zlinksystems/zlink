@@ -265,7 +265,7 @@ public sealed partial class EntrySpotActorDispatchTests
             }
             if (excludedCondition == "expired-owner")
             {
-                var owner = await store.ClaimLiveOwnerAsync(
+                var owner = await PeerLocationStore(runtime).ClaimLiveOwnerAsync(
                     "expired-entry-owner",
                     TimeSpan.FromSeconds(1)
                 );

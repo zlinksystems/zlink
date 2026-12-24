@@ -327,6 +327,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
                     _nodeRid = nodeRid;
                     _ownerId = Guid.NewGuid().ToString("n");
+                    _store.ForgetStore();
                     _ownerToken = null;
                     _ownerAdmissionDeadline = null;
                     _lastSuccessfulLease = null;
@@ -874,11 +875,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
                         // Store §8.1 applies before the first lease claim, including
                         // when the initial attempt was deferred by a Store outage.
-                        await _store
-                            .EnsureStoreFormatAsync(operation.Token)
+                        var preparation = await _store
+                            .PrepareStoreAsync(operation.Token)
                             .AsTask()
                             .WaitAsync(operation.Token)
                             .ConfigureAwait(false);
+                        if (preparation is ZLinkStorePreparationResult.StoreChanged)
+                            throw StoreChanged();
 
                         pendingClaim = _store
                             .ClaimOwnerLeaseAsync(owner.Id, _options.OwnerLeaseTtl, operation.Token)
@@ -915,6 +918,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                 )
                                 .ConfigureAwait(false);
                         }
+                        if (claim is ZLinkOwnerLeaseClaimResult.StoreChanged)
+                            throw StoreChanged();
                         if (claim is ZLinkOwnerLeaseClaimResult.GenerationExhausted)
                             throw new ZLinkOwnerLeaseClaimRejectedException(claim);
 
@@ -1576,6 +1581,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             throw;
         }
     }
+
+    private static ZLinkFrameworkException StoreChanged() =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            "The Location Store no longer holds the Store ID this host joined."
+        );
 
     private void RecordLeaseFailure(string message)
     {

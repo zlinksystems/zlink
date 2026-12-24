@@ -76,7 +76,7 @@ public sealed class AuthorityIsolationContracts
         var repository = new ZLinkProviderLocationRepository(
             store,
             time,
-            ownerLeaseFencingMargin: options.OwnerLeaseFencingMargin
+            ownerLeaseReleaseWait: TimeSpan.FromMilliseconds(600)
         );
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
