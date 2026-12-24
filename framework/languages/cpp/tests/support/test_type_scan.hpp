@@ -329,7 +329,7 @@ inline void scan_member_arguments (const std::vector<token_t> &tokens,
         for (const auto &unnamed : unnamed_types) {
             if (unnamed == type || unnamed.ends_with ("::" + type)) {
                 scan.unnamed_member_arguments[unnamed + "::" + member].emplace (path,
-                                                                               tokens[at].line);
+                                                                                tokens[at].line);
                 break;
             }
         }

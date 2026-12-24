@@ -329,11 +329,9 @@ int main ()
                 "void f () { add<&room_t::sent, 1> (); call (&room_t::left); }\n"
                 "void g () { add<&a::hall_t::sent> (); }\n",
                 "second.cpp", two_handlers);
-    gate.require (repeated_member_arguments (two_handlers)
-                    == std::vector<std::string>{
-                      "room_t::sent is a template argument in 2 files:\n  first.cpp:5\n"
-                      "  second.cpp:2"},
-                  "CPP-TEST-TYPE-02",
+    const std::vector<std::string> only_sent{
+      "room_t::sent is a template argument in 2 files:\n  first.cpp:5\n  second.cpp:2"};
+    gate.require (repeated_member_arguments (two_handlers) == only_sent, "CPP-TEST-TYPE-02",
                   "only a member of an unnamed namespace's type in two files must be reported");
     gate.require (two_handlers.unnamed_member_arguments.contains ("room_t::left")
                     && !two_handlers.unnamed_member_arguments.contains ("a::hall_t::sent"),
