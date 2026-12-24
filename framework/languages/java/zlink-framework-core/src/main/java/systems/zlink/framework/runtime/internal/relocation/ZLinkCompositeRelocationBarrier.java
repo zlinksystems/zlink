@@ -449,8 +449,8 @@ public final class ZLinkCompositeRelocationBarrier {
                     ? CompletableFuture.completedFuture(Optional.empty())
                     : awaitTransition(start.pending()).thenCompose(ignored -> retainCommit(seal));
         }
-        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> held = new LinkedHashMap<>();
-        List<ZLinkRetainedSerialQueueCommit.Commit> retained = new ArrayList<>();
+        LinkedHashMap<String, ZLinkRetainedSerialQueueCommit.Commit> retained =
+                new LinkedHashMap<>();
         CompletionStage<Void> chain =
                 foldLaneGates(
                         start.lanes(),
@@ -465,8 +465,7 @@ public final class ZLinkCompositeRelocationBarrier {
                                                                     () ->
                                                                             new IllegalStateException(
                                                                                     "composite relocation commit lost a lane fence"));
-                                                    retained.add(committed);
-                                                    held.put(lane.getKey(), committed.records());
+                                                    retained.put(lane.getKey(), committed);
                                                 }));
         return chain.handle(
                         (ignored, failure) -> {
@@ -493,8 +492,7 @@ public final class ZLinkCompositeRelocationBarrier {
                                             retainedActive ->
                                                     retainedActive
                                                             ? Optional.of(
-                                                                    new RelocationCommit(
-                                                                            held, retained))
+                                                                    new RelocationCommit(retained))
                                                             : Optional.<RelocationCommit>empty());
                         })
                 .thenCompose(result -> result);
@@ -775,20 +773,13 @@ public final class ZLinkCompositeRelocationBarrier {
     }
 
     public static final class RelocationCommit {
-        private final Map<String, List<ZLinkQueuedWireRecord>> records;
         private final List<ZLinkRetainedSerialQueueCommit.Commit> lanes;
         private final List<String> laneIds;
 
         private RelocationCommit(
-                Map<String, List<ZLinkQueuedWireRecord>> records,
-                List<ZLinkRetainedSerialQueueCommit.Commit> lanes) {
-            this.records = Collections.unmodifiableMap(new LinkedHashMap<>(records));
-            this.lanes = List.copyOf(lanes);
-            this.laneIds = List.copyOf(records.keySet());
-        }
-
-        public Map<String, List<ZLinkQueuedWireRecord>> records() {
-            return records;
+                LinkedHashMap<String, ZLinkRetainedSerialQueueCommit.Commit> lanes) {
+            this.lanes = List.copyOf(lanes.values());
+            this.laneIds = List.copyOf(lanes.keySet());
         }
 
         /** Captures one sequence-stable suffix cut across every lane. */
@@ -829,6 +820,10 @@ public final class ZLinkCompositeRelocationBarrier {
 
         public CompletionStage<Void> complete() {
             return ZLinkRetainedSerialQueueCommit.completeAll(lanes);
+        }
+
+        public CompletionStage<Void> discard() {
+            return ZLinkRetainedSerialQueueCommit.discardAll(lanes);
         }
 
         public static final class Cut {

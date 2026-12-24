@@ -792,11 +792,9 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         current = observation;
         ObservedStore store = new ObservedStore(spotId, observation);
         ZLinkProviderLocationRepository repository = new ZLinkProviderLocationRepository(store);
-        var relocationStore = new systems.zlink.framework.runtime.InMemoryRelocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
-        options.addRelocationStore(relocationStore);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH);
         node.listen(host.equals("Relocating") ? "tcp://127.0.0.1:0" : "inproc://" + spotId)
@@ -811,7 +809,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             targetOptions = new DefaultZLinkFrameworkOptions();
             targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             targetOptions.addLocationStore(store.inner);
-            targetOptions.addRelocationStore(relocationStore);
             var targetObjects =
                     targetOptions
                             .addRouteMesh(MESH)

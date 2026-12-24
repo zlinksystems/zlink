@@ -90,7 +90,7 @@ final class ZLinkInstanceActivationFailureFlowTest {
                     "room",
                     new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
                         public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-                                ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+                                ZLinkInstanceActivationRequest envelope,
                                 ZLinkAuthorityReadResult authority) {
                             entered.complete(null);
                             return reserved;
