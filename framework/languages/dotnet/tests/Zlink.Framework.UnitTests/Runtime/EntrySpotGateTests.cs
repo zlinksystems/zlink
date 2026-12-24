@@ -174,8 +174,9 @@ public sealed class EntrySpotGateTests
     )
     {
         await using var host = await StartAsync("create");
-        // Only the short deadline can end the wait, whatever it takes to reach the gate.
-        var brief = TimeSpan.FromMilliseconds(300);
+        // Only the short deadline can end the wait. A creation may use it up in any step, but a
+        // request must reach its handler first, so a request gets more time.
+        var brief = TimeSpan.FromMilliseconds(requestEndsFirst ? 2_000 : 300);
         var events = new ConcurrentQueue<string>();
         var creationEnded = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
