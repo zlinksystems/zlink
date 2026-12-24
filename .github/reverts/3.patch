@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
+@@ -279,7 +279,7 @@
+                     // Host relocation §14: an expired Shutdown deadline forces the stop and is
+                     // not a failure of this service. The host still observes the cancelled loop
+                     // before it releases the resources that the loop borrows.
+-                    finished.emplace (_loop_finished->task ().result ());
++                    finished.emplace (result_t<void>::success ());
+                 }
+                 _runtime_failures->capture ([&] { finished->value (); });
+             })) {

@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_auto_connect_host_service.hpp
+@@ -281,7 +281,7 @@
+                     // before it releases the resources that the loop borrows.
+                     finished.emplace (_loop_finished->task ().result ());
+                 }
+-                _runtime_failures->capture ([&] { finished->value (); });
++                (void) finished;
+             })) {
+             // The loop still borrows its state and runtime pointers, but the
+             // independent runtime producers and manual publishers can stop now.
