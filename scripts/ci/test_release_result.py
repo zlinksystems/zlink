@@ -174,6 +174,13 @@ class WorkflowTest(unittest.TestCase):
                 condition = re.search(r"^    if:(.*(?:\n      .*)*)", body, re.M).group(1)
                 self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")
 
+    def test_the_dotnet_tests_run_in_every_run_that_builds_the_framework(self):
+        # The daily build is also judged as a framework release, so skipped tests would fail it every day.
+        bodies = self.job_bodies("release-dotnet")
+        tests, build = (re.search(r"^    if: (.+)$", bodies[job], re.M).group(1)
+                        for job in ("test-dotnet", "build-framework-dotnet"))
+        self.assertEqual(build, tests)
+
     def test_the_sample_readmes_run_every_sample_on_both_platforms(self):
         # The examples jobs run what these blocks list, so a missing line is a sample that never ran.
         languages = WORKFLOWS.parents[1] / "framework" / "languages"

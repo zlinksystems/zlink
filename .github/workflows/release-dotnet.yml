@@ -373,7 +373,7 @@ jobs:
 
   # Runs next to the build job and makes its own build of the same commit.
   test-dotnet:
-    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Test the .NET framework
     uses: ./.github/workflows/framework-dotnet.yml
     with:
