@@ -456,7 +456,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     /// <summary>
     /// Runs OnJoinedActor once for a membership that has already committed. Its failure is recorded
     /// and does not change the committed result (Actor membership §4). The callback sees the stop of
-    /// its Spot, not the deadline of the move, and only that stop ends the caller.
+    /// its Spot, not the deadline of the move. A callback that this stop canceled throws, and the
+    /// caller decides: a Join goes on, a relocation notifies again.
     /// </summary>
     internal async ValueTask NotifyCommittedJoinAsync(
         IZLinkActor actor,
@@ -470,7 +471,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             await callback(stopToken).ConfigureAwait(false);
         }
-        catch (Exception failure) when (!stopToken.IsCancellationRequested)
+        catch (Exception failure)
+            when (failure is not OperationCanceledException || !stopToken.IsCancellationRequested)
         {
             if (Flow.DispatchErrorsEnabled)
                 Flow.TraceDispatchError(

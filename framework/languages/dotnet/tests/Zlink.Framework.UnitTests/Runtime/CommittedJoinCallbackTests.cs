@@ -12,6 +12,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests.CommittedJoinCallback;
@@ -32,6 +33,12 @@ public sealed class CommittedJoinCallbackTests
 
         /// <summary>Succeeds after the Join timeout.</summary>
         OutlivesTheJoinTimeout,
+
+        /// <summary>Waits for the stop and ends as canceled.</summary>
+        EndsWithTheStop,
+
+        /// <summary>Waits for the stop and throws another exception.</summary>
+        FailsDuringTheStop,
     }
 
     public enum Move
@@ -162,6 +169,123 @@ public sealed class CommittedJoinCallbackTests
         }
     }
 
+    [Theory]
+    [InlineData(Joined.EndsWithTheStop)]
+    [InlineData(Joined.FailsDuringTheStop)]
+    public async Task Stop_of_the_room_does_not_change_the_committed_join(Joined joined)
+    {
+        var probe = new JoinProbe { RoomJoined = joined };
+        using var app = BuildHost(probe, "only");
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            var room = await CreateRoomAsync(app);
+            await JoinRoomAsync(app, actor, room);
+            await probe.WaitForAsync("only:room-joined");
+            Room(app, room).CancelActiveOperations();
+
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.WaitForAsync("only:entry-left");
+            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(Joined.EndsWithTheStop)]
+    [InlineData(Joined.FailsDuringTheStop)]
+    public async Task Stop_of_the_host_does_not_change_the_committed_return_to_the_entry_spot(
+        Joined joined
+    )
+    {
+        var probe = new JoinProbe { EntryJoined = joined };
+        using var app = BuildHost(probe, "only");
+        await app.StartAsync();
+        probe.Observe(app);
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            await JoinRoomAsync(app, actor, await CreateRoomAsync(app));
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+
+            var runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var returning = runtime
+                .JoinActorEntrySpotAsync(
+                    runtime.GetOrCreateActorState(actor).Actor!,
+                    ZLinkMessage.Empty,
+                    operationId: null
+                )
+                .AsTask();
+            await probe.WaitForAsync("only:entry-joined");
+            await state.StopTokenSource.CancelAsync();
+
+            Assert.IsType<ZLinkActorJoinResult.Accepted>(await returning.WaitAsync(Limit));
+            await probe.WaitForAsync("only:room-left");
+            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Room_callback_does_not_overlap_other_work_of_the_room(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        var probe = new JoinProbe();
+        using var app = BuildHost(probe, "only", mode: mode);
+        await app.StartAsync();
+        try
+        {
+            var actor = await CreateActorAsync(app);
+            var room = await CreateRoomAsync(app);
+            var other = Task.CompletedTask;
+            probe.DuringRoomJoined = async () =>
+            {
+                other = Room(app, room)
+                    ._serial.ExecuteAsync(
+                        (_, _) =>
+                        {
+                            probe.Timeline.Enqueue("other-work");
+                            return ValueTask.CompletedTask;
+                        },
+                        CancellationToken.None
+                    )
+                    .AsTask();
+                await Task.Delay(100);
+                probe.Timeline.Enqueue("callback-ends");
+            };
+            await JoinRoomAsync(app, actor, room);
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await other.WaitAsync(Limit);
+
+            Assert.Equal(
+                ["callback-ends", "other-work"],
+                probe.Timeline.Where(static item => item is "callback-ends" or "other-work")
+            );
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    private static ZLinkSpotActivation Room(IHost app, string room) =>
+        app
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetMeshNodeRuntime(Mesh)
+            .Spots.Single(item => item.SpotId == room);
+
     private static IHost BuildHost(
         JoinProbe probe,
         string name,
@@ -273,6 +397,7 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
 
     public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
     public CommittedJoinCallbackTests.Joined EntryJoined { get; init; }
+    public Func<Task>? DuringRoomJoined { get; set; }
     public ConcurrentQueue<string> Timeline { get; } = new();
 
     /// <summary>
@@ -306,6 +431,15 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
             await Task.Delay(5, limit.Token);
     }
 
+    /// <summary>The stop may end the wait for the callback before the callback itself.</summary>
+    public async Task WaitForFailuresAsync(int count)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (Failures.Logged < count || Failures.Reported < count)
+            await Task.Delay(5, limit.Token);
+        Assert.Equal((count, count), Failures);
+    }
+
     public void Complete(ZLinkActorJoinCompletion completion)
     {
         _completions.Enqueue(
@@ -332,6 +466,14 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
             throw new InvalidOperationException(Failure);
         if (behavior == CommittedJoinCallbackTests.Joined.OutlivesTheJoinTimeout)
             await Task.Delay(TimeSpan.FromSeconds(3), ct);
+        if (behavior == CommittedJoinCallbackTests.Joined.EndsWithTheStop)
+            await Task.Delay(Timeout.Infinite, ct);
+        if (behavior == CommittedJoinCallbackTests.Joined.FailsDuringTheStop)
+        {
+            await Task.Delay(Timeout.Infinite, ct)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw new InvalidOperationException(Failure);
+        }
     }
 
     public ILogger CreateLogger(string categoryName) => this;
@@ -457,10 +599,12 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
         CancellationToken ct
     ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
-    public ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
+    public async ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
     {
         probe.Timeline.Enqueue(host.Name + ":room-joined");
-        return JoinProbe.RunJoinedAsync(probe.RoomJoined, ct);
+        if (probe.DuringRoomJoined is { } during)
+            await during();
+        await JoinProbe.RunJoinedAsync(probe.RoomJoined, ct);
     }
 
     public ValueTask OnDisconnectActorAsync(JActor actor, CancellationToken ct) =>

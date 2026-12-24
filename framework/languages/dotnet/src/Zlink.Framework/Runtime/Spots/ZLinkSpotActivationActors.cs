@@ -697,15 +697,22 @@ internal abstract partial class ZLinkSpotActivation
         if (ReferenceEquals(previousActivation, this))
             return;
 
-        await _runtime
-            .NotifyCommittedJoinAsync(
-                actor,
-                SpotId,
-                ZLinkDispatchErrorSurface.SpotActor,
-                ct => NotifyJoinedActorCoreAsync(actor, ct),
-                StopToken
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            await _runtime
+                .NotifyCommittedJoinAsync(
+                    actor,
+                    SpotId,
+                    ZLinkDispatchErrorSurface.SpotActor,
+                    ct => NotifyJoinedActorCoreAsync(actor, ct),
+                    StopToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (StopToken.IsCancellationRequested)
+        {
+            // The stop ended the callback. The Join has committed, so it goes on.
+        }
         if (previousActivation is null)
             _runtime.GetSpotNodeRuntime(SpotNodeName).EntrySpotActivation?.SubmitActorLeft(actor);
         else

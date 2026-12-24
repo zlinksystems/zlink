@@ -384,14 +384,26 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
                 .CommitActorLeaveAsync(actor, cancellationToken)
                 .ConfigureAwait(false);
 
-        await spots
-            .EntrySpotActors.NotifyJoinedAsync(
-                getState(),
-                actor,
-                targetNodeRid,
-                ZLinkDispatchErrorSurface.SpotActor
+        try
+        {
+            await spots
+                .EntrySpotActors.NotifyJoinedAsync(
+                    getState(),
+                    actor,
+                    targetNodeRid,
+                    ZLinkDispatchErrorSurface.SpotActor
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception stopped)
+            when (stopped
+                    is OperationCanceledException
+                        or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
             )
-            .ConfigureAwait(false);
+        {
+            // The stop ended the callback or closed the Entry Spot before it. The move has
+            // committed, so it goes on. A failure of the callback itself is recorded inside.
+        }
         previousActivation?.SubmitActorLeft(actor);
     }
 
