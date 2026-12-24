@@ -5666,6 +5666,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
         {
+            if (request && operation is not null && readyRoute is { InstanceIntent: true })
+            {
+                // The caller follows the current authority after this refusal, as it does
+                // after the same refusal from a remote owner.
+                CompleteManagedOperation(
+                    operation,
+                    RequestResult.Conflict,
+                    (int)RefuseReadyInstanceSpot(
+                        targetSpotId,
+                        targetSpotGeneration,
+                        spot,
+                        _routingId,
+                        request
+                    ),
+                    Array.Empty<Message>()
+                );
+                return SubmitResult.Ok;
+            }
             if (
                 !request
                 || operation is null
@@ -9620,15 +9638,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 if (instanceReadyRoute)
                 {
-                    var failureCode =
-                        hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
-                            ? Pb.FrameworkErrorCode.SpotGenerationStale
-                            : Pb.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(
+                    var failureCode = RefuseReadyInstanceSpot(
                         stateful.TargetSpotId,
+                        stateful.TargetSpotGeneration,
+                        spot,
                         sourceRid,
-                        request,
-                        failureCode
+                        request
                     );
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
@@ -9853,6 +9868,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (!scheduled)
                 admission!.Dispose();
         }
+    }
+
+    // The one refusal of a Ready Instance Spot route that this owner no longer serves
+    // (Spot messaging §9), for local and remote callers.
+    private Pb.FrameworkErrorCode RefuseReadyInstanceSpot(
+        string targetSpotId,
+        ulong targetSpotGeneration,
+        ZLinkManagedSpot? spot,
+        RoutingId sourceRid,
+        bool request
+    )
+    {
+        var failureCode =
+            spot is not null && spot.LifecycleGeneration < targetSpotGeneration
+                ? Pb.FrameworkErrorCode.SpotGenerationStale
+                : Pb.FrameworkErrorCode.SpotMoving;
+        ReportReadyInstanceSpotRejection(targetSpotId, sourceRid, request, failureCode);
+        return failureCode;
     }
 
     private void ReportReadyInstanceSpotRejection(
