@@ -302,13 +302,10 @@ internal sealed class ZLinkSpotRetireScheduler(
         ArgumentNullException.ThrowIfNull(activation);
         ArgumentNullException.ThrowIfNull(detachSource);
         cancellationToken.ThrowIfCancellationRequested();
-        var timeProvider = runtime.Registration.TimeProvider;
-        var remaining = deadline - timeProvider.GetUtcNow();
-        using var deadlineSource = new CancellationTokenSource(
-            remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-            timeProvider
-        );
-        var deadlineToken = deadlineSource.Token;
+        // The deadline settles the attempt (location runtime §10). What follows the settlement,
+        // on either side, ends only when this host stops.
+        using var sourceStop = runtime.CreateSourceStopDeadline();
+        var sourceStopToken = sourceStop.Token;
 
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
@@ -636,29 +633,11 @@ internal sealed class ZLinkSpotRetireScheduler(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"relocation_stage_end spot={activation.SpotId} aggregate={aggregateId:N}"
                 );
-                return await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
+                return await CompleteSettledCommitAsync().ConfigureAwait(false);
             }
             catch (ZLinkCanonicalRelocationDurablyAbortedException)
             {
-                committed = false;
-                try
-                {
-                    await AbortUncommittedAsync().ConfigureAwait(false);
-                    metric.CompleteSource(ZLinkSourceSettlement.SourcePreserved);
-                    return ZLinkRelocationUnitResult.Terminal(
-                        ZLinkFrameworkRelocationReason.RelocationFailed,
-                        ZLinkRelocationCommitKnowledge.NotCommitted,
-                        sourceTerminalized: true
-                    );
-                }
-                catch
-                {
-                    return ZLinkRelocationUnitResult.Terminal(
-                        ZLinkFrameworkRelocationReason.RelocationFailed,
-                        ZLinkRelocationCommitKnowledge.Unknown,
-                        sourceTerminalized: false
-                    );
-                }
+                return await RestorePreservedSourceAsync().ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -698,29 +677,11 @@ internal sealed class ZLinkSpotRetireScheduler(
                     // was observed. PublishAsync performs the exact aggregate
                     // fence and Location authority reconciliation; only its
                     // durable-abort result permits source restoration.
-                    return await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
+                    return await CompleteSettledCommitAsync().ConfigureAwait(false);
                 }
                 catch (ZLinkCanonicalRelocationDurablyAbortedException)
                 {
-                    committed = false;
-                    try
-                    {
-                        await AbortUncommittedAsync().ConfigureAwait(false);
-                        metric.CompleteSource(ZLinkSourceSettlement.SourcePreserved);
-                        return ZLinkRelocationUnitResult.Terminal(
-                            ZLinkFrameworkRelocationReason.RelocationFailed,
-                            ZLinkRelocationCommitKnowledge.NotCommitted,
-                            sourceTerminalized: true
-                        );
-                    }
-                    catch
-                    {
-                        return ZLinkRelocationUnitResult.Terminal(
-                            ZLinkFrameworkRelocationReason.RelocationFailed,
-                            ZLinkRelocationCommitKnowledge.Unknown,
-                            sourceTerminalized: false
-                        );
-                    }
+                    return await RestorePreservedSourceAsync().ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -730,6 +691,30 @@ internal sealed class ZLinkSpotRetireScheduler(
                             ? ZLinkRelocationCommitKnowledge.Committed
                             : ZLinkRelocationCommitKnowledge.Unknown,
                         sourceTerminalized: sourceCompleted
+                    );
+                }
+            }
+
+            async ValueTask<ZLinkRelocationUnitResult> RestorePreservedSourceAsync()
+            {
+                committed = false;
+                try
+                {
+                    await AbortUncommittedAsync().ConfigureAwait(false);
+                    metric.CompleteSource(ZLinkSourceSettlement.SourcePreserved);
+                    return ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        sourceTerminalized: true
+                    );
+                }
+                catch (Exception exception)
+                {
+                    ZLinkFrameworkDebugLog.TaskFailure("spot-relocation-source-restore", exception);
+                    return ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        sourceTerminalized: false
                     );
                 }
             }
@@ -758,7 +743,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                 actorId.Value,
                                 route,
                                 sessionRelocationContext,
-                                deadlineToken
+                                sourceStopToken
                             )
                         )
                         .ConfigureAwait(false);
@@ -776,7 +761,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                             if (seal is not null)
                             {
                                 await activation
-                                    .CompleteRelocationReadyBeforeAbortAsync(seal, deadlineToken)
+                                    .CompleteRelocationReadyBeforeAbortAsync(seal, sourceStopToken)
                                     .ConfigureAwait(false);
                                 if (
                                     !await activation
@@ -795,71 +780,122 @@ internal sealed class ZLinkSpotRetireScheduler(
                     .ConfigureAwait(false);
             }
 
+            // The source takes its work back only while it owns the authority row with this
+            // relocation ended.
             async ValueTask AbortSourceProgressAsync()
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
-                var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
-                if (
-                    current.ObjectGeneration != sourceAuthority.ObjectGeneration
-                    || current.AuthorityOwnerGeneration != sourceAuthority.AuthorityOwnerGeneration
-                    || current.OwnerId != sourceAuthority.OwnerId
-                    || current.OwnerLeaseGeneration != sourceAuthority.OwnerLeaseGeneration
-                )
-                    throw new ZLinkRelocationDataLostException(
-                        "SPOT authority no longer belongs to the aborting source."
-                    );
-                if (current.Relocation is { } progress)
-                {
-                    if (
-                        progress.RelocationId != aggregateId
-                        || progress.Phase
-                            is not (
-                                Pb.RelocationPhase.Preparing
-                                or Pb.RelocationPhase.Captured
-                                or Pb.RelocationPhase.Prepared
-                                or Pb.RelocationPhase.Aborted
-                            )
-                    )
-                        throw new ZLinkRelocationDataLostException(
-                            "SPOT relocation progress changed before source abort."
-                        );
-                    if (progress.Phase != Pb.RelocationPhase.Aborted)
-                        await WriteSourceProgressAsync(
-                                current,
-                                progress with
-                                {
-                                    Phase = Pb.RelocationPhase.Aborted,
-                                },
-                                clear: false,
-                                token
-                            )
+                await UntilStoreAnswersAsync(async token =>
+                    {
+                        var current = await ReadSourceAuthorityAsync(token).ConfigureAwait(false);
+                        if (current.Relocation is null)
+                            return true;
+                        if (
+                            !await ZLinkSpotRetireTargetRuntime
+                                .TryPreserveSourceAsync(
+                                    authorityStore,
+                                    runtime,
+                                    spotKey,
+                                    current,
+                                    fence,
+                                    token
+                                )
+                                .ConfigureAwait(false)
+                        )
+                            return false;
+                        await ZLinkSpotRetireTargetRuntime
+                            .ReleaseEndedAggregateAsync(authorityStore, fence, token)
                             .ConfigureAwait(false);
-                    await authorityStore.AbortAggregateAsync(fence, token).ConfigureAwait(false);
-                }
+                        return true;
+                    })
+                    .ConfigureAwait(false);
             }
 
             async ValueTask ClearAbortedSourceProgressAsync()
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
-                var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
-                if (
-                    current.Relocation is { } progress
-                    && progress.RelocationId == aggregateId
-                    && progress.Phase == Pb.RelocationPhase.Aborted
-                )
-                {
-                    await WriteSourceProgressAsync(current, progress, clear: true, token)
-                        .ConfigureAwait(false);
-                }
-                await ClearAbortedSourceInventoryAsync(authorityStore, fence, token)
+                await UntilStoreAnswersAsync(async token =>
+                    {
+                        // The restored Spot writes this row too, so a lost race reads it again.
+                        var current = await ReadSourceAuthorityAsync(token).ConfigureAwait(false);
+                        return current.Relocation is not { Phase: Pb.RelocationPhase.Aborted } ended
+                            || ended.RelocationId != aggregateId
+                            || await TryWriteSourceProgressAsync(current, ended, clear: true, token)
+                                .ConfigureAwait(false)
+                                is not null;
+                    })
+                    .ConfigureAwait(false);
+                await ClearAbortedSourceInventoryAsync(authorityStore, fence, sourceStopToken)
                     .ConfigureAwait(false);
             }
 
+            async ValueTask<ZLinkAuthoritySnapshot> ReadSourceAuthorityAsync(
+                CancellationToken token
+            )
+            {
+                var read = await authorityStore
+                    .ReadAuthorityAsync(spotKey, token)
+                    .ConfigureAwait(false);
+                return
+                    read is ZLinkAuthorityReadResult.Found { Snapshot: { } current }
+                    && current.ObjectGeneration == sourceAuthority!.ObjectGeneration
+                    && current.AuthorityOwnerGeneration == sourceAuthority.AuthorityOwnerGeneration
+                    && current.OwnerId == sourceAuthority.OwnerId
+                    && current.OwnerLeaseGeneration == sourceAuthority.OwnerLeaseGeneration
+                    ? current
+                    : throw new ZLinkRelocationDataLostException(
+                        "SPOT authority no longer belongs to the aborting source."
+                    );
+            }
+
+            // Repeats one authority step until the Store answers it. The end of the source lease or
+            // of this host ends it.
+            async ValueTask UntilStoreAnswersAsync(Func<CancellationToken, ValueTask<bool>> step)
+            {
+                while (true)
+                {
+                    sourceStopToken.ThrowIfCancellationRequested();
+                    if (
+                        runtime.LocationLifecycle?.IsOwnerLeaseValid(inventory.SourceOwner) == false
+                    )
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "The source owner lease expired before the source took its SPOT back.",
+                            ZLinkRetryAdvice.RetryAfterBackoff
+                        );
+                    try
+                    {
+                        if (await step(sourceStopToken).ConfigureAwait(false))
+                            return;
+                    }
+                    catch (Exception error)
+                        when (ZLinkLocationStoreFailure.IsIndeterminate(error, sourceStopToken))
+                    {
+                        ZLinkFrameworkDebugLog.TaskFailure("spot-relocation-source-restore", error);
+                    }
+                    await Task.Delay(
+                            runtime.Registration.Locations.Options.PollingInterval,
+                            sourceStopToken
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
+
             async ValueTask<ZLinkAuthoritySnapshot> WriteSourceProgressAsync(
+                ZLinkAuthoritySnapshot expected,
+                ZLinkAuthorityRelocation progress,
+                bool clear,
+                CancellationToken token
+            ) =>
+                await TryWriteSourceProgressAsync(expected, progress, clear, token)
+                    .ConfigureAwait(false)
+                ?? throw new ZLinkRelocationDataLostException(
+                    "SPOT source authority changed during relocation progress."
+                );
+
+            async ValueTask<ZLinkAuthoritySnapshot?> TryWriteSourceProgressAsync(
                 ZLinkAuthoritySnapshot expected,
                 ZLinkAuthorityRelocation progress,
                 bool clear,
@@ -884,9 +920,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                     )
                     .ConfigureAwait(false);
                 if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
-                    throw new ZLinkRelocationDataLostException(
-                        "SPOT source authority changed during relocation progress."
-                    );
+                    return null;
                 await runtime
                     .RecordAuthorityWriteAsync(spotKey, stored.Snapshot)
                     .ConfigureAwait(false);
@@ -906,9 +940,8 @@ internal sealed class ZLinkSpotRetireScheduler(
                     );
                 if (!targetPublished)
                 {
-                    using var sourceStop = runtime.CreateSourceStopDeadline();
                     targetAuthorityOwnerGeneration = await target
-                        .PublishAsync(reservation, committedPublication, deadline, sourceStop.Token)
+                        .PublishAsync(reservation, committedPublication, deadline, sourceStopToken)
                         .ConfigureAwait(false);
                     targetPublished = true;
                     metric.CompleteSource(ZLinkSourceSettlement.TargetCommitted);
@@ -1054,8 +1087,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                         .ConfigureAwait(false);
                     // Authority is the visibility boundary: the unit result is
                     // already the confirmed target commit. A cleanup failure
-                    // (including the relocation deadline) is reported and does
-                    // not change that result.
+                    // is reported and does not change that result.
                     var cleanupFailure = failures.BuildException();
                     if (cleanupFailure is not null)
                         runtime.ErrorSink.ReportRuntimeTaskException(
@@ -1066,9 +1098,9 @@ internal sealed class ZLinkSpotRetireScheduler(
             }
 
             // The only place a confirmed target commit becomes the unit result.
-            async ValueTask<ZLinkRelocationUnitResult> CompleteCommittedWithinDeadlineAsync()
+            async ValueTask<ZLinkRelocationUnitResult> CompleteSettledCommitAsync()
             {
-                await CompleteCommittedAsync(deadlineToken).ConfigureAwait(false);
+                await CompleteCommittedAsync(sourceStopToken).ConfigureAwait(false);
                 return ZLinkRelocationUnitResult.Completed();
             }
 
