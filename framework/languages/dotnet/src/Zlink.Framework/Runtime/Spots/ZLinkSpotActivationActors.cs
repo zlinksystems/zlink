@@ -485,13 +485,57 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
-    internal ValueTask NotifyActorLeftAfterNativeJoinEntrySpotAsync(
+    /// <summary>
+    /// Commits the Entry Spot as the membership of an Actor in this Spot. The Actor stays a member
+    /// here when the commit fails.
+    /// </summary>
+    internal async ValueTask CommitActorLeaveAsync(
         IZLinkActor actor,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(actor);
-        return NotifyActorLeftAfterJoinCommitCoreAsync(actor, cancellationToken);
+        _ = await _runtime
+            .GetOrCreateActorState(actor.Context.ActorId)
+            .CommitSpotMembershipAsync(
+                activation: null,
+                async ct =>
+                {
+                    if (_runtime.LocationLifecycle is not { } locations)
+                        return;
+                    var entrySpot =
+                        _runtime.GetMeshNodeRuntime(SpotNodeName).EntrySpotActivation
+                        ?? throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NotFound,
+                            $"MeshNode '{SpotNodeName}' does not have an Entry Spot activation."
+                        );
+                    await locations
+                        .ActorOwnership.NotifyActorLeftSpotAsync(
+                            ZLinkActorId.FromBoundary(
+                                actor.Context.ActorId,
+                                nameof(actor.Context.ActorId)
+                            ),
+                            ZLinkSpotId.FromBoundary(entrySpot.SpotId, nameof(entrySpot.SpotId)),
+                            entrySpot.ObjectGeneration,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                },
+                () => _actors.RemoveIfCurrent(actor),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Submits OnLeaveActor for a committed leave. Its result does not change the move.</summary>
+    internal void SubmitActorLeft(IZLinkActor actor)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        _serial.QueueLifecycle(
+            (activation, ct) =>
+                activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(actor, ct)
+        );
+        SignalPerActorMembersDrainedIfNeeded();
     }
 
     internal ValueTask NotifyActorLeftAfterCommittedMembershipAsync(
@@ -816,40 +860,6 @@ internal abstract partial class ZLinkSpotActivation
             );
             throw;
         }
-    }
-
-    private async ValueTask NotifyActorLeftAfterJoinCommitCoreAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        _actors.RemoveIfCurrent(actor);
-        var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-        actorState.LeaveSpotIfCurrent(this);
-        SignalPerActorMembersDrainedIfNeeded();
-
-        if (_runtime.LocationLifecycle is { } locations)
-        {
-            var entrySpot =
-                _runtime.GetMeshNodeRuntime(SpotNodeName).EntrySpotActivation
-                ?? throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    $"MeshNode '{SpotNodeName}' does not have an Entry Spot activation."
-                );
-            await locations
-                .ActorOwnership.NotifyActorLeftSpotAsync(
-                    ZLinkActorId.FromBoundary(actor.Context.ActorId, nameof(actor.Context.ActorId)),
-                    ZLinkSpotId.FromBoundary(entrySpot.SpotId, nameof(entrySpot.SpotId)),
-                    entrySpot.ObjectGeneration,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-
-        _serial.QueueLifecycle(
-            (activation, ct) =>
-                activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(actor, ct)
-        );
     }
 
     private void SignalPerActorMembersDrainedIfNeeded()

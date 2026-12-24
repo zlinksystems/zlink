@@ -395,6 +395,7 @@
         <Compile Include="Runtime/RelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.AggregatePublicationProbe.cs"/>
         <Compile Include="Runtime/AuditRuntimeFailureReporter.cs"/>
+        <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
