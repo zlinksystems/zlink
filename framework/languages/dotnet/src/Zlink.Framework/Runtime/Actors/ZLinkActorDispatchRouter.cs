@@ -45,6 +45,8 @@ internal sealed class ZLinkActorDispatchRouter(
         ensureActorContext(actor, state);
         // The Actor FIFO owns the payload after the session relay returns.
         var ownedPayload = new Message();
+        // The relayed packet waits for the Actor as a job of its own.
+        var job = ZLinkApplicationJobQueueInvocation.CurrentScope?.EnterRelay();
         try
         {
             payload.Move(ownedPayload);
@@ -52,6 +54,7 @@ internal sealed class ZLinkActorDispatchRouter(
                 .AdmitDispatchAsync(
                     async _ =>
                     {
+                        ZLinkApplicationJobQueueInvocation.ContinueOnTurn(job);
                         using var flow = EnterFlow(header);
                         var shouldPrune = await SubmitByCurrentLocationAsync(
                                 actor,
@@ -72,6 +75,7 @@ internal sealed class ZLinkActorDispatchRouter(
                     {
                         try
                         {
+                            job?.Dispose();
                             ownedPayload.Dispose();
                             releaseIngress();
                         }
@@ -87,6 +91,7 @@ internal sealed class ZLinkActorDispatchRouter(
         }
         catch
         {
+            job?.Dispose();
             ownedPayload.Dispose();
             throw;
         }
