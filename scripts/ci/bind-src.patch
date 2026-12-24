@@ -1,0 +1,73 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
+index 367301a..eaa1477 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
+@@ -924,7 +924,7 @@ internal sealed class ZLinkActorRuntimeState(
+         {
+             if (
+                 _boundSession is not { } current
+-                || !string.Equals(current.BindingToken, bindingToken, StringComparison.Ordinal)
++                || !string.Equals(current.BindingToken, bindingToken, StringComparison.Ordinal) && !(Environment.GetEnvironmentVariable("BIND_REVERT") == "token")
+                 || acceptedHighWater <= current.AcceptedHighWater
+             )
+                 return false;
+@@ -948,7 +948,7 @@ internal sealed class ZLinkActorRuntimeState(
+             }
+             if (
+                 // A committed one only holds the route update of an earlier stay on this node.
+-                _pendingSessionRoute is { TargetActor: null } pending
++                _pendingSessionRoute is { } pending && (pending.TargetActor is null || Environment.GetEnvironmentVariable("BIND_REVERT") == "stage")
+                 && !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
+             )
+                 throw new ZLinkFrameworkException(
+@@ -1036,7 +1036,8 @@ internal sealed class ZLinkActorRuntimeState(
+             // no Session has bound here yet.
+             if (_pendingSessionRoute is not { } pending)
+             {
+-                _boundSession = null;
++                if (!(Environment.GetEnvironmentVariable("BIND_REVERT") == "stale"))
++                    _boundSession = null;
+                 return;
+             }
+             if (
+@@ -1052,7 +1053,7 @@ internal sealed class ZLinkActorRuntimeState(
+                     $"Actor '{ActorId}' staged session route does not match committed authority."
+                 );
+             // A repeated commit must not take back the sequence of frames accepted since.
+-            if (pending.TargetActor is not null)
++            if (pending.TargetActor is not null && !(Environment.GetEnvironmentVariable("BIND_REVERT") == "repeat"))
+                 return;
+             var committed = pending with
+             {
+@@ -1063,7 +1064,8 @@ internal sealed class ZLinkActorRuntimeState(
+                 TargetOwnerLeaseGeneration = targetOwnerLeaseGeneration,
+             };
+             _pendingSessionRoute = committed;
+-            _boundSession = CreateCommittedRelocationSession(committed);
++            if (!(Environment.GetEnvironmentVariable("BIND_REVERT") == "commit"))
++                _boundSession = CreateCommittedRelocationSession(committed);
+         });
+     }
+ 
+@@ -1137,6 +1139,8 @@ internal sealed class ZLinkActorRuntimeState(
+                 || !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
+             )
+                 return;
++            if (Environment.GetEnvironmentVariable("BIND_REVERT") == "commit")
++                _boundSession = CreateCommittedRelocationSession(pending);
+             _pendingSessionRoute = null;
+         });
+     }
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeActors.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeActors.cs
+index b149dd4..9fe0b9c 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeActors.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeActors.cs
+@@ -1847,6 +1847,8 @@ internal sealed partial class ZLinkFrameworkRuntime
+                 )
+             )
+             .ConfigureAwait(false);
++        if (Environment.GetEnvironmentVariable("BIND_ROUTE_GAP") is { } gap)
++            await Task.Delay(int.Parse(gap), CancellationToken.None).ConfigureAwait(false);
+         actorState.CompleteRelocationSessionRoute(handoffId);
+         return true;
+     }
