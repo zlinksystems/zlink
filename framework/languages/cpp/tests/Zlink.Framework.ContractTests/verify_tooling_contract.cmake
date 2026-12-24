@@ -70,7 +70,8 @@ foreach(section IN ITEMS configurePresets buildPresets testPresets)
       "windows-msvc-debug"
       "windows-msvc-release"
       "windows-msvc-vcpkg-debug")
-    if(NOT required IN_LIST section_names)
+    list(FIND section_names "${required}" preset_index)
+    if(preset_index EQUAL -1)
       message(FATAL_ERROR "CMakePresets.json ${section} is missing ${required}")
     endif()
   endforeach()
