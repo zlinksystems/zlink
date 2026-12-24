@@ -74,7 +74,7 @@ public sealed class CommittedJoinCallbackTests
             Assert.Equal(1, probe.Count("only:room-joined"));
             Assert.Equal(1, probe.Count("only:entry-left"));
             var recorded = joined == Joined.Throws ? 1 : 0;
-            Assert.Equal((recorded, recorded), probe.Failures);
+            probe.AssertFailures(recorded);
         }
         finally
         {
@@ -110,7 +110,7 @@ public sealed class CommittedJoinCallbackTests
                 probe.Timeline.Where(static item => item is "only:entry-joined" or "only:room-left")
             );
             var recorded = throws ? 1 : 0;
-            Assert.Equal((recorded, recorded), probe.Failures);
+            probe.AssertFailures(recorded);
         }
         finally
         {
@@ -160,7 +160,7 @@ public sealed class CommittedJoinCallbackTests
                 await Task.Delay(5, ready.Token);
             Assert.Equal(1, probe.Count("target:entry-joined"));
             Assert.Equal(moves - 1, probe.Count("source:entry-joined"));
-            Assert.Equal((moves, moves), probe.Failures);
+            probe.AssertFailures(moves);
         }
         finally
         {
@@ -187,8 +187,9 @@ public sealed class CommittedJoinCallbackTests
             Room(app, room).CancelActiveOperations();
 
             Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.CallbackEnded.Task.WaitAsync(Limit);
             await probe.WaitForAsync("only:entry-left");
-            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+            probe.AssertFailures(joined == Joined.FailsDuringTheStop ? 1 : 0);
         }
         finally
         {
@@ -199,9 +200,7 @@ public sealed class CommittedJoinCallbackTests
     [Theory]
     [InlineData(Joined.EndsWithTheStop)]
     [InlineData(Joined.FailsDuringTheStop)]
-    public async Task Stop_of_the_host_does_not_change_the_committed_return_to_the_entry_spot(
-        Joined joined
-    )
+    public async Task Stop_of_the_entry_spot_does_not_change_the_committed_return(Joined joined)
     {
         var probe = new JoinProbe { EntryJoined = joined };
         using var app = BuildHost(probe, "only");
@@ -214,7 +213,6 @@ public sealed class CommittedJoinCallbackTests
             Assert.Equal("Accepted", await probe.NextCompletionAsync());
 
             var runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
             var returning = runtime
                 .JoinActorEntrySpotAsync(
                     runtime.GetOrCreateActorState(actor).Actor!,
@@ -223,11 +221,12 @@ public sealed class CommittedJoinCallbackTests
                 )
                 .AsTask();
             await probe.WaitForAsync("only:entry-joined");
-            await state.StopTokenSource.CancelAsync();
+            runtime.GetMeshNodeRuntime(Mesh).EntrySpotActivation!.CancelActiveOperations();
 
             Assert.IsType<ZLinkActorJoinResult.Accepted>(await returning.WaitAsync(Limit));
+            await probe.CallbackEnded.Task.WaitAsync(Limit);
             await probe.WaitForAsync("only:room-left");
-            await probe.WaitForFailuresAsync(joined == Joined.FailsDuringTheStop ? 1 : 0);
+            probe.AssertFailures(joined == Joined.FailsDuringTheStop ? 1 : 0);
         }
         finally
         {
@@ -389,38 +388,39 @@ public sealed record JoinHost(string Name);
 
 public sealed class JoinProbe : ILoggerProvider, ILogger
 {
-    private const string Failure = "Controlled OnJoinedActor failure.";
     private readonly SemaphoreSlim _completed = new(0);
     private readonly ConcurrentQueue<string> _completions = new();
-    private int _logged;
-    private int _reported;
+    private readonly ConcurrentQueue<string> _logged = new();
+    private readonly ConcurrentQueue<string> _reported = new();
 
     public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
     public CommittedJoinCallbackTests.Joined EntryJoined { get; init; }
     public Func<Task>? DuringRoomJoined { get; set; }
     public ConcurrentQueue<string> Timeline { get; } = new();
 
+    /// <summary>Set when an OnJoinedActor that does not simply succeed has ended.</summary>
+    public TaskCompletionSource CallbackEnded { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>
-    /// How often the callback failure reached the log as a dispatch error, and how often it reached
-    /// the runtime's unhandled callback event.
+    /// Each failure reaches the log once as a dispatch error, and once the runtime's unhandled
+    /// callback event. Every record counts, whatever its text.
     /// </summary>
-    public (int Logged, int Reported) Failures
+    public void AssertFailures(int count)
     {
-        get
-        {
-            MessageFlowDeliveryTests.WaitForDelivery();
-            return (Volatile.Read(ref _logged), Volatile.Read(ref _reported));
-        }
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.True(
+            _logged.Count == count && _reported.Count == count,
+            $"Expected {count} of each. Logged: [{string.Join(" | ", _logged)}]."
+                + $" Reported: [{string.Join(" | ", _reported)}]."
+        );
     }
 
     public void Observe(IHost host) =>
         host
             .Services.GetRequiredService<ZLinkFrameworkRuntime>()
             .ErrorSink.UnhandledCallbackException += error =>
-        {
-            if (error.Message == Failure)
-                Interlocked.Increment(ref _reported);
-        };
+            _reported.Enqueue($"{error.GetType().Name}: {error.Message}");
 
     public int Count(string item) => Timeline.Count(entry => entry == item);
 
@@ -429,15 +429,6 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (Count(item) == 0)
             await Task.Delay(5, limit.Token);
-    }
-
-    /// <summary>The stop may end the wait for the callback before the callback itself.</summary>
-    public async Task WaitForFailuresAsync(int count)
-    {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        while (Failures.Logged < count || Failures.Reported < count)
-            await Task.Delay(5, limit.Token);
-        Assert.Equal((count, count), Failures);
     }
 
     public void Complete(ZLinkActorJoinCompletion completion)
@@ -457,22 +448,31 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
         return completion!;
     }
 
-    public static async ValueTask RunJoinedAsync(
+    public async ValueTask RunJoinedAsync(
         CommittedJoinCallbackTests.Joined behavior,
         CancellationToken ct
     )
     {
-        if (behavior == CommittedJoinCallbackTests.Joined.Throws)
-            throw new InvalidOperationException(Failure);
-        if (behavior == CommittedJoinCallbackTests.Joined.OutlivesTheJoinTimeout)
-            await Task.Delay(TimeSpan.FromSeconds(3), ct);
-        if (behavior == CommittedJoinCallbackTests.Joined.EndsWithTheStop)
-            await Task.Delay(Timeout.Infinite, ct);
-        if (behavior == CommittedJoinCallbackTests.Joined.FailsDuringTheStop)
+        try
         {
-            await Task.Delay(Timeout.Infinite, ct)
-                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            throw new InvalidOperationException(Failure);
+            if (behavior == CommittedJoinCallbackTests.Joined.OutlivesTheJoinTimeout)
+                await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            if (behavior == CommittedJoinCallbackTests.Joined.EndsWithTheStop)
+                await Task.Delay(Timeout.Infinite, ct);
+            if (behavior == CommittedJoinCallbackTests.Joined.FailsDuringTheStop)
+                await Task.Delay(Timeout.Infinite, ct)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (
+                behavior
+                is CommittedJoinCallbackTests.Joined.Throws
+                    or CommittedJoinCallbackTests.Joined.FailsDuringTheStop
+            )
+                throw new InvalidOperationException("Controlled OnJoinedActor failure.");
+        }
+        finally
+        {
+            if (behavior != CommittedJoinCallbackTests.Joined.Succeeds)
+                CallbackEnded.TrySetResult();
         }
     }
 
@@ -492,11 +492,8 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
     )
     {
         var text = formatter(state, exception);
-        if (
-            text.Contains("zlink.dispatch_error", StringComparison.Ordinal)
-            && text.Contains("OnJoinedActor", StringComparison.Ordinal)
-        )
-            Interlocked.Increment(ref _logged);
+        if (text.Contains("zlink.dispatch_error", StringComparison.Ordinal))
+            _logged.Enqueue(text);
     }
 
     public void Dispose() { }
@@ -542,7 +539,7 @@ public sealed class JEntry(IZLinkEntrySpotContext context, JoinProbe probe, Join
     public ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
     {
         probe.Timeline.Enqueue(HostName + ":entry-joined");
-        return JoinProbe.RunJoinedAsync(probe.EntryJoined, ct);
+        return probe.RunJoinedAsync(probe.EntryJoined, ct);
     }
 
     public ValueTask OnDisconnectActorAsync(JActor actor, CancellationToken ct) =>
@@ -604,7 +601,7 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
         probe.Timeline.Enqueue(host.Name + ":room-joined");
         if (probe.DuringRoomJoined is { } during)
             await during();
-        await JoinProbe.RunJoinedAsync(probe.RoomJoined, ct);
+        await probe.RunJoinedAsync(probe.RoomJoined, ct);
     }
 
     public ValueTask OnDisconnectActorAsync(JActor actor, CancellationToken ct) =>
