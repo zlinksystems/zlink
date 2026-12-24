@@ -16,6 +16,7 @@ import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactoryTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -343,6 +344,10 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                     CompletableFuture.anyOf(enqueued, result.toCompletableFuture()).get();
                     enqueued.get();
                     assertTrue(runtime.actorManager().destroy(actor).toCompletableFuture().get());
+                    ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                    ZLinkFrameworkRuntimeTestAccess.actors(runtime), "actor-a")
+                            .toCompletableFuture()
+                            .get();
                     assertFalse(result.admitted().toCompletableFuture().isDone());
                 } finally {
                     logger.removeHandler(observer);

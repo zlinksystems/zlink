@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <thread>
 #include <unordered_set>
@@ -89,6 +90,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     ~stream_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
+    void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
     void request_stop () noexcept override;
     void stop () noexcept override;
@@ -187,6 +189,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     boost::asio::io_context _liveness_io;
     std::mutex _listeners_mutex;
     listeners_t _listeners;
+    // Guarded by _listeners_mutex. Unset until a shutdown fixes the deadline.
+    std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::vector<std::thread> _threads;
     std::thread _liveness_thread;
 };

@@ -129,12 +129,17 @@ export class ZLinkSpotSerialTurn {
     this.owner = owner;
   }
 
-  /** Settles when the whole turn ends by any path, including yielded continuations. */
+  /**
+   * Settles when the whole turn ends by any path, including yielded continuations. The owner
+   * is bound when the turn's first synchronous segment returns, so it is read after that.
+   */
   get completion(): Promise<void> {
-    return (this.owner ?? Promise.resolve()).then(
-      () => undefined,
-      () => undefined
-    );
+    return Promise.resolve()
+      .then(() => this.owner)
+      .then(
+        () => undefined,
+        () => undefined
+      );
   }
 
   blockFrameworkOperations(): void {

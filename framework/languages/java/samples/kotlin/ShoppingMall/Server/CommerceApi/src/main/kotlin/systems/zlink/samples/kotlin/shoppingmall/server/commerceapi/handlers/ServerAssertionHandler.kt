@@ -32,7 +32,7 @@ class ServerAssertionHandler(private val store: CommerceStore) :
                 request.paymentFailureOrderId,
                 request.scaleOutOrderId,
             )
-        val evidence = store.evidence(orderIds)
+        val evidence = store.evidence(orderIds + request.drainOrderIds)
         val lines = mutableListOf<String>()
         var passed = true
 
@@ -117,6 +117,12 @@ class ServerAssertionHandler(private val store: CommerceStore) :
                     "OrderConfirmedEvent",
                 ),
             ) && passed
+
+        for (orderId in request.drainOrderIds) {
+            val events = evidence.eventsByOrder.getValue(orderId)
+            passed = events.count { it == "OrderStartedEvent" } == 1 && passed
+            lines.add("$orderId started during the drain, events=$events")
+        }
 
         val compensation =
             evidence.releasedReservationCount >= 1 && evidence.paymentFailureCount >= 1
