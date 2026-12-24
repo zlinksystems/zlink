@@ -424,14 +424,22 @@ endif()
 CMAKE
 done
 # CMakeDeps gives the include folders and libraries to applications of the deployed configuration
-# only. The archive has one configuration, so it serves the Debug and RelWithDebInfo ones too.
+# only. The archive has one configuration, so it serves the Debug and RelWithDebInfo ones too. CMake
+# takes the library of another configuration only when IMPORTED_CONFIGURATIONS names that one.
 "$python_command" - "$prefix/cmake" <<'PY'
 import pathlib
 import sys
 
-for config in pathlib.Path(sys.argv[1]).glob("*.cmake"):
+folder = pathlib.Path(sys.argv[1])
+for config in folder.glob("*.cmake"):
     text = config.read_bytes()
     config.write_bytes(text.replace(b"$<$<CONFIG:Release>:", b"$<1:"))
+macros = folder / "cmakedeps_macros.cmake"
+text = macros.read_bytes()
+location = b"PROPERTIES IMPORTED_LOCATION${config_suffix}"
+if location not in text:
+    raise SystemExit(f"{macros} does not set the library locations as expected")
+macros.write_bytes(text.replace(location, b"PROPERTIES IMPORTED_CONFIGURATIONS RELEASE " + location[11:]))
 PY
 
 # Preserve the Core archive's relative library symlinks as part of its runtime
