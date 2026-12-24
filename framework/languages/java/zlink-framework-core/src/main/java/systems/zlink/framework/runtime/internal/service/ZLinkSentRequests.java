@@ -22,10 +22,15 @@ public final class ZLinkSentRequests {
 
     /** Ends one counted request. */
     public void end() {
-        if (unanswered.decrementAndGet() != 0) return;
+        if (unanswered.decrementAndGet() == 0) wakeIfAnswered();
+    }
+
+    /** The wait may have begun after the last result, for a request sent since then. */
+    void wakeIfAnswered() {
         var waiter = answered.get();
+        if (waiter == null || unanswered.get() != 0) return;
         // Shutdown must not continue on the thread that is delivering the result.
-        if (waiter != null) waiter.completeAsync(() -> null, ZLinkTeardownExecutor::execute);
+        waiter.completeAsync(() -> null, ZLinkTeardownExecutor::execute);
     }
 
     /** Completes when every counted request has its result. The caller owns the deadline. */
