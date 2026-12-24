@@ -441,7 +441,7 @@ export class ZLinkActorTransferRuntime {
         operationId: completion.operationId,
         actor: currentActorRef,
         reply:
-          completion.rawReply.byteLength === 0
+          completion.replyContentType === undefined && completion.rawReply.byteLength === 0
             ? undefined
             : completion.replyContentType === undefined
               ? ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(completion.rawReply))

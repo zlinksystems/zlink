@@ -140,3 +140,29 @@ test('deferred Join handoff is not keyed by the public Join OperationId', () => 
     assert.deepEqual(args, [actor, state]);
   }
 });
+
+test('Join preserves an empty Protobuf reply', { timeout: 10000 }, async () => {
+  const runtime = new ZLinkActorTransferRuntime({
+    actorManager: () => ({ getState: () => undefined })
+  });
+  const ref = { actorId: 'player', objectGeneration: 1n, meshName: 'play', nodeRid: 'target' };
+  const completion = runtime.prepareDeferredJoinAccepted(
+    ref.actorId,
+    { high: 1n, low: 2n },
+    ref,
+    Buffer.alloc(0),
+    'application/x-protobuf'
+  );
+  let result;
+  const actor = {
+    context: { actorId: ref.actorId, meshName: ref.meshName },
+    async onJoinCompleted(value) {
+      result = value;
+    }
+  };
+  await runtime.deliverDeferredJoinCompletion(completion, actor, ref, (operation) => operation());
+  assert.ok(result.reply);
+  const { root } = require('protobufjs').parse('syntax = "proto3"; message Empty {}');
+  const Empty = root.lookupType('Empty').ctor;
+  assert.ok(result.reply.decode(Empty) instanceof Empty);
+});
