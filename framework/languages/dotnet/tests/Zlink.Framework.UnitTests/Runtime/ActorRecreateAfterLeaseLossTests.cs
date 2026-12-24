@@ -200,6 +200,9 @@ internal sealed class RecreateHost : IAsyncDisposable
             o.AddLocationStore(store);
             o.UseTestTimeProvider(time);
             options = o.ConfigureLocations();
+            // The release wait is 23 seconds, so the host passes it and keeps its lease.
+            options.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+            options.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
             var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
             objects.AddEntrySpot<RecreateEntry>();
             objects.AddActorFactory<RecreateActor, RecreateActorFactory>(
@@ -245,13 +248,14 @@ internal sealed class RecreateHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Only the monotonic clock moves, so the heartbeat that owns the cleanup cannot run. With
+    /// No timer runs, so neither does the heartbeat that owns the cleanup. With
     /// <paramref name="cleanupFirst"/> that heartbeat runs, and finishes, before this returns.
     /// </summary>
     internal async Task PassReleaseWaitAsync(bool cleanupFirst)
     {
-        var margin = _options.OwnerLeaseFencingMargin;
-        _time.AdvanceMonotonicWithoutTimers(margin + margin + margin);
+        var releaseWait = ZLinkLocationTimeRules.ReleaseWait(_options);
+        _time.AdjustUtc(releaseWait);
+        _time.AdvanceMonotonicWithoutTimers(releaseWait);
         if (cleanupFirst)
             await RenewAsync();
     }

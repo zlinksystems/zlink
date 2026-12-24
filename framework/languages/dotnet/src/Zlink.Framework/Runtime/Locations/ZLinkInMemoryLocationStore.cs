@@ -30,8 +30,8 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 
     private readonly ZLinkStateLane _lane = new();
+    private readonly ZLinkStoreId _storeId = ZLinkStoreId.Create();
     private readonly TimeProvider _time;
-    private readonly TimeSpan _ownerLeaseFencingMargin;
     private readonly ZLinkOwnerLeaseReleaseWait _ownerLeaseReleaseWait;
     internal ZLinkOwnerLeaseReleaseWait OwnerLeaseReleaseWaitTestAccess => _ownerLeaseReleaseWait;
     private readonly Dictionary<string, ZLinkOwnerLease> _leases = [];
@@ -47,12 +47,14 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
 
     public ZLinkInMemoryLocationStore(
         TimeProvider? timeProvider = null,
-        TimeSpan? ownerLeaseFencingMargin = null
+        TimeSpan? ownerLeaseReleaseWait = null
     )
     {
         _time = timeProvider ?? TimeProvider.System;
-        _ownerLeaseFencingMargin = ownerLeaseFencingMargin ?? TimeSpan.FromSeconds(5);
-        _ownerLeaseReleaseWait = new ZLinkOwnerLeaseReleaseWait(_time);
+        _ownerLeaseReleaseWait = new ZLinkOwnerLeaseReleaseWait(
+            _time,
+            ownerLeaseReleaseWait ?? ZLinkLocationTimeRules.DefaultReleaseWait
+        );
     }
 
     public ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
@@ -79,25 +81,12 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 intent
                 is ZLinkLocationWriteIntent.NewClaim
                     or ZLinkLocationWriteIntent.FixedRidNewClaim;
-            ZLinkLocationOwnerToken? releaseWaitToken = null;
-            if (exists)
-            {
-                releaseWaitToken = new ZLinkLocationOwnerToken(
-                    current!.OwnerId,
-                    current.LeaseGeneration
-                );
-                _ownerLeaseReleaseWait.ForgetIfTokenChanged(key, releaseWaitToken);
-            }
-            else
-                _ownerLeaseReleaseWait.ForgetIfTokenChanged(key, null);
             var currentOwnerLive =
                 exists
                 && MatchesLiveOwnerLease(
                     new ZLinkLocationOwnerToken(current!.OwnerId, current.LeaseGeneration),
                     now
                 );
-            if (isNewClaim && currentOwnerLive)
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(key, releaseWaitToken);
             _meshNodes.Generations.TryGetValue(key, out var last);
             if (
                 exists
@@ -117,16 +106,9 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 isNewClaim
                 && exists
                 && !_ownerLeaseReleaseWait.HasElapsed(
-                    key,
                     new ZLinkLocationOwnerToken(current!.OwnerId, current.LeaseGeneration),
-                    _ownerLeaseFencingMargin
+                    now
                 )
-            )
-                return ZLinkLocationWriteResult.ReleaseWaitPending;
-            if (
-                intent == ZLinkLocationWriteIntent.FixedRidNewClaim
-                && !exists
-                && !_ownerLeaseReleaseWait.HasElapsed(key, null, _ownerLeaseFencingMargin)
             )
                 return ZLinkLocationWriteResult.ReleaseWaitPending;
             if (intent == ZLinkLocationWriteIntent.Takeover && currentOwnerLive)
@@ -152,7 +134,6 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 }
             );
             BumpMeshNodeStamp(descriptor.MeshName);
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(key, releaseWaitToken);
             return ZLinkLocationWriteResult.Stored(generation, now);
         });
     }
@@ -176,10 +157,6 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
 
             _meshNodes.Rows.Remove(canonicalKey);
             BumpMeshNodeStamp(key.MeshName);
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(
-                canonicalKey,
-                new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
-            );
             return ZLinkLocationWriteStatus.Stored;
         });
     }
@@ -672,6 +649,10 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 name
             );
     }
+
+    public ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(
+        CancellationToken cancellationToken
+    ) => new(new ZLinkStorePreparationResult.Ready(_storeId));
 
     public ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
         string ownerId,

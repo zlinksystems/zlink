@@ -84,7 +84,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var store = RequireLocationStore(runtime);
             var prior = await ProviderLocationRepositoryAuthorityTests.SeedExpiredPlayerAsync(
-                store,
+                PeerLocationStore(runtime),
                 time,
                 actorId
             );
@@ -95,7 +95,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-            time.Advance(TimeSpan.FromMilliseconds(3));
+            await PassReleaseWaitAsync(runtime, time);
 
             var created = Assert.IsType<ZLinkActorCreateResult.Created>(
                 await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
@@ -281,7 +281,8 @@ public sealed partial class EntrySpotActorDispatchTests
         string actorType = "probe"
     )
     {
-        var owner = await store.ClaimLiveOwnerAsync("accepting-owner", TimeSpan.FromMinutes(1));
+        var owner = await PeerLocationStore(runtime)
+            .ClaimLiveOwnerAsync("accepting-owner", TimeSpan.FromMinutes(1));
         var descriptor = CreateNodeDescriptor(
             runtime.Registration,
             AcceptingNodeRid,

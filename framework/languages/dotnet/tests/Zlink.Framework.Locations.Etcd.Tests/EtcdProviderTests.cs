@@ -289,6 +289,72 @@ public sealed class EtcdProviderTests
     }
 
     [Fact]
+    public async Task Store_time_that_moves_before_apply_changes_neither_the_result_nor_the_expiry()
+    {
+        await using var server = await FakeEtcdServer.StartAsync();
+        server.Clock(1000);
+        server.Record("condition", [1], 5000);
+        var decisions = 0;
+        server.BeforeCall = (_, request, _) =>
+        {
+            if (request is TxnRequest txn && txn.Success.Any(op => op.RequestPut is not null))
+            {
+                server.Clock(2000);
+                server.Clock(3000);
+            }
+            else
+                decisions++;
+            return Task.CompletedTask;
+        };
+        await using var store = server.CreateStore();
+        var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Value(new("condition"), new byte[] { 1 })],
+                    [
+                        new ZLinkStoreMutation.Put(
+                            new("target"),
+                            new byte[] { 9 },
+                            TimeSpan.FromSeconds(10)
+                        ),
+                    ]
+                )
+            )
+        );
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1000), applied.StoreNow);
+        // The metadata and the payload were read once each.
+        Assert.Equal(2, decisions);
+        Assert.Equal(1, server.WriteCount);
+        var target = Assert
+            .IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(new("target")))
+            .Value;
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(11_000), target.ExpiresAt);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(3000), target.StoreNow);
+    }
+
+    [Fact]
+    public async Task An_item_that_expires_after_the_first_page_stays_in_the_snapshot()
+    {
+        await using var server = await FakeEtcdServer.StartAsync();
+        server.Clock(1000);
+        server.Record("scan/a", [1]);
+        server.Record("scan/b", [2], 1500);
+        await using var store = server.CreateStore();
+        var first = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new("scan/", null, 1)))
+            .Value;
+        server.Clock(2000);
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(new("scan/b")));
+        var second = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new("scan/", first.NextCursor, 1))
+            )
+            .Value;
+        Assert.Equal("scan/b", Assert.Single(second.Items).Key.Value);
+        Assert.Equal(first.StoreNow, second.StoreNow);
+    }
+
+    [Fact]
     public async Task Cancellation_before_io_does_not_call_the_server()
     {
         await using var server = await FakeEtcdServer.StartAsync();

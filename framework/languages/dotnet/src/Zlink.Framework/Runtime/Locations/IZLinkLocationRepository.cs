@@ -13,8 +13,11 @@ internal interface IZLinkLocationRepository
     // Await successful observations before exposing the operation result.
     Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 
-    ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    // Joins the Store this process will claim in and prepares its storage format.
+    ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(CancellationToken cancellationToken);
+
+    // Drops every value read from the joined Store. The next preparation joins again.
+    void ForgetStore() { }
 
     ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
         ZLinkMeshNodeDescriptor descriptor,
