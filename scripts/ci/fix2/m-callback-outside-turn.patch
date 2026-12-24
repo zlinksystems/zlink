@@ -1,0 +1,15 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
+@@ -704,7 +704,11 @@
+                     actor,
+                     SpotId,
+                     ZLinkDispatchErrorSurface.SpotActor,
+-                    ct => NotifyJoinedActorCoreAsync(actor, ct),
++                    ct =>
++                        ZLinkSerialTurn.Current!.YieldFrameworkCallAsync(
++                            inner => NotifyJoinedActorCoreAsync(actor, inner),
++                            ct
++                        ),
+                     StopToken
+                 )
+                 .ConfigureAwait(false);

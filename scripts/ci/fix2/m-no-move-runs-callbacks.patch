@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
+@@ -340,7 +340,7 @@
+         // Entry Spot Join has no application admission callback.
+         actorState.BindNativeActorRef(targetRef);
+         // An Actor of this Entry Spot does not move, so nothing is committed and no callback runs.
+-        if (previousActivation is null && targetRef.NodeRid == sourceActorRef.NodeRid)
++        if (previousActivation is null && targetRef.NodeRid != sourceActorRef.NodeRid)
+             return new ZLinkActorJoinResult.Accepted(
+                 targetRef.ToNative(targetNode.Node.MeshStatus().MeshName),
+                 ZLinkMessage.Empty
