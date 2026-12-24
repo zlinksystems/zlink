@@ -1581,7 +1581,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             })
         );
 
-        await _pump.DisposeAsync().ConfigureAwait(false);
+        await _pump.DisposeAsync(Environment.GetEnvironmentVariable("DREP_ALT") == "pump" ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
         if (forceStop)
             await _node.ForceStopAsync(cancellationToken).ConfigureAwait(false);
         else

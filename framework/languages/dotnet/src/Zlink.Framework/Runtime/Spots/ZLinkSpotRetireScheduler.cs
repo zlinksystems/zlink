@@ -309,6 +309,8 @@ internal sealed class ZLinkSpotRetireScheduler(
             timeProvider
         );
         var deadlineToken = deadlineSource.Token;
+        using var altStop = runtime.CreateSourceStopDeadline();
+        var altToken = Environment.GetEnvironmentVariable("DREP_ALT") is "token" or "both" ? altStop.Token : deadlineToken;
 
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
@@ -758,7 +760,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                 actorId.Value,
                                 route,
                                 sessionRelocationContext,
-                                deadlineToken
+                                altToken
                             )
                         )
                         .ConfigureAwait(false);
@@ -776,7 +778,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                             if (seal is not null)
                             {
                                 await activation
-                                    .CompleteRelocationReadyBeforeAbortAsync(seal, deadlineToken)
+                                    .CompleteRelocationReadyBeforeAbortAsync(seal, altToken)
                                     .ConfigureAwait(false);
                                 if (
                                     !await activation
@@ -799,7 +801,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
+                var token = altToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.ObjectGeneration != sourceAuthority.ObjectGeneration
@@ -844,7 +846,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = deadlineToken;
+                var token = altToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.Relocation is { } progress
