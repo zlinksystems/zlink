@@ -60,6 +60,8 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +69,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -88,16 +91,16 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
 
     @Test
     void remoteJoinedActorSendKeepsPartsUntilQueuedSpotSubmission() throws Exception {
-        assertRemoteJoinedActorPacket(false, new ConcurrentLinkedQueue<>());
+        assertRemoteJoinedActorPacket(false, new DelayedSubmissions());
     }
 
-    private void assertRemoteJoinedActorPacket(
-            boolean request, ConcurrentLinkedQueue<Runnable> spotSubmissions) throws Exception {
+    private void assertRemoteJoinedActorPacket(boolean request, DelayedSubmissions spotSubmissions)
+            throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var wire = new CompletableFuture<List<byte[]>>();
         var calls = new ConcurrentLinkedQueue<String>();
         var sourceMesh = new AtomicReference<ZLinkInternalMeshNode>();
-        var delayedLane = spotSubmissions == null ? null : new ZLinkStateLane(spotSubmissions::add);
+        var delayedLane = spotSubmissions == null ? null : new ZLinkStateLane(spotSubmissions);
         var sourceBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
                         new ZLinkJavaBackendAdapterFactory(),
@@ -172,7 +175,7 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                                 calls.isEmpty(),
                                 "Spot submission ran before the lane was released");
                     } finally {
-                        spotSubmissions.remove().run();
+                        spotSubmissions.release();
                     }
                 }
                 var submission = new AtomicReference<>("pending");
@@ -300,6 +303,36 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                         method.getName().equals("spotNode")
                                 ? observedNode
                                 : invoke(method, mesh, args));
+    }
+
+    private static final class DelayedSubmissions implements Executor {
+        private final Deque<Runnable> pending = new ArrayDeque<>();
+        private boolean released;
+
+        @Override
+        public void execute(Runnable command) {
+            synchronized (this) {
+                if (!released) {
+                    pending.addLast(command);
+                    return;
+                }
+            }
+            command.run();
+        }
+
+        void release() {
+            while (true) {
+                Runnable next;
+                synchronized (this) {
+                    released = true;
+                    next = pending.pollFirst();
+                    if (next == null) {
+                        return;
+                    }
+                }
+                next.run();
+            }
+        }
     }
 
     private record ResolvedSpot(SpotHandle handle, SpotTransportAddress address)
