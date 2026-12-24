@@ -422,6 +422,34 @@ final class ZLinkSameTargetActivationTest {
         registry.closeAll();
     }
 
+    /** A host can lose the Spot between its registration and the end of its activation. */
+    @Test
+    void operationAfterASpotClosedDuringItsActivationStartsItsOwn() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var created = new CopyOnWriteArrayList<Long>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> {
+                    created.add(generation);
+                    return backendSpot(generation);
+                },
+                (type, route, spot) -> ready);
+        try {
+            var lost = registry.activate("spot", "room", route()).toCompletableFuture();
+            assertFalse(registry.close("spot", created.getFirst()));
+            ready.complete(null);
+            lost.get(3, TimeUnit.SECONDS);
+            registry.activate("spot", "room", route())
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(2, created.size());
+        } finally {
+            registry.closeAll();
+        }
+    }
+
     @Test
     void operationClaimedAfterTheTailWasReadStillEntersBeforeTheQueueOpens() throws Exception {
         var ready = new CompletableFuture<Void>();

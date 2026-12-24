@@ -191,3 +191,12 @@ jobs:
             framework/languages/cpp/packaging/conan/conan.${{ matrix.platform }}.lock
             framework/languages/cpp/packaging/conan/conan.${{ matrix.platform }}.packages.json
           if-no-files-found: error
+
+  packages:
+    name: C++ packages
+    needs: prebuilt-cpp
+    if: ${{ !inputs.update_lock && (inputs.platform || 'all') == 'all' }}
+    uses: ./.github/workflows/cpp-packages-check.yml
+    with:
+      archives: framework-cpp-check-*
+      ref: ${{ github.sha }}

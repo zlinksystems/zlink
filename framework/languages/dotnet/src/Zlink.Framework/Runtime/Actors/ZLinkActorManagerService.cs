@@ -395,7 +395,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             ?? throw new ZLinkConfigurationException(
                 "Actor creation requires the live MeshNode resolver."
             );
-        var excluded = new HashSet<(RoutingId Rid, ulong Generation)>();
+        var excluded = new ZLinkPlacementExclusions();
         var joinRetryAttempt = 0;
         while (true)
         {
@@ -469,14 +469,14 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     deadlineToken
                 )
                 .ConfigureAwait(false);
-            if (
-                reserve
-                is ZLinkObjectReserveResult.PlacementCapacityExhausted
-                    or ZLinkObjectReserveResult.Conflict
-                    (ZLinkAuthorityReadResult.Missing)
-            )
+            if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
             {
-                excluded.Add((target.Rid, target.LifecycleGeneration));
+                excluded.ExcludeNode(target);
+                continue;
+            }
+            if (reserve is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
+            {
+                excluded.ExcludeRecord(target);
                 continue;
             }
             if (reserve is ZLinkObjectReserveResult.TypeMismatch)
@@ -618,7 +618,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             //  The target cannot host this creation in the host run generation
             //  the requester selected (Location runtime §7): exclude it and
             //  choose another candidate before the deadline.
-            excluded.Add((target.Rid, target.LifecycleGeneration));
+            excluded.ExcludeNode(target);
         }
     }
 

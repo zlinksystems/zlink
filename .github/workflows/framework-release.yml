@@ -1064,35 +1064,16 @@ jobs:
           sudo apt-get install --yes protobuf-compiler
           npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
-      - name: Create source archive and verify the recipes
-        # release-check.sh --write builds the archive with
-        # framework/languages/cpp/scripts/package-source.py (reproducible from
-        # the commit) and writes its version and hashes into the vcpkg port and
-        # Conan recipe. The release branch ran the same command before the tag,
-        # so the tag's recipes must come out unchanged; a difference means the
-        # recipes do not describe this archive and the release stops here,
-        # before anything is published (#1941). A run that does not publish builds a
-        # commit whose recipes the release branch has not written yet, so it only warns.
+      - name: Create the source archive
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.cpp_version }}
-          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
         run: |
           set -euo pipefail
-          bash scripts/dev/release-check.sh --write framework cpp "${VERSION}"
-          recipes=(vcpkg/ports/zlink-framework framework/languages/cpp/packaging/conan)
-          if git diff --exit-code -- "${recipes[@]}"; then
-            echo "The recipes match the source archive."
-          elif [ "${PUBLISHING}" != true ]; then
-            echo "::warning::The vcpkg/Conan recipes do not match this source archive. The release branch has to write them before the tag."
-          else
-            echo "::error::The tag's vcpkg/Conan recipes do not match the source archive built from it. Run scripts/dev/release-check.sh --write framework cpp ${VERSION} on the release branch, commit, and tag again." >&2
-            exit 1
-          fi
+          python3 framework/languages/cpp/scripts/package-source.py dist/framework-cpp
+          cd dist/framework-cpp
           archive="zlink-framework-cpp-${VERSION}.tar.gz"
-          (cd dist/package-source && sha256sum "${archive}" >"${archive}.sha256" && sha512sum "${archive}")
-          mkdir -p dist/framework-cpp
-          mv "dist/package-source/${archive}" "dist/package-source/${archive}.sha256" dist/framework-cpp/
+          sha256sum "${archive}" | tee "${archive}.sha256"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -1244,14 +1225,30 @@ jobs:
       languages: '["cpp"]'
       packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
 
+  # The vcpkg ports and Conan recipes name the archives by hash, so they are written from the
+  # archives of this run and tried with them before anything is published.
+  packages-cpp:
+    if: >-
+      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
+      needs.resolve.outputs.cpp_single_platform != 'true'
+    name: Try the vcpkg and Conan packages
+    needs: [resolve, prebuilt-cpp]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cpp-packages-check.yml
+    with:
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
+      archives: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-*
+      release_tag: ${{ needs.resolve.outputs.cpp_release_ref }}
+
   # No status function in the `if`: the implicit success() then requires every job in `needs`,
-  # including the mirror check, the tests and the examples, and a skipped one also holds the
-  # publication back.
+  # including the mirror check, the tests, the examples and the packages, and a skipped one also
+  # holds the publication back.
   publish-cpp:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish the C++ framework release
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp]
+    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp, packages-cpp]
     permissions:
       contents: write
     steps:
@@ -1261,6 +1258,12 @@ jobs:
           pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
           path: dist/framework-cpp
           merge-multiple: true
+
+      # The recipes that passed the check with these archives.
+      - uses: actions/download-artifact@v7
+        with:
+          name: cpp-recipes
+          path: dist/framework-cpp
 
       - name: Create or complete the GitHub Release
         uses: softprops/action-gh-release@v3
@@ -1358,6 +1361,7 @@ jobs:
       - source-cpp
       - prebuilt-cpp
       - examples-cpp
+      - packages-cpp
       - publish-cpp
       - wait-tutorial-cpp
       - tutorial-cpp
