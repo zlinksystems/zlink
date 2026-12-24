@@ -17,6 +17,9 @@ const connector = require('../../packages/stream-connector/dist');
 const {
   decodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
+const {
+  currentZLinkActorExecution
+} = require('../../packages/framework/dist/runtime/actors/actor-execution-context');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
 const MESH = 'destroy';
@@ -286,6 +289,12 @@ async function startHost(t, { session = false, secondMesh = false } = {}) {
   const createApp = () =>
     NestFactory.createApplicationContext(AppModule, { logger: false, abortOnError: false });
   const app = session ? await createBrowserSafeStreamApp(createApp, 'clients') : await createApp();
+  const cleanupFailures = [];
+  app
+    .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
+    .errorSink.onRuntimeTaskException(({ taskName, error }) => {
+      if (taskName === 'Actor terminal cleanup') cleanupFailures.push(error);
+    });
   t.after(async () => {
     store.release();
     await app.close();
@@ -300,7 +309,7 @@ async function startHost(t, { session = false, secondMesh = false } = {}) {
   sessionActor = target;
 
   /** Runs one operation in a turn; the result settles with it and `ended` after the turn. */
-  function start(operation, assign, begin) {
+  function start(operation, assign, begin, run = outside) {
     const result = deferred();
     assign(async () => {
       try {
@@ -309,7 +318,7 @@ async function startHost(t, { session = false, secondMesh = false } = {}) {
         result.reject(error);
       }
     });
-    const ended = outside(begin);
+    const ended = run(begin);
     ended.catch(result.reject);
     return { result: result.promise, ended };
   }
@@ -365,7 +374,21 @@ async function startHost(t, { session = false, secondMesh = false } = {}) {
       context: () => entryContext.destroyActor(instances.get(TARGET)),
       manager: () => actors.destroy(target)
     },
+    cleanupFailures,
+    actorIdle: (actorId) =>
+      runtime.spotNodeRuntime.entryActivations
+        .get(MESH)
+        .spotSerialExecutor.actorExecutors.get(actorId)
+        .scheduler.whenIdle(),
     startSpotTurn: spotTurn,
+    /** Starts the callback turn from the caller's own turn, whose context it inherits. */
+    startInheritedSpotTurn: (operation) =>
+      start(
+        operation,
+        (run) => (turnOperation = run),
+        begin.callback,
+        (inherited) => inherited()
+      ),
     startActorTurn: actorTurn,
     async inSpotTurn(kind, operation) {
       const { result, ended } = spotTurn(kind, operation);
@@ -500,6 +523,42 @@ test('an Actor handler that destroyed its Actor cannot create its ActorId', TEST
 
 for (const api of ['context', 'manager']) {
   test(
+    `a destroy called in an Actor turn and an Entry Spot turn belongs to both (${api})`,
+    TEST,
+    async (t) => {
+      const host = await startHost(t);
+      const destroyed = deferred();
+      const handlerEnded = deferred();
+      let spotTurn;
+      const handler = host.startActorTurn(TARGET, async () => {
+        spotTurn = host.startInheritedSpotTurn(async () => {
+          assert.equal(currentZLinkActorExecution()?.actorId, TARGET);
+          await host.destroy[api]();
+          destroyed.resolve();
+          await handlerEnded.promise;
+          assert.equal(currentZLinkActorExecution(), undefined);
+          await assert.rejects(
+            bounded(host.getOrCreate(), 'GetOrCreate refused'),
+            destroyedInTurn(ZLinkFrameworkErrorKind.InvalidOperation)
+          );
+          await assert.rejects(
+            bounded(host.create(), 'Create refused'),
+            destroyedInTurn(ZLinkFrameworkErrorKind.AlreadyExists)
+          );
+        });
+        await bounded(Promise.race([destroyed.promise, spotTurn.result]), 'destroy returned');
+      });
+      await handler.result;
+      // The reply leaves before the turn ends, so wait for the Actor's queue itself.
+      await bounded(host.actorIdle(TARGET), 'Actor turn ended');
+      handlerEnded.resolve();
+      await spotTurn.result;
+      await spotTurn.ended;
+      assert.equal((await bounded(host.getOrCreate(), 'GetOrCreate')).status, 'created');
+    }
+  );
+
+  test(
     `an Entry Spot turn joins a running destroy up to its Closing result (${api})`,
     TEST,
     async (t) => {
@@ -551,6 +610,7 @@ for (const starter of ['turn', 'outside']) {
         assert.equal(existing.status, 'existing');
         assert.equal(existing.actor.objectGeneration, host.target.objectGeneration);
       });
+      assert.deepEqual(host.cleanupFailures, []);
       assert.equal(await host.store.targetState(), 'ready');
       assert.equal(await host.inActorTurn(TARGET, () => 'handled'), 'handled');
       assert.equal(await host.actors.destroy(host.target), true);
