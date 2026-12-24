@@ -11,17 +11,43 @@ import java.io.IOException;
 public final class ZLinkJsonDiagnostic extends IllegalArgumentException {
     private enum Kind {
         NULL,
-        DECIMAL_STRING
+        DECIMAL_STRING,
+        PROTOBUF_ENCODE,
+        PROTOBUF_KEY_ENCODE,
+        PROTOBUF_DECODE
     }
 
     private static final class Violation extends Exception {
         private final Kind kind;
         private final String property;
+        private final Class<?> protobufType;
 
-        private Violation(Kind kind, String property) {
+        private Violation(Kind kind, String property, Class<?> protobufType) {
             super(null, null, false, false);
             this.kind = kind;
             this.property = property;
+            this.protobufType = protobufType;
+        }
+
+        private String advice() {
+            return switch (kind) {
+                case NULL ->
+                        " does not allow null. Declare it nullable (@Nullable). "
+                                + "@ZLinkJsonOptional only allows omission.";
+                case DECIMAL_STRING ->
+                        " expects a decimal string for a 64-bit integer (framework-json-v1 §5).";
+                case PROTOBUF_ENCODE, PROTOBUF_KEY_ENCODE ->
+                        ": framework-json-v1 does not accept Protobuf message '"
+                                + protobufType.getName()
+                                + "'. If it is inside another value, send it as the message"
+                                + " itself. If it is the whole value, send it with the Protobuf"
+                                + " codec.";
+                case PROTOBUF_DECODE ->
+                        ": framework-json-v1 cannot decode Protobuf message '"
+                                + protobufType.getName()
+                                + "'. The payload or reply arrived as JSON; its sender must send"
+                                + " the message itself with the Protobuf codec.";
+            };
         }
     }
 
@@ -33,14 +59,29 @@ public final class ZLinkJsonDiagnostic extends IllegalArgumentException {
         return new JsonMappingException(
                 source,
                 "Property '" + property + "' does not allow null.",
-                new Violation(Kind.NULL, property));
+                new Violation(Kind.NULL, property, null));
     }
 
     static JsonMappingException decimalStringExpected(JsonParser parser) {
         return JsonMappingException.from(
                 parser,
                 "64-bit integers must be decimal JSON strings",
-                new Violation(Kind.DECIMAL_STRING, null));
+                new Violation(Kind.DECIMAL_STRING, null, null));
+    }
+
+    static JsonMappingException protobufEncode(Closeable source, Class<?> type, boolean mapKey) {
+        return new JsonMappingException(
+                source,
+                "Protobuf messages cannot be written as JSON",
+                new Violation(
+                        mapKey ? Kind.PROTOBUF_KEY_ENCODE : Kind.PROTOBUF_ENCODE, null, type));
+    }
+
+    static JsonMappingException protobufDecode(Closeable source, Class<?> type) {
+        return new JsonMappingException(
+                source,
+                "Protobuf messages cannot be read from JSON",
+                new Violation(Kind.PROTOBUF_DECODE, null, type));
     }
 
     public static ZLinkJsonDiagnostic from(Class<?> messageType, IOException failure) {
@@ -51,25 +92,41 @@ public final class ZLinkJsonDiagnostic extends IllegalArgumentException {
                         describe(
                                 messageType,
                                 invalidNull,
-                                Kind.NULL,
-                                name == null ? null : name.getSimpleName()),
+                                new Violation(
+                                        Kind.NULL,
+                                        name == null ? null : name.getSimpleName(),
+                                        null)),
                         failure);
             }
             if (cause instanceof JsonMappingException mapping
                     && mapping.getCause() instanceof Violation violation) {
-                return new ZLinkJsonDiagnostic(
-                        describe(messageType, mapping, violation.kind, violation.property),
-                        failure);
+                return new ZLinkJsonDiagnostic(describe(messageType, mapping, violation), failure);
+            }
+        }
+        return null;
+    }
+
+    /** The diagnostic when {@code failure} is a refused Protobuf message, otherwise null. */
+    public static ZLinkJsonDiagnostic fromProtobufRefusal(
+            Class<?> messageType, IOException failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof Violation violation) {
+                return violation.protobufType == null ? null : from(messageType, failure);
             }
         }
         return null;
     }
 
     private static String describe(
-            Class<?> messageType, JsonMappingException mapping, Kind kind, String property) {
+            Class<?> messageType, JsonMappingException mapping, Violation violation) {
+        var references = mapping.getPath();
+        if (violation.kind == Kind.PROTOBUF_KEY_ENCODE && !references.isEmpty()) {
+            // The last reference is the message in the key as text, which is a payload value.
+            references = references.subList(0, references.size() - 1);
+        }
         var path = new StringBuilder();
         String lastField = null;
-        for (var reference : mapping.getPath()) {
+        for (var reference : references) {
             lastField = reference.getFieldName();
             if (lastField != null) {
                 appendField(path, lastField);
@@ -77,23 +134,16 @@ public final class ZLinkJsonDiagnostic extends IllegalArgumentException {
                 path.append('[').append(reference.getIndex()).append(']');
             }
         }
+        String property = violation.property;
         if (property != null && !property.equals(lastField)) {
             appendField(path, property);
         }
-        String advice =
-                switch (kind) {
-                    case NULL ->
-                            "does not allow null. Declare it nullable (@Nullable). "
-                                    + "@ZLinkJsonOptional only allows omission.";
-                    case DECIMAL_STRING ->
-                            "expects a decimal string for a 64-bit integer (framework-json-v1 §5).";
-                };
         return "Message '"
                 + messageType.getName()
                 + "': Property '"
                 + (path.isEmpty() ? "$" : path)
-                + "' "
-                + advice;
+                + "'"
+                + violation.advice();
     }
 
     private static void appendField(StringBuilder path, String field) {
