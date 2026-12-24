@@ -23,9 +23,12 @@ public readonly struct SendSubmission
 /// </summary>
 public readonly struct RequestSubmission
 {
+    private readonly IWithdrawableRequest? _waiting;
+
     internal RequestSubmission(SubmitResult result, Task admitted,
-        Task<IReadOnlyList<Message>> reply)
+        Task<IReadOnlyList<Message>> reply, IWithdrawableRequest? waiting = null)
     {
+        _waiting = waiting;
         Result = result;
         Admitted = admitted;
         Reply = reply;
@@ -39,6 +42,20 @@ public readonly struct RequestSubmission
 
     /// <summary>Completes with the reply after successful admission.</summary>
     public Task<IReadOnlyList<Message>> Reply { get; }
+
+    /// <inheritdoc cref="IWithdrawableRequest.TryWithdraw" />
+    internal bool TryWithdraw() => _waiting is not null && _waiting.TryWithdraw();
+}
+
+/// <summary>A request that was refused for lack of room and waits to be sent.</summary>
+internal interface IWithdrawableRequest
+{
+    /// <summary>
+    ///     True: the request has not been sent and never will be, and both of its
+    ///     tasks are canceled. False: it has been sent or has ended; nothing
+    ///     changes, and a reply to a sent request still arrives.
+    /// </summary>
+    bool TryWithdraw();
 }
 
 /// <summary>
