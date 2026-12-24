@@ -241,23 +241,23 @@ class live_location_reader_t final
     }
 
   public:
-    /* Location runtime §7.4: the operational queries report what the Store holds, so a closed
-     * owner admission does not end these three reads and a failed Store read is Unavailable. */
+    // Application read of every stored descriptor, for a caller that checks the owner lease itself.
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_stored_live_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    list_mesh_nodes_without_lease (std::string mesh_name, location_page_request_t page = {})
     {
-        return live_page (_store->list_mesh_nodes_core (std::move (mesh_name), std::move (page)));
+        return _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
     }
 
-    /* Every stored descriptor, including those whose owner lease is gone.
-     * Location runtime §7.4 service summaries classify these by the lease. */
+    /* Location runtime §7.4: only the operational queries call the two query reads. They report
+     * what the Store holds, so a closed owner admission does not end them and a failed Store read
+     * is Unavailable. The descriptors include those whose owner lease is gone. */
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_stored_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    query_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
     {
         return _store->list_mesh_nodes_core (std::move (mesh_name), std::move (page));
     }
 
-    task_t<authority_read_result_t> read_stored_authority (authority_key_t key)
+    task_t<authority_read_result_t> query_authority (authority_key_t key)
     {
         return _store->read_stored_authority (std::move (key));
     }
@@ -285,7 +285,7 @@ class live_location_reader_t final
         return _store->list_authorities (std::move (prefix), std::move (cursor), limit);
     }
 
-  private:
+    // Keeps the listed descriptors whose owner lease is live.
     task_t<location_page_t<mesh_node_descriptor_t>>
     live_page (task_t<location_page_t<mesh_node_descriptor_t>> listed)
     {
@@ -300,6 +300,7 @@ class live_location_reader_t final
         }
     }
 
+  private:
     template <typename T> task_t<void> filter_live (std::vector<T> &rows)
     {
         std::map<std::string, owner_lease_read_result_t> leases;

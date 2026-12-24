@@ -1276,6 +1276,25 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           !store->read_creation_request (*reserved.creating.pending_creation).result ().value ());
     };
 
+    // Location runtime §5: a target whose admission is closed refuses the creation, and the
+    // requester receives ShuttingDown.
+    const auto [refused, refused_reservation] = prepare_create ("closed-target", 8);
+    auto closed_access = std::make_shared<location_repository_t::access_t> ();
+    closed_access->admit = [] { return false; };
+    store->configure_access (std::move (closed_access));
+    const auto refused_reply = send_create_and_wait (refused);
+    store->configure_access ({});
+    assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
+              foundation::operation_terminal_t::completed, refused_reply.header, true)
+            == framework_error_kind_t::shutting_down);
+    assert (materialize_count == 0);
+    assert (!read_terminal (refused));
+    (void) store
+      ->abort ({{placement_object_kind_t::user_spot, refused.spot_id}, refused_reservation.fence})
+      .result ()
+      .value ();
+    check_released (refused, refused_reservation);
+
     const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);
     assert (thrown.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);

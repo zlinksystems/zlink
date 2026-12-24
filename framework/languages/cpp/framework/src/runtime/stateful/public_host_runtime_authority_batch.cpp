@@ -1547,16 +1547,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
         catch (const std::exception &) {
             const auto failure = detail::current_exception_result<void> ();
             const auto *error = failure.error ();
-            dispatch_failure =
-              error && error->kind () == framework_error_kind_t::deadline_exceeded
-                ? std::pair{static_cast<std::uint32_t> (
-                              protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
-                            static_cast<std::uint32_t> (
-                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)}
-                : std::pair{
-                    static_cast<std::uint32_t> (
-                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
+            const auto kind = error ? error->kind () : framework_error_kind_t::internal_failure;
+            if (kind == framework_error_kind_t::shutting_down) {
+                // Location runtime §5: work this host refuses while admission is closed.
+                const auto refused = failure_mapper.target_failure_reply (kind).value ();
+                dispatch_failure = {refused.terminal_result, refused.failure_code};
+            } else if (kind == framework_error_kind_t::deadline_exceeded) {
+                dispatch_failure = {
+                  protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                  static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
+            } else {
+                dispatch_failure = {
+                  protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                  static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
+            }
         }
         catch (...) {
             dispatch_failure = {

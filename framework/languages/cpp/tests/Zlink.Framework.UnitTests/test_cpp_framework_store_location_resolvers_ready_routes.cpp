@@ -423,6 +423,20 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     EXPECT_EQ ("node-instance", address->node_rid.to_string ());
     EXPECT_EQ ("cart", address->stable_type);
     EXPECT_EQ ("creating-1", address->store_version);
+
+    // Location runtime §5.1: admission closes after the authority read, at the lease read that
+    // follows it. The route lookup must not finish from the descriptors it reads next.
+    bool admission_open = true;
+    auto access = std::make_shared<fw::location_repository_t::access_t> ();
+    access->admit = [&admission_open] { return admission_open; };
+    store.configure_access (std::move (access));
+    store.before_owner_read = [&admission_open] { admission_open = false; };
+    const auto closed = resolvers.resolve_spot_address ({}, "instance-creating", true).result ();
+    store.configure_access ({});
+    EXPECT_FALSE (admission_open);
+    ASSERT_FALSE (closed);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, closed.error_kind ());
+
     ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
       store.release_owner_lease (owner).result ().value ()));
     const auto next_owner = claim_test_owner (store, owner.owner_id);

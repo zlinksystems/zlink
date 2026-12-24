@@ -512,6 +512,10 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
 
 TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
 {
+    // The route cache expires on the real clock, not on clock_now. Neither the cache age nor the
+    // owner lease that bounds it may end while this test runs.
+    options.route_cache_max_age = 1h;
+    options.owner_lease_ttl = 1h;
     location_runtime_t runtime (store (), options, "route-owner");
     lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
