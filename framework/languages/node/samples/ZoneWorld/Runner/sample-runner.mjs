@@ -559,7 +559,8 @@ function startScenarioClient(ctx, configPath, name, relativeExecutable = 'dist/C
 // Every restart uses the replacement configuration: the same NodeId, no zones and a new RID.
 // Returns the RID that Ops receives from the new process.
 async function startReplacement(ctx, shared, nodeId, name) {
-  const previousNodeRid = reportedNodeRid(ctx, nodeId);
+  // A late report of an earlier process can still arrive, so every RID reported so far is excluded.
+  const earlierNodeRids = new Set(reportedNodeRids(ctx, nodeId));
   const config = await zoneNodeConfig(ctx, shared, nodeId, name, {
     disableBots: true,
     allowEmptyZoneSet: true
@@ -568,18 +569,19 @@ async function startReplacement(ctx, shared, nodeId, name) {
   await waitForExactLogLine(ctx, name, `topology=ready node=${nodeId} zones=`);
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const nodeRid = reportedNodeRid(ctx, nodeId);
-    if (nodeRid !== previousNodeRid) return nodeRid;
+    const nodeRid = reportedNodeRids(ctx, nodeId).find((rid) => !earlierNodeRids.has(rid));
+    if (nodeRid !== undefined) return nodeRid;
     await delay(50);
   }
   throw new Error(`Ops did not receive a new RID for replacement '${nodeId}'.`);
 }
 
-function reportedNodeRid(ctx, nodeId) {
+function reportedNodeRids(ctx, nodeId) {
   const log = fs.readFileSync(path.join(ctx.logDir, 'ops.log'), 'utf8');
-  return [...log.matchAll(/^node status received node=(\S+) rid=(\S+)$/gm)]
+  // The last line can still be in the middle of a write; read only lines that end with a newline.
+  return [...log.matchAll(/^node status received node=(\S+) rid=(\S+)\r?\n/gm)]
     .filter((match) => match[1] === nodeId)
-    .at(-1)?.[2];
+    .map((match) => match[2]);
 }
 
 function collectVerdicts(verdicts, output) {
