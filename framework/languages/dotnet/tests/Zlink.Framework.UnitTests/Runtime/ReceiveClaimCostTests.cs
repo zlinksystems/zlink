@@ -515,7 +515,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         );
         var leases = new List<ZLinkApplicationJobQueueLease>(count);
         while (reservation.Count != 0)
-            leases.Add(reservation.Claim()!);
+            leases.Add(reservation.Claim(0)!);
         reservation.Dispose();
 
         var laneEntries = 0;

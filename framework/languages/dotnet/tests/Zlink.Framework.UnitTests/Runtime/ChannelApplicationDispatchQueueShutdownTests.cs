@@ -563,7 +563,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         );
         var leases = new List<ZLinkApplicationJobQueueLease>(4);
         for (var i = 0; i < 4; i++)
-            leases.Add(reservation.Claim()!);
+            leases.Add(reservation.Claim(0)!);
         // Returns the 5th unclaimed reserved permit.
         reservation.Dispose();
 
