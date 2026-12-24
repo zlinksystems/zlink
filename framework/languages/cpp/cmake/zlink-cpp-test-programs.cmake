@@ -15,6 +15,10 @@
 #   - changes the process before main, for example by registering a GoogleTest environment,
 #   - links an engine or an external store library, or
 #   - does not link zlink_framework.
+#
+# ZLINK_FRAMEWORK_CPP_ONLY_TESTS is a regular expression on the names of tests and of their targets.
+# With it the two executables hold only the tests it matches, and the target zlink_cpp_picked_tests
+# builds every executable that a matched test runs. CTest still lists every test.
 
 function(target_link_zlink_test_harness target_name)
   # gmock.dll embeds GoogleTest on Windows; resolve registrations, mock failures
@@ -38,7 +42,7 @@ function(target_use_zlink_gtest_main target_name)
   target_link_zlink_test_harness(${target_name})
 endfunction()
 
-function(zlink_framework_cpp_link_into_test_program program target_name)
+function(zlink_framework_cpp_create_test_program program)
   if(NOT TARGET ${program})
     add_executable(${program}
       ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support/test_program_main.cpp
@@ -58,6 +62,10 @@ function(zlink_framework_cpp_link_into_test_program program target_name)
     endif()
     set_property(DIRECTORY APPEND PROPERTY ZLINK_TEST_PROGRAMS ${program})
   endif()
+endfunction()
+
+function(zlink_framework_cpp_link_into_test_program program target_name)
+  zlink_framework_cpp_create_test_program(${program})
   target_link_libraries(${program} PRIVATE ${target_name})
 endfunction()
 
@@ -73,6 +81,12 @@ function(zlink_framework_cpp_add_test_program test_name)
     set(program zlink_cpp_framework_tests)
   endif()
   set_property(TARGET ${test_name} PROPERTY ZLINK_TEST_PROGRAM ${program})
+  if(ZLINK_FRAMEWORK_CPP_ONLY_TESTS)
+    # zlink_framework_cpp_pick_tests adds it when it matches.
+    set_target_properties(${test_name} PROPERTIES EXCLUDE_FROM_ALL ON)
+    zlink_framework_cpp_create_test_program(${program})
+    return()
+  endif()
   zlink_framework_cpp_link_into_test_program(${program} ${test_name})
   set_property(TARGET ${program} APPEND PROPERTY ZLINK_TEST_NAMES ${test_name})
 endfunction()
@@ -96,7 +110,7 @@ function(zlink_framework_cpp_write_test_program_tables)
   foreach(program IN LISTS programs)
     set(table "")
     set(program_case_files "")
-    get_target_property(test_names ${program} ZLINK_TEST_NAMES)
+    get_property(test_names TARGET ${program} PROPERTY ZLINK_TEST_NAMES)
     foreach(test_name IN LISTS test_names)
       get_target_property(uses_gtest_runner ${test_name} ZLINK_TEST_USES_GTEST_RUNNER)
       if(NOT uses_gtest_runner)
@@ -126,5 +140,67 @@ function(zlink_framework_cpp_write_test_program_tables)
       CONTENT "${table}" @ONLY)
   endforeach()
 endfunction()
+
+# Sets <out> to the executables of a directory and the directories below it.
+function(zlink_framework_cpp_list_executables out directory)
+  set(executables "")
+  get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type ${target} TYPE)
+    if(type STREQUAL "EXECUTABLE")
+      list(APPEND executables ${target})
+    endif()
+  endforeach()
+  get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+  foreach(subdirectory IN LISTS subdirectories)
+    zlink_framework_cpp_list_executables(more "${subdirectory}")
+    list(APPEND executables ${more})
+  endforeach()
+  set(${out} "${executables}" PARENT_SCOPE)
+endfunction()
+
+function(zlink_framework_cpp_pick_tests)
+  # A test that calls add_test() itself is found by the name of its executable.
+  zlink_framework_cpp_list_executables(picked "${CMAKE_CURRENT_SOURCE_DIR}")
+  list(FILTER picked INCLUDE REGEX "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}")
+  get_property(commands GLOBAL PROPERTY ZLINK_TEST_COMMANDS)
+  foreach(command IN LISTS commands)
+    string(REGEX MATCH "^([^|]*)\\|(.*)$" _ "${command}")
+    set(test_name "${CMAKE_MATCH_1}")
+    set(target "${CMAKE_MATCH_2}")
+    if(TARGET "${target}" AND (test_name MATCHES "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" OR
+        target MATCHES "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}"))
+      list(APPEND picked "${target}")
+    endif()
+  endforeach()
+  if(NOT picked)
+    message(FATAL_ERROR
+      "ZLINK_FRAMEWORK_CPP_ONLY_TESTS=${ZLINK_FRAMEWORK_CPP_ONLY_TESTS} matches no test that has an executable")
+  endif()
+  list(REMOVE_DUPLICATES picked)
+  set(executables "")
+  foreach(target IN LISTS picked)
+    get_target_property(program ${target} ZLINK_TEST_PROGRAM)
+    if(program)
+      zlink_framework_cpp_link_into_test_program(${program} ${target})
+      set_property(TARGET ${program} APPEND PROPERTY ZLINK_TEST_NAMES ${target})
+      list(APPEND executables ${program})
+    else()
+      list(APPEND executables ${target})
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES executables)
+  add_custom_target(zlink_cpp_picked_tests)
+  add_dependencies(zlink_cpp_picked_tests ${executables})
+  list(JOIN picked ", " picked_names)
+  message(STATUS "zlink_cpp_picked_tests builds: ${picked_names}")
+endfunction()
+
+function(zlink_framework_cpp_finish_test_programs)
+  if(ZLINK_FRAMEWORK_CPP_ONLY_TESTS)
+    zlink_framework_cpp_pick_tests()
+  endif()
+  zlink_framework_cpp_write_test_program_tables()
+endfunction()
 # The directory's last command, so that it sees every test and its final sources.
-cmake_language(DEFER CALL zlink_framework_cpp_write_test_program_tables)
+cmake_language(DEFER CALL zlink_framework_cpp_finish_test_programs)

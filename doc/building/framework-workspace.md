@@ -103,6 +103,24 @@ followed by `cmake --preset conan`. The repository build defaults to the vcpkg m
 Each sample directory carries presets with the same names, so one sample can be opened alone in an
 IDE.
 
+### Building only the tests you pick
+
+Hundreds of tests read each internal header. While developing, you can rebuild only the product and the tests you are working on.
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+```bash
+cmake --preset linux-ninja -S framework/languages/cpp -DZLINK_FRAMEWORK_CPP_ONLY_TESTS='^test_cpp_framework_fanout_subscription$'
+cmake --build --preset linux-ninja --target zlink_framework zlink_cpp_picked_tests
+```
+
+- The value is a regular expression matched against the names of tests and of their targets. Matching no test is an error.
+- CTest still lists every test. Run the picked ones with `ctest -R '<regex>'`. The others fail or run from an old executable.
+- When the picked tests pass, the others are still unchecked. CI always builds and runs all of them.
+- `build-windows.ps1` builds everything again when run without `-OnlyTests`. With CMake alone the value stays until you clear it with `-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=`.
+
 ## 5. WSL and Windows
 
 Commands are the same on WSL and Windows. The only differences are the script extension
