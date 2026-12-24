@@ -3459,6 +3459,11 @@ public sealed partial class LocationRuntimeTests
             Func<ValueTask<ZLinkObjectReserveResult>>,
             ValueTask<ZLinkObjectReserveResult>
         >? OnReserve;
+        internal Func<
+            IReadOnlyList<ZLinkMeshNodeDescriptor>,
+            CancellationToken,
+            ValueTask
+        >? AfterMeshNodeRead;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3532,14 +3537,19 @@ public sealed partial class LocationRuntimeTests
             CancellationToken cancellationToken = default
         ) => inner.RemoveMeshNodeAsync(key, owner, cancellationToken);
 
-        public override ValueTask<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> ListMeshNodesAsync(
+        public override async ValueTask<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > ListMeshNodesAsync(
             string meshName,
             ZLinkPageRequest page,
             CancellationToken cancellationToken = default
         )
         {
             Interlocked.Increment(ref MeshListReads);
-            return inner.ListMeshNodesAsync(meshName, page, cancellationToken);
+            var result = await inner.ListMeshNodesAsync(meshName, page, cancellationToken);
+            if (AfterMeshNodeRead is { } afterRead)
+                await afterRead(result.Items, cancellationToken);
+            return result;
         }
 
         public override async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
