@@ -2870,7 +2870,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ).NativeNode;
             Assert.Empty(node._sessionRelocationSealReplyTerminals);
             Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
-            Assert.False(targetState.TryGetBoundSessionForInbound(out _));
+            Assert.False(targetState.TryGetBoundSession(out _));
             // Release the one notification retained with the removed binding.
             // Message Follow carries it to the target without a Session route.
             await sessionOwner.Runtime.NotifyActorDisconnectedAsync(
