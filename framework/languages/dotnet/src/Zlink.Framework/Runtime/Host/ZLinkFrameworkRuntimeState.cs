@@ -279,6 +279,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             bundle.SetListenerCloseDeadline(listenerCloseDeadline, Registration.TimeProvider);
         Capture(BoundSessionStopTokenSource.Cancel);
         Capture(StopTokenSource.Cancel);
+        await Zlink
+            .Framework.Runtime.Diagnostics.DrepHook.At("step:7-stop-token")
+            .ConfigureAwait(false);
         await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
         foreach (var stream in resources.StreamNodes)

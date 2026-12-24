@@ -359,7 +359,11 @@ export class ZLinkStreamRuntimeManager {
           tokenOptions!.spotAddress!
         );
       }
+      const monitorFirst = process.env.DREP_MONITOR_FIRST === '1';
+      const early = monitorFirst ? monitoringAdapter.openSocketMonitor(socket) : undefined;
       socket.bind(streamNode.bind!);
+      const gapMs = Number(process.env.DREP_GAP_MS ?? 0);
+      if (gapMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, gapMs);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
         boundEndpoint,
@@ -409,7 +413,7 @@ export class ZLinkStreamRuntimeManager {
         applicationMeshName === undefined
           ? undefined
           : nativeSessionRoutes.get(applicationMeshName)?.service;
-      const monitor = monitoringAdapter.openSocketMonitor(socket);
+      const monitor = early ?? monitoringAdapter.openSocketMonitor(socket);
       node.monitor = monitor;
       const sessionType = streamNode.session!;
       const sessionHandlerTypes =
