@@ -51,6 +51,7 @@ function relocationHosts(t, executionMode = PerActor) {
   const closings = [];
   const joins = [];
   const leaves = [];
+  const disconnects = [];
   const joinResults = new Map();
   const holds = new Map();
   // Tests replace these to fail one step on a target.
@@ -113,6 +114,9 @@ function relocationHosts(t, executionMode = PerActor) {
       onLeaveActor(actor) {
         leaves.push(`${host} ${String(actor.context.actorId)}`);
       }
+      onDisconnectActor(actor) {
+        disconnects.push(`${host} ${actor.context.actorId}`);
+      }
       async onClosing({ reason }) {
         closings.push({
           host,
@@ -147,7 +151,10 @@ function relocationHosts(t, executionMode = PerActor) {
     }
     class ActorJoin {
       handle(_spot, actor, _context, packet) {
-        actor.context.joinSpot(packet.spotId).defer();
+        const join = packet.spotId === ''
+          ? actor.context.joinEntrySpot()
+          : actor.context.joinSpot(packet.spotId);
+        join.defer();
         return {};
       }
     }
@@ -213,7 +220,8 @@ function relocationHosts(t, executionMode = PerActor) {
     closings,
     joins,
     leaves,
-    async start(host) {
+    disconnects,
+    async start(host, { actorType = 'player' } = {}) {
       const builder = nest
         .zlinkFramework()
         .addLocationStore(storeOf(host))
@@ -238,8 +246,8 @@ function relocationHosts(t, executionMode = PerActor) {
         route
           .objects()
           .server()
-          .addEntrySpot(types.Entry, 'player')
-          .addActorFactory('player', types.PlayerFactory, (factory) =>
+          .addEntrySpot(types.Entry, actorType)
+          .addActorFactory(actorType, types.PlayerFactory, (factory) =>
             factory.preserveStateWith(types.PlayerState)
           )
           .addSpotFactory('room', types.Room, (factory) =>
@@ -319,6 +327,24 @@ function relocationHosts(t, executionMode = PerActor) {
         .filter((closing) => closing.spotId === spotId)
         .map(({ host, reason }) => `${host} ${reason}`);
     },
+    actorSealed(host, actorId) {
+      return running.get(host).host.actorManager.getState(actorId)?.isMoving === true;
+    },
+    disconnectMember(host, spotId, actorId) {
+      const manager = running.get(host).host.spotManager;
+      const activation = manager.resolveRelocationActivation(mesh, spotId);
+      return manager.dispatchMeshSpotControl(
+        mesh,
+        { spotId: activation.spotId },
+        {
+          kindData: {
+            kind: 'actorControl',
+            lifecycleKind: framework.ActorLifecycleKind.Disconnected,
+            currentActor: { actorId }
+          }
+        }
+      );
+    },
     state(host) {
       return framework.ZLinkFrameworkRuntimeState[running.get(host).host.status.state];
     },
@@ -388,8 +414,8 @@ test(
       'the first Actor was not relocated to B'
     );
     assert.deepEqual(hosts.closingsOf('room'), []);
+    await until(() => hosts.actorSealed('A', 'last'), 'the last Actor was not sealed');
     const queued = hosts.askActor('last');
-    assert.equal(hosts.state('A'), 'Relocating');
 
     actorHold.release();
     assert.deepEqual(await actorHold.reply, { host: 'A', turns: 2 });
@@ -528,10 +554,8 @@ test('an Entry Spot Actor relocates after its current turn', { timeout }, async 
   const { turns } = await hosts.askActor('entry-actor');
   const hold = await hosts.hold('entry-actor', hosts.askActor);
   const relocation = hosts.relocate('A');
-  await until(() => hosts.state('A') === 'Relocating', 'the relocation did not start');
-  // The request waits behind the running turn on A, or at B if the Actor left without that turn.
+  await until(() => hosts.actorSealed('A', 'entry-actor'), 'the Entry Spot Actor was not sealed');
   const queued = hosts.askActor('entry-actor');
-  await wait(200);
   hold.release();
   assert.deepEqual(await hold.reply, { host: 'A', turns: turns + 1 });
   assert.deepEqual(await queued, { host: 'B', turns: turns + 2 });
@@ -562,3 +586,49 @@ test(
     assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
   }
 );
+
+test('a PerActor Spot picks a target that also supports its members', { timeout }, async (t) => {
+  const hosts = await sourceWithActors(t, ['member'], { targets: [] });
+  await hosts.start('B', { actorType: 'other' });
+  await hosts.reachable('B');
+
+  assert.equal(await hosts.relocate('A'), 'Blocked/RelocationFailed');
+  assert.equal(hosts.state('A'), 'Serving');
+  assert.deepEqual(await hosts.askSpot('room'), { host: 'A' });
+
+  await hosts.start('C');
+  await hosts.reachable('C');
+  assert.equal(await hosts.relocate('A'), 'Relocated/None');
+  assert.deepEqual(await hosts.askSpot('room'), { host: 'C' });
+  assert.deepEqual(await hosts.askActor('member'), { host: 'C', spot: 'room', turns: 1 });
+});
+
+test('a same-node Join closes the relocated Spot when its last member leaves', { timeout }, async (t) => {
+  const hosts = await sourceWithActors(t, ['leaver'], { spots: ['room', 'busy-room'] });
+  const hold = await hosts.hold('busy-room', hosts.askSpot);
+  const relocation = hosts.relocate('A');
+  await until(async () => (await hosts.askSpot('room')).host === 'B', 'the Spot did not move');
+
+  assert.equal(await hosts.requestJoin('leaver', '', 'A'), 'accepted');
+  await until(() => hosts.closingsOf('room').length > 0, 'the source Spot did not close');
+  assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
+  assert.deepEqual(hosts.leaves, ['A leaver']);
+
+  hold.release();
+  await hold.reply;
+  assert.equal(await relocation, 'Relocated/None');
+});
+
+test('Core Disconnected reaches a remaining member after its Spot moved', { timeout }, async (t) => {
+  const hosts = await sourceWithActors(t, ['member'], { spots: ['room', 'busy-room'] });
+  const hold = await hosts.hold('busy-room', hosts.askSpot);
+  const relocation = hosts.relocate('A');
+  await until(async () => (await hosts.askSpot('room')).host === 'B', 'the Spot did not move');
+
+  await hosts.disconnectMember('A', 'room', 'member');
+  assert.deepEqual(hosts.disconnects, ['A member']);
+
+  hold.release();
+  await hold.reply;
+  assert.equal(await relocation, 'Relocated/None');
+});

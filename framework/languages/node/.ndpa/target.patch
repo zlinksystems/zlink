@@ -1,0 +1,55 @@
+diff --git b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+index a137c61d49..a007806bb4 100644
+--- b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -2360,32 +2360,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+       'user_spot',
+       spotAuthority.allocation.stableType
+     );
+-    const store = this.requireLocationStore();
+-    const memberRequirements = await Promise.all(
+-      Array.from(activation.memberActorIds(), async (actorId) => {
+-        const authority = await requireAuthority(store, encodeAuthorityKey('actor', actorId), signal);
+-        const stableType = authority.allocation.stableType;
+-        return {
+-          objectKind: 'actor' as const,
+-          stableType,
+-          policy: this.actorRegistration(meshName, stableType).relocation.kind,
+-          count: 1
+-        };
+-      })
+-    );
+     target ??= await this.selectTarget(
+       meshName,
+       this.requireMeshNode(meshName).status().routingId,
+       targetApplicationVersion,
+-      relocationTargetRequirements([
++      [
+         {
+           objectKind: 'user_spot',
+           stableType: spotAuthority.allocation.stableType,
+           policy: spotRegistration.relocation.kind,
+           count: 1
+-        },
+-        ...memberRequirements
+-      ]),
++        }
++      ],
+       signal
+     );
+     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
+index 573ec0f150..195378c75f 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
+@@ -312,10 +312,6 @@ export class ZLinkSpotActivation {
+     return this.joinedActors.size > 0;
+   }
+ 
+-  memberActorIds(): IterableIterator<string> {
+-    return this.joinedActors.keys();
+-  }
+-
+   get departedActors(): ReadonlySet<string> {
+     return this.departedActorIds;
+   }
