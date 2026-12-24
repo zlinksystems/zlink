@@ -1,0 +1,18 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorEntrySpotJoinCoordinator.cs
+@@ -383,6 +383,7 @@
+             await previousActivation
+                 .CommitActorLeaveAsync(actor, cancellationToken)
+                 .ConfigureAwait(false);
++        previousActivation?.SubmitActorLeft(actor);
+ 
+         try
+         {
+@@ -404,7 +405,6 @@
+             // The stop ended the callback or closed the Entry Spot before it. The move has
+             // committed, so it goes on. A failure of the callback itself is recorded inside.
+         }
+-        previousActivation?.SubmitActorLeft(actor);
+     }
+ 
+     private ZLinkMessage DecodeEntrySpotJoinReply(

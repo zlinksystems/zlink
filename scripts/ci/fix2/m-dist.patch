@@ -1,0 +1,16 @@
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SessionDisconnectDuringStopTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SessionDisconnectDuringStopTests.cs
+@@ -101,6 +101,13 @@
+             Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+             Assert.Equal(1, probe.CallbackCount);
+             MessageFlowDeliveryTests.WaitForDelivery();
++            await File.AppendAllTextAsync(
++                Path.Combine(
++                    Environment.GetEnvironmentVariable("RUNNER_TEMP")!,
++                    $"dist-{Environment.ProcessId}-{Guid.NewGuid():N}.txt"
++                ),
++                $"{mode} room={probe.CallbackCount} records=[{string.Join(" ; ", probe.DispatchErrors.Select(e => $"{e.Level} {string.Join(" ", e.Text.Split(' ').Where(w => w.StartsWith("actor=") || w.StartsWith("reason=")))} {e.Text[(e.Text.IndexOf("error_message=") + 14)..].Trim()}"))}]\n"
++            );
+             Assert.All(
+                 probe.DispatchErrors,
+                 static item => Assert.True(item.Level == LogLevel.Warning, item.Text)

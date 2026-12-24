@@ -1,0 +1,12 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
+@@ -823,8 +823,7 @@
+                 // While this host stops, its Spots refuse or cancel the notification. That is the
+                 // stop, not a handler failure.
+                 if (
+-                    runtime.DrainAdmission.IsSealedForShutdown
+-                    && exception
++                    exception
+                         is OperationCanceledException
+                             or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Rejected }
+                 )
