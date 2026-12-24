@@ -36,7 +36,6 @@
     "prebuilds/linux-*/libzlink.so.0",
     "prebuilds/darwin-*/*.dylib",
     "prebuilds/win32-*/*.dll",
-    "config/prebuild-platforms.json",
     "provenance/core-package-provenance.json",
     "native/src/**/*",
     "scripts/install.js",
