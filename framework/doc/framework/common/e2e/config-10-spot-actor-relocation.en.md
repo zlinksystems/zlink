@@ -536,24 +536,23 @@ relocation, observed serially?
   active count across all nodes is 1.
 - Contract basis: [Async Execution Policy](../spec/server/01-execution/README.en.md)
 
-#### ST-G2 SpotWide Durable Backlog And Lazy Job Admission
+#### ST-G2 A SpotWide Durable Backlog Larger Than The Number Of Jobs
 
 Priority: `P0`
 
-A `SpotWide` relocation does not reserve live Application Job Queue permits for its entire durable
-ordered backlog up front. A compatible target can hold a backlog larger than
+A `SpotWide` relocation can complete even when the target has no room for the whole durable ordered
+backlog at once. A compatible target can hold a backlog larger than
 `EffectiveMaxQueuedApplicationJobs`, complete the owner transition, and, once target CAS makes
-dispatch runnable, acquire only the shared permits needed for the next turn or bounded chunk. There
+dispatch runnable, run each record in order as its turn comes, without waiting for room. There
 is no relocation-only duplicate of a Spot, Actor, or stable-type slot, record, or byte capacity
 blocker; ordinary placement eligibility and resource limits still apply.
 
-**Verification question:** Does a SpotWide backlog larger than the target's live job cap move the
-whole owner to target without a capacity blocker, then keep processing in order through post-CAS
-lazy permits?
+**Verification question:** Does a SpotWide backlog larger than the target's `EffectiveMaxQueuedApplicationJobs`
+move the whole owner to target without a capacity blocker, then keep processing in order there?
 
 - Starting condition: A SpotWide Spot with several Actors and a target with compatible factories and
-  application version are prepared. Source accepts `N` public operation IDs before relocation, and
-  target's public Application Job Queue capacity is set low enough that
+  application version are prepared. Source accepts `N` public operation IDs, which stay unexecuted
+  because it is kept from starting them, before relocation, and target's `MaxQueuedApplicationJobs` is set low enough that
   `N > target.EffectiveMaxQueuedApplicationJobs`. A separate no-candidate variant provides no
   compatible target because of its factory/application version. A separate selected-target variant
   satisfies eligibility, then has Restore reject the transferred state schema/type adapter.
@@ -563,8 +562,8 @@ lazy permits?
   send state requests to the source Spot and every Actor after their terminal result and observe
   target staging cleanup evidence.
 - Verification: The compatible variant changes the Spot and every Actor owner to target without a
-  relocation-specific capacity blocker, leaving no member at source. Even though the complete backlog
-  cannot fit the live cap at once, target handlers process each accepted operation ID exactly once in
+  relocation-specific capacity blocker, leaving no member at source. Even though the backlog
+  is larger than that number, target handlers process each accepted operation ID exactly once in
   existing order and show progress in bounded observation windows. Follow-ups succeed at target with
   the same state and generations. The no-candidate variant ends preflight with
   `Blocked/TargetUnavailable`; the selected-target state-mismatch variant ends before owner CAS with

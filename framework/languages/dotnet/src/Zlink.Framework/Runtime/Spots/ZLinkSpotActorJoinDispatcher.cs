@@ -321,7 +321,7 @@ internal sealed class ZLinkSpotActorJoinDispatcher(
         ZLinkRemoteActorAdmissionReply admission
     )
     {
-        if (admission.Reply.Length == 0)
+        if (admission.ReplyContentType is null)
         {
             nativeSpot.ReplyActorJoin(
                 joinRequest,

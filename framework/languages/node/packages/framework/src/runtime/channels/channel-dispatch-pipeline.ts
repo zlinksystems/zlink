@@ -6,6 +6,7 @@ import {
   internalFrameworkErrorKind
 } from '../framework-errors-internal';
 import { isPromiseLike } from '../abort';
+import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
 import type {
   ZLinkMessageContext,
   ZLinkHandlerFilter,
@@ -82,7 +83,9 @@ export interface ZLinkRequestDispatch<TContext extends ZLinkMessageContext> {
   readonly context: TContext;
   readonly signal?: AbortSignal;
   readonly missingHandlerMessage: string;
-  readonly writeReply: (reply: unknown) => void | Promise<void>;
+  /** Encodes the reply without using the request's reply token. */
+  readonly encodeReply: (reply: unknown) => readonly MessageLike[];
+  readonly submitReply: (parts: readonly MessageLike[]) => void | Promise<void>;
   readonly writeError: (error: unknown) => void | Promise<void>;
 }
 
@@ -234,9 +237,16 @@ export class ZLinkChannelDispatchPipeline {
         dispatch
       );
     }
+    let parts: readonly MessageLike[];
+    try {
+      parts = dispatch.encodeReply(invocation);
+    } catch (error) {
+      // Nothing was submitted, so the request still owns its reply token.
+      return this.failRequest(error, dispatch);
+    }
     let written: void | Promise<void>;
     try {
-      written = dispatch.writeReply(invocation);
+      written = dispatch.submitReply(parts);
     } catch (error) {
       this.replyPathMissing(dispatch.fields, error);
       return;

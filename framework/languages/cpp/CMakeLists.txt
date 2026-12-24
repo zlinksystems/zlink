@@ -94,13 +94,15 @@ if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp")
   message(FATAL_ERROR "Missing generated wire headers; run scripts/wire/fetch-wire.sh or build the C++ source archive with scripts/package-source.py")
 endif()
+# framework/src headers include <service_wire_constants.hpp>; every target built here sees it.
+include_directories(${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -225,6 +227,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/foundation/operation_registry.cpp
   framework/src/runtime/dispatch/coroutine_executor.cpp
   framework/src/runtime/dispatch/offload_executor.cpp
+  framework/src/runtime/execution/actor_execution_context.cpp
   framework/src/runtime/execution/state_lane.cpp
   framework/src/runtime/messaging/call_facade_runtime.cpp
   framework/src/runtime/messaging/logical_multicast_runtime.cpp
@@ -302,9 +305,9 @@ function(zlink_framework_cpp_configure_msvc_target target_name)
   endif()
 endfunction()
 
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   # Xcode 16.4's libc++ keeps C++20 stop_token behind this switch. Apply it
-  # before creating the object libraries and export it to archive consumers.
+  # before creating the object libraries and export it to consumers.
   add_compile_options(-fexperimental-library)
   add_link_options(-fexperimental-library)
 endif()
@@ -531,7 +534,7 @@ add_library(zlink::framework ALIAS zlink_framework)
 set_target_properties(zlink_framework PROPERTIES EXPORT_NAME framework)
 zlink_framework_cpp_configure_shared_library(zlink_framework)
 target_compile_features(zlink_framework PUBLIC cxx_std_20)
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   target_compile_options(zlink_framework INTERFACE -fexperimental-library)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
@@ -2169,6 +2172,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_application_signaled_relocation
+    COMMAND test_cpp_framework_host_lifecycle application-signaled-relocation
+    LABELS "framework-contract;relocation"
+    TIMEOUT 30)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocation_missing_source
     COMMAND test_cpp_framework_host_lifecycle relocation-missing-source
     LABELS "framework-contract;relocation"
@@ -2385,9 +2394,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_shared_test_sources(zlink_cpp_framework_actor_join_fixture
     tests/support/actor_maintenance_join_actors.cpp
     tests/support/actor_maintenance_join_host_fixture.cpp
-    tests/support/actor_maintenance_join_placement.cpp)
+    tests/support/actor_maintenance_join_placement.cpp
+    tests/support/actor_maintenance_join_stream_fixture.cpp)
   zlink_framework_cpp_add_boost_headers(zlink_cpp_framework_actor_join_fixture)
-  target_link_libraries(zlink_cpp_framework_actor_join_fixture PRIVATE zlink::framework)
+  target_link_libraries(zlink_cpp_framework_actor_join_fixture PRIVATE
+    zlink::framework
+    zlink::stream_connector)
   target_link_zlink_test_harness(zlink_cpp_framework_actor_join_fixture)
   target_include_directories(zlink_cpp_framework_actor_join_fixture PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -2402,6 +2414,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_property(TEST test_cpp_framework_actor_join_relocation_policy APPEND PROPERTY
     ENVIRONMENT "ZLINK_CPP_MESH_TRACE=1")
   set_tests_properties(test_cpp_framework_actor_join_relocation_policy PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_st_e1c_session_seal_timeout
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
+    "framework-unit;framework-contract;stream;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_st_e1c_session_seal_timeout)
+  target_link_libraries(test_cpp_framework_st_e1c_session_seal_timeout PRIVATE
+    zlink::stream_connector)
+  target_include_directories(test_cpp_framework_st_e1c_session_seal_timeout PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_st_e1c_session_seal_timeout PROPERTIES
+    TIMEOUT 60
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
@@ -3382,6 +3405,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_behind_close
+    COMMAND test_cpp_framework_execution --readiness-behind-close
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_retired_source
+    COMMAND test_cpp_framework_execution --readiness-retired-source
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_deferred_coroutine_gate
     COMMAND test_cpp_framework_execution --deferred-coroutine-gate
     LABELS "framework-unit;framework-contract;execution;spot"
@@ -3827,7 +3862,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/actor_maintenance_join_host_access.cpp
       tests/support/actor_maintenance_join_location_store_fixtures.cpp
       tests/support/actor_maintenance_join_native_fixture.cpp
-      tests/support/actor_maintenance_join_stream_fixture.cpp
       tests/support/actor_maintenance_join_suffix_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp

@@ -13,6 +13,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/location_reclaim_clock.hpp"
+#include "../support/locked_value.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/state_lane_test_access.hpp"
@@ -1304,21 +1305,21 @@ class reservation_handoff_gate_t
 
     struct state_t
     {
-        std::atomic<std::shared_ptr<const deadline_t>> observer_deadline;
+        fw::test::locked_value_t<std::shared_ptr<const deadline_t>> observer_deadline;
         std::atomic<bool> held_before_deadline{false};
 
         void pause ()
         {
             auto deadline = observer_deadline.load ();
             if (!deadline || !deadline->state->cancelled.load ()
-                || !observer_deadline.compare_exchange_strong (deadline, {}))
+                || !observer_deadline.replace_if (deadline, {}))
                 return;
             held_before_deadline = clock_t::now () < deadline->at;
             std::this_thread::sleep_until (deadline->at);
         }
     };
 
-    static inline std::atomic<std::shared_ptr<state_t>> active;
+    static inline fw::test::locked_value_t<std::shared_ptr<state_t>> active;
     static inline const fw::detail::runtime_execution_hooks_t hooks{
       [] {
           fw::detail::completion_dispatcher_borrow_t dispatcher;
@@ -1344,14 +1345,14 @@ class reservation_handoff_gate_t
   public:
     reservation_handoff_gate_t ()
     {
-        active = state;
+        active.store (state);
         fw::detail::set_runtime_execution_hooks (&hooks);
     }
 
     ~reservation_handoff_gate_t ()
     {
         fw::runtime::install_host_context_hooks ();
-        active = nullptr;
+        active.store (nullptr);
     }
 
     fw::task_t<fw::actor_create_result_t> submit (fw::actor_create_call_t &call)
@@ -1362,7 +1363,7 @@ class reservation_handoff_gate_t
 
     void arm (deadline_t deadline)
     {
-        state->observer_deadline = std::make_shared<const deadline_t> (std::move (deadline));
+        state->observer_deadline.store (std::make_shared<const deadline_t> (std::move (deadline)));
     }
 
     bool held_before_deadline () const { return state->held_before_deadline.load (); }

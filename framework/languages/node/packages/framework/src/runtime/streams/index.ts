@@ -359,6 +359,10 @@ export class ZLinkStreamRuntimeManager {
           tokenOptions!.spotAddress!
         );
       }
+      // Core does not replay monitor events, so the monitor is open before the first address:
+      // a connection made the moment the address opens still reports ConnectionReady.
+      const monitor = monitoringAdapter.openSocketMonitor(socket);
+      node.monitor = monitor;
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
@@ -409,8 +413,6 @@ export class ZLinkStreamRuntimeManager {
         applicationMeshName === undefined
           ? undefined
           : nativeSessionRoutes.get(applicationMeshName)?.service;
-      const monitor = monitoringAdapter.openSocketMonitor(socket);
-      node.monitor = monitor;
       const sessionType = streamNode.session!;
       const sessionHandlerTypes =
         (streamNode as unknown as Record<symbol, readonly Type[] | undefined>)[
@@ -1016,7 +1018,8 @@ export class ZLinkStreamBindingRuntime {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult> {
     const frame = this.frameMessages.createJsonReplyFrameMessage(
       requestHeader,
@@ -1026,6 +1029,7 @@ export class ZLinkStreamBindingRuntime {
       payload
     );
     try {
+      onEncoded?.();
       return await this.routes.submitReply(context, requestHeader, async (header) => {
         if (header === requestHeader) return await context.stream.submitRaw(frame);
         const encoded = decodeStreamFrame(messageToBytes(frame));

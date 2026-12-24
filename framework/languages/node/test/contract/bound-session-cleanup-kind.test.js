@@ -252,7 +252,7 @@ const cases = {
     async finish({ manager }) {
       await manager.createReservedActorResult(actorId, actorType);
       const source = manager.getState(actorId);
-      await manager.completeRelocationSource(actorId, source.nativeActorRef);
+      await manager.completeRelocationSource(source);
     }
   },
   'coordinator-transferred-actor-rollback': {
@@ -358,8 +358,7 @@ for (const [operation, invoke] of Object.entries(operations)) {
       }
     }
     await resolveLifecycleHandler(actor, Handler);
-    const { nativeActorRef } = manager.getState(actorId);
-    const completion = manager.completeRelocationSource(actorId, nativeActorRef);
+    const completion = manager.completeRelocationSource(manager.getState(actorId));
     try {
       await disposing;
       assert.ok(await routes.route(actorId));
