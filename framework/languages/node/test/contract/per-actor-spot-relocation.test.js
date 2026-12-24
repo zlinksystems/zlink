@@ -115,6 +115,7 @@ function relocationHosts(t, executionMode = PerActor) {
         joins.push(`${host} ${String(actor.context.actorId)}`);
       }
       onLeaveActor(actor) {
+        hooks.leave?.();
         leaves.push(`${host} ${String(actor.context.actorId)}`);
       }
       onDisconnectActor(actor) {
@@ -354,6 +355,9 @@ function relocationHosts(t, executionMode = PerActor) {
     },
     actorSealed(host, actorId) {
       return running.get(host).host.actorManager.getState(actorId)?.isMoving === true;
+    },
+    source(host, spotId) {
+      return running.get(host).host.spotManager.resolveRelocationActivation(mesh, spotId);
     },
     disconnectMember(host, spotId, actorId) {
       const manager = running.get(host).host.spotManager;
@@ -630,7 +634,9 @@ test('a PerActor Spot picks a target that also supports its members', { timeout 
   assert.deepEqual(await hosts.askActor('member'), { host: 'C', spot: 'room', turns: 1 });
 });
 
-test('a same-node Join closes the relocated Spot when its last member leaves', { timeout }, async (t) => {
+for (const failLeave of [false, true]) {
+  const outcome = failLeave ? 'throws' : 'returns';
+  test(`a same-node Join closes the relocated Spot when onLeaveActor ${outcome}`, { timeout }, async (t) => {
   const hosts = await sourceWithActors(t, ['leaver'], {
     spots: ['room', 'busy-room'],
     targets: []
@@ -646,15 +652,21 @@ test('a same-node Join closes the relocated Spot when its last member leaves', {
   await until(async () => (await hosts.askSpot('room')).host === 'B', 'the Spot did not move');
   assert.deepEqual(hosts.closingsOf('room'), []);
 
+  if (failLeave) {
+    hosts.hooks.leave = () => {
+      throw new Error('leave callback failed after commit');
+    };
+  }
   releaseLeave();
   await until(() => hosts.closingsOf('room').length > 0, 'the source Spot did not close');
   assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
-  assert.deepEqual(hosts.leaves, ['A leaver']);
+  assert.deepEqual(hosts.leaves, failLeave ? [] : ['A leaver']);
 
   hold.release();
   await hold.reply;
   assert.equal(await relocation, 'Relocated/None');
 });
+}
 
 test('Core Disconnected reaches a remaining member after its Spot moved', { timeout }, async (t) => {
   const hosts = await sourceWithActors(t, ['member'], { spots: ['room', 'busy-room'] });
@@ -662,10 +674,31 @@ test('Core Disconnected reaches a remaining member after its Spot moved', { time
   const relocation = hosts.relocate('A');
   await until(async () => (await hosts.askSpot('room')).host === 'B', 'the Spot did not move');
 
+  await until(() => hosts.source('A', 'room')?.isRelocated, 'the source seal did not commit');
   await hosts.disconnectMember('A', 'room', 'member');
   assert.deepEqual(hosts.disconnects, ['A member']);
 
   hold.release();
   await hold.reply;
   assert.equal(await relocation, 'Relocated/None');
+});
+
+test('Core Disconnected resolves membership after the preceding Joined turn', { timeout }, async (t) => {
+  const hosts = await sourceWithActors(t, ['member'], { targets: [] });
+  const source = hosts.source('A', 'room');
+  const actor = source.resolveJoinedActor('member');
+  source.commitActorDeparture('member');
+  const release = deferred();
+  const entered = deferred();
+  const joined = source.serial.executeLifecycleOperation(async () => {
+    entered.resolve();
+    await release.promise;
+    source.commitActorJoin(actor);
+  });
+  await entered.promise;
+  const disconnected = hosts.disconnectMember('A', 'room', 'member');
+  release.resolve();
+  await joined;
+  await disconnected;
+  assert.deepEqual(hosts.disconnects, ['A member']);
 });
