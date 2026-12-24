@@ -71,28 +71,17 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         var buffer = PooledJsonBufferWriter.TakeScratch();
         try
         {
-            using var writer = new Utf8JsonWriter(
-                buffer,
-                new JsonWriterOptions
-                {
-                    Encoder = options.Encoder,
-                    Indented = options.WriteIndented,
-                    MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
-                    SkipValidation = true,
-                }
-            );
+            var writer = buffer.AcquireWriter();
             JsonSerializer.Serialize(writer, value, type, options);
             writer.Flush();
             return buffer;
         }
-        catch (JsonException error) when (IsProfileFailure(error))
+        catch (Exception error)
         {
+            buffer.DiscardWriter();
             buffer.Dispose();
-            throw DescribeFailure(type, error);
-        }
-        catch
-        {
-            buffer.Dispose();
+            if (error is JsonException profile && IsProfileFailure(profile))
+                throw DescribeFailure(type, profile);
             throw;
         }
     }
@@ -132,14 +121,37 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         private const int DefaultScratchCapacity = 256;
         private const int MaxRetainedScratchCapacity = 64 * 1024;
 
+        private static readonly JsonWriterOptions WriterOptions = CreateWriterOptions();
+
         [ThreadStatic]
         private static PooledJsonBufferWriter? _scratch;
+
+        private Utf8JsonWriter? _jsonWriter;
 
         private byte[] _buffer = ArrayPool<byte>.Shared.Rent(DefaultScratchCapacity);
         private int _written;
         private bool _active;
 
         internal ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _written);
+
+        internal Utf8JsonWriter AcquireWriter()
+        {
+            if (_jsonWriter is null)
+                _jsonWriter = new Utf8JsonWriter(this, WriterOptions);
+            else
+                _jsonWriter.Reset(this);
+            return _jsonWriter;
+        }
+
+        // A converter may have disposed the writer before it failed, and a disposed writer cannot
+        // be reset, so a failed serialization never hands its writer to the next one. The writer
+        // may also have filled the buffer past its last flush, so all of it counts as written and
+        // is cleared if the buffer goes back to the shared pool.
+        internal void DiscardWriter()
+        {
+            _jsonWriter = null;
+            _written = _buffer.Length;
+        }
 
         internal static PooledJsonBufferWriter TakeScratch()
         {
@@ -183,9 +195,22 @@ internal static class ZLinkFrameworkJsonPayloadCodec
                 _scratch = this;
                 return;
             }
+            _jsonWriter = null;
             ReturnBuffer();
             _buffer = [];
             _written = 0;
+        }
+
+        private static JsonWriterOptions CreateWriterOptions()
+        {
+            var options = ZLinkJsonSerializerOptions.FrameworkPayload;
+            return new JsonWriterOptions
+            {
+                Encoder = options.Encoder,
+                Indented = options.WriteIndented,
+                MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
+                SkipValidation = true,
+            };
         }
 
         private void EnsureCapacity(int sizeHint)
