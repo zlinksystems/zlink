@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -142,7 +143,8 @@ public sealed class MeshMailboxReadinessTests(Xunit.Abstractions.ITestOutputHelp
     public void ClaimKeepsItsOriginalPrefixAndEachRecordItsOwnPermit()
     {
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 2, 1, 2)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 2, 1, 2),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(2)
         );
         var mailbox = new ZLinkMeshNodeOwnedMailbox(_ => { }, _ => { });
         try
