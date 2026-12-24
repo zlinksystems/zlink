@@ -16,7 +16,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine,
 | Core (vcpkg) | port | microsoft/vcpkg | none (PR) | PR to `microsoft/vcpkg` `ports/zlink/` + `versions/` | GitHub account |
 | Binding C++ | source archive (all of `bindings/cpp` plus the root LICENSE; the vcpkg port and the Conan recipe build it against the installed Core package) | GitHub Release `cpp/vX.Y.Z` | `bindings-release.yml` | `cpp/v*` tag or `create_release=true` dispatch | `GITHUB_TOKEN` |
 | Binding Node | `@zlink-systems/zlink` (with prebuilds for the four supported platforms) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
-| Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
+| Binding Java | `systems.zlink:zlink` (with Core for the four supported platforms), `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` tag or `publish_registry=true` dispatch | nuget Trusted Publishing (`NuGet/login`, policy `zlink-dotnet-release`) |
 | Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish takes the dispatched commit and leaves the Release alone; [§4](#4-how-each-channel-works) lists the checks before a publication | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework/v*` or `framework-node/v*` tag, or `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing (registered per package) |
@@ -134,7 +134,10 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 - **Maven Central**: `*/scripts/upload-central-bundle.sh` uploads a bundle with sources, javadoc, and
   signatures to the Central Portal Publisher API with `publishingType=AUTOMATIC`. For the binding, Gradle
   signs (in-memory GPG). For the framework, `build-java` builds without signing, and in `publish-java` the
-  script signs with `gpg` and makes the bundle. It goes public without a click once validation passes. Poll
+  script signs with `gpg` and makes the bundle. For the binding, `verify-java-package` exchanges one request in an
+  empty folder on each of the four platforms with the JAR that `release-java` built, and then `publish-java` publishes
+  that JAR without building it again. If one platform fails, nothing is published. The bundle goes public
+  without a click once validation passes. Poll
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`.
 - **nuget.org**: pushed with the short-lived token from `NuGet/login@v1`. Policy
   `zlink-dotnet-release` is bound to the workflow filename `release-dotnet.yml`, so no other workflow
