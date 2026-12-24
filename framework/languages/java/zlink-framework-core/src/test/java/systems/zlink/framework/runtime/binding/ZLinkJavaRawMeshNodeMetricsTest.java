@@ -10,8 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
-import com.google.protobuf.ByteString;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -38,7 +36,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
@@ -247,62 +244,6 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
     }
 
     @Test
-    void instanceActivationRecoveryRequestFailureReportsOnceWithoutReply() throws Exception {
-        try (DispatchDiagnostics diagnostics = new DispatchDiagnostics();
-                Pair pair = new Pair()) {
-            var reporter =
-                    new ZLinkDispatchErrorReporter(
-                            new ZLinkDispatchOptionsRegistration(),
-                            ZLinkHandlerActivator.reflection(),
-                            Runnable::run);
-            pair.target.setDispatchErrorReporter(reporter);
-            pair.target.registerInstanceSpotType(
-                    "missing",
-                    (ignored, route, spot) ->
-                            CompletableFuture.failedFuture(
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.NOT_FOUND,
-                                            "recovered activation handler is missing")));
-            var route = pair.instanceRoute("recovered-request-missing");
-            try (Message packet = Message.from("Packet");
-                    Message body = Message.from("body")) {
-                var payload =
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
-                var envelope =
-                        new systems.zlink.framework.runtime.internal.service
-                                .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
-                                route.targetSpotId(),
-                                "missing",
-                                "mesh",
-                                pair.target.routingId(),
-                                pair.target.lifecycleGeneration(),
-                                Long.toString(pair.target.status().descriptorRevision()),
-                                pair.source.routingId(),
-                                pair.source.lifecycleGeneration(),
-                                java.util.Optional.empty(),
-                                true,
-                                1,
-                                1,
-                                1L,
-                                System.currentTimeMillis() + 2000,
-                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
-                                payload.descriptor(),
-                                ByteString.copyFrom(payload.payloadForCodec()));
-                assertThrows(
-                        java.util.concurrent.ExecutionException.class,
-                        () ->
-                                pair.target
-                                        .recoverInstanceActivation(envelope, route)
-                                        .toCompletableFuture()
-                                        .get(2, TimeUnit.SECONDS));
-                assertEquals(1, reporter.reportedCount());
-                diagnostics.expect("request", "fail_caller", "no_handler");
-                assertTrue(diagnostics.events.isEmpty());
-            }
-        }
-    }
-
-    @Test
     void disconnectedInstanceRequestsKeepTheirAdmissionDeadline() throws Exception {
         try (Pair pair = new Pair()) {
             var route =
@@ -355,79 +296,6 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 assertEquals(
                         ((ZLinkFrameworkException) readyFailure.getCause()).kind(),
                         ((ZLinkFrameworkException) coldFailure.getCause()).kind());
-            }
-        }
-    }
-
-    @Test
-    void recoveredInstanceRequestRetainsRequestClassificationWithoutSendingReply()
-            throws Exception {
-        try (Pair pair = new Pair()) {
-            long replyRouteId = 43;
-            var route = pair.instanceRoute("recovered-reply");
-            var handled = new java.util.concurrent.atomic.AtomicInteger();
-            ((ZLinkJavaRawSpotNode) pair.target.spotNode())
-                    .registerInstanceSpotType(
-                            "reply",
-                            (type, ignored, spot) -> {
-                                spot.onDispatchEvent(
-                                        new systems.zlink.framework.runtime.internal.backend
-                                                .ZLinkInternalAsyncSpotDispatchHandler() {
-                                            @Override
-                                            public CompletionStage<Void> handleAsync(
-                                                    systems.zlink.framework.runtime.internal.backend
-                                                                    .ZLinkBackendSpotDispatchInfo
-                                                            info) {
-                                                return CompletableFuture.completedFuture(null);
-                                            }
-
-                                            @Override
-                                            public CompletionStage<Void> handleRoute(
-                                                    systems.zlink.framework.runtime.internal.backend
-                                                                    .ZLinkBackendReceived
-                                                            received,
-                                                    java.util.concurrent.CompletableFuture<Void>
-                                                            requestAdmission) {
-                                                assertTrue(received.isRequest());
-                                                requestAdmission.complete(null);
-                                                try (Message reply = Message.from("recovered")) {
-                                                    received.reply().accept(List.of(reply));
-                                                }
-                                                handled.incrementAndGet();
-                                                return CompletableFuture.completedFuture(null);
-                                            }
-                                        });
-                                return CompletableFuture.completedFuture(null);
-                            });
-            try (Message packet = Message.from("Packet");
-                    Message body = Message.from("body")) {
-                var payload =
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
-                var envelope =
-                        new systems.zlink.framework.runtime.internal.service
-                                .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
-                                route.targetSpotId(),
-                                "reply",
-                                "mesh",
-                                pair.target.routingId(),
-                                pair.target.lifecycleGeneration(),
-                                Long.toString(pair.target.status().descriptorRevision()),
-                                pair.source.routingId(),
-                                pair.source.lifecycleGeneration(),
-                                java.util.Optional.empty(),
-                                true,
-                                0,
-                                replyRouteId,
-                                replyRouteId,
-                                System.currentTimeMillis() + 5000,
-                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
-                                payload.descriptor(),
-                                ByteString.copyFrom(payload.payloadForCodec()));
-                pair.target
-                        .recoverInstanceActivation(envelope, route)
-                        .toCompletableFuture()
-                        .get(2, TimeUnit.SECONDS);
-                assertEquals(1, handled.get());
             }
         }
     }

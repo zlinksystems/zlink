@@ -381,9 +381,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         var origin =
                 systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
                         .LOCAL;
-        // The record that activates this Spot is already retained, so its job does not wait
-        // (04-application-job-queue-and-backpressure §3). It also has to be in the owner queue when
-        // the publishing turn ends: the queue then opens for that record only.
+        // A message that came before the Spot is published is already retained, so its job does not
+        // wait (04-application-job-queue-and-backpressure §3). It also has to be in the owner queue
+        // before publication opens that queue: the first message runs first, the others follow it.
         CompletionStage<Void> dispatched =
                 host.isPublished(this)
                                 || systems.zlink.framework.runtime.internal.dispatch
@@ -517,7 +517,10 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             Supplier<CompletionStage<Boolean>> run,
             ZLinkSpotCloseReason reason,
             long registeredOwnerGeneration) {
-        if (!hasExpectedNodeGeneration()) return CompletableFuture.completedFuture(false);
+        // An activation that ended before Ready leaves no incarnation to close
+        // (06-spot-address-messaging §7).
+        if (inStateLane(() -> authorityFence == null || resourcesClosed))
+            return CompletableFuture.completedFuture(false);
         CloseStart start =
                 inStateLane(
                         () -> {

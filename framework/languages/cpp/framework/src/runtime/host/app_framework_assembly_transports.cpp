@@ -16,6 +16,7 @@
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include "app_runtime_status.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <typeindex>

@@ -569,7 +569,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                 new ZLinkSpotClosingContext(
                                                                                         reason,
                                                                                         deadline)))));
-        return context.enqueueLifecycle(callback);
+        return context.runClosing(callback);
     }
 
     private CompletionStage<Void> closeResourcesAsync() {
