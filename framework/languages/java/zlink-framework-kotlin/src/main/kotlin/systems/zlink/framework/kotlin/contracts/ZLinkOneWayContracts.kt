@@ -125,6 +125,12 @@ interface ZLinkKotlinActorManager {
 
     fun getOrCreate(actorId: String, actorType: String): ZLinkKotlinActorCreateCall
 
+    /**
+     * Destroys the exact actor incarnation. Returns when the actor is recorded as being destroyed,
+     * wherever the call is made; the remaining cleanup is not awaited and its failure is only
+     * recorded in the owner's diagnostics. The rules are those of
+     * [systems.zlink.framework.actors.ZLinkActorManager.destroy].
+     */
     suspend fun destroy(actor: ActorRef): Boolean
 }
 

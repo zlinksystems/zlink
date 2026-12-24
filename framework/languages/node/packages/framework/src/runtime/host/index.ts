@@ -2529,6 +2529,7 @@ export class ZLinkFrameworkRuntimeHost
     | 'actorCreatedNotifier'
     | 'actorDestroyedCleanup'
     | 'terminateActorActivation'
+    | 'currentEntrySpotTurn'
     | 'locationLifecycle'
     | 'boundSessionFactory'
     | 'shutdownSignal'
@@ -3182,6 +3183,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return startActorTeardown(publishClosing, cleanup);
       },
+      currentEntrySpotTurn: (actor) => this.spotNodeRuntime?.currentEntrySpotTurn(actor),
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
       routeTransport: this.routeTransport,

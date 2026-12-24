@@ -15,7 +15,11 @@ import type {
   ZLinkActorHandoffPrefixAdmission,
   ZLinkActorHandoffPrefixRecord
 } from '../actors/actor-handoff';
-import type { ZLinkExecutionBarrier, ZLinkExecutionBarrierSeal } from '../execution';
+import type {
+  ZLinkExecutionBarrier,
+  ZLinkExecutionBarrierSeal,
+  ZLinkSpotSerialTurn
+} from '../execution';
 import type {
   ZLinkSerialSchedulerOptions,
   ZLinkSerialWorkOptions
@@ -149,6 +153,11 @@ export class ZLinkSpotSerialExecutor {
     return this.spotSerial.execute(operation, workOptions);
   }
 
+  /** The turn of the Spot's own queue that this call runs in, while that turn holds the gate. */
+  get currentSpotTurn(): ZLinkSpotSerialTurn | undefined {
+    return this.spotSerial.isCurrentTurn ? this.spotSerial.currentTurn : undefined;
+  }
+
   executeActor<T>(
     actorId: string,
     operation: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
@@ -278,6 +287,10 @@ export class ZLinkSpotSerialExecutor {
       executor.scheduler.discardPendingApplication(error);
   }
 
+  /**
+   * Closes the Actor's admission, then tears it down after its accepted work and after the
+   * Spot turn that started the destroy have ended (Actor model §6.8).
+   */
   terminateActor(
     actorId: string,
     publishClosing: () => Promise<void>,
@@ -291,7 +304,9 @@ export class ZLinkSpotSerialExecutor {
         if (this.actorExecutors.get(actorId) === executor) this.actorExecutors.delete(actorId);
         this.actorSerials.delete(actorId);
       },
-      executor.scheduler.whenIdle()
+      Promise.all([executor.scheduler.whenIdle(), this.currentSpotTurn?.completion]).then(
+        () => undefined
+      )
     );
   }
 

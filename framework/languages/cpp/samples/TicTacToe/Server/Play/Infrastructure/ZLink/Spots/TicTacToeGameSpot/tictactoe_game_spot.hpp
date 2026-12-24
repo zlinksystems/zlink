@@ -14,6 +14,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <syncstream>
 #include <vector>
 
 namespace zlink::samples::tictactoe
@@ -137,7 +138,8 @@ class tictactoe_game_spot_t : public spot_t<player_actor_t>
     {
         actors.erase (actor.actor_id);
         players.erase (actor.actor_id);
-        std::cout << "tictactoe-lifecycle leave-completed actor=" << actor.actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "tictactoe-lifecycle leave-completed actor=" << actor.actor_id << std::endl;
         co_return;
     }
 

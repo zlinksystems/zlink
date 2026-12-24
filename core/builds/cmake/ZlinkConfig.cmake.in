@@ -38,6 +38,23 @@ if(NOT TARGET libzlink AND NOT TARGET libzlink-static)
 
   if (TARGET libzlink)
     get_target_property(@PROJECT_NAME@_LIBRARY libzlink LOCATION)
+    if (WIN32)
+      # zlink.dll loads the OpenSSL DLLs beside it. FindOpenSSL defines its targets as UNKNOWN,
+      # which $<TARGET_RUNTIME_DLLS> leaves out, so an application that copies that list would
+      # not start. Nothing links these targets: the application may link its own OpenSSL.
+      get_filename_component(_zlink_dll_dir "${@PROJECT_NAME@_LIBRARY}" DIRECTORY)
+      file(GLOB _zlink_openssl_dlls "${_zlink_dll_dir}/libssl-*.dll" "${_zlink_dll_dir}/libcrypto-*.dll")
+      foreach(_zlink_dll IN LISTS _zlink_openssl_dlls)
+        get_filename_component(_zlink_dll_name "${_zlink_dll}" NAME_WE)
+        add_library(zlink::${_zlink_dll_name} SHARED IMPORTED)
+        set_target_properties(zlink::${_zlink_dll_name} PROPERTIES IMPORTED_LOCATION "${_zlink_dll}")
+        set_property(TARGET libzlink APPEND PROPERTY
+          IMPORTED_LINK_DEPENDENT_LIBRARIES zlink::${_zlink_dll_name})
+      endforeach()
+      unset(_zlink_dll_name)
+      unset(_zlink_dll_dir)
+      unset(_zlink_openssl_dlls)
+    endif()
   endif()
   if (TARGET libzlink-static)
     get_target_property(@PROJECT_NAME@_STATIC_LIBRARY libzlink-static LOCATION)
