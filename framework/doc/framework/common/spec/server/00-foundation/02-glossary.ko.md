@@ -469,7 +469,7 @@ Source가 target을 선택할 때 확인한 target 등록 정보의 version이�
 | .NET 표기 | Public type 없음 |
 | 공개 구성 | Ready object key, current owner route와 admission에 필요한 generation fence를 보관한다. 내부 storage 형식은 공개 계약이 아니다. |
 | 생성·관리 | Framework가 성공한 Ready authority 조회 결과로 만들고 source runtime에서 관리한다. |
-| 수명 | `RouteCacheMaxAge`, owner admission deadline과 [Message Follow duration](#message-follow-duration)의 제한을 넘지 않는다. Missing, Creating과 Store failure는 positive cache로 저장하지 않는다. |
+| 수명 | `RouteCacheMaxAge`와 [Message Follow duration](#message-follow-duration)의 제한을 따른다. Store에 닿지 못하는 동안의 예외는 [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)이 정한다. Missing, Creating과 Store failure는 positive cache로 저장하지 않는다. |
 
 <a id="creation-attempt"></a>
 ### Creation attempt
@@ -2022,7 +2022,7 @@ Actor·Spot authority와 maintenance role을 fence한다.
 | 형태 | Owner token과 expiry의 복합 lease record |
 | .NET 표기 | `ZLinkLocationOwnerToken`, `ZLinkOwnerLeaseReadResult.Found` |
 | 생성·관리 | Location Store provider가 claim 시 generation을 발급하고 host가 정해진 주기로 renew한다. |
-| 수명 | `LeaseExpiresAt`까지 유효하다. 기본 TTL은 30초다. 저장된 owner token과 다르거나 Store 기준 expiry를 지나면 stale이다. Store 장애 중 local 실행권은 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)가 소유하며 Store lease를 연장하지 않는다. |
+| 수명 | `LeaseExpiresAt`까지 유효하다. 기본 TTL은 30초다. 저장된 owner token과 다르거나 Store 기준 expiry를 지나면 stale이다. Store 장애 중 local 실행권은 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 소유하며 Store lease를 연장하지 않는다. |
 
 Owner identity는 다음 `ZLinkLocationOwnerToken`으로 묶는다.
 
@@ -2049,19 +2049,19 @@ public abstract record ZLinkOwnerLeaseReadResult
 }
 ```
 
-<a id="fencing-deadline"></a>
-### Fencing deadline
+<a id="owner-isolation-timeout"></a>
+### Owner isolation timeout
 
-Owner lease에서 계산하는 일반 새 작업 수용의 마지막 시점이다. Store 장애 중 보존 실행의
-허용 범위는 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)가 정한다.
+Location Store에 닿지 못하고 Store 시각을 알려 줄 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다. 이 시간과
+fencing margin에서 다른 host가 객체를 가져가기 전의 해제 대기를 유도한다. 판정 규칙은 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정한다.
 
 | 항목 | 내용 |
 |---|---|
-| 형태 | Absolute lease-derived deadline |
-| .NET 표기 | Public standalone type 없음. 계산 결과는 `DateTimeOffset` 시점이다. |
-| 공개 구성 | 마지막 valid owner lease deadline에서 fencing margin을 반영한 시점 하나다. |
-| 생성·관리 | Framework가 마지막으로 확인한 valid lease와 location option으로 계산한다. |
-| 수명 | 새 valid lease를 확인하면 갱신된다. 기본 TTL 30초·margin 5초에서 Location runtime §5의 요청 시작 기준 산식으로 25초 이하다. Deadline 뒤 일반 새 작업 차단과 보존 실행은 Location runtime §5를 따른다. |
+| 형태 | Startup에 정하는 기간 |
+| .NET 표기 | `OwnerIsolationTimeout` |
+| 공개 구성 | 기간 값 하나다. |
+| 생성·관리 | Application이 location option으로 지정한다. 지정하지 않으면 `owner lease TTL + 30초`다. |
+| 수명 | Host가 실행되는 동안 바뀌지 않는다. 마지막 성공 갱신의 요청 시작부터 잰다. |
 
 ## 9. Network listener
 

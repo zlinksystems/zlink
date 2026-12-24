@@ -157,7 +157,7 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 | `OwnerLeaseFencingMargin` | 만료 전에 권한을 반납하는 여유 | 5초 |
 | `PollingInterval` | 변경 알림이 없는 store를 다시 읽는 주기 | 1초 |
 | `StoreFailureGrace` | store 장애를 견디는 기간 | 30초 |
-| `StoreOutageRetention` | store 장애 중 장애 전에 준비된 객체를 lease 만료 뒤에도 일정 시간 계속 실행할지. domain의 모든 host가 0.33.0 이상일 때만 켠다 | `false` |
+| `OwnerIsolationTimeout` | store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간. 같은 namespace의 모든 host에서 `OwnerLeaseTtl`과의 차이를 같게 둔다 | `OwnerLeaseTtl` + 30초(60초) |
 | `RouteCacheMaxAge` | 조회한 위치를 재사용하는 기간 | 15초 |
 | `MessageFollowDuration` | 이전 owner가 새 owner로 message를 전달하는 기간 | 30초 |
 | `SessionRelocationSealTimeout` | session 경로 갱신을 기다리는 상한 | 3초 |

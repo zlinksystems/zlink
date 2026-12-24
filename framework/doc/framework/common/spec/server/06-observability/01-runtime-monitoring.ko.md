@@ -241,7 +241,7 @@ Startup에 등록한 type별 capacity reservation, Spot 초기화가 끝나기 �
 
 **Placement의 `IsAvailable`은 host가 `serving`이고 Object Server이며 placement weight가
 양수이고, Actor 또는 Spot capacity와 activation concurrency에 모두 여유가 있으며, host가
-[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)의
+[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)의
 새 작업 차단 조건에 해당하지 않을 때만 `true`다.** Activation concurrency의 현재 값과 limit은
 public status에 별도 field로 노출하지 않는다.
 
