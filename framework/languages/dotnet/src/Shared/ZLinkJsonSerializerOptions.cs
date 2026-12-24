@@ -11,6 +11,8 @@ using Zlink.Framework.Codecs;
 #if ZLINK_FRAMEWORK
 namespace Zlink.Framework.Runtime.Messaging;
 
+#elif ZLINK_HTTP_CLIENT
+namespace Zlink.HttpClient.Runtime;
 #else
 namespace Systems.Zlink.Stream.Connector.Internal;
 
@@ -621,7 +623,8 @@ internal static class ZLinkJsonSerializerOptions
         }
     }
 
-    private sealed class UnsupportedTypeJsonConverterFactory : JsonConverterFactory
+    internal sealed class UnsupportedTypeJsonConverterFactory(bool protobufOnly = false)
+        : JsonConverterFactory
     {
         private const string DateOnlyTypeName = "System.DateOnly";
         private const string TimeOnlyTypeName = "System.TimeOnly";
@@ -636,6 +639,9 @@ internal static class ZLinkJsonSerializerOptions
         public override bool CanConvert(Type typeToConvert)
         {
             var type = Nullable.GetUnderlyingType(typeToConvert) ?? typeToConvert;
+            if (protobufOnly)
+                return IsProtobufMessage(type);
+
             return Unsupported.Contains(type)
                 || type.FullName is DateOnlyTypeName or TimeOnlyTypeName
                 || IsProtobufMessage(type);

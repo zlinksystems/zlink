@@ -132,6 +132,143 @@ public sealed class HttpClientContractTests
         Assert.True(response.Body.Ranked);
     }
 
+    private record Envelope(ListValue Message);
+
+    private sealed record DerivedEnvelope(ListValue Message, int Id) : Envelope(Message);
+
+    private sealed record OptionalEnvelope(ListValue? Message);
+
+    public enum MessageShape
+    {
+        Field,
+        List,
+        Dictionary,
+        Root,
+        Derived,
+        Nullable,
+    }
+
+    private static object JsonBody(MessageShape shape)
+    {
+        var message = new ListValue
+        {
+            Values = { Google.Protobuf.WellKnownTypes.Value.ForString("keep") },
+        };
+        return shape switch
+        {
+            MessageShape.Field => new Envelope(message),
+            MessageShape.List => new List<ListValue> { message },
+            MessageShape.Dictionary => new Dictionary<string, ListValue> { ["key"] = message },
+            MessageShape.Root => message,
+            MessageShape.Derived => new DerivedEnvelope(message, 7),
+            MessageShape.Nullable => new OptionalEnvelope(message),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+    }
+
+    [Theory]
+    [InlineData(MessageShape.Field)]
+    [InlineData(MessageShape.List)]
+    [InlineData(MessageShape.Dictionary)]
+    [InlineData(MessageShape.Root)]
+    [InlineData(MessageShape.Derived)]
+    [InlineData(MessageShape.Nullable)]
+    public async Task Json_rejects_protobuf_before_sending(MessageShape shape)
+    {
+        var requests = 0;
+        using var server = new TestHttpServer(async ctx =>
+        {
+            Interlocked.Increment(ref requests);
+            await ctx.Response.WriteAsync(200, "{}");
+        });
+        using var client = ZLinkHttpClient.Create(server.BaseUrl).Build();
+
+        var error = await Record.ExceptionAsync(
+            async () =>
+            {
+                await client.Post("/").Body(JsonBody(shape)).Async<string>();
+            }
+        );
+
+        Assert.Equal(0, Volatile.Read(ref requests));
+        var failure = Assert.IsType<ZLinkFrameworkException>(error);
+        Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, failure.Kind);
+        Assert.Contains("Protobuf", failure.Message);
+    }
+
+    [Theory]
+    [InlineData(MessageShape.Field, """{"message":{}}""")]
+    [InlineData(MessageShape.List, "[{}]")]
+    [InlineData(MessageShape.Dictionary, """{"key":{}}""")]
+    [InlineData(MessageShape.Root, "{}")]
+    [InlineData(MessageShape.Derived, """{"message":{},"id":7}""")]
+    [InlineData(MessageShape.Nullable, """{"message":{}}""")]
+    public void Json_rejects_declared_protobuf_on_read(MessageShape shape, string json)
+    {
+        var codecs = new HttpClientCodecRegistry();
+        var type = JsonBody(shape).GetType();
+        var error = Assert.Throws<JsonException>(() =>
+            codecs.Decode(Encoding.UTF8.GetBytes(json), type, "application/json")
+        );
+        Assert.Contains("Protobuf", error.Message);
+    }
+
+    [Fact]
+    public async Task Json_protobuf_response_maps_to_protocol_error()
+    {
+        using var server = new TestHttpServer(ctx =>
+            ctx.Response.WriteAsync(200, """{"message":{}}""")
+        );
+        using var client = ZLinkHttpClient.Create(server.BaseUrl).Build();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.Get("/").Async<Envelope>().AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, error.Kind);
+        Assert.Contains("Protobuf", error.Message);
+    }
+
+    private sealed class EnvelopeSerializer : IZLinkMessageSerializer
+    {
+        public ZLinkEncodedPayload Serialize(object value, System.Type type) =>
+            ZLinkEncodedPayload.From(((Envelope)value).Message.ToByteArray());
+
+        public object Deserialize(ZLinkEncodedPayload payload, System.Type type) =>
+            new Envelope(ListValue.Parser.ParseFrom(payload.Bytes.ToArray()));
+    }
+
+    [Fact]
+    public void Json_preserves_registered_serializer_for_protobuf_fields()
+    {
+        var codecs = new HttpClientCodecRegistry();
+        codecs.AddSerializer(
+            "application/json",
+            new EnvelopeSerializer(),
+            t => t == typeof(Envelope)
+        );
+        var dto = (Envelope)JsonBody(MessageShape.Field);
+        var encoded = codecs.Encode(dto, typeof(Envelope));
+        Assert.Equal(dto.Message.ToByteArray(), encoded.Body);
+        Assert.Equal(dto, codecs.Decode(encoded.Body, typeof(Envelope), encoded.ContentType));
+    }
+
+    private sealed record PriceDto(decimal UnitPrice, Guid Id, DateTimeOffset At);
+
+    [Fact]
+    public void Json_preserves_web_defaults_and_null_fields()
+    {
+        var codecs = new HttpClientCodecRegistry();
+        var dto = new PriceDto(1.25m, Guid.Empty, DateTimeOffset.UnixEpoch);
+        var expected = JsonSerializer.SerializeToUtf8Bytes(
+            dto,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        );
+        Assert.Equal(expected, codecs.Encode(dto, typeof(PriceDto)).Body);
+        Assert.Equal(dto, codecs.Decode(expected, typeof(PriceDto), "application/json"));
+        var empty = new OptionalEnvelope(null);
+        var body = codecs.Encode(empty, typeof(OptionalEnvelope)).Body;
+        Assert.Equal(empty, codecs.Decode(body, typeof(OptionalEnvelope), "application/json"));
+    }
+
     [Fact]
     public async Task Protobuf_extension_round_trips_typed_body_and_response()
     {
@@ -1020,7 +1157,7 @@ public sealed class HttpClientContractTests
     {
         Assert.Null(typeof(ZLinkHttpRequestBuilder).GetMethod("Yield"));
         Assert.Null(typeof(ZLinkHttpRequestBuilder).GetMethod("Submit"));
-        //  Spec http-client 05 §5.1: the server builder returns the shared Spot
+        //  Spec http-client 05 짠5.1: the server builder returns the shared Spot
         //  gate with Yield where the framework allows it; the standalone client
         //  has no gate to return.
         Assert.NotNull(typeof(ZLinkHttpServerRequestBuilder).GetMethod("Yield"));

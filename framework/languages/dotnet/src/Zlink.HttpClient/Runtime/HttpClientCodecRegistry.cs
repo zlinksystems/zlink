@@ -1,13 +1,20 @@
 using System.Text;
 using System.Text.Json;
 using Zlink.Framework.Contracts.Codecs;
+using Zlink.Framework.Contracts.Errors;
 
 namespace Zlink.HttpClient.Runtime;
 
 internal sealed class HttpClientCodecRegistry : IZLinkCodecRegistryBuilder, IZLinkCodecRegistrar
 {
     private const string JsonContentType = System.Net.Mime.MediaTypeNames.Application.Json;
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters =
+        {
+            new ZLinkJsonSerializerOptions.UnsupportedTypeJsonConverterFactory(protobufOnly: true),
+        },
+    };
 
     private readonly ZLinkSerializerSelectionRegistry _serializerSelections;
 
@@ -57,7 +64,18 @@ internal sealed class HttpClientCodecRegistry : IZLinkCodecRegistryBuilder, IZLi
             return (payload.ToArray(), contentType);
         }
 
-        return (JsonSerializer.SerializeToUtf8Bytes(value, type, JsonOptions), JsonContentType);
+        try
+        {
+            return (JsonSerializer.SerializeToUtf8Bytes(value, type, JsonOptions), JsonContentType);
+        }
+        catch (JsonException ex)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                ex.Message,
+                innerException: ex
+            );
+        }
     }
 
     public object? Decode(byte[] body, Type type, string? contentType)
