@@ -6,8 +6,14 @@
 #include <zlink/framework/contracts/configuration/app.hpp>
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/contracts/monitoring/route_mesh_runtime.hpp>
+#include <stop_token>
 #include <string_view>
 #include <thread>
+
+namespace zlink::framework::runtime::host
+{
+class public_host_runtime_t;
+}
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -35,8 +41,6 @@ enum class entry_kind_t
     none,
     other
 };
-void observe_joined_batch_admission (observations_t &evidence,
-                                     const fw::message_flow_event_t &event);
 void configure (
   host_t &host,
   const std::shared_ptr<observations_t> &observations,
@@ -49,6 +53,14 @@ void configure (
   entry_kind_t entry = entry_kind_t::member,
   std::optional<int> placement_weight = std::nullopt,
   std::chrono::milliseconds owner_lease_renew_interval = std::chrono::milliseconds (10));
+// Application turns this node's kernel has accepted for `actor_id` so far. The count does not fall
+// when a turn is handed out or relayed.
+fw::task_t<std::size_t> kernel_accepted (fw::runtime::host::public_host_runtime_t &node);
+// Blocks the calling thread until `kernel_accepted` reaches `count`. False when `wait_budget` runs
+// out first; `released` ends the wait early as if the count had been reached.
+bool wait_kernel_accepted (fw::runtime::host::public_host_runtime_t &node,
+                           std::size_t count,
+                           std::stop_token released = {});
 bool ready (host_t &host);
 bool ready_with_manual_lease_renewal (host_t &host);
 bool move_to (fw::actor_client_t &sender,

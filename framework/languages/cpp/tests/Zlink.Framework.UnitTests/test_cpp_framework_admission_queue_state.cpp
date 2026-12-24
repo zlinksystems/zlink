@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/streams/admission_queue_state.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -344,12 +345,14 @@ struct queue_fixture_t
 
 } // namespace zlink::framework::runtime::admission_queue
 
-int main (int argc, char *argv[])
+int main (int argc, char **argv)
 {
     using namespace zlink::framework::runtime::admission_queue;
     try {
-        const auto fixture =
-          json_t::parse (std::ifstream (argc == 2 ? argv[1] : ZLINK_ADMISSION_QUEUE_PATH));
+        const auto fixture = json_t::parse (
+          std::ifstream (argc == 2 ? std::filesystem::path (argv[1])
+                                   : zlink::framework::test::runtime_fixture (
+                                       "conformance/login-admission-queue-v1.json")));
         const auto &scenarios = fixture.at ("queueScenarios");
         if (scenarios.size () != 22)
             throw std::runtime_error ("Expected 22 queue scenarios");
@@ -364,4 +367,5 @@ int main (int argc, char *argv[])
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

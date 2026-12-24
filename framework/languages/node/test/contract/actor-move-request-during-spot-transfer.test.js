@@ -4,6 +4,7 @@ require('reflect-metadata');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
@@ -243,7 +244,9 @@ test(
     try {
       const target = await f.createRoom();
       const requester = await f.createRoom();
-      for (let iteration = 0; iteration < 50; iteration++) {
+      // From the second move on, the Actor enters a target that it has already left.
+      const iterations = repeatCount(49) + 1;
+      for (let iteration = 0; iteration < iterations; iteration++) {
         await t.test(`move ${iteration + 1}`, async () => {
           const source = await f.createRoom();
           const setup = f.move(source.spotId);

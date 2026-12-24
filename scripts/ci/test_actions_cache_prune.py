@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import json
 import re
 import subprocess
 import unittest
@@ -17,7 +18,7 @@ prune = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prune)
 
 MAIN = "refs/heads/main"
-SCCACHE = "framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-"
+SCCACHE = "framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-"
 VCPKG = "framework-cpp-vcpkg-Linux-X64-"
 HOSTED = "a" * 64
 SELF_HOSTED = "b" * 64
@@ -37,7 +38,7 @@ CACHES = [
     # Same prefix on another ref: never touched.
     cache(4, SCCACHE + "300-1", "2026-12-07T09:00:00.000000Z", ref="refs/pull/6700/merge"),
     # Prefixes that were not asked for: never touched, even when older.
-    cache(5, "framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-100-1", "2026-12-06T00:00:00.000000Z"),
+    cache(5, "framework-cpp-sccache-Windows-X64-msvc2022-sccache022-v1-100-1", "2026-12-06T00:00:00.000000Z"),
     cache(6, "framework-java-gradle-Linux-X64-jdk25-aaa-v1", "2026-12-06T00:00:00.000000Z"),
     cache(10, "framework-cpp-sanitizer-vcpkg-Linux-X64-rev-hash0-v5", "2026-12-01T00:00:00.000000Z"),
     cache(7, VCPKG + "rev-hash1-v5", "2026-12-07T07:32:00.000000Z"),
@@ -108,33 +109,38 @@ class MainTest(unittest.TestCase):
         self.assertIn("still present after DELETE: [3]", output)
 
 
+class ListCachesTest(unittest.TestCase):
+    def test_an_entry_repeated_across_pages_is_listed_once(self):
+        lines = "\n".join(json.dumps(entry) for entry in (CACHES[1], CACHES[2], CACHES[1]))
+        with patch.object(prune, "gh_api", return_value=completed(stdout=lines)):
+            self.assertEqual([2, 3], [entry["id"] for entry in prune.list_caches("o/r", MAIN)])
+
+
 class WorkflowTest(unittest.TestCase):
-    PRUNE = WORKFLOWS / "actions-cache-prune.yml"
-
-    def test_every_pruned_prefix_is_a_restore_prefix_of_a_saving_workflow(self):
+    def test_each_restore_prefix_is_pruned_by_exactly_one_workflow(self):
         # A prefix that drifted from restore-keys would delete nothing or the wrong family.
-        pruned = re.findall(r"--prefix (\S+)", self.PRUNE.read_text(encoding="utf-8"))
-        self.assertTrue(pruned)
-        restore = set()
-        for saver in ("framework-cpp.yml", "framework-java.yml"):
+        expected = []
+        for saver in ("framework-cpp.yml", "framework-java.yml", "pr-verify.yml"):
             text = (WORKFLOWS / saver).read_text(encoding="utf-8")
-            for line in re.findall(r"restore-keys: (.+?)\s*$", text, re.M):
-                for os_name in ("Linux", "Windows"):
-                    restore.add(line.replace("${{ runner.os }}", os_name).replace("${{ runner.arch }}", "X64"))
-        for prefix in pruned:
-            with self.subTest(prefix=prefix):
-                self.assertIn(prefix, restore)
+            for family in set(re.findall(r"restore-keys: (.+?)\s*$", text, re.M)):
+                # The toolchain in an sccache key belongs to one system.
+                systems = ("Linux",) if "gcc" in family else ("Windows",) if "msvc" in family else ("Linux", "Windows")
+                expected += [family.replace("${{ runner.os }}", system).replace("${{ runner.arch }}", "X64")
+                             for system in systems]
+        pruned = [prefix for pruner in ("framework-cpp.yml", "actions-cache-prune.yml")
+                  for prefix in re.findall(r"--prefix (\S+)", (WORKFLOWS / pruner).read_text(encoding="utf-8"))]
+        self.assertEqual(sorted(expected), sorted(pruned))
 
-    def test_every_triggering_workflow_name_exists(self):
-        text = self.PRUNE.read_text(encoding="utf-8")
-        listed = re.search(r"workflows:\n((?:\s+- .+\n)+)", text).group(1)
-        # Names are filter patterns: quoted, with "+" escaped.
-        names = {name.strip().strip("'").replace(r"\+", "+") for name in re.findall(r"- (.+)", listed)}
-        existing = {match.group(1).strip()
-                    for path in WORKFLOWS.glob("*.yml")
-                    if (match := re.search(r"^name: (.+)$", path.read_text(encoding="utf-8"), re.M))}
-        self.assertEqual(6, len(names))
-        self.assertLessEqual(names, existing)
+    def test_every_caller_of_the_pruning_workflow_grants_the_permission(self):
+        # GitHub refuses to start a caller that grants less than a called job asks for.
+        callers = 0
+        for path in WORKFLOWS.glob("*.yml"):
+            for job in re.split(r"^  (?=\S)", path.read_text(encoding="utf-8"), flags=re.M):
+                if "uses: ./.github/workflows/framework-cpp.yml" in job:
+                    callers += 1
+                    with self.subTest(caller=path.name):
+                        self.assertIn("      actions: write\n", job)
+        self.assertGreater(callers, 0)
 
 
 if __name__ == "__main__":

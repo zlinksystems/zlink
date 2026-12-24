@@ -14,9 +14,6 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     private IDisposable? _manualConnectionAttachment;
     private IAsyncDisposable? _receiveFlowRegistration;
     private readonly ZLinkReceiveSocketOwner _socketOwner;
-    private ListenerCloseDeadline? _listenerCloseDeadline;
-
-    private sealed record ListenerCloseDeadline(TimeSpan Deadline, TimeProvider Clock);
 
     public ZLinkChannelRuntimeBundle(
         IAsyncDisposable socket,
@@ -49,6 +46,9 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     internal ZLinkClientServerServerIdentity? ClientServerServer { get; }
 
     internal ZLinkFanoutPublisherIdentity? FanoutPublisher { get; }
+
+    // Every reply of a ClientServer server passes this gate, and it owns their deadline.
+    internal ZLinkChannelReplyGate ReplyGate { get; } = new();
 
     public ValueTask DisposeAsync() =>
         new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeCoreAsync));
@@ -83,21 +83,15 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     // ClientServer channel section 6, step 4: a listener's replies that were submitted but
     // not yet sent go out until the drain deadline. The linger is set right before the close.
     internal void SetListenerCloseDeadline(TimeSpan deadline, TimeProvider clock) =>
-        Volatile.Write(ref _listenerCloseDeadline, new(deadline, clock));
+        ReplyGate.LimitDeadline(deadline, clock);
 
     // The receive-flow registration applies flow state to the socket from the job queue lane, so
     // it leaves before the socket closes.
     private async ValueTask CloseSocketAsync()
     {
-        if (Volatile.Read(ref _listenerCloseDeadline) is { } timing)
-        {
-            var remaining =
-                timing.Deadline - timing.Clock.GetElapsedTime(0, timing.Clock.GetTimestamp());
-            // Core treats a negative linger as unbounded; an expired deadline lingers 0.
-            ((IRouterSocket)Socket)
-                .Options
-                .Linger = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        }
+        // Core treats a negative linger as unbounded; an expired deadline lingers 0.
+        if (ReplyGate.Remaining is { } remaining)
+            ((IRouterSocket)Socket).Options.Linger = remaining;
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(DetachReceiveFlowAsync).ConfigureAwait(false);
         await failures.CaptureAsync(Socket.DisposeAsync).ConfigureAwait(false);

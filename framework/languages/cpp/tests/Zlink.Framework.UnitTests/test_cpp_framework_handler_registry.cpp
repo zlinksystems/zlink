@@ -591,7 +591,7 @@ int verify_dispatch_instance_lifetime ()
     return 0;
 }
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     if (const int lifetime = verify_dispatch_instance_lifetime (); lifetime != 0) {

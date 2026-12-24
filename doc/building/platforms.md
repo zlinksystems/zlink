@@ -7,8 +7,10 @@
 | Platform | Architecture | Status |
 |----------|:------------:|:------:|
 | Linux | x64, ARM64 | Stable |
-| macOS | x64, ARM64 | Stable |
-| Windows | x64, ARM64 | Stable |
+| macOS | ARM64 | Stable |
+| Windows | x64 | Stable |
+
+macOS x64 (Intel) and Windows ARM64 are not supported.
 
 ## 2. Compiler Requirements
 

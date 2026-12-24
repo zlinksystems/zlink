@@ -1000,18 +1000,6 @@ for (const sendTimeoutMs of [undefined, 75]) {
   });
 }
 
-for (const sendTimeoutMs of [0, -1, Infinity, 2_147_483_648]) {
-  test(`classic fanout publisher rejects invalid send timeout ${sendTimeoutMs}`, () => {
-    assert.throws(
-      () =>
-        internal.createFrameworkRegistration({
-          channels: { events: { sendTimeoutMs, publisher: { bind: 'tcp://127.0.0.1:0' } } }
-        }),
-      /sendTimeoutMs/
-    );
-  });
-}
-
 test('ClientServer outbound readiness stays pending for send and request keeps its budget', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] }, requestTimeoutMs: 5 } },

@@ -7,6 +7,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
+#include "../support/offload_executor_test_access.hpp"
 
 #include <array>
 #include <atomic>
@@ -39,52 +40,21 @@ extern "C" void __wrap__ZNSt18condition_variable10notify_oneEv (std::condition_v
 }
 #endif
 
-namespace zlink::framework::runtime
-{
-struct offload_executor_test_access_t
-{
-    static std::size_t idle (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        return [&] {
-            std::size_t n = 0;
-            for (auto *w = executor._idle_head; w; w = w->next_idle)
-                ++n;
-            return n;
-        }();
-    }
-    static bool stopping (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        return executor._stopping;
-    }
-    static void wake_workers (offload_executor_t &executor) { executor.wake_workers (); }
-    static void wake_assigned_workers (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        for (const auto &worker : executor._workers)
-            if (worker->assignment)
-                worker->ready.notify_one ();
-    }
-    // Puts a thread that ends with `release` in place of the retired worker's own thread, so the
-    // join of that worker blocks. Blocking the worker's own exit instead would need a thread_local
-    // destructor, and Windows starts no other thread while one of those runs.
-    static void hold_retired_worker_join (offload_executor_t &executor,
-                                          std::shared_future<void> release)
-    {
-        std::thread finished ([release] { release.wait (); });
-        {
-            std::lock_guard lock (executor._mutex);
-            assert (executor._workers.size () == executor._live_workers + 1);
-            executor._workers.back ()->thread.swap (finished);
-        }
-        finished.join ();
-    }
-};
-}
-
 namespace
 {
+// Puts a thread that ends with `release` in place of the retired worker's own thread, so the
+// join of that worker blocks. Blocking the worker's own exit instead would need a thread_local
+// destructor, and Windows starts no other thread while one of those runs.
+void hold_retired_worker_join (rt::offload_executor_t &executor, std::shared_future<void> release)
+{
+    std::thread thread ([release] { release.wait (); });
+    const bool swapped =
+      rt::offload_executor_test_access_t::swap_retired_worker_thread (executor, thread);
+    assert (swapped);
+    (void) swapped;
+    thread.join ();
+}
+
 // Names the waiting line: every case shares these helpers and one process.
 void require_in_time (bool in_time, const std::source_location &caller)
 {
@@ -929,8 +899,7 @@ void retired_worker_join_does_not_block_mutex ()
     await ([&] { return executor.live_worker_count () == 1; });
 
     std::promise<void> release_join;
-    rt::offload_executor_test_access_t::hold_retired_worker_join (
-      executor, release_join.get_future ().share ());
+    hold_retired_worker_join (executor, release_join.get_future ().share ());
 
     // The other worker has been busy all along, so this submission starts a worker and joins the
     // retired one.

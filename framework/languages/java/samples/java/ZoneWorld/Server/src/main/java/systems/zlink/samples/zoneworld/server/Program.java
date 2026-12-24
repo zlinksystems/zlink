@@ -170,9 +170,6 @@ public final class Program {
                                     topology.is("zone")
                                             ? ZoneWorldNames.ZONE_ROUTING_ID_PREFIX
                                             : "zoneworld-" + topology.role());
-            if (topology.meshAdvertiseHost() != null && !topology.meshAdvertiseHost().isBlank()) {
-                mesh.setAdvertiseHost(topology.meshAdvertiseHost());
-            }
 
             if (topology.is("gateway")) {
                 mesh.objects().client();

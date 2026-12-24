@@ -264,8 +264,7 @@ TEST (AutoConnectSyncTest, ReconcileStopsBeforeTouchingActiveAfterTargetCompleti
 {
     for (int operation : {0, 1, 2}) {
         production_auto_fixture_t fixture;
-        location_auto_connect_test_access_t::check_stop_between_targets (fixture.service,
-                                                                         operation);
+        check_stop_between_targets (fixture.service, operation);
     }
 }
 
@@ -275,8 +274,7 @@ TEST (AutoConnectSyncTest, StopDisconnectsConnectCompletedWhileStopIsPending)
     location_runtime_t runtime (store, {}, "auto-connect-stop");
     production_auto_fixture_t fixture;
     detail::route_channel_runtime_t route ("l4-mesh");
-    location_auto_connect_test_access_t::check_stop_after_pending_connect (fixture.service, runtime,
-                                                                           route);
+    check_stop_after_pending_connect (fixture.service, runtime, route);
 }
 
 TEST (AutoConnectSyncTest, StopTimeoutLeavesPendingLoopToDisconnectTargets)
@@ -291,8 +289,8 @@ TEST (AutoConnectSyncTest, StopTimeoutLeavesPendingLoopToDisconnectTargets)
         detail::route_channel_runtime_t route ("l4-mesh");
         auto release = std::make_shared<task_completion_source_t<void>> ();
         auto disconnects = std::make_shared<std::map<std::string, unsigned>> ();
-        auto finished = location_auto_connect_test_access_t::start_timeout_probe (
-          fixture.service, runtime, route, release, operation, disconnects);
+        auto finished =
+          start_timeout_probe (fixture.service, runtime, route, release, operation, disconnects);
         fixture.service.stop ();
         try {
             fixture.failures->rethrow_if_failed ();
@@ -354,8 +352,7 @@ TEST (AutoConnectSyncTest, StopTimeoutStopsIndependentLocationRuntimesAndDrainsL
       fanout_runtime, listener_statuses);
     detail::route_channel_runtime_t route ("l4-mesh");
     auto release = std::make_shared<task_completion_source_t<void>> ();
-    auto finished = location_auto_connect_test_access_t::start_timeout_probe (service, locations,
-                                                                              route, release, 0);
+    auto finished = start_timeout_probe (service, locations, route, release, 0);
 
     service.stop ();
 
@@ -406,8 +403,7 @@ TEST (AutoConnectSyncTest, DestructorDrainsPendingLoopAfterStopTimeout)
       failures, builder.message_bus (), std::vector<channel_snapshot_t>{}, handlers, serializers,
       [] { return framework_runtime_state_t::serving; });
     auto release = std::make_shared<task_completion_source_t<void>> ();
-    auto finished = location_auto_connect_test_access_t::start_timeout_probe (*service, runtime,
-                                                                              route, release, 0);
+    auto finished = start_timeout_probe (*service, runtime, route, release, 0);
     service->stop ();
     std::promise<void> destructor_stopping;
     auto destroying = std::async (std::launch::async, [&] {

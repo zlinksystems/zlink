@@ -500,8 +500,9 @@ Player Actor cleanup after the game ends runs in a separate order.
    Entry Spot's `onJoinedActor`.
 6. The Entry Spot's `onJoinedActor` or an Entry Spot handler checks the actor's destroy mark and
    calls `destroyActor` on the Entry Spot context.
-7. `destroyActor` doesn't call `onLeaveActor` or any other lifecycle callback — it cleans up the
-   actor object, native actor ref, framework registry, and bound session binding.
+7. `destroyActor` returns once the destroy is accepted. The cleanup of the actor object, native actor ref,
+   framework registry, and bound session binding follows, without a call to `onLeaveActor` or any other
+   lifecycle callback.
 8. A duplicate destroy or reentrant destroy on the same actor must be a successful no-op, and must
    not call a lifecycle callback again.
 
@@ -519,8 +520,8 @@ Player Actor cleanup after the game ends runs in a separate order.
    handled idempotently so the same result converges even if the same callback runs again.
 4. The Framework moves the Actor to the Entry Spot and calls the join callback.
 5. The Entry Spot checks the mark and then calls the public destroy operation.
-6. Destroy cleans up the Actor registry, native ref, and binding, but doesn't call the leave
-   callback again.
+6. Destroy returns once it is accepted. The cleanup of the Actor registry, native ref, and binding
+   follows, and the leave callback isn't called again.
 
 This flow uses the destroy operation that takes the Actor instance the Entry Spot context currently
 holds. The caller doesn't expect this operation's return value to be the `false` result of an exact
@@ -678,7 +679,7 @@ zero-padded.
 | The observer writes no record | `bingo-record reported actor=observer` | 0 |
 | The actor left the room | `bingo-lifecycle room-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
 | The actor left the Entry Spot | `bingo-lifecycle entry-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
-| Destroy completed after the Entry Spot return | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
+| The Actor was confirmed as being destroyed after the Entry Spot return | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
 | The observer is not destroyed | `bingo-lifecycle entry-destroy-complete actor=observer` | 0 |
 | Disconnect did not destroy the actor | `bingo-lifecycle session-disconnect actor=<ActorId> destroy=false` | `player-1` 1, `player-2` 1 |
 
@@ -716,7 +717,7 @@ That language's Bingo sample is considered complete once all of the following co
 - Logical Multicast publish success isn't interpreted as subscriber processing success — it's
   confirmed via observer notify.
 - Disconnect only starts binding cleanup and doesn't directly execute Actor destroy or room leave.
-- After the game ends, the result report, Entry Spot return, and Actor destroy complete in the
+- After the game ends, the result report, Entry Spot return, and acceptance of the Actor destroy happen in the
   defined order.
 - Every payload and ordering assertion in the client self-check passes.
 - The runner confirms readiness, Redis lifecycle, and both completion markers, and passes every

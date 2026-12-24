@@ -4,9 +4,10 @@ name: Framework C++ main verify
 # Framework C++ run (#6699). This workflow runs it for main. The paths
 # are the inputs of the Linux job (sources, wire, spec and sample files the tests read,
 # fixtures, and the CI scripts and actions it calls); Windows-only inputs are left out.
-# The run is on refs/heads/main, so a successful job also saves the main sccache and
-# vcpkg caches (.github/actions/main-cache), and branch runs restore a cache that
-# follows main.
+# The run is on refs/heads/main, so a successful job also saves the main vcpkg cache
+# (.github/actions/main-cache), and branch runs restore a cache that follows main. The
+# compiler outputs are saved there only from a GitHub-hosted runner; a self-hosted
+# machine keeps them on its own disk (framework-cpp.yml).
 on:
   workflow_dispatch:
 
@@ -20,6 +21,10 @@ concurrency:
 
 jobs:
   verify:
+    # The called workflow deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
     uses: ./.github/workflows/framework-cpp.yml
     with:
       queue_checks_only: true

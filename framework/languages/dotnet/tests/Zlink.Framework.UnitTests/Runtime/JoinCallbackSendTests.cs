@@ -126,6 +126,9 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseTargetLifecycle.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
         transport.ReleasePrepareCall.SetResult();
+        // Both nodes also compare the Join deadline with the real UTC time.
+        var clock = new ControllableTimeProvider(DateTimeOffset.UtcNow);
+        var joinTimeout = TimeSpan.FromSeconds(15);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
@@ -134,7 +137,9 @@ public sealed class JoinCallbackSendTests
             store,
             relocationStore,
             registerTargetSpot: false,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            timeProvider: clock,
+            locationTimeProvider: TimeProvider.System
         );
         var actorId = $"join-preserve-session-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -161,7 +166,9 @@ public sealed class JoinCallbackSendTests
             store,
             relocationStore,
             registerTargetSpot: true,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            timeProvider: clock,
+            locationTimeProvider: TimeProvider.System
         );
         var spot = await source
             .Services.GetRequiredService<IZLinkSpotManager>()
@@ -173,10 +180,7 @@ public sealed class JoinCallbackSendTests
         {
             _ = await source
                 .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(
-                    actorId,
-                    new BeginBehaviorJoin(spot.Spot.SpotId, TimeSpan.FromSeconds(2))
-                )
+                .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId, joinTimeout))
                 .Async<BehaviorAck>();
             await transport.CutoverSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var handoffId = transport.RelocationId.ToString("N");
@@ -184,6 +188,7 @@ public sealed class JoinCallbackSendTests
             // Keep CUTOVER pending until this Join's deadline makes the source
             // execute its own Preserve fence. A foreign Preserve is not its terminal.
             var barrier = state.ReserveHandoffRestoreBarrier();
+            clock.Advance(joinTimeout);
             using var drained = await barrier
                 .ClaimAsync()
                 .AsTask()

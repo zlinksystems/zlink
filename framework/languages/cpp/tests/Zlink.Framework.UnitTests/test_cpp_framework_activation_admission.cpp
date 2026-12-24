@@ -142,7 +142,7 @@ void relocation_target_restore_holds_admission_until_commit_or_abort ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     relocation_target_restore_holds_admission_until_commit_or_abort ();

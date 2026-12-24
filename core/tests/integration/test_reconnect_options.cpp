@@ -22,6 +22,9 @@ void expect_monitor_sequence (test_monitor_probe_t *probe_,
         TEST_ASSERT_EQUAL_UINT64 (expected_[i], test_monitor_probe_event_at (probe_, i));
 }
 
+// A send that ignores DONTWAIT or its 40 ms SNDTIMEO takes the default 1,000 ms.
+const long send_return_limit_ms = 500;
+
 void make_rid (const char *value_, zlink_routing_id_t *out_)
 {
     memset (out_, 0, sizeof (*out_));
@@ -91,7 +94,7 @@ void reconnect_default ()
       ZLINK_EVENT_DISCONNECTED,    ZLINK_EVENT_CONNECTION_READY, ZLINK_EVENT_CONNECT_RETRIED};
     expect_monitor_sequence (&probe, disconnect_events,
                              sizeof (disconnect_events) / sizeof (disconnect_events[0]), 3000);
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (&probe, 6, 2000));
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (&probe, 6, SETTLE_TIME));
 
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close_zero_linger (sub);
@@ -102,7 +105,7 @@ void reconnect_success ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *pub = test_context_socket (ZLINK_SOCKET_PUB);
-    test_bind (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    test_bind_own_port (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
 
     void *sub = test_context_socket (ZLINK_SOCKET_SUB);
     test_monitor_probe_t probe;
@@ -178,7 +181,7 @@ void blocking_directed_send_absorbs_short_active_router_disconnect ()
     configure_send_timeout (client, 500);
 
     char endpoint[MAX_SOCKET_STRING];
-    test_bind (server, "tcp://127.0.0.1:0", endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
 
     zlink_routing_id_t rid;
@@ -246,7 +249,7 @@ void blocking_directed_send_waits_for_detached_router_rid ()
     const long elapsed_ms = elapsed_ms_since (start);
     TEST_ASSERT_TRUE_MESSAGE (elapsed_ms >= 20,
                               "blocking send should wait for the same logical RID");
-    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < 200,
+    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < send_return_limit_ms,
                               "blocking send should stop at its SNDTIMEO snapshot");
 
     test_context_socket_close_zero_linger (router);
@@ -269,7 +272,8 @@ void dontwait_directed_send_does_not_wait ()
     TEST_ASSERT_EQUAL_INT (-1,
                            test_stream_send_bytes (router, &rid, "dontwait", 8, ZLINK_DONTWAIT));
     const long elapsed_ms = elapsed_ms_since (start);
-    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < 100, "DONTWAIT should not consume retry budget");
+    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < send_return_limit_ms,
+                              "DONTWAIT should not consume retry budget");
 
     test_context_socket_close_zero_linger (router);
 }
@@ -296,7 +300,7 @@ void blocking_directed_send_waits_for_unknown_rid ()
     const long elapsed_ms = elapsed_ms_since (start);
     TEST_ASSERT_TRUE_MESSAGE (elapsed_ms >= 20,
                               "blocking send should wait for the logical RID");
-    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < 200,
+    TEST_ASSERT_TRUE_MESSAGE (elapsed_ms < send_return_limit_ms,
                               "blocking send should stop at its SNDTIMEO snapshot");
 
     test_context_socket_close_zero_linger (router);

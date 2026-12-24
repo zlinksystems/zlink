@@ -126,15 +126,6 @@ final class ZLinkStreamSessionContextStateTest {
     }
 
     @Test
-    void replyHeaderCanBeClaimedOnlyOnce() {
-        ZLinkStreamSessionContextState context = context(new AtomicInteger());
-        ZLinkStreamHeader request = new ZLinkStreamHeader("Request", Map.of(), Optional.of(7L));
-
-        assertTrue(context.claimReplyHeader(request));
-        assertFalse(context.claimReplyHeader(request));
-    }
-
-    @Test
     void concurrentReplyClaimsHaveExactlyOneWinner() throws Exception {
         for (int iteration = 0; iteration < 100; iteration++) {
             ZLinkStreamSessionContextState context = context(new AtomicInteger());

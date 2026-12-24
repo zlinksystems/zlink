@@ -5,6 +5,7 @@ const { randomInt, randomUUID } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { BindResult } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
@@ -186,7 +187,7 @@ test(
       assert.ok(shared, 'no available port outside the ephemeral range');
       const descriptorStore = game.host.locationOwner.currentStores.locationStore;
       let previous;
-      const restarts = process.env.ZLINK_NODE_FIXED_RID_RESTARTS === '40' ? 40 : 12;
+      const restarts = repeatCount(12);
       for (let iteration = 0; iteration <= restarts; iteration++) {
         if (iteration > 0) shared = await start('shared', bind);
         const generation = shared.node.status().lifecycleGeneration;

@@ -32,4 +32,4 @@ echo "[cpp-samples] build"
 cmake --build "${BUILD_DIR}" --parallel "${ZLINK_BUILD_JOBS:-$(nproc)}"
 
 echo "[cpp-samples] run sample smoke tests"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure -L sample-smoke
+ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error -L sample-smoke

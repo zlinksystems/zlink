@@ -1,7 +1,10 @@
 package systems.zlink.samples.kotlin.shoppingmall.server.commerceapi
 
+import kotlinx.coroutines.delay
 import org.springframework.stereotype.Component
 import systems.zlink.framework.channels.ZLinkRouteClient
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.kotlin.await
 import systems.zlink.framework.kotlin.kotlin
 import systems.zlink.framework.kotlin.requestToSpot
@@ -26,7 +29,7 @@ class OrderWorkflowRouter(private val routes: ZLinkRouteClient) {
     private val kotlinRoutes = routes.kotlin()
 
     suspend fun startWorkflow(command: StartOrderWorkflowReq): OrderState =
-        request<StartOrderWorkflowRes>(command.orderId, command).state
+        requestWorkflow<StartOrderWorkflowRes>(command.orderId, command).state
 
     suspend fun prepareInventoryReserved(
         command: StartOrderWorkflowReq
@@ -34,10 +37,40 @@ class OrderWorkflowRouter(private val routes: ZLinkRouteClient) {
         request<PrepareInventoryReservedRes>(command.orderId, PrepareInventoryReservedReq(command))
 
     suspend fun continueWorkflow(orderId: String): OrderState =
-        request<ContinueOrderWorkflowRes>(orderId, ContinueOrderWorkflowReq(orderId)).state
+        requestWorkflow<ContinueOrderWorkflowRes>(orderId, ContinueOrderWorkflowReq(orderId)).state
 
     suspend fun rebuildProjection(orderId: String): OrderState =
-        request<RebuildOrderProjectionRes>(orderId, RebuildOrderProjectionReq(orderId)).state
+        requestWorkflow<RebuildOrderProjectionRes>(orderId, RebuildOrderProjectionReq(orderId))
+            .state
+
+    /**
+     * Requests an order's workflow, and requests once more when the first request ends with
+     * Unavailable or ShuttingDown: the chosen node had just finished draining, or the other
+     * CommerceApi started the same order first. The second request carries the same payload, so the
+     * workflow doesn't record the order twice.
+     */
+    private suspend inline fun <reified TReply : Any> requestWorkflow(
+        orderId: String,
+        payload: Any,
+    ): TReply {
+        try {
+            return request(orderId, payload)
+        } catch (error: ZLinkFrameworkException) {
+            val kind = error.kind()
+            if (
+                kind != ZLinkFrameworkErrorKind.UNAVAILABLE &&
+                    kind != ZLinkFrameworkErrorKind.SHUTTING_DOWN
+            ) {
+                throw error
+            }
+            println(
+                "shoppingmall-order requested-again order=$orderId " +
+                    "request=${payload.javaClass.simpleName} kind=$kind"
+            )
+        }
+        delay(SampleTimings.WorkflowRetryDelay.toMillis())
+        return request(orderId, payload)
+    }
 
     // --8<-- [start:doc-sm-api-request]
     private suspend inline fun <reified TReply : Any> request(

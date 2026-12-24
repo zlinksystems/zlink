@@ -150,7 +150,7 @@ void test_instance_spot_request_identity (test_context_t &test)
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     fw::completion_owner_t completion_owner;
     test_context_t test;

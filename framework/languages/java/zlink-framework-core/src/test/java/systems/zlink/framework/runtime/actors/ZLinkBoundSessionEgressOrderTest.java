@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -18,6 +16,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.*;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -26,12 +25,12 @@ import java.util.concurrent.*;
 
 final class ZLinkBoundSessionEgressOrderTest {
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void replyRegistersBeforeTheNextTurnClosesEvenWhenDispatchPublicationIsHeld() throws Exception {
         exercise(false);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void pushRegistersBeforeTheNextTurnClosesWithoutWaitingForTransport() throws Exception {
         exercise(true);
     }

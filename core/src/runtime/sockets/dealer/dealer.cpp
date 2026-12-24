@@ -430,6 +430,18 @@ int zlink::dealer_t::xrecv_pipe (msg_t *msg_, pipe_t **pipe_out_)
     return recvpipe (msg_, pipe_out_);
 }
 
+zlink::pipe_t *zlink::dealer_t::xopen_record_source ()
+{
+    return _fq.open_record_source ();
+}
+
+void zlink::dealer_t::xend_record ()
+{
+    pipe_t *const source = _fq.open_record_source ();
+    _fq.end_record ();
+    reclassify_head_after_record (source);
+}
+
 bool zlink::dealer_t::xhas_in ()
 {
     return _fq.has_in ();
@@ -512,12 +524,16 @@ int zlink::dealer_t::recvpipe (msg_t *msg_, pipe_t **pipe_)
     const int rc = _fq.recvpipe (msg_, &source);
     if (pipe_)
         *pipe_ = rc == 0 ? source : NULL;
-    if (rc == 0 && source
-        && (msg_->flags () & msg_t::more) == 0
-        && private_inbound_possible ()
-        && !public_part_receive_delivery_hold_active ())
-        (void) reclassify_transport_pair_application_head (source);
+    if (rc == 0 && (msg_->flags () & msg_t::more) == 0)
+        reclassify_head_after_record (source);
     return rc;
+}
+
+void zlink::dealer_t::reclassify_head_after_record (pipe_t *source_)
+{
+    if (source_ && private_inbound_possible ()
+        && !public_part_receive_delivery_hold_active ())
+        (void) reclassify_transport_pair_application_head (source_);
 }
 
 int zlink::dealer_t::apply_peer_weight (pipe_t *pipe_, uint32_t weight_)

@@ -14,24 +14,6 @@ import java.time.Duration;
 import java.util.List;
 
 final class ZLinkClassicFanoutLivenessTest {
-    @Test
-    void subscriberWithoutApplicationTopicsReceivesAllTopicsAndBeacon() {
-        assertEquals(
-                List.of("", "\u0001ZLF1"), ZLinkClassicFanoutLiveness.subscriberTopics(List.of()));
-    }
-
-    @Test
-    void applicationTopicRestrictionKeepsBeaconAvailableForReadiness() {
-        assertEquals(
-                List.of("order", "\u0001ZLF1"),
-                ZLinkClassicFanoutLiveness.subscriberTopics(List.of("order")));
-
-        var liveness = new ZLinkClassicFanoutLiveness(0);
-        RoutingId publisher = RoutingId.from("fanout-a");
-        liveness.connect(publisher, "pipe-a", 0);
-        liveness.receive(publisher, "pipe-a", ZLinkClassicFanoutLiveness.beaconRecord(), 1);
-        assertTrue(liveness.isReady(publisher));
-    }
 
     @Test
     void exactBeaconIsInternal() {

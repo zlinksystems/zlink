@@ -13,22 +13,10 @@
 #include "runtime_failure_fixture.hpp"
 #include "scope_exit.hpp"
 #include "stateful_ingress_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include <atomic>
 #include <barrier>
 #include <future>
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static std::weak_ptr<mesh::service_mailbox_claim_t>
-    claim_of (const mailbox_callback_t &callback)
-    {
-        const auto *settlement = std::get_if<mesh::service_mailbox_settlement_t> (&callback._value);
-        return settlement ? settlement->_claim : std::weak_ptr<mesh::service_mailbox_claim_t>{};
-    }
-};
-}
 
 namespace
 {

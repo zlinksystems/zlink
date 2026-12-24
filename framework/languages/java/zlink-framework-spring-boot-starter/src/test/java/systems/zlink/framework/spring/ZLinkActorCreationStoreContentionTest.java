@@ -199,8 +199,11 @@ final class ZLinkActorCreationStoreContentionTest {
                 () ->
                         options -> {
                             options.addLocationStore(store);
+                            // The fixed RID claim (MeshNode §3.3) ends on the next renewal.
                             options.configureLocations()
                                     .setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+                            options.configureLocations()
+                                    .setOwnerLeaseRenewInterval(Duration.ofMillis(100));
                             var node = options.addRouteMesh(mesh);
                             node.listen("inproc://creation-contention-" + UUID.randomUUID())
                                     .setRoutingId(rid);

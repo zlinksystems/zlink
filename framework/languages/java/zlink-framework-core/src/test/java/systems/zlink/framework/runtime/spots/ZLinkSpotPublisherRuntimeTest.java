@@ -335,33 +335,6 @@ final class ZLinkSpotPublisherRuntimeTest {
     }
 
     @Test
-    void cancellationAfterCommitDoesNotReplaceTheCorePublishResult() throws Exception {
-        CountDownLatch committed = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicInteger coreCalls = new AtomicInteger();
-        ZLinkSpotPublisherRuntime runtime =
-                runtime(
-                        () -> {
-                            coreCalls.incrementAndGet();
-                            committed.countDown();
-                            await(release);
-                        });
-        try (runtime) {
-            CompletableFuture<ZLinkOneWayPublishAdmission> result = submit(runtime, "committed");
-            assertTrue(committed.await(1, TimeUnit.SECONDS));
-
-            assertFalse(result.cancel(false));
-            assertTrue(result.isDone());
-            assertEquals(0, result.join().status());
-            release.countDown();
-
-            assertEquals(1, coreCalls.get());
-        } finally {
-            release.countDown();
-        }
-    }
-
-    @Test
     void shutdownAfterCommitDoesNotReplaceTheCorePublishResult() throws Exception {
         CountDownLatch committed = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -377,6 +350,8 @@ final class ZLinkSpotPublisherRuntimeTest {
             CompletableFuture<ZLinkOneWayPublishAdmission> result = submit(runtime, "committed");
             assertTrue(committed.await(1, TimeUnit.SECONDS));
             assertTrue(result.isDone());
+            assertEquals(0, result.join().status());
+            assertFalse(result.cancel(false));
             assertEquals(0, result.join().status());
 
             runtime.close();
@@ -395,12 +370,12 @@ final class ZLinkSpotPublisherRuntimeTest {
         CountDownLatch started = new CountDownLatch(workerCount);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger coreCalls = new AtomicInteger();
-        CountDownLatch queuedStarted = new CountDownLatch(1);
+        CountDownLatch everyPublishStarted = new CountDownLatch(1);
         ZLinkSpotPublisherRuntime runtime =
                 runtime(
                         () -> {
-                            if (coreCalls.incrementAndGet() == workerCount + 1) {
-                                queuedStarted.countDown();
+                            if (coreCalls.incrementAndGet() == workerCount + 3) {
+                                everyPublishStarted.countDown();
                             }
                             started.countDown();
                             await(release);
@@ -413,45 +388,17 @@ final class ZLinkSpotPublisherRuntimeTest {
             assertTrue(started.await(2, TimeUnit.SECONDS));
 
             CompletableFuture<ZLinkOneWayPublishAdmission> queued = submit(runtime, "queued");
+            CompletableFuture<ZLinkOneWayPublishAdmission> next = submit(runtime, "next");
             assertFalse(queued.isDone());
+            assertFalse(next.isDone());
             assertEquals(workerCount, coreCalls.get());
             release.countDown();
             committed.forEach(CompletableFuture::join);
             assertEquals(0, queued.join().status());
-            assertTrue(queuedStarted.await(2, TimeUnit.SECONDS));
-            assertEquals(workerCount + 1, coreCalls.get());
-        } finally {
-            release.countDown();
-        }
-    }
-
-    @Test
-    void queuedPublishesWaitBeyondThreeSecondsAndRecover() throws Exception {
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ZLinkSpotPublisherRuntime runtime =
-                runtime(
-                        () -> {
-                            started.countDown();
-                            await(release);
-                        },
-                        1);
-        List<CompletableFuture<ZLinkOneWayPublishAdmission>> pending = new ArrayList<>();
-        try (runtime) {
-            pending.add(submit(runtime, "worker"));
-            assertTrue(started.await(1, TimeUnit.SECONDS));
-            pending.add(submit(runtime, "handoff-worker"));
-
-            pending.add(submit(runtime, "another-pending"));
-            Thread.sleep(3100);
-            assertFalse(pending.get(1).isDone());
-            assertFalse(pending.get(2).isDone());
-
-            release.countDown();
-            for (CompletableFuture<ZLinkOneWayPublishAdmission> result : pending) {
-                result.get(2, TimeUnit.SECONDS);
-            }
+            assertEquals(0, next.get(2, TimeUnit.SECONDS).status());
             assertEquals(0, submit(runtime, "recovered").get(2, TimeUnit.SECONDS).status());
+            assertTrue(everyPublishStarted.await(2, TimeUnit.SECONDS));
+            assertEquals(workerCount + 3, coreCalls.get());
         } finally {
             release.countDown();
         }

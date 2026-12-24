@@ -178,6 +178,16 @@ def remove_artifacts(build: Path, targets: list[dict]) -> int:
     return removed
 
 
+def objects_of(targets: list[dict], executables: set[str]) -> list[dict]:
+    """The OBJECT libraries that only these executables use: the tests they hold."""
+    users: dict[str, set[str]] = {}
+    for target in targets:
+        for dependency in target.get("dependencies", []):
+            users.setdefault(dependency["id"], set()).add(target["id"])
+    return [t for t in targets if t["type"] == "OBJECT_LIBRARY"
+            and t["id"] in users and users[t["id"]] <= executables]
+
+
 def coverage(junit: Path, expected: list[str]) -> list[str]:
     try:
         actual = [case.get("name") for case in ET.parse(junit).getroot().iter("testcase")]
@@ -206,8 +216,10 @@ def run(args, results: list[dict]) -> None:
     print(f"SHARD PLAN {args.suite}: tests={len(tests)} shards={len(shards)} "
           f"target_limit={args.shard_size}", flush=True)
     disk("before-libraries", build)
+    # The libraries build the OBJECT libraries they contain. The remaining ones are
+    # tests, which their executable builds in its own shard.
     libraries = [t["name"] for t in targets if t["type"] in {
-        "STATIC_LIBRARY", "SHARED_LIBRARY", "MODULE_LIBRARY", "OBJECT_LIBRARY"
+        "STATIC_LIBRARY", "SHARED_LIBRARY", "MODULE_LIBRARY"
     }]
     library_log = args.log_dir / f"{args.suite}.libraries.build.log"
     code = build_targets(build, libraries, args.parallel, library_log)
@@ -244,7 +256,8 @@ def run(args, results: list[dict]) -> None:
                 results.append({"test": f"{args.suite}::coverage::shard-{index:03d}",
                                 "returncode": 1, "assertions": errors})
         finally:
-            removed = remove_artifacts(build, selected)
+            removed = remove_artifacts(
+                build, selected + objects_of(targets, shard["targets"]))
             print(f"SHARD CLEANUP {stem} removed_bytes={removed}", flush=True)
             disk(f"{stem} after-cleanup", build)
 

@@ -9,6 +9,7 @@
 #include <zlink/framework/contracts/channels/call.hpp>
 #include "../support/allocation_counter.hpp"
 #include "scope_exit.hpp"
+#include "../support/offload_executor_test_access.hpp"
 
 #include <atomic>
 #include <future>
@@ -38,96 +39,18 @@ namespace rt = zlink::framework::runtime;
 namespace mesh = rt::mesh;
 using namespace std::chrono_literals;
 
-namespace zlink::framework::runtime
-{
-struct offload_executor_test_access_t
-{
-    using worker_t = offload_executor_t::worker_t;
-    static std::size_t idle (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        return [&] {
-            std::size_t n = 0;
-            for (auto *w = executor._idle_head; w; w = w->next_idle)
-                ++n;
-            return n;
-        }();
-    }
-    static bool receiving (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        for (const auto &worker : executor._workers) {
-            if (worker->thread.get_id () == std::this_thread::get_id ())
-                return worker->assignment
-                       && std::holds_alternative<std::shared_ptr<offload_executor_t::role_t>> (
-                         worker->assignment->work);
-        }
-        return false;
-    }
-    static auto lock (offload_executor_t &executor) { return std::unique_lock (executor._mutex); }
-    static std::size_t roles (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        return executor._role_active;
-    }
-#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
-    static void observe_attempts (offload_executor_t &executor)
-    {
-        observed_attempts = 0;
-        observed_mutex = executor._mutex.native_handle ();
-    }
-#endif
-    static bool stopping (offload_executor_t &executor)
-    {
-        std::lock_guard lock (executor._mutex);
-        return executor._stopping;
-    }
-    // Slots without running threads let the test hold the successor before its
-    // first instruction, and exercise reservation/stop/mutex boundaries exactly.
-    struct placement_t
-    {
-        offload_executor_t executor{0, 1, 0ms};
-        std::shared_ptr<worker_t> receiver = std::make_shared<worker_t> ();
-        std::shared_ptr<worker_t> successor = std::make_shared<worker_t> ();
-        explicit placement_t (std::shared_ptr<offload_executor_t::role_t> role)
-        {
-            receiver->assignment.emplace (
-              offload_executor_t::work_item_t{std::move (role), std::nullopt});
-            executor._active = executor._role_active = 1;
-            executor.add_idle_locked (*successor);
-        }
-        ~placement_t ()
-        {
-            executor._idle_head = nullptr;
-            executor._queue.clear ();
-            receiver->assignment.reset ();
-            successor->assignment.reset ();
-            executor._active = executor._role_active = 0;
-        }
-        void queue (std::function<void ()> work = [] {})
-        {
-            executor._queue.push_back ({std::move (work), std::nullopt});
-        }
-        bool handoff () { return !!executor.try_handoff (*receiver); }
-        void no_idle () { executor.remove_idle_locked (*successor); }
-        void stop () { executor._stopping = true; }
-        auto lock () { return std::unique_lock (executor._mutex); }
-        std::size_t active () const { return executor._active; }
-        std::size_t roles () const { return executor._role_active; }
-        std::size_t queued () const { return executor._queue.size (); }
-        bool role_preserved () const
-        {
-            return receiver->assignment
-                   && std::holds_alternative<std::shared_ptr<offload_executor_t::role_t>> (
-                     receiver->assignment->work);
-        }
-    };
-};
-}
-
 namespace
 {
 using access_t = rt::offload_executor_test_access_t;
+
+#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
+void observe_attempts (rt::offload_executor_t &executor)
+{
+    observed_attempts = 0;
+    observed_mutex = access_t::mutex (executor).native_handle ();
+}
+#endif
+
 struct role_t final : rt::offload_executor_t::role_t
 {
     std::function<bool ()> receive = [] { return false; };
@@ -422,7 +345,7 @@ TEST (ReceiveRoleHandoff, T02EmptyRotationReturnsBeforeMutexRelease)
     };
     ASSERT_TRUE (executor.start_role (role));
     ASSERT_EQ (std::future_status::ready, published.wait_for (5s));
-    auto lock = access_t::lock (executor);
+    auto lock = std::unique_lock (access_t::mutex (executor));
     release_publication.set_value ();
     const auto returned_before_release = next.wait_for (5s);
     lock.unlock ();
@@ -437,7 +360,7 @@ TEST (ReceiveRoleHandoff, T03RotationHasOneReceiverAndOneAttempt)
     rt::offload_executor_t executor (3);
     ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 3; }));
 #ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
-    access_t::observe_attempts (executor);
+    observe_attempts (executor);
     const zlink::framework::test::scope_exit_t reset_observer ([] { observed_mutex = nullptr; });
 #endif
     mesh::service_mailbox_t mailbox;

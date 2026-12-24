@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/runtime_metric_contract.hpp"
@@ -366,7 +367,8 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       mutual_tls_services, mutual_tls_handlers, mutual_tls_serializers, mutual_tls_zlink);
     mutual_tls_options.add_stream_node ("mutual-tls-listener")
       .bind ("tls://127.0.0.1:0")
-      .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY, true)
+      .set_tls_server (zlink::framework::test::tls_certificate_file (),
+                       zlink::framework::test::tls_private_key_file (), true)
       .register_session ("mutual-tls-listener-session");
     mutual_tls_options.apply ();
     auto mutual_tls_provider = mutual_tls_services.build_provider ();

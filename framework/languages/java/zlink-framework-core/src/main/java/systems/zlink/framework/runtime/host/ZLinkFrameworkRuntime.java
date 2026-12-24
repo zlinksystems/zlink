@@ -25,8 +25,6 @@ import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
-import systems.zlink.framework.runtime.channels.ChannelKind;
-import systems.zlink.framework.runtime.channels.ChannelRegistration;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.channels.ZLinkMeshApplicationDispatcher;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -2862,16 +2860,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return registration.spotNodes().stream()
                 .filter(node -> node.actorFactories().containsKey(actorType))
                 .map(SpotNodeRegistration::meshName)
-                .findFirst()
-                .orElse(null);
-    }
-
-    static String transferRouteChannelName(
-            ZLinkFrameworkRegistration registration, String spotMeshName) {
-        return registration.channels().stream()
-                .filter(channel -> channel.kind() == ChannelKind.ROUTE_MESH)
-                .filter(channel -> channel.name().equals(spotMeshName))
-                .map(ChannelRegistration::name)
                 .findFirst()
                 .orElse(null);
     }

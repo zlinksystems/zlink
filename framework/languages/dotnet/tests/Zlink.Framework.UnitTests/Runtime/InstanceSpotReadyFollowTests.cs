@@ -43,7 +43,7 @@ public sealed class InstanceSpotReadyFollowTests
         var duration = scenario switch
         {
             "no-route" => TimeSpan.Zero,
-            "expired" => TimeSpan.FromSeconds(1),
+            "expired" => TimeSpan.FromMilliseconds(100),
             _ => TimeSpan.FromSeconds(30),
         };
         var locations = previous.Runtime.Registration.Locations.Options;
@@ -168,7 +168,6 @@ public sealed class InstanceSpotReadyFollowTests
                         hop: 1,
                         "wrong-fence"
                     );
-                    await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
                     Assert.Single(FindDrops());
                     Assert.DoesNotContain(marker, target.State.InstanceHandlerMarkers);
                 }
@@ -234,7 +233,6 @@ public sealed class InstanceSpotReadyFollowTests
                 hop: scenario == "hop-limit" ? (byte)8 : (byte)1,
                 marker
             );
-            await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
         }
         else if (!holdPublication)
         {
@@ -371,6 +369,10 @@ public sealed class InstanceSpotReadyFollowTests
             {
                 ZLinkMessageParts.DisposeAll(parts);
             }
+
+            // Admitted ends at the local send queue. Keep the socket open until the
+            // receiver has reported the drop.
+            await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
         }
 
         IReadOnlyList<Message> SignalParts(string payloadMarker) =>

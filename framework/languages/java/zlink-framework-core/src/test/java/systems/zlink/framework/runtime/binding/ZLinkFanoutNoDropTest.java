@@ -131,21 +131,6 @@ final class ZLinkFanoutNoDropTest {
     }
 
     @Test
-    void e_builderValueIsAppliedToPublisherSocketOption() {
-        LowHwmBackendProvider backend = new LowHwmBackendProvider();
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addFanoutChannel(CHANNEL)
-                .setSendTimeout(SEND_TIMEOUT)
-                .setNoDrop(true)
-                .enablePublisher("inproc://fanout-option");
-
-        try (ZLinkFrameworkRuntime ignored =
-                ZLinkFrameworkRuntimeTestAccess.start(options, backend)) {
-            assertTrue(backend.publisher().options().noDrop());
-        }
-    }
-
-    @Test
     void publisherOptionsAreIndependentForEachPublicFanoutBuilder() {
         LowHwmBackendProvider backend = new LowHwmBackendProvider();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();

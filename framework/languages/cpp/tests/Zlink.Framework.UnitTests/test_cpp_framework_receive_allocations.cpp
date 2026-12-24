@@ -12,6 +12,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
+#include "../support/client_server_location_runtime_test_access.hpp"
 #include <gtest/gtest.h>
 
 #include <array>
@@ -21,18 +22,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-
-namespace zlink::framework::runtime::client_server
-{
-struct client_server_location_runtime_test_access_t
-{
-    static auto drain (client_server_location_runtime_t &runtime,
-                       std::shared_ptr<raw_client_server_server_t> server)
-    {
-        return runtime.drain_server_owner (std::move (server), "receive");
-    }
-};
-} // namespace zlink::framework::runtime::client_server
 
 namespace
 {
@@ -376,8 +365,8 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
         bool completed = false;
         bool succeeded = false;
         auto work = [&] () -> boost::asio::awaitable<void> {
-            const auto result =
-              co_await cs::client_server_location_runtime_test_access_t::drain (runtime, server);
+            const auto result = co_await cs::client_server_location_runtime_test_access_t::drain (
+              runtime, server, "receive");
             completed = true;
             succeeded = static_cast<bool> (result);
         };

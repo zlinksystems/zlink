@@ -200,7 +200,7 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
     // from the received part. Decoding it adds only the reply owner that keeps
     // the parts and their payload view; it copies no header bytes.
     [Fact]
-    public void Direct_reply_decode_allocates_only_its_reply_owner()
+    public async Task Direct_reply_decode_allocates_only_its_reply_owner()
     {
         const ulong correlation = 41;
         var body = new byte[1024];
@@ -213,16 +213,20 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
         var closest = long.MaxValue;
         for (var sample = 0; sample < 12; sample++)
         {
-            long actual = 0;
-            long baseline = 0;
-            var collection = Collections();
-            for (var index = 0; index < Iterations; index++)
+            var window = await PerCallAllocation.MeasureWindowAsync(() =>
             {
-                actual += Decode();
-                baseline += Control();
-            }
-            if (collection != Collections())
+                long actual = 0;
+                long baseline = 0;
+                for (var index = 0; index < Iterations; index++)
+                {
+                    actual += Decode();
+                    baseline += Control();
+                }
+                return new ValueTask<(long Actual, long Baseline)>((actual, baseline));
+            });
+            if (!window.IsValid)
                 continue;
+            var (actual, baseline) = window.Value;
             output.WriteLine(
                 $"direct reply decode {actual / Iterations} B/op; reply owner control {baseline / Iterations} B/op"
             );
