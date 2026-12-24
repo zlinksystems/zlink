@@ -128,6 +128,7 @@
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
