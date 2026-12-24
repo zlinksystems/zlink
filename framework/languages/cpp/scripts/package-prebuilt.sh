@@ -423,6 +423,16 @@ if(NOT TARGET protobuf::protoc)
 endif()
 CMAKE
 done
+# CMakeDeps gives the include folders and libraries to applications of the deployed configuration
+# only. The archive has one configuration, so it serves the Debug and RelWithDebInfo ones too.
+"$python_command" - "$prefix/cmake" <<'PY'
+import pathlib
+import sys
+
+for config in pathlib.Path(sys.argv[1]).glob("*.cmake"):
+    text = config.read_bytes()
+    config.write_bytes(text.replace(b"$<$<CONFIG:Release>:", b"$<1:"))
+PY
 
 # Preserve the Core archive's relative library symlinks as part of its runtime
 # closure. Core release packaging owns making those links relocatable.
@@ -458,6 +468,7 @@ cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
 cmake --build "$build_dir" --parallel "$build_jobs"
 cmake --install "$build_dir"
 "$python_command" "$script_dir/collect-licenses.py" "$conan_dir/graph.json" "$prefix"
+"$python_command" "$script_dir/write-package-requirements.py" "$platform" "$prefix"
 
 libraries=(zlink_framework zlink_framework_locations_redis zlink_http_client zlink_stream_connector)
 # Check defined exports, not imports from other shipped libraries. A zlink type
@@ -666,6 +677,13 @@ for engine in framework connector; do
     "-DZLINK_TYPED_JSON_CXX_COMPILER=$cxx_compiler" \
     -P "$source_dir/tests/Zlink.Framework.PackageTests/typed_json_consumer.cmake"
 done
+
+# Applications of every configuration work, and an unsuitable toolchain gets the reason.
+CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs" cmake \
+  "-DZLINK_TOOLCHAIN_PREFIX_PATH=$prefix" \
+  "-DZLINK_TOOLCHAIN_BUILD_DIR=$work_dir/toolchain" \
+  "-DZLINK_TOOLCHAIN_CXX_COMPILER=$cxx_compiler" \
+  -P "$source_dir/tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake"
 
 archive="$output_dir/zlink-framework-cpp-$version-$platform.tar.gz"
 source_date_epoch="${SOURCE_DATE_EPOCH:-0}"

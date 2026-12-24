@@ -24,6 +24,16 @@ The Linux package consumer tests for this change use the installed vcpkg OpenTel
 1.28.0 API and SDK with ABI namespace v1. Compatibility with other versions or Windows CRT
 combinations requires separate validation.
 
+## Toolchain requirements of the prebuilt archives
+
+`scripts/write-package-requirements.py` reads the glibc, libstdc++, macOS and MSVC runtime
+requirements from the libraries of an archive and writes them into
+`include/zlink/stream_connector/detail/package_requirements.hpp`. `zlink/json.hpp`, which every
+main header includes, includes that file when it exists, so an unsuitable toolchain stops at the
+compiler with the reason. A toolchain that can work, such as `/MT` or an older GCC on a new
+distribution, only gets a notice. An installation built from source has no such file.
+`tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake` checks both sides.
+
 ## STREAM connect token verification (UDP issuer)
 
 Verification needs the shared `zlink_udp_issuer` library (`libzlink_udp_issuer.so` on
