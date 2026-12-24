@@ -350,6 +350,7 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                 candidate.openingSettlement.complete(null);
                 return;
             }
+            candidate.connectCalled = true;
             try {
                 subscriber.connect(endpoint);
             } finally {
@@ -725,10 +726,14 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
 
     private void closeReserved(Connection connection) {
         RuntimeException failure = null;
-        try {
-            connection.subscriber.disconnect(connection.endpoint);
-        } catch (RuntimeException disconnectFailure) {
-            failure = disconnectFailure;
+        // The opening settled before this close. A socket that never connected has no endpoint
+        // to disconnect.
+        if (connection.connectCalled) {
+            try {
+                connection.subscriber.disconnect(connection.endpoint);
+            } catch (RuntimeException disconnectFailure) {
+                failure = disconnectFailure;
+            }
         }
         if (connection.monitor != null) {
             try {
@@ -900,6 +905,7 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         private final CompletableFuture<Void> openingSettlement = new CompletableFuture<>();
         private final CompletableFuture<Void> closeSettlement = new CompletableFuture<>();
         private ConnectionPhase phase = ConnectionPhase.OPENING;
+        private boolean connectCalled;
         private volatile boolean ready;
 
         private Connection(
