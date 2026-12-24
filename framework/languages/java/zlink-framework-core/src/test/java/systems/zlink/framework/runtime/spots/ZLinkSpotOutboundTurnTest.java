@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -23,6 +24,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -115,6 +117,86 @@ final class ZLinkSpotOutboundTurnTest {
                 assertTrue(nextRan.get());
             } finally {
                 room.release.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void entryDisconnectCallbackSharesTheSpotGateWithTheHandlersOfTheEntrySpot() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        var objects =
+                options.addRouteMesh("mesh")
+                        .listen("inproc://entry-disconnect-gate-" + System.nanoTime())
+                        .objects()
+                        .server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            runtime.actorManager()
+                    .create("player", "player")
+                    .submit()
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var actor = (Player) spots.actorSessions().localActor("player").orElseThrow();
+            var entry =
+                    (DefaultEntrySpotContext)
+                            ((Entry) spots.localActorSpotSurface(actor)).context();
+            var identity = new ZLinkSessionDisconnected(RoutingId.from("session"), 1, 1);
+            var callbackActor = new CompletableFuture<String>();
+            var releaseCallback = new CompletableFuture<Void>();
+            var releaseHandler = new CompletableFuture<Void>();
+            actor.disconnect =
+                    () -> {
+                        // Timers that this callback adds belong to this Actor.
+                        callbackActor.complete(
+                                ZLinkSuspendInvocationContext.currentActorDispatch());
+                        return releaseCallback;
+                    };
+            try {
+                var callback =
+                        spots.actorSessions()
+                                .runtime()
+                                .notifyDisconnected(actor, identity)
+                                .toCompletableFuture();
+                assertEquals("player", callbackActor.get(3, TimeUnit.SECONDS));
+                var handlerEntered = new CompletableFuture<Void>();
+                var handler =
+                        entry.enqueueDispatch(
+                                        () -> {
+                                            handlerEntered.complete(null);
+                                            return releaseHandler;
+                                        })
+                                .toCompletableFuture();
+                assertThrows(
+                        TimeoutException.class,
+                        () -> handlerEntered.get(250, TimeUnit.MILLISECONDS));
+                releaseCallback.complete(null);
+                callback.get(3, TimeUnit.SECONDS);
+                handlerEntered.get(3, TimeUnit.SECONDS);
+
+                var secondEntered = new CompletableFuture<Void>();
+                actor.disconnect =
+                        () -> {
+                            secondEntered.complete(null);
+                            return CompletableFuture.completedFuture(null);
+                        };
+                var second =
+                        spots.actorSessions()
+                                .runtime()
+                                .notifyDisconnected(actor, identity)
+                                .toCompletableFuture();
+                assertThrows(
+                        TimeoutException.class,
+                        () -> secondEntered.get(250, TimeUnit.MILLISECONDS));
+                releaseHandler.complete(null);
+                handler.get(3, TimeUnit.SECONDS);
+                second.get(3, TimeUnit.SECONDS);
+            } finally {
+                releaseCallback.complete(null);
+                releaseHandler.complete(null);
             }
         }
     }
