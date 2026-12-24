@@ -541,7 +541,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             async (work, _) =>
             {
                 using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Lease);
-                await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                 // Releasing again inside the handler or on disposal must be a no-op.
                 work.Lease.Dispose();
                 switch (work.Kind)
@@ -574,7 +574,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         );
         var leases = new List<ZLinkApplicationJobQueueLease>(4);
         for (var i = 0; i < 4; i++)
-            leases.Add(reservation.Claim()!);
+            leases.Add(reservation.Claim(0)!);
         // Returns the 5th unclaimed reserved permit.
         reservation.Dispose();
 
