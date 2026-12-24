@@ -57,7 +57,7 @@ test('200 public Actor creations share capacity without Store conflicts, concurr
   }
   const provider = new CountingStore();
   const builder = nestjs.zlinkFramework().addLocationStore(provider);
-  builder.configureLocations().ownerLeaseFencingMarginMs(1);
+  builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
   builder
     .addRouteMesh('capacity-conflict')
     .listen('tcp://127.0.0.1:0')

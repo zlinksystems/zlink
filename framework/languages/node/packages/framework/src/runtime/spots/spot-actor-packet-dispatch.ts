@@ -63,6 +63,18 @@ const emptyDisconnectedReply = ZLinkMessage.fromEncoded(
   ZLinkEncodedPayload.fromOwned(Buffer.alloc(0))
 );
 
+/** The reply to a Session disconnect notification; undefined for any other packet. */
+export function sessionDisconnectReply(
+  parts: readonly Message[]
+): { readonly response: ZLinkMessage | undefined } | undefined {
+  if (parts.length === 0) return undefined;
+  const header = decodeStreamHeader(messageToBytes(parts[0]), false);
+  if (header.name !== ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) return undefined;
+  return {
+    response: header.kind === ZLinkStreamMessageKind.Request ? emptyDisconnectedReply : undefined
+  };
+}
+
 export interface ZLinkActorResponseOptions {
   readonly metadata: ReadonlyMap<string, string>;
   readonly compressPayload: boolean;

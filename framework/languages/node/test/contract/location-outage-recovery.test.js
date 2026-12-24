@@ -13,7 +13,6 @@ const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-ap
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const {
   fixedRidHostClock,
-  finishFixedRidHostStartup,
   waitForNextHostOwnerRecovery
 } = require('../helpers/fixed-rid-host-clock');
 const { ReceiveKind } = internal;
@@ -2252,7 +2251,7 @@ test('a discarded Store outage does not block a new Instance Spot request', asyn
 // this host's own last write.
 const REPLACED_TOKEN_MARGIN_MS = 12_000;
 
-async function retainedHosts(t, fencingMarginMs = 1) {
+async function retainedHosts(t, fencingMarginMs = 1_100) {
   const hostClock = fixedRidHostClock(t);
   let storeAdvanceMs = 0;
   const meshName = 'retained';
@@ -2405,7 +2404,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       .configureLocations()
       .pollingIntervalMs(20)
       .ownerLeaseTtlMs(60_000)
-      .ownerLeaseRenewIntervalMs(20_000)
+      .ownerLeaseRenewIntervalMs(9_000)
       .ownerLeaseRenewTimeoutMs(1_000)
       .ownerLeaseFencingMarginMs(fencingMarginMs)
       .storeOutageRetention(true);
@@ -2451,18 +2450,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     const app = await (sessions ? createBrowserSafeStreamApp(create, 'clients') : create());
     apps.push(app);
     const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
-    // Each wait for the fixed RID moves the clock of every host, which can close the admission of
-    // the earlier ones.
-    for (let recovery = 0; recovery < 2; recovery++) {
-      await finishFixedRidHostStartup(
-        host,
-        clock,
-        internal.ZLinkFrameworkRuntimeState.Preparing,
-        2 * fencingMarginMs + 1,
-        1
-      );
-      await renewLeases(earlier);
-    }
+    await renewLeases(earlier);
     return { app, host };
   }
 

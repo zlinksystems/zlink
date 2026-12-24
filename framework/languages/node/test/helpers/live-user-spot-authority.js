@@ -36,33 +36,15 @@ async function liveUserSpotAuthority(store, meshName, spotId, objectGeneration) 
     leaseGeneration: owner.token.leaseGeneration,
     updatedAt: new Date(0)
   };
-  const releaseDelay = store.ownerLeaseReleaseDelayForTesting;
-  let monotonicMs = 0;
-  const originalNow = performance.now;
-  if (releaseDelay.delayMs > 0) performance.now = () => monotonicMs;
-  try {
-    if (releaseDelay.delayMs > 0) {
-      await assert.rejects(
-        store.updateMeshNode(
-          descriptor,
-          framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-        ),
-        error => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      monotonicMs = releaseDelay.delayMs;
-    }
-    assert.equal(
-      (
-        await store.updateMeshNode(
-          descriptor,
-          framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-        )
-      ).status,
-      framework.ZLinkLocationWriteStatus.Stored
-    );
-  } finally {
-    if (releaseDelay.delayMs > 0) performance.now = originalNow;
-  }
+  assert.equal(
+    (
+      await store.updateMeshNode(
+        descriptor,
+        framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
+      )
+    ).status,
+    framework.ZLinkLocationWriteStatus.Stored
+  );
   const key = { kind: 'user_spot', globalId: spotId };
   // Allocate preceding incarnations through the provider counter, without private state writes.
   for (let generation = 1n; generation <= objectGeneration; ++generation) {

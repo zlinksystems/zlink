@@ -758,9 +758,9 @@ async function twoHosts(t, beforeWrite) {
       .configureLocations()
       .pollingIntervalMs(20)
       .ownerLeaseTtlMs(120_000)
-      .ownerLeaseRenewIntervalMs(40_000)
+      .ownerLeaseRenewIntervalMs(13_000)
       .ownerLeaseRenewTimeoutMs(1_000)
-      .ownerLeaseFencingMarginMs(1);
+      .ownerLeaseFencingMarginMs(1_100);
     const route = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(rid);
     route.channel(meshName).server();
     route

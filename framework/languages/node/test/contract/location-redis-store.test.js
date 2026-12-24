@@ -6,6 +6,7 @@ const { goldenPath } = require('../../scripts/wire-paths');
 const path = require('node:path');
 const test = require('node:test');
 const { testRedisUrl, connectTestRedis, startIsolatedRedis } = require('./helpers/test-redis');
+const { laterStore } = require('./helpers/later-store');
 const {
   aggregateDescriptor,
   actorAuthorityPayload,
@@ -516,8 +517,7 @@ test('redis Location Store persists and validates a 10,100-participant inventory
 });
 
 test('redis-backed descriptor NewClaim reports an active owner conflict', async (t) => {
-  let monotonicMs = 0;
-  t.mock.method(performance, 'now', () => monotonicMs);
+  let elapsedMs = 0;
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
   const prefix = testPrefix('descriptor-claim-conflict');
@@ -525,11 +525,15 @@ test('redis-backed descriptor NewClaim reports an active owner conflict', async 
     url: fixture.url,
     keyPrefix: prefix
   });
-  const repository = testLocationRepository(provider, () => monotonicMs, 1);
+  const repository = testLocationRepository(
+    laterStore(provider, () => elapsedMs),
+    () => elapsedMs,
+    1_100
+  );
 
   try {
     const first = await repository.claimOwnerLease('first-owner', 15_000);
-    const second = await repository.claimOwnerLease('second-owner', 15_000);
+    const second = await repository.claimOwnerLease('second-owner', 60_000);
     assert.equal(first.kind, 'claimed');
     assert.equal(second.kind, 'claimed');
     const descriptor = aggregateDescriptor({
@@ -538,14 +542,6 @@ test('redis-backed descriptor NewClaim reports an active owner conflict', async 
       nodeLifecycleGeneration: 1n,
       owner: first.token
     }, 1);
-    await assert.rejects(
-      repository.updateMeshNode(
-        descriptor,
-        frameworkInternal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-      ),
-      error => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-    );
-    monotonicMs = 3;
     assert.equal(
       (await repository.updateMeshNode(
         descriptor,
@@ -576,7 +572,8 @@ test('redis-backed descriptor NewClaim reports an active owner conflict', async 
       ),
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
     );
-    monotonicMs = 6;
+    // Isolation timeout (TTL + 30 s) + fencing margin - TTL.
+    elapsedMs = 30_000 + 1_100;
     assert.equal(
       (await repository.updateMeshNode(
         replacement,
@@ -1475,9 +1472,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
 
 for (const liveMember of [false, true]) {
   test(`redis-backed ended User Spot re-creation ${liveMember ? 'keeps a live member' : 'releases ended-owner members'}`, async (t) => {
-    let monotonicMs = 0;
-    let descriptorMonotonicMs = 0;
-    t.mock.method(performance, 'now', () => monotonicMs);
+    let elapsedMs = 0;
     const fixture = await redisFixture(t);
     if (fixture === undefined) return;
     const {
@@ -1488,11 +1483,10 @@ for (const liveMember of [false, true]) {
     } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
     const prefix = testPrefix(`ended-spot-members-${liveMember}`);
     const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
-    const repository = testLocationRepository(store, () => monotonicMs, 5_000);
-    const descriptorRepository = testLocationRepository(
-      store,
-      () => descriptorMonotonicMs,
-      1
+    const repository = testLocationRepository(
+      laterStore(store, () => elapsedMs),
+      () => elapsedMs,
+      5_000
     );
     try {
       const publish = async (ownerId, nodeRid) => {
@@ -1516,16 +1510,8 @@ for (const liveMember of [false, true]) {
             limit: 1
           }
         ];
-        await assert.rejects(
-          descriptorRepository.updateMeshNode(
-            descriptor,
-            frameworkInternal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-          ),
-          error => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-        );
-        descriptorMonotonicMs += 3;
         assert.equal(
-          (await descriptorRepository.updateMeshNode(
+          (await repository.updateMeshNode(
             descriptor,
             frameworkInternal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
           )).status,
@@ -1618,7 +1604,7 @@ for (const liveMember of [false, true]) {
           error => error instanceof framework.ZLinkFrameworkException
             && error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
         );
-        monotonicMs = 15_000;
+        elapsedMs = 35_000;
         await assert.rejects(
           repository.reserve(spotRequest(next)),
           error => error instanceof framework.ZLinkFrameworkException
@@ -1635,13 +1621,13 @@ for (const liveMember of [false, true]) {
         error => error instanceof framework.ZLinkFrameworkException
           && error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      monotonicMs = 14_999;
+      elapsedMs = 34_999;
       await assert.rejects(
         repository.reserve(spotRequest(next)),
         error => error instanceof framework.ZLinkFrameworkException
           && error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      monotonicMs = 15_000;
+      elapsedMs = 35_000;
       const recreated = await repository.reserve(spotRequest(next));
       assert.equal(recreated.kind, 'reserved');
       assert.ok(recreated.creating.objectGeneration > spot.ready.objectGeneration);

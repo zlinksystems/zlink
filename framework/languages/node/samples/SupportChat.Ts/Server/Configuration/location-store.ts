@@ -16,7 +16,7 @@ function supportChatLocationOptions(options: ZLinkLocationOptions): void {
     .pollingIntervalMs(100)
     .ownerLeaseRenewIntervalMs(1000)
     .ownerLeaseTtlMs(5000)
-    .ownerLeaseFencingMarginMs(500)
+    .ownerLeaseFencingMarginMs(1_100)
     .ownerLeaseRenewTimeoutMs(500);
 }
 
