@@ -1,0 +1,48 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/dispatch/offload_executor.cpp b/framework/languages/cpp/framework/src/runtime/dispatch/offload_executor.cpp
+index 882b647..7bffd5a 100644
+--- a/framework/languages/cpp/framework/src/runtime/dispatch/offload_executor.cpp
++++ b/framework/languages/cpp/framework/src/runtime/dispatch/offload_executor.cpp
+@@ -440,6 +440,7 @@ void offload_executor_t::start_transport (std::shared_ptr<role_t> role)
+         throw std::runtime_error ("transport executor is stopped");
+     _workers.reserve (_live_workers + 1);
+     start_worker_locked (retired.workers, false, std::move (role));
++    std::this_thread::sleep_for (std::chrono::milliseconds (200));
+     ++_active;
+     ++_role_active;
+ }
+diff --git a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_handoff.cpp b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_handoff.cpp
+index e8a1eda..e088c3d 100644
+--- a/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_handoff.cpp
++++ b/framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_handoff.cpp
+@@ -208,7 +208,6 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
+ 
+         bool run () override
+         {
+-            started.wait ();
+             if (receiver != std::thread::id{}) {
+                 second = std::this_thread::get_id ();
+                 resumed.store (true, std::memory_order_release);
+@@ -238,7 +237,6 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
+     const auto worker = busy_thread.get_future ().get ();
+     auto role = std::make_shared<transport_t> ();
+     executor.start_transport (role);
+-    role->started.count_down ();
+     ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+     EXPECT_EQ (0u, role->ran.load ());
+     release.count_down ();
+@@ -323,7 +321,6 @@ TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
+ 
+         bool run () override
+         {
+-            started.wait ();
+             if (runs++ != 0)
+                 return false;
+             turns.emplace_back ([this] {
+@@ -340,7 +337,6 @@ TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
+     auto role = std::make_shared<transport_t> ();
+     auto first = role->first_saw_second.get_future ();
+     executor.start_transport (role);
+-    role->started.count_down ();
+     ASSERT_EQ (std::future_status::ready, first.wait_for (10s));
+     EXPECT_TRUE (first.get ());
+     executor.drain ();
