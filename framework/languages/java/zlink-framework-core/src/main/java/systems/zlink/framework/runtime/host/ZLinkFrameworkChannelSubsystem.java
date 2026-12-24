@@ -31,6 +31,15 @@ final class ZLinkFrameworkChannelSubsystem {
             ZLinkRuntimeEventDispatcher eventDispatcher,
             ZLinkFrameworkRuntimeConstruction construction) {
         backendContext.configureCoreHwm(options.registration().inboundDispatch());
+        java.util.OptionalLong coreMemoryLimit =
+                backendContext
+                        .coreHwmBudgetSnapshot()
+                        .map(
+                                snapshot ->
+                                        java.util.OptionalLong.of(
+                                                snapshot.resolvedMemoryLimitBytes()))
+                        .orElseGet(java.util.OptionalLong::empty);
+        options.registration().applicationJobQueue().configureJobMemoryLimitOnce(coreMemoryLimit);
         ZLinkChannelRuntime channels =
                 construction
                         .channelRuntimeFactory()

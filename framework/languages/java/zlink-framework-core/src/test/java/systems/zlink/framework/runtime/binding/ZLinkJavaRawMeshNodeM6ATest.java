@@ -245,6 +245,12 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         .kind());
     }
 
+    /**
+     * Deadline of a request that gets no reply. The test receives every request first and only then
+     * waits for all of their deadlines together.
+     */
+    private static final Duration UNANSWERED_REQUEST = Duration.ofSeconds(1);
+
     @Test
     void decodeFailureRepliesOnlyWithCompleteCorrelationAndRequestToken() throws Exception {
         RoutingId peerRid = RoutingId.from("decode-source");
@@ -336,17 +342,16 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 String endpoint = "inproc://decode-failure-" + java.util.UUID.randomUUID();
                 router.bind(endpoint);
                 peer.connect(endpoint);
-                var unapproved =
+                var unanswered = new java.util.ArrayList<CompletableFuture<?>>();
+                unanswered.add(
                         peerPort.request(
                                         peer,
                                         localRid,
                                         List.of(malformedRequest(17, Long.MAX_VALUE)),
-                                        Duration.ofMillis(20),
+                                        UNANSWERED_REQUEST,
                                         null)
-                                .toCompletableFuture();
+                                .toCompletableFuture());
                 node.dispatch(receiveDecodeRecord(port, router));
-                awaitDecodeCompletion(peerPort, peer, unapproved);
-                assertDecodeDeadline(unapproved);
                 admitPeer(node, port, router, peerPort, peer, descriptor(peerRid));
                 assertEquals(1, node.status().admittedPeerCount());
                 for (int command : new int[] {17, 19, 22, 25, 28}) {
@@ -363,7 +368,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                                     localRid,
                                                     frames,
                                                     correlation < 0 || extraFrame
-                                                            ? Duration.ofMillis(20)
+                                                            ? UNANSWERED_REQUEST
                                                             : Duration.ofSeconds(2),
                                                     null)
                                             .toCompletableFuture();
@@ -385,10 +390,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             node.dispatch(incoming);
                             ZLinkTelemetryTestFence.awaitIdle();
                             assertEquals(beforeMalformed + 1, protocolErrors.get());
-                            awaitDecodeCompletion(peerPort, peer, response);
                             if (correlation < 0 || extraFrame) {
-                                assertDecodeDeadline(response);
+                                unanswered.add(response);
                             } else {
+                                awaitDecodeCompletion(peerPort, peer, response);
                                 var reply =
                                         ZLinkJavaRawMeshNodeTesting.record(
                                                         response.get().getFirst())
@@ -402,14 +407,14 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         }
                         byte[] head = malformedRequest(command, Long.MAX_VALUE);
                         byte[] truncated = java.util.Arrays.copyOf(head, head.length - 1);
-                        var dropped =
+                        unanswered.add(
                                 peerPort.request(
                                                 peer,
                                                 localRid,
                                                 List.of(truncated),
-                                                Duration.ofMillis(20),
+                                                UNANSWERED_REQUEST,
                                                 null)
-                                        .toCompletableFuture();
+                                        .toCompletableFuture());
                         ZLinkTelemetryTestFence.awaitIdle();
                         int beforeTruncated = protocolErrors.get();
                         int dropsBeforeTruncated = decodeDrops.get();
@@ -417,8 +422,6 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         ZLinkTelemetryTestFence.awaitIdle();
                         assertEquals(beforeTruncated + 1, protocolErrors.get());
                         assertEquals(dropsBeforeTruncated + 1, decodeDrops.get());
-                        awaitDecodeCompletion(peerPort, peer, dropped);
-                        assertDecodeDeadline(dropped);
                         peerPort.send(peer, localRid, List.of(head))
                                 .toCompletableFuture()
                                 .get(2, TimeUnit.SECONDS);
@@ -463,20 +466,18 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                             new AssertionError(
                                                     "malformed PREPARE reached the transition owner"));
                                 }));
-                var rejectedPrepare =
+                unanswered.add(
                         peerPort.request(
                                         peer,
                                         localRid,
                                         List.of(ZLinkWireFiles.serviceRecord(malformedPrepare)),
-                                        Duration.ofMillis(20),
+                                        UNANSWERED_REQUEST,
                                         null)
-                                .toCompletableFuture();
+                                .toCompletableFuture());
                 ZLinkTelemetryTestFence.awaitIdle();
                 int beforePrepare = protocolErrors.get();
                 int dropsBeforePrepare = decodeDrops.get();
                 node.dispatch(receiveDecodeRecord(port, router));
-                awaitDecodeCompletion(peerPort, peer, rejectedPrepare);
-                assertDecodeDeadline(rejectedPrepare);
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertEquals(beforePrepare + 1, protocolErrors.get());
                 assertEquals(dropsBeforePrepare + 1, decodeDrops.get());
@@ -507,6 +508,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 assertTrue(sealErrors.getFirst().contains("reason=invalid_frame"));
                 assertTrue(sealErrors.getFirst().contains("action=drop"));
 
+                for (var response : unanswered) {
+                    awaitDecodeCompletion(peerPort, peer, response);
+                    assertDecodeDeadline(response);
+                }
                 assertEquals(0, dispatched.get());
             }
         } finally {
@@ -2157,11 +2162,18 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         String endpoint = "inproc://jvm-permit-before-receive-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-permit-source");
         RoutingId targetRid = RoutingId.from("jvm-permit-target");
+        // One queued job reaches the job memory limit without pausing the sender, so the second
+        // message always arrives and waits for a permit.
         var queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(2),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                ZLinkApplicationJobQueue.JOB_OVERHEAD_BYTES);
         CountDownLatch firstEntered = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         CountDownLatch secondEntered = new CountDownLatch(1);
@@ -2196,12 +2208,13 @@ final class ZLinkJavaRawMeshNodeM6ATest {
 
             sendNodeMarker(source, targetRid, (byte) 1).get(2, TimeUnit.SECONDS);
             assertTrue(firstEntered.await(2, TimeUnit.SECONDS));
-            sendNodeMarker(source, targetRid, (byte) 2);
-            Thread.sleep(100);
+            sendNodeMarker(source, targetRid, (byte) 2).get(2, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+            while (queue.snapshot().capacityWaitCount() == 0) {
+                assertTrue(System.nanoTime() < deadline, "the receiver did not wait for a permit");
+                Thread.sleep(1);
+            }
             assertEquals(1, queue.snapshot().permitsInUse());
-            assertEquals(
-                    systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState.PAUSED,
-                    queue.snapshot().pressureState());
             assertEquals(1, received.get());
             assertEquals(64, ZLinkJavaRawMeshNode.ingressBatchLimit());
 
@@ -2623,6 +2636,9 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     .get(2, TimeUnit.SECONDS);
                     Message packet = Message.from("request");
                     Message payload = Message.from(new byte[] {1})) {
+                // One queued job at the job memory limit stops the Application lane.
+                held.setPayloadBytes(queue.jobMemoryLimitBytes());
+                held.queued();
                 assertEquals(
                         systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState
                                 .PAUSED,

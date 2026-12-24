@@ -80,6 +80,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -114,12 +115,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 for (var record : records)
                     org.junit.jupiter.api.Assertions.assertThrows(
                             IllegalStateException.class, record::parts);
-                int returned = queue.reserveRotationBudget(100);
-                try {
-                    assertEquals(100, returned);
-                } finally {
-                    queue.abandonRotationBudget(returned);
-                }
+                assertEquals(0L, queue.jobMemoryBytes());
+                assertEquals(0L, queue.queuedApplicationJobs());
             }
         }
     }
@@ -338,17 +335,11 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             return record;
                         });
                 drain(node);
-                assertEquals(4, claims.get());
-                assertEquals(2, pending.size());
-                assertEquals(
-                        List.of(
-                                systems.zlink.contracts.sockets.ReceiveFlowState.RUNNING,
-                                systems.zlink.contracts.sockets.ReceiveFlowState.PAUSED,
-                                systems.zlink.contracts.sockets.ReceiveFlowState.RUNNING),
-                        transitions);
-                drain(node);
                 assertEquals(6, claims.get());
                 assertTrue(pending.isEmpty());
+                assertEquals(
+                        List.of(systems.zlink.contracts.sockets.ReceiveFlowState.RUNNING),
+                        transitions);
                 for (var record : owned)
                     org.junit.jupiter.api.Assertions.assertThrows(
                             IllegalStateException.class, record::parts);
@@ -418,12 +409,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 for (var record : received)
                     org.junit.jupiter.api.Assertions.assertThrows(
                             IllegalStateException.class, record::parts);
-                int returned = queue.reserveRotationBudget(100);
-                try {
-                    assertEquals(100, returned);
-                } finally {
-                    queue.abandonRotationBudget(returned);
-                }
+                assertEquals(0L, queue.jobMemoryBytes());
+                assertEquals(0L, queue.queuedApplicationJobs());
             }
         }
     }
@@ -1215,15 +1202,15 @@ final class ZLinkJavaRawMeshNodePumpTest {
         }
 
         void assertPermitsReturned() {
-            // Stop the receive owner before checking RESERVED and QUEUED ownership.
+            // Stop the receive owner before checking QUEUED ownership.
             node.close();
-            int reserved = queue.reserveRotationBudget(100);
-            queue.abandonRotationBudget(reserved);
-            assertEquals(100 - queued.size(), reserved, "rotation must keep QUEUED permits");
+            assertEquals(
+                    queued.size(),
+                    queue.queuedApplicationJobs(),
+                    "rotation must keep QUEUED permits");
             queued.forEach(ZLinkApplicationJobContext.QueuedOwnership::close);
-            int returned = queue.reserveRotationBudget(100);
-            queue.abandonRotationBudget(returned);
-            assertEquals(100, returned);
+            assertEquals(0L, queue.queuedApplicationJobs());
+            assertEquals(0L, queue.jobMemoryBytes());
         }
 
         @Override
@@ -1611,13 +1598,15 @@ final class ZLinkJavaRawMeshNodePumpTest {
         CountingExecutor sourcePump;
         CountingExecutor targetPump;
         try (var queue =
-                        new ZLinkApplicationJobQueue(
+                        systems.zlink.framework.runtime.internal.dispatch
+                                .ZLinkApplicationJobQueueTesting.withMemoryLimit(
                                 ZLinkApplicationJobQueueProfile.BALANCED,
                                 OptionalLong.of(1),
                                 new ZLinkApplicationJobQueue.ProcessorCandidates(
                                         1, null, null, null),
                                 100,
-                                0);
+                                0,
+                                4096L);
                 var context = Zlink.createContext();
                 var source = new ZLinkJavaRawMeshNode(context, "pump");
                 var target = new ZLinkJavaRawMeshNode(context, "pump")) {
@@ -1625,11 +1614,27 @@ final class ZLinkJavaRawMeshNodePumpTest {
             RoutingId targetRid = RoutingId.from("pump-target");
             String targetEndpoint = "inproc://pump-target-" + UUID.randomUUID();
             var incoming = new LinkedBlockingQueue<ZLinkMeshDispatchRecord>();
+            var receiveThreads = java.util.concurrent.ConcurrentHashMap.<Thread>newKeySet();
+            var held = new AtomicReference<ZLinkApplicationJobQueue.Permit>();
+            var fillQueue = new java.util.concurrent.atomic.AtomicBoolean(exhaustPermit);
             target.setApplicationReceiver(
                     new systems.zlink.framework.runtime.internal.backend
                             .ZLinkMeshApplicationReceiver() {
                         @Override
                         public void accept(ZLinkMeshDispatchRecord record) {
+                            receiveThreads.add(Thread.currentThread());
+                            // The first request installs the full queue on the receive thread. Its
+                            // rotation has stopped reading, so every later one starts without a
+                            // permit. Core PAUSED flow control stays out of this case.
+                            if (fillQueue.compareAndSet(true, false)) {
+                                var permit =
+                                        queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                                                .toCompletableFuture()
+                                                .join();
+                                permit.queued();
+                                held.set(permit);
+                                target.setApplicationJobQueue(queue);
+                            }
                             incoming.add(record);
                         }
 
@@ -1661,18 +1666,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 source.connectPeer(targetEndpoint, targetRid);
                 ready.get(5, TimeUnit.SECONDS);
             }
-            // Install after startup to isolate permit callbacks from Core PAUSED flow control.
-            // This white-box case exercises the receive executor's grant queue directly.
-            ZLinkApplicationJobQueue.Permit held = null;
-            if (exhaustPermit) {
-                target.setApplicationJobQueue(queue);
-                held =
-                        queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                                .toCompletableFuture()
-                                .join();
-            }
             try {
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < 4; i++) {
                     try (var packet = Message.from("pump.packet");
                             var payload = Message.from("request")) {
                         var reply =
@@ -1684,14 +1679,17 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                         null,
                                         null,
                                         null);
-                        if (held != null) {
+                        if (exhaustPermit && i == 1) {
                             var yielded = new CompletableFuture<Boolean>();
                             targetPump.execute(() -> yielded.complete(true));
+                            // Production resumeReceiveOwner/close wake the poller explicitly while
+                            // POLLIN is suppressed during a permit wait.
+                            target.signalReceiveOwnerForTest();
                             assertTrue(yielded.get(5, TimeUnit.SECONDS));
+                            assertEquals(1, queue.snapshot().capacityWaiters());
                             assertTrue(incoming.isEmpty());
                             assertFalse(reply.toCompletableFuture().isDone());
-                            held.close();
-                            held = null;
+                            held.getAndSet(null).close();
                         }
                         var record = incoming.poll(5, TimeUnit.SECONDS);
                         assertNotNull(record);
@@ -1705,8 +1703,10 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     }
                 }
             } finally {
-                if (held != null) held.close();
+                var permit = held.getAndSet(null);
+                if (permit != null) permit.close();
             }
+            assertEquals(1, receiveThreads.size(), "a grant must run on the receive executor");
         }
         assertTrue(sourcePump.isTerminated());
         assertTrue(targetPump.isTerminated());
@@ -1716,7 +1716,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
         else
             // The probe above is one post; the grant and the resumed rotation must add more.
             assertTrue(
-                    targetPump.posts.get() >= 2, "pending grant must run on the receive executor");
+                    targetPump.posts.get() >= 2, "pending grant must post to the receive executor");
     }
 
     private static CountingExecutor countPump(ZLinkJavaRawMeshNode node) {

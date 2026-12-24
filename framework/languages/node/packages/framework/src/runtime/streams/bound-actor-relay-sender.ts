@@ -26,6 +26,7 @@ import { ZLinkManagedStream } from './managed-stream';
 import {
   encodeStreamHeader,
   messageToBytes,
+  ZLinkStreamHeaderFlags,
   ZLinkStreamMessageKind,
   type ZLinkStreamFrameHeader
 } from './protocol';
@@ -216,7 +217,15 @@ export class ZLinkBoundActorRelaySender {
     requestAdmission?: { beginSubmission(signal?: AbortSignal): Promise<void> | undefined },
     acceptedPayload?: Message
   ): Promise<ZLinkSubmitResult> {
-    const header = currentHeader ?? (await this.currentHeader(actor));
+    const dispatchHeader = currentHeader ?? (await this.currentHeader(actor));
+    // The Session already decompressed the payload that its handler relays.
+    const header =
+      (dispatchHeader.flags & ZLinkStreamHeaderFlags.PayloadCompressed) === 0
+        ? dispatchHeader
+        : {
+            ...dispatchHeader,
+            flags: dispatchHeader.flags & ~ZLinkStreamHeaderFlags.PayloadCompressed
+          };
     const held = requestAdmission?.beginSubmission();
     if (held !== undefined) await held;
     const payloadMessage =

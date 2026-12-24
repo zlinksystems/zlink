@@ -20,19 +20,12 @@ this guide focuses on the Go API surface.
 
 ## Installation
 
-> **Not published yet.** This binding is not on the Go module proxy yet; it ships after performance work.
-> The commands below show how it will install. Do not run `go get zlink.systems/zlink` now: the module path does not resolve yet.
+> **Not published yet.** This binding is not on the Go module proxy and the module path does not resolve, so `go get zlink.systems/zlink` fails.
 
-Ships as the **`zlink.systems/zlink`** module. The native core is bundled
-per platform.
-
-```bash
-go get zlink.systems/zlink
-```
+The module path is **`zlink.systems/zlink`**.
 
 - **Go 1.25** or later.
-- No separate native install needed — per-RID `.so`/`.dll` files load
-  automatically.
+- The native core in the module is for Linux x64.
 
 ```go
 import zlink "zlink.systems/zlink"
@@ -331,8 +324,7 @@ if !ok { /* no message */ }
 
 ## Native Library / Deployment
 
-The Go binding embeds a per-platform `.so` (Linux) or `.dylib` (macOS). No
-separate install — just `go get`.
+The Go binding includes `libzlink.so` for Linux x64 in the module.
 
 Checking the native version in use:
 

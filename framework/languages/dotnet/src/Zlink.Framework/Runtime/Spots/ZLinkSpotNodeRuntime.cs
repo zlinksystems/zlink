@@ -392,19 +392,14 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"MeshNode '{Name}' does not host User Spot factories."
             );
-        var remaining =
-            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining <= 0)
-            throw new TimeoutException("The User Spot create deadline elapsed.");
-
         var operationId = Node.AllocateOperationId();
         var correlation = operationId.Low;
         var status = Node.MeshStatus();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+        // The caller's token carries the one deadline of the creation.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _stopSource.Token
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
         var terminal = await target
             .CreateAsync(
                 new UserSpotCreateOperation(
@@ -417,7 +412,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token,
+                stop.Token,
                 preserveApplicationException: true
             )
             .ConfigureAwait(false);
@@ -549,11 +544,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"MeshNode '{Name}' does not host Actor factories."
             );
-        var remaining =
-            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining <= 0)
-            throw new TimeoutException("The Actor create deadline elapsed.");
-
         var status = Node.MeshStatus();
         if (
             creationOperation.SourceNodeRid != Node.RoutingId
@@ -565,11 +555,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 nameof(creationOperation)
             );
         var correlation = Node.AllocateOperationId().Low;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+        // The caller's token carries the one deadline of the creation.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _stopSource.Token
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
         var terminal = await target
             .CreateAsync(
                 new ActorCreateOperation(
@@ -585,7 +575,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token
+                stop.Token
             )
             .ConfigureAwait(false);
         if (terminal.Result != RequestResult.Ok || terminal.Completion is null)

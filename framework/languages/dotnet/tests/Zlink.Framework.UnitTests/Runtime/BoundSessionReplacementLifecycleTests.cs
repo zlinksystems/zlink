@@ -219,8 +219,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
         await runtime.FinalizeMigratedActorSourceAsync(state, sourceActor);
         Assert.True(state.Handoff.IsSourceRetired);
-        Assert.True(state.TryGetBoundSessionForInbound(out _));
-        Assert.False(state.TryGetBoundSessionForOutbound(out _));
+        Assert.True(state.TryGetBoundSession(out _));
+        Assert.Null(state.ResolveBoundSessionPush(close: false).Route);
 
         await Zlink.Framework.UnitTests.Runtime.EntrySpotActorDispatchTests.AssertBoundPushKindAsync(
             retained,
@@ -314,7 +314,12 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 .Snapshot;
             Assert.Equal(source.LocalNodeRid, prepared.Allocation.Descriptor.Rid);
             Assert.Equal(transport.RelocationId, prepared.Relocation!.RelocationId);
-            Assert.True(staged.TryGetAnyStagedRelocationSessionRoute(out var stagedRoute));
+            Assert.True(
+                staged.TryGetStagedRelocationSessionRoute(
+                    transport.RelocationId.ToString("N"),
+                    out var stagedRoute
+                )
+            );
             Assert.Equal(target.LocalNodeRid, stagedRoute.NodeRid);
             Assert.Equal(session.SessionRid, stagedRoute.SessionRid);
             var retained = stagedActor.Context.BoundSession;

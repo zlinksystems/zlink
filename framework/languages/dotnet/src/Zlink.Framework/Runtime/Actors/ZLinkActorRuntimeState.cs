@@ -165,32 +165,37 @@ internal sealed class ZLinkActorRuntimeState(
         });
     }
 
-    internal ZLinkActorHandlerTerminalCompletion<T> BeginHandlerActivationAsyncCompletion<T>(
+    internal Task<T> BeginHandlerActivationAsyncCompletion<T>(
+        Func<ValueTask<T>> terminalTransition
+    ) => RunState(() => BeginHandlerActivationAsyncCompletionOnLane(terminalTransition));
+
+    private Task<T> BeginHandlerActivationAsyncCompletionOnLane<T>(
         Func<ValueTask<T>> terminalTransition
     )
     {
         ArgumentNullException.ThrowIfNull(terminalTransition);
-        var requiresDispatchRelease = OwnsCurrentDispatch;
-        return RunState(() =>
-        {
-            CloseHandlerActivationCore();
-            var previous = _terminalLifecycleCompletion;
-            var barrier = previous is null
-                ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier()
-                : null;
-            Task<T> completion;
-            using (ExecutionContext.SuppressFlow())
-                completion = Task.Run(() =>
-                    CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
-                );
-            _terminalLifecycleCompletion = completion;
-            return new ZLinkActorHandlerTerminalCompletion<T>(completion, requiresDispatchRelease);
-        });
+        CloseHandlerActivationCore();
+        var previous = _terminalLifecycleCompletion;
+        var barrier = previous is null
+            ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier()
+            : null;
+        Task<T> completion;
+        using (ExecutionContext.SuppressFlow())
+            completion = Task.Run(() =>
+                CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
+            );
+        _terminalLifecycleCompletion = completion;
+        return completion;
     }
 
-    internal bool OwnsCurrentDispatch =>
+    /// <summary>This Actor's own turn that the current call runs in.</summary>
+    internal DispatchOwnership? CurrentDispatch =>
         AmbientDispatch.Value is { IsActive: true } ownership
-        && ReferenceEquals(ownership.State, this);
+        && ReferenceEquals(ownership.State, this)
+            ? ownership
+            : null;
+
+    internal bool OwnsCurrentDispatch => CurrentDispatch is not null;
 
     private async Task<T> CompleteHandlerActivationCoreAsync<T>(
         ZLinkActorSerialExecutor.BarrierReservation barrier,
@@ -269,6 +274,8 @@ internal sealed class ZLinkActorRuntimeState(
             FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
             CloseHandlerActivationCore();
             var previousTerminal = _terminalLifecycleCompletion;
+            if (_teardownAttempt is { Closing.Task.IsCompleted: false } publishing)
+                publishing.Stop(RuntimeGenerationStopped());
             var barrier = previousTerminal is null
                 ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier(discardPending: true)
                 : null;
@@ -910,39 +917,12 @@ internal sealed class ZLinkActorRuntimeState(
         });
     }
 
-    public void RecordRelocatedSessionAccepted(RoutingId sessionRid)
-    {
-        RunState(() =>
-        {
-            if (
-                _pendingSessionRoute is { } pending
-                && pending.Route.SessionRid is { } pendingSessionRid
-                && pendingSessionRid == sessionRid
-            )
-            {
-                _pendingSessionRoute = pending with
-                {
-                    Route = pending.Route with
-                    {
-                        AcceptedHighWater = checked(pending.Route.AcceptedHighWater + 1),
-                    },
-                };
-                return;
-            }
-
-            if (_boundSession is not { } current || current.SessionRid != sessionRid)
-                return;
-            _boundSession = current with
-            {
-                AcceptedHighWater = checked(current.AcceptedHighWater + 1),
-            };
-        });
-    }
-
     // A relayed frame carries the sequence assigned by the Session owner.
     // That value is authoritative across relay hops; incrementing it at
     // every hop counts one accepted frame more than once.
-    public bool RecordRelocatedSessionAccepted(RoutingId sessionRid, ulong acceptedHighWater)
+    // The binding can change after the frame was compared with it, so the token names the one
+    // whose sequence advances.
+    public bool RecordRelocatedSessionAccepted(string bindingToken, ulong acceptedHighWater)
     {
         if (acceptedHighWater == 0)
             return false;
@@ -950,23 +930,8 @@ internal sealed class ZLinkActorRuntimeState(
         return RunState(() =>
         {
             if (
-                _pendingSessionRoute is { } pending
-                && pending.Route.SessionRid is { } pendingSessionRid
-                && pendingSessionRid == sessionRid
-            )
-            {
-                if (acceptedHighWater <= pending.Route.AcceptedHighWater)
-                    return false;
-                _pendingSessionRoute = pending with
-                {
-                    Route = pending.Route with { AcceptedHighWater = acceptedHighWater },
-                };
-                return true;
-            }
-
-            if (
                 _boundSession is not { } current
-                || current.SessionRid != sessionRid
+                || !string.Equals(current.BindingToken, bindingToken, StringComparison.Ordinal)
                 || acceptedHighWater <= current.AcceptedHighWater
             )
                 return false;
@@ -989,7 +954,8 @@ internal sealed class ZLinkActorRuntimeState(
                 return;
             }
             if (
-                _pendingSessionRoute is { } pending
+                // A committed one only holds the route update of an earlier stay on this node.
+                _pendingSessionRoute is { TargetActor: null } pending
                 && !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
             )
                 throw new ZLinkFrameworkException(
@@ -1072,8 +1038,14 @@ internal sealed class ZLinkActorRuntimeState(
     {
         RunState(() =>
         {
+            // From the commit on, the binding that relocated with the Actor is the bound Session,
+            // and one left from an earlier stay on this node is not. The local authority of
+            // the Actor opens after this, so no Session has bound here yet.
             if (_pendingSessionRoute is not { } pending)
+            {
+                _boundSession = null;
                 return;
+            }
             if (
                 !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
                 || pending.Route.ObjectGeneration != targetActor.Generation
@@ -1086,6 +1058,9 @@ internal sealed class ZLinkActorRuntimeState(
                     ZLinkFrameworkErrorKind.InvalidOperation,
                     $"Actor '{ActorId}' staged session route does not match committed authority."
                 );
+            // A repeated commit must not take back the sequence of frames accepted since.
+            if (pending.TargetActor is not null)
+                return;
             var committed = pending with
             {
                 TargetActor = targetActor,
@@ -1095,6 +1070,7 @@ internal sealed class ZLinkActorRuntimeState(
                 TargetOwnerLeaseGeneration = targetOwnerLeaseGeneration,
             };
             _pendingSessionRoute = committed;
+            _boundSession = CreateCommittedRelocationSession(committed);
         });
     }
 
@@ -1159,20 +1135,6 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
-    internal bool TryGetAnyStagedRelocationSessionRoute(out ZLinkRemoteActorBoundSessionRoute route)
-    {
-        var result = RunState(() =>
-        {
-            if (_pendingSessionRoute is { } pending)
-            {
-                return (pending.Route.IsBound, pending.Route);
-            }
-            return (false, default(ZLinkRemoteActorBoundSessionRoute));
-        });
-        route = result.Item2;
-        return result.Item1;
-    }
-
     public void CompleteRelocationSessionRoute(string handoffId)
     {
         RunState(() =>
@@ -1182,7 +1144,6 @@ internal sealed class ZLinkActorRuntimeState(
                 || !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
             )
                 return;
-            _boundSession = CreateCommittedRelocationSession(pending);
             _pendingSessionRoute = null;
         });
     }
@@ -1212,14 +1173,6 @@ internal sealed class ZLinkActorRuntimeState(
             )
             {
                 _boundSession = null;
-            }
-            else if (
-                _pendingSessionRoute is { Route.BindingToken: var pendingToken }
-                && string.Equals(pendingToken, bindingToken, StringComparison.Ordinal)
-            )
-            {
-                // Exact disconnect also retires a staged relocation route.
-                _pendingSessionRoute = null;
             }
         });
     }
@@ -1260,31 +1213,13 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
-    internal bool TryGetBoundSessionForOutbound(out ZLinkActorBoundSession session)
-    {
-        var (route, _) = ResolveBoundSessionPush(close: false);
-        session = route.GetValueOrDefault();
-        return route.HasValue;
-    }
-
-    private ZLinkActorBoundSession? GetBoundSessionForOutboundOnLane()
-    {
-        // A committed target can push before its staged route is promoted.
-        if (
-            _pendingSessionRoute is
-            { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-        )
-            return CreateCommittedRelocationSession(pending);
-        return _boundSession;
-    }
-
     internal (
         ZLinkActorBoundSession? Route,
         ZLinkFrameworkErrorKind Failure
     ) ResolveBoundSessionPush(bool close) =>
         RunState(() =>
         {
-            var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
+            var route = _boundSession;
             var failure = BoundSessionPushFailureOnLane(route.HasValue);
             return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
@@ -1308,33 +1243,8 @@ internal sealed class ZLinkActorRuntimeState(
             || RetiredLocalActorRef is not null
             || Actor is not null
             || _boundSession is not null
-            || _pendingSessionRoute is not null
             ? ZLinkFrameworkErrorKind.InvalidOperation
             : ZLinkFrameworkErrorKind.NotFound;
-    }
-
-    internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
-    {
-        var result = RunState(() =>
-        {
-            // During relocation, the target accepts frames before the staged
-            // route is promoted to _boundSession. Use the committed target
-            // projection while retaining the source session identity fence.
-            if (
-                _pendingSessionRoute is
-                { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-            )
-            {
-                return (true, CreateCommittedRelocationSession(pending));
-            }
-            if (_boundSession is { } current)
-            {
-                return (true, current);
-            }
-            return (false, default(ZLinkActorBoundSession));
-        });
-        session = result.Item2;
-        return result.Item1;
     }
 
     private static ZLinkActorBoundSession CreateCommittedRelocationSession(
@@ -1398,16 +1308,16 @@ internal sealed class ZLinkActorRuntimeState(
 
     public void InvalidateRuntimeGeneration() => RunState(InvalidateRuntimeGenerationCore);
 
+    private InvalidOperationException RuntimeGenerationStopped() =>
+        new($"Actor '{ActorId}' belongs to a stopped framework runtime generation.");
+
     private void InvalidateRuntimeGenerationCore()
     {
-        var failure = new InvalidOperationException(
-            $"Actor '{ActorId}' belongs to a stopped framework runtime generation."
-        );
+        var failure = RuntimeGenerationStopped();
         var teardownAttempt = _teardownAttempt;
         Handoff.AbortRuntimeGeneration(failure);
         _ = TransitionLocalInstanceCore(ZLinkActorTerminalTransition.Destroyed, null);
-        teardownAttempt?.Closing?.TrySetResult(failure);
-        teardownAttempt?.Terminal.TrySetResult(failure);
+        teardownAttempt?.Stop(failure);
     }
 
     public void RetireMigratedActorInstance(ZLinkBackendActorRef sourceActor) =>
@@ -1576,7 +1486,8 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ZLinkActorTeardownOperation BeginOrJoinTeardownAttemptOnLane(
         ZLinkBackendActorRef nativeActor,
-        bool publishClosing = false
+        bool publishClosing = false,
+        object[]? callerTurns = null
     )
     {
         // Actor model §6.8: an absent incarnation is idempotent; a replacement
@@ -1589,12 +1500,19 @@ internal sealed class ZLinkActorRuntimeState(
                 $"Actor '{ActorId}' teardown does not match the current incarnation."
             );
         if (_teardownAttempt is { } existing)
+        {
+            if (!existing.Terminal.Task.IsCompleted)
+                existing.CallerTurns.UnionWith(callerTurns ?? []);
             return new ZLinkActorTeardownOperation(
                 existing.Terminal.Task,
                 false,
                 false,
                 existing.Closing?.Task
             );
+        }
+
+        if (publishClosing && _dispatchMailbox.IsDisposed)
+            throw RuntimeGenerationStopped();
 
         var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
         if (!closingPending)
@@ -1619,6 +1537,7 @@ internal sealed class ZLinkActorRuntimeState(
         }
 
         _teardownAttempt = new TeardownAttempt(closingPending);
+        _teardownAttempt.CallerTurns.UnionWith(callerTurns ?? []);
         return new ZLinkActorTeardownOperation(
             _teardownAttempt.Terminal.Task,
             true,
@@ -1627,23 +1546,45 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    internal void FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
+    /// <summary>Registers the rest of destroy and settles acceptance (Actor model §6.8).</summary>
+    internal Task<Exception?>? FinishClosingOnLane(
+        ZLinkActorTeardownOperation operation,
+        Exception? failure,
+        Func<ValueTask<Exception?>> teardownSteps
+    )
     {
-        EnsureCurrentTeardownAttempt(operation);
+        if (_dispatchMailbox.IsDisposed || !IsCurrentTeardownAttempt(operation))
+            return null;
         var attempt = _teardownAttempt!;
-        if (failure is null)
-        {
-            FenceTeardownExecution();
-            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
-        }
-        else
+        if (failure is not null)
         {
             _destroyPhase = ZLinkActorDestroyPhase.None;
             _teardownAttempt = null;
             attempt.Terminal.TrySetResult(failure);
+            attempt.Closing!.TrySetResult(failure);
+            return null;
         }
-        attempt.Closing!.TrySetResult(failure);
+
+        if (attempt.Closing is not null)
+        {
+            FenceTeardownExecution();
+            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
+        }
+        var teardown = BeginHandlerActivationAsyncCompletionOnLane(teardownSteps);
+        attempt.Closing?.TrySetResult(null);
+        return teardown;
     }
+
+    internal ZLinkActorTeardownOperation? FindDestroyCalledFromOnLane(object[] turns) =>
+        _teardownAttempt is { Terminal.Task.IsCompleted: false } attempt
+        && attempt.CallerTurns.Overlaps(turns)
+            ? new ZLinkActorTeardownOperation(
+                attempt.Terminal.Task,
+                false,
+                false,
+                attempt.Closing?.Task
+            )
+            : null;
 
     private void FenceTeardownExecution()
     {
@@ -1658,6 +1599,15 @@ internal sealed class ZLinkActorRuntimeState(
 
         public TaskCompletionSource<Exception?>? Closing { get; } =
             closingPending ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+
+        public void Stop(Exception failure)
+        {
+            Closing?.TrySetResult(failure);
+            Terminal.TrySetResult(failure);
+        }
+
+        /// <summary>The turns of Actor model §6.8 that started or joined this destroy.</summary>
+        public HashSet<object> CallerTurns { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     public void MarkNativeDestroyed(ZLinkActorTeardownOperation operation)
@@ -1701,12 +1651,13 @@ internal sealed class ZLinkActorRuntimeState(
         return boundSession;
     }
 
+    private bool IsCurrentTeardownAttempt(ZLinkActorTeardownOperation operation) =>
+        _teardownAttempt is { } attempt
+        && ReferenceEquals(attempt.Terminal.Task, operation.Completion);
+
     private void EnsureCurrentTeardownAttempt(ZLinkActorTeardownOperation operation)
     {
-        if (
-            _teardownAttempt is null
-            || !ReferenceEquals(_teardownAttempt.Terminal.Task, operation.Completion)
-        )
+        if (!IsCurrentTeardownAttempt(operation))
             throw new InvalidOperationException(
                 $"Actor '{ActorId}' teardown operation is no longer current."
             );
@@ -1852,15 +1803,18 @@ internal sealed class ZLinkActorRuntimeState(
         }
     }
 
+    /// <summary>
+    /// The one path that moves this Actor between Spots of a node: the Store decides, then memory
+    /// follows. A null <paramref name="activation"/> is the Entry Spot.
+    /// </summary>
     internal async ValueTask<ZLinkSpotActivation?> CommitSpotMembershipAsync(
-        ZLinkSpotActivation activation,
+        ZLinkSpotActivation? activation,
         Func<CancellationToken, ValueTask> commitAuthority,
-        Action publishTargetMembership,
+        Action? publishTargetMembership,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(commitAuthority);
-        ArgumentNullException.ThrowIfNull(publishTargetMembership);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1871,8 +1825,13 @@ internal sealed class ZLinkActorRuntimeState(
             await _lane
                 .RunAsync(() =>
                 {
-                    JoinSpot(activation);
-                    publishTargetMembership();
+                    if (activation is null)
+                        LeaveSpotIfCurrent(previousActivation!);
+                    else
+                        JoinSpot(activation);
+                    if (Actor is { } actor)
+                        previousActivation?.RemoveDepartedActor(actor);
+                    publishTargetMembership?.Invoke();
                 })
                 .ConfigureAwait(false);
             return previousActivation;
@@ -2153,15 +2112,20 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    public DispatchScope EnterDispatch()
+    /// <param name="turn">
+    /// The Actor turn that this execution belongs to, when another queue runs it. That turn ends
+    /// where it began, not with this scope.
+    /// </param>
+    public DispatchScope EnterDispatch(DispatchOwnership? turn = null)
     {
         var previousAmbient = AmbientDispatch.Value;
-        var ownership = new DispatchOwnership(this);
+        var ownership = turn ?? new DispatchOwnership(this);
         AmbientDispatch.Value = ownership;
-        return new DispatchScope(previousAmbient, ownership);
+        return new DispatchScope(previousAmbient, ownership, endsTurn: turn is null);
     }
 
-    public DispatchScope EnterDeferredJoinExecution() => EnterDispatch();
+    public DispatchScope EnterDeferredJoinExecution(DispatchOwnership? turn = null) =>
+        EnterDispatch(turn);
 
     public DispatchScope EnterForwardedDispatchExecution() => EnterDispatch();
 
@@ -2215,18 +2179,25 @@ internal sealed class ZLinkActorRuntimeState(
     {
         private readonly DispatchOwnership? _previousAmbient;
         private readonly DispatchOwnership? _ownership;
+        private readonly bool _endsTurn;
 
-        internal DispatchScope(DispatchOwnership? previousAmbient, DispatchOwnership ownership)
+        internal DispatchScope(
+            DispatchOwnership? previousAmbient,
+            DispatchOwnership ownership,
+            bool endsTurn
+        )
         {
             _previousAmbient = previousAmbient;
             _ownership = ownership;
+            _endsTurn = endsTurn;
         }
 
         public void Dispose()
         {
             if (_ownership is not null)
             {
-                _ownership.Deactivate();
+                if (_endsTurn)
+                    _ownership.Deactivate();
                 AmbientDispatch.Value = _previousAmbient;
             }
         }

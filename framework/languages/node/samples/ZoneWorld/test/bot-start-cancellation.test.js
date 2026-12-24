@@ -6,7 +6,7 @@ const ts = require('typescript');
 
 const source = fs.readFileSync(path.join(__dirname, '../Server/ZoneNode/main.ts'), 'utf8');
 const start = source.indexOf('async function waitForBotStart(');
-const end = source.indexOf('async function waitForPlacementPeer(', start);
+const end = source.indexOf('async function updatePlacementWeight(', start);
 assert.ok(start >= 0 && end > start);
 const compiled = ts.transpileModule(
   `${source.slice(start, end)}\nexports.waitForBotStart = waitForBotStart;`,
