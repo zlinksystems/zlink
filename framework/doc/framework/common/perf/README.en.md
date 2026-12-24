@@ -937,8 +937,9 @@ layer with the effect of using more threads.
   `receive-thread` is used only when `workers` is clearly slower. The comparison itself uses only what the file says.
   Picking a structure from the comparison results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
   both measurements, so the file does not list it.
-- **With `workers`, at most 128 messages per handling thread are received but not yet handled.** This equals the
-  Framework's default Application job queue limit. At the limit the target stops receiving and leaves the rest to the
+- **With `workers`, at most 128 messages per handling thread are received but not yet handled.** The value
+  comes from the number of jobs per processor in the Framework's default profile, and it is a limit of the binding
+  measurement only. At the limit the target stops receiving and leaves the rest to the
   Core HWM. Without a limit, send would measure how fast messages are received, not how fast they are handled.
 - **The number of handling threads does not follow the Framework's worker count.** If the Framework lowered that count
   and became slower, the binding would become slower with it and hide the regression.
@@ -1910,14 +1911,18 @@ explicit operator margin. Interpret completion by topology. Compare RouteMesh's 
 connection and ClientServer's single FIFO/HWM/PAUSED with [Queue §3][queue] and
 [ClientServer §5][clientserver]; do not require identical progress guarantees.
 
-### 23.4 Selecting A Manual Application Job Queue Limit
+### 23.4 Selecting The Manual Number Of Application Jobs
 
-Choose manual candidates from public permits-in-use samples and observed peaks.
+This number sets the threshold at which peers are told to stop sending. STREAM, PUB/SUB, and Classic fanout
+stop receiving when their waiting jobs and the permits they reserved in advance together reach it, and jobs
+created from records already received can go above it. RouteMesh and ClientServer stop receiving at the
+limit on job memory, which is not a setting. Choose manual candidates from public `queued` samples and
+observed peaks.
 [Application job queue][queue] owns their definitions; do not add active-handler or async-wait counts.
 
 ```text
 candidateMaxQueuedApplicationJobs =
-    sampled permits-in-use percentile or observed burst peak
+    sampled queued percentile or observed burst peak
     + operator-selected safety margin
 ```
 
@@ -1938,8 +1943,8 @@ Steady and burst phases each meet throughput, p99, deadline-miss and memory cond
 Require zero missing/duplicate application deliveries only for `lossless` workloads.
 Classic fanout uses ratio, per-subscriber counts and the specified minDeliveryRatio.
 
-Record observed public in-use/peak relative to effective limits, preserving capacity-wait/pressure
-counters. Do not replace internal permit-leak/source-handoff verification with a perf pass condition.
+Record observed public `queued` and peak together with the effective value (with RouteMesh and
+ClientServer they can exceed it), preserving capacity-wait/pressure counters. Do not replace internal permit-leak/source-handoff verification with a perf pass condition.
 Preserve `zlink.host.core_hwm.*` and `zlink.host.application_job_queue.*` instrument names, units and
 labels according to their [owning metric contract][metrics].
 

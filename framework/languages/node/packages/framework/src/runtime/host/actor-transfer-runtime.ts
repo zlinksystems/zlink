@@ -602,7 +602,7 @@ export class ZLinkActorTransferRuntime {
       targetOwnerFence: ZLinkActorMessageFollowOwnerFence | null
     ): Promise<void>;
     rollback(): Promise<void>;
-    discard(reason: unknown): void;
+    discard(reason: unknown, retireSource?: () => Promise<void>): Promise<void>;
   }> {
     if (isRelocationDebugEnabled()) {
       relocationDebug(
@@ -654,6 +654,13 @@ export class ZLinkActorTransferRuntime {
       const handoffBacklog = this.options.actorHandoff.snapshot(actor.context.actorId);
       let terminal: 'prepared' | 'committed' | 'rolledBack' = 'prepared';
       let replayResults: readonly import('../actors').ZLinkActorHandoffResult[] = [];
+      const leaveSourceMembership = async () => {
+        if (manageMembership && state.spotId !== undefined) {
+          await this.options
+            .spotManager()
+            ?.commitActorLeaveAfterTransfer(state.spotId, actor.context.actorId);
+        }
+      };
       return {
         target: sealedSession,
         handoffBacklog,
@@ -678,11 +685,7 @@ export class ZLinkActorTransferRuntime {
             failures.push(error);
           }
           try {
-            if (manageMembership && state.spotId !== undefined) {
-              await this.options
-                .spotManager()
-                ?.commitActorLeaveAfterTransfer(state.spotId, actor.context.actorId);
-            }
+            await leaveSourceMembership();
           } catch (error) {
             failures.push(error);
           }
@@ -697,10 +700,31 @@ export class ZLinkActorTransferRuntime {
               : new AggregateError(failures, 'Actor source retirement failed.');
           }
         },
-        discard: (reason) => {
+        discard: async (reason, retireSource) => {
           if (terminal !== 'prepared') return;
           terminal = 'rolledBack';
-          this.options.actorHandoff.failPending(actor.context.actorId, reason);
+          if (retireSource === undefined) {
+            this.options.actorHandoff.failPending(actor.context.actorId, reason);
+            return;
+          }
+          const failures: unknown[] = [];
+          try {
+            await leaveSourceMembership();
+          } catch (error) {
+            failures.push(error);
+          }
+          const retirement = retireSource();
+          this.options.actorHandoff.cancel(actor.context.actorId, reason);
+          try {
+            await retirement;
+          } catch (error) {
+            failures.push(error);
+          }
+          if (failures.length > 0) {
+            throw failures.length === 1
+              ? failures[0]
+              : new AggregateError(failures, 'Actor source retirement failed.');
+          }
         },
         rollback: async () => {
           if (terminal !== 'prepared') return;

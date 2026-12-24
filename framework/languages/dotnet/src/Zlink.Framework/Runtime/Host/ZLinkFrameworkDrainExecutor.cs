@@ -370,7 +370,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 );
                 // The reply deadline belongs to Shutdown: a relocated host still answers the
                 // requests it accepted, and a later Shutdown brings its own deadline.
-                _operations.SealApplicationAdmissions(deadlineToken, null);
+                _operations.SealRelocatedAdmissions(deadlineToken);
                 relocationDetached?.Invoke();
                 return Result(null);
             }
@@ -821,6 +821,7 @@ internal sealed record ZLinkDrainExecutionOperations(
     Func<CancellationToken, ValueTask<bool>> MarkDraining,
     Func<CancellationToken, ValueTask<bool>> RestoreServing,
     Action<CancellationToken, TimeSpan?> SealApplicationAdmissions,
+    Action<CancellationToken> SealRelocatedAdmissions,
     Action PublishDrainingToPeers,
     Func<Task> WaitForAcceptedOperations,
     Func<CancellationToken, Task> WaitForAcceptedActorHandoffs,
@@ -864,6 +865,7 @@ internal sealed record ZLinkDrainExecutionOperations(
                 ? static _ => ValueTask.FromResult(true)
                 : autoConnect.MarkServingAsync,
             runtime.SealApplicationAdmissionsForDrain,
+            runtime.SealApplicationAdmissionsForRelocation,
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
             runtime.WaitForShutdownActorHandoffsAsync,

@@ -318,7 +318,7 @@ C++처럼 같은 config를 여러 start order로 반복하는 runner는 config �
 - `AddZLinkFramework` 설정과 Store 등록은 `*HostFactory.cs`에서 바로 보이게 작성한다.
   Location capability는 `AddLocationStore(instance)`, Relocation capability는
   `AddRelocationStore(instance)`로 각각 등록한다. Redis 전용 또는 두 capability를 묶는 등록 함수는
-  사용하지 않는다([Framework API — Location Store와 Relocation Store](../spec/server/00-foundation/06-framework-api.ko.md#13-location-store와-relocation-store-등록)).
+  사용하지 않는다([Framework API — Location Store 등록](../spec/server/00-foundation/06-framework-api.ko.md#13-location-store-등록)).
   얇은 wrapper/extension 메서드 뒤에 framework 설정을 숨기지 않는다.
 - `Server/Driver`, `Server/TestRunner`, `Server/ScenarioRunner` 같은 별도 실행 프로젝트는 만들지
   않는다. 폴더 이름이 다르더라도 시나리오 실행만 위임받는 server는 같은 금지 대상이다. 테스트
