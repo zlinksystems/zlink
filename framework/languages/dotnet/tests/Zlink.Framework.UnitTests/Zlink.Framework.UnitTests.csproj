@@ -115,6 +115,7 @@
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.NextRelocation.cs"/>
+        <Compile Include="Runtime/RelocatedBindingCommitOrderTests.cs"/>
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
