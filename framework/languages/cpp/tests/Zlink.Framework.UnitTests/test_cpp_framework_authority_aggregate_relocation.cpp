@@ -13,24 +13,15 @@
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/aggregate_inventory_golden_fixture.hpp"
 #include "../support/actor_authority_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/stateful_object_sync.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <set>
 #include <filesystem>
 #include <fstream>
-
-namespace zlink::framework::runtime
-{
-struct provider_location_repository_test_access_t
-{
-    static store_key_t key_aggregate (std::string_view suffix)
-    {
-        return provider_location_repository_t::key_aggregate (suffix);
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {
@@ -43,15 +34,14 @@ using stateful_relocation_prepare_result_t =
 
 nlohmann::ordered_json golden_records ()
 {
-    std::ifstream fixture (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH);
+    std::ifstream fixture (
+      zlink::framework::test::wire_golden ("authority-aggregate-relocation-v2.json"));
     return nlohmann::ordered_json::parse (fixture);
 }
 
 nlohmann::json storage_golden ()
 {
-    const auto fixture_path =
-      std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
-      / "aggregate-storage-v1.json";
+    const auto fixture_path = zlink::framework::test::wire_golden ("aggregate-storage-v1.json");
     std::ifstream fixture (fixture_path);
     return nlohmann::json::parse (fixture);
 }
@@ -72,9 +62,7 @@ TEST (AuthorityAggregateRelocation, StandaloneActorInventoryMatchesAggregateStor
 
 TEST (AuthorityAggregateRelocation, SingletonSpotRootMatchesCanonicalWireRegression)
 {
-    const auto path =
-      std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
-      / "canonical-wire-regressions-v1.json";
+    const auto path = zlink::framework::test::wire_golden ("canonical-wire-regressions-v1.json");
     std::ifstream input (path);
     ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
     const auto vector = nlohmann::json::parse (input).at ("E");
@@ -99,9 +87,7 @@ TEST (AuthorityAggregateRelocation, CutoverBoundaryChecksumMatchesCanonicalWireR
 {
     // Golden H through the shared source/target cutover checksum traversal
     // (06-wire-protocol CRC-32C input: relayed frozen record bytes in relay order).
-    const auto path =
-      std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
-      / "canonical-wire-regressions-v2.json";
+    const auto path = zlink::framework::test::wire_golden ("canonical-wire-regressions-v2.json");
     std::ifstream input (path);
     ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
     const auto fixture = nlohmann::json::parse (input);

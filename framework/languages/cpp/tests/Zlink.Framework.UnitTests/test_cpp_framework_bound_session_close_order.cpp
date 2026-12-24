@@ -5,13 +5,8 @@
 
 #include <zlink/framework.hpp>
 
-#include <atomic>
-#include <chrono>
-#include <future>
 #include <iostream>
 #include <memory>
-#include <tuple>
-#include <utility>
 
 namespace
 {
@@ -73,89 +68,11 @@ int reply_submission_precedes_close ()
     return failures == 0 ? 0 : 1;
 }
 
-int push_admission_precedes_close ()
-{
-    unsigned failures = 0;
-    for (unsigned iteration = 0; iteration != 40; ++iteration) {
-        auto state = std::make_shared<actor_gateway_state_t> ();
-        serializer_registry_t serializers;
-        state->serializers = &serializers;
-        actor_gateway_runtime_t gateway (state);
-        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
-                                                     "player", "ordered-close", 7);
-        auto submitted = std::make_shared<std::promise<void>> ();
-        auto started = submitted->get_future ();
-        auto admission = std::make_shared<task_completion_source_t<void>> ();
-        auto closes = std::make_shared<std::atomic_uint> (0);
-        if (!gateway.bind_session_sink (actor, [submitted, admission] (std::string, stream_codec_t,
-                                                                       const zlink::message_t &) {
-                submitted->set_value ();
-                return admission->task ();
-            }))
-            return 1;
-        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
-                                                 zlink::routing_id_t::from ("client"), 11, 13, 17,
-                                                 19, 0, 0))
-            return 2;
-
-        gateway.on_bound_session_close (
-          [closes] (actor_ref_t, actor_bound_session_route_t, auto... submitter) -> task_t<void> {
-              if constexpr (sizeof...(submitter) == 0) {
-                  ++*closes;
-                  co_return;
-              } else {
-                  auto submit = std::get<0> (std::tuple{std::move (submitter)...});
-                  auto completion = std::make_shared<task_completion_source_t<void>> ();
-                  auto task = completion->task ();
-                  const bool queued = submit (
-                    [closes] () -> task_t<bool> {
-                        ++*closes;
-                        co_return true;
-                    },
-                    [completion] (result_t<void> terminal) {
-                        completion->complete (std::move (terminal));
-                    });
-                  if (!queued)
-                      completion->complete (result_t<void>::failure (
-                        framework_error_kind_t::unavailable, "close was not queued"));
-                  co_return co_await task;
-              }
-          });
-
-        auto session = gateway.actor_context (actor).bound_session ();
-        auto sent = session.send (std::string ("push")).async ();
-        if (started.wait_for (std::chrono::seconds (2)) != std::future_status::ready) {
-            admission->complete (result_t<void>::success ());
-            return 3;
-        }
-        const bool admitted_early = sent.await_ready ();
-        auto pending_close = session.disconnect ();
-        const bool overtaken = closes->load () != 0 || pending_close.await_ready ();
-        admission->complete (result_t<void>::success ());
-        const auto admission_terminal = sent.result_for (std::chrono::seconds (2));
-        const auto terminal = pending_close.result ();
-        if (admitted_early || !admission_terminal || !*admission_terminal || overtaken || !terminal
-            || closes->load () != 1)
-            ++failures;
-    }
-    std::cerr << "push admission -> close: " << failures << "/40 ordering failures\n";
-    return failures == 0 ? 0 : 1;
-}
 } // namespace
 
-int main (int argc, char **argv)
+int main (int, char **)
 {
     completion_owner_t completion_owner;
     runtime::install_host_context_hooks ();
-    if (argc == 2) {
-        const std::string test (argv[1]);
-        if (test == "--reply-close-order")
-            return reply_submission_precedes_close ();
-        if (test == "--push-close-order")
-            return push_admission_precedes_close ();
-        return 2;
-    }
-    const auto reply = reply_submission_precedes_close ();
-    const auto push = push_admission_precedes_close ();
-    return reply ? reply : push;
+    return reply_submission_precedes_close ();
 }

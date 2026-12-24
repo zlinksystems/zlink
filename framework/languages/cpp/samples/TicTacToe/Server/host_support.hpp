@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -135,8 +136,8 @@ class play_route_readiness_service_t final : public hosted_service_t
         const auto peer_name = expected_peer.starts_with (routing_prefix)
                                  ? expected_peer.substr (routing_prefix.size ())
                                  : expected_peer;
-        std::cout << "tictactoe-ready kind=peer-route node=" << node_name << " peer=" << peer_name
-                  << std::endl;
+        std::osyncstream (std::cout) << "tictactoe-ready kind=peer-route node=" << node_name
+                                     << " peer=" << peer_name << std::endl;
     }
 
     std::string _mesh_name;
@@ -172,7 +173,8 @@ class play_api_channel_readiness_service_t final : public hosted_service_t
                 if (!result || !*result || result->value ().player.actor_id.empty ())
                     continue;
                 if (!state->reported.exchange (true, std::memory_order_acq_rel)) {
-                    std::cout << "tictactoe play api channel ready node=" << node_name << std::endl;
+                    std::osyncstream (std::cout)
+                      << "tictactoe play api channel ready node=" << node_name << std::endl;
                 }
                 return;
             }
@@ -217,7 +219,8 @@ class api_http_readiness_service_t final : public hosted_service_t
 
     task_t<void> start (service_provider_t &) override
     {
-        std::cout << "tictactoe-ready kind=http node=" << _node_name << std::endl;
+        std::osyncstream (std::cout)
+          << "tictactoe-ready kind=http node=" << _node_name << std::endl;
         co_return;
     }
 
@@ -309,8 +312,8 @@ class api_spot_route_readiness_service_t final : public hosted_service_t
           });
         if (!targets_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "tictactoe-ready kind=spot-route node=" << node_name << " mesh=" << mesh_name
-                  << std::endl;
+        std::osyncstream (std::cout) << "tictactoe-ready kind=spot-route node=" << node_name
+                                     << " mesh=" << mesh_name << std::endl;
     }
 
     std::string _mesh_name;

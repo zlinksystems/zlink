@@ -2,9 +2,8 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
 
@@ -36,7 +35,7 @@ final class ZLinkSessionOwnerLeaseFenceTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void onlyCurrentAndImmediatelyPreviousClaimOfThisLifecycleAreAcceptedWithoutStoreReads() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new ZLinkOwnerLeaseOutageRecoveryTest.Fixture(provider, true)) {

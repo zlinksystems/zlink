@@ -6,7 +6,7 @@
 #include <zlink/framework/contracts/configuration/logging.hpp>
 #include <functional>
 #include "../support/m6b_relocation_repository.hpp"
-#include "../support/m6b_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"

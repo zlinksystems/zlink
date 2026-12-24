@@ -666,7 +666,10 @@ public sealed class ActivationReadyTests
         bool fail
     )
     {
-        await CheckInitializationClose(mode, phase, fail, false, false);
+        // A close submitted in the last phase races with the end of public creation: that case repeats.
+        var count = phase == 2 && !fail ? TestRepeat.Count(20) : 1;
+        for (var iteration = 0; iteration < count; iteration++)
+            await CheckInitializationClose(mode, phase, fail, false, false);
     }
 
     [Theory]
@@ -678,17 +681,6 @@ public sealed class ActivationReadyTests
         ZLinkUserSpotExecutionMode mode,
         bool rejected
     ) => CheckInitializationClose(mode, rejected ? 1 : 2, false, rejected, !rejected);
-
-    [Theory]
-    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
-    public async Task Initialization_close_repeatedly_completes_public_creation(
-        ZLinkUserSpotExecutionMode mode
-    )
-    {
-        for (var iteration = 0; iteration < 20; iteration++)
-            await CheckInitializationClose(mode, 2, false, false, false);
-    }
 
     private static async Task CheckInitializationClose(
         ZLinkUserSpotExecutionMode mode,

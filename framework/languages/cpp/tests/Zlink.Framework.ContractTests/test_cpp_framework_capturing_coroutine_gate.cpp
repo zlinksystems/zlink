@@ -1,19 +1,16 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "../support/capturing_coroutine_scan.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 
 #include <filesystem>
 #include <iostream>
 
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
-
 int main ()
 {
     using zlink::framework::tests::read_text_file;
-    const std::filesystem::path root = ZLINK_FRAMEWORK_CPP_SOURCE_DIR;
+    const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const auto include_root = root / "framework/include";
     int failures = 0;
 

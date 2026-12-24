@@ -7,6 +7,7 @@
 #include <zlink/http_client.hpp>
 #include <zlink/Contracts/Core/context.hpp>
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
@@ -28,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <type_traits>
@@ -806,6 +808,11 @@ make_app_host_test_client (std::string base_url,
     return builder.build ();
 }
 
+bool accepts_readiness (int status, std::string_view readiness)
+{
+    return status == 200 && (readiness == "healthy" || readiness == "degraded");
+}
+
 bool wait_for_ready (const zlink::http_client::client_t &client, std::string *last_error = nullptr)
 {
     const auto started = std::chrono::steady_clock::now ();
@@ -819,7 +826,7 @@ bool wait_for_ready (const zlink::http_client::client_t &client, std::string *la
               body.is_object () && body.contains ("readiness") && body["readiness"].is_string ()
                 ? body["readiness"].get<std::string> ()
                 : "invalid";
-            if (response.status == 200 && (readiness == "healthy" || readiness == "degraded")) {
+            if (accepts_readiness (response.status, readiness)) {
                 return true;
             }
             last = "HTTP status=" + std::to_string (response.status) + " readiness=" + readiness;
@@ -1086,7 +1093,7 @@ bool verify_source_waiter_host_ownership (bool completion_first = false,
     if (bounded_cleanup_probe) {
         // Host shutdown §14 observes accepted cleanup before returning ForceStopped.
         const bool entered = cleanup_started.wait_for (1s) == std::future_status::ready;
-        const auto terminal = entered ? stop_task.result_for (1s) : std::nullopt;
+        const auto terminal = entered ? stop_task.result_for (100ms) : std::nullopt;
         teardown_waited_for_cleanup = entered && !terminal && !first_returned.load ();
         cleanup_release.set_value ();
     }
@@ -1401,7 +1408,7 @@ int verify_telemetry_host_progress ()
               .zlink ()
               .request_client ("telemetry-deadline")
               .request (1)
-              .timeout (2s)
+              .timeout (1s)
               .async<int> ()
               .result ();
         });
@@ -1663,14 +1670,10 @@ int main (int test_argc, char **test_argv)
 #endif
     if (test_argc == 2 && std::string (test_argv[1]) == "--bounded-source-cleanup-repro")
         return verify_source_waiter_host_ownership (false, true) ? 0 : 78;
-    const bool http_submit_only =
-      test_argc == 2 && std::string (test_argv[1]) == "--http-submit-only";
     failure_trace_t trace;
-    if (!http_submit_only) {
-        trace.phase = "HTTP listener statuses";
-        if (!verify_http_listener_statuses ())
-            return 72;
-    }
+    trace.phase = "HTTP listener statuses";
+    if (!verify_http_listener_statuses ())
+        return 72;
     bool duplicate_route_rejected = false;
     try {
         auto duplicate_app = zlink::framework::app_t::create ();
@@ -2265,13 +2268,6 @@ int main (int test_argc, char **test_argv)
                   << '\n';
         return 1;
     }
-    // The focused F2 regression reuses every HTTP response assertion and
-    // completed host shutdown above. The default test also runs the separate
-    // configuration, logging, observation and additional host scenarios below.
-    if (http_submit_only) {
-        trace.success = true;
-        return 0;
-    }
     if (app.config ().model ().get ("config.json.path") != config_path.string ()) {
         return 2;
     }
@@ -2640,8 +2636,8 @@ int main (int test_argc, char **test_argv)
         options.http ()
           .listen (https_endpoint)
           .configure_tls ([] (zlink::framework::http_tls_options_builder_t &tls) {
-              tls.certificate_file (ZLINK_FRAMEWORK_HTTP_TEST_CERT)
-                .private_key_file (ZLINK_FRAMEWORK_HTTP_TEST_KEY);
+              tls.certificate_file (zlink::framework::test::tls_certificate_file ())
+                .private_key_file (zlink::framework::test::tls_private_key_file ());
           })
           .map_readiness ("/ready")
           .map_get<create_game_http_handler_t> ("/games/{id}")
@@ -2662,8 +2658,8 @@ int main (int test_argc, char **test_argv)
     const auto https_client_base_url =
       endpoint_with_port (ZLINK_FRAMEWORK_HTTP_TEST_HTTPS_CLIENT_BASE_URL,
                           port_from_endpoint (secure_status->bound_url));
-    auto secure_client = make_app_host_test_client (https_client_base_url,
-                                                    std::string (ZLINK_FRAMEWORK_HTTP_TEST_CERT));
+    auto secure_client = make_app_host_test_client (
+      https_client_base_url, zlink::framework::test::tls_certificate_file ());
     trace.phase = "secure app readiness contract";
     const bool unhealthy_available = wait_for_raw_status (secure_client, "/ready", 503);
     const auto unhealthy_response = secure_client.get ("/ready").submit_raw ();
@@ -2675,7 +2671,9 @@ int main (int test_argc, char **test_argv)
                                     && unhealthy_response.value ().status == 503
                                     && unhealthy_json.is_object ()
                                     && unhealthy_json.value ("readiness", "") == "unhealthy";
-    const bool unhealthy_rejected = !wait_for_ready (secure_client);
+    const bool unhealthy_rejected = unhealthy_observed
+                                    && !accepts_readiness (unhealthy_response.value ().status,
+                                                           unhealthy_json.value ("readiness", ""));
     secure_host.health ().set_status ("test.readiness", zlink::framework::health_status_t::degraded,
                                       "test");
     const auto degraded_response = secure_client.get ("/ready").submit_raw ();

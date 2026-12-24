@@ -3,6 +3,7 @@
 #include "../support/location_runtime_mesh_host_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "allocation_counter.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/actors/actor_ref_access.hpp"
@@ -23,36 +24,26 @@
 
 using zlink::framework::test::begin_reserved_object;
 
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static stateful::raw_stateful_dispatch_t &stateful_dispatch (public_host_runtime_t &host)
-    {
-        return *host._stateful_dispatch;
-    }
-    // A retained source returns on the first line, so the call allocates the
-    // coroutine frame of dispatch_native_spot on this ABI, the largest of its
-    // allocations, and nothing of the record path.
-    static std::size_t native_spot_frame_size (public_host_runtime_t &host,
-                                               const stateful::object_ref_t &object)
-    {
-        const mesh::service_mailbox_t::application_dispatch_t dispatch;
-        const auto frame = ::zlink::framework::tests::measure_allocations ([&] {
-            auto native = host.dispatch_native_spot (
-              object, {}, {}, nullptr, stateful::retained_relocation_source_t{}, dispatch);
-            EXPECT_TRUE (native.await_ready ());
-            EXPECT_FALSE (native.result ().value ());
-        });
-        return frame.largest;
-    }
-};
-} // namespace zlink::framework::runtime::host
-
 namespace
 {
 namespace fw = zlink::framework;
 namespace host = fw::runtime::host;
+
+// The retained source keeps the record path out of the call, so it allocates the
+// coroutine frame of dispatch_native_spot on this ABI, the largest of its
+// allocations, and nothing else of the record.
+std::size_t native_spot_frame_size (host::public_host_runtime_t &runtime,
+                                    const fw::runtime::stateful::object_ref_t &object)
+{
+    const fw::runtime::mesh::service_mailbox_t::application_dispatch_t dispatch;
+    const auto frame = fw::tests::measure_allocations ([&] {
+        auto native = host::public_host_runtime_test_access_t::dispatch_retained_native_spot (
+          runtime, object, dispatch);
+        EXPECT_TRUE (native.await_ready ());
+        EXPECT_FALSE (native.result ().value ());
+    });
+    return frame.largest;
+}
 
 struct counted_callback_t
 {
@@ -1153,8 +1144,7 @@ TEST (LocalEnqueueAllocations, StatefulSpotDrainRecordContinuationStaysWithinRec
     // dispatch_native_spot stays a coroutine because gate admission can wait; its
     // frame size relative to the record storage depends on the ABI, so the bound
     // leaves out that one frame as measured on this ABI.
-    const auto native_frame =
-      host::public_host_runtime_test_access_t::native_spot_frame_size (*runtime, fixture.object);
+    const auto native_frame = native_spot_frame_size (*runtime, fixture.object);
     const auto native = std::find (extra.begin (), extra.end (), native_frame);
     ASSERT_NE (native, extra.end ());
     extra.erase (native);

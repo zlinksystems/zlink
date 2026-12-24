@@ -135,8 +135,10 @@ def spot_recording_values(language, texts):
             raise ValueError("dotnet: Spot recording does not preserve the activation kind")
         constants = dict(re.findall(r'const string (\w+) = "([a-z_]+)";', texts["metrics"]))
         callers = texts["catalog"] + texts["node"]
-        created = set(re.findall(r'RecordSpotCreated\([^;]*?,\s*"([a-z]+)"\s*\)', callers))
-        closed = set(re.findall(r'RecordSpotClosed\([^;]*?,\s*"([a-z]+)"\s*\)', callers))
+        # One call can choose between two kinds, for example `isUser ? "user" : "instance"`.
+        created, closed = (
+            {kind for call in re.findall(name + r'\(([^;]*)\);', callers) for kind in re.findall(r'"([a-z]+)"', call)}
+            for name in ("RecordSpotCreated", "RecordSpotClosed"))
         if re.search(r'RecordSpotClosed\([^;]*activation\.KindName\s*\)', callers):
             closed.update(constants[key] for key in re.findall(r'KindName => ZLinkRuntimeMetrics\.(\w+)', texts["activation"]))
     elif language == "java":

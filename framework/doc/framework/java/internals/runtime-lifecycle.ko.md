@@ -70,7 +70,7 @@ package 설정을 따른다.
 
 | 테스트 케이스 | 확인 기준 |
 |---------------|-----------|
-| `HostTest.host_startsAndStops_frameworkRuntimeContext` | Spring lifecycle과 framework context 생성·정리가 함께 동작한다. |
+| `ZLinkFrameworkAutoConfigurationTest.autoConfigurationAppliesCustomizersBeforeRuntimeStarts` | Spring lifecycle과 framework context 생성·정리가 함께 동작한다. |
 | `ZLinkFrameworkAutoConfigurationTest.autoConfigurationStartsFrameworkLifecycleAndExposesClientBean` | auto-configuration이 lifecycle과 public client bean을 연결한다. |
 | `ZLinkFrameworkAutoConfigurationTest.exposesSingleRuntimeAndTopologyRuntimeBeans` | `ZLinkFrameworkRuntime`과 세 topology view bean을 singleton으로 제공하고, 각 bean이 facade accessor의 반환값과 `assertSame`으로 일치한다. |
 | `HostTest.smartLifecycleStartsAndStopsTheSameFrameworkRuntimeBean` | `SmartLifecycle` adapter가 주입받은 runtime bean을 교체하지 않고 start·shutdown한다. |

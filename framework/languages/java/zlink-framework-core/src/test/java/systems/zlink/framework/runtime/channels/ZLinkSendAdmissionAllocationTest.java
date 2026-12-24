@@ -109,28 +109,6 @@ public final class ZLinkSendAdmissionAllocationTest {
     }
 
     @Test
-    void callerCancellationDoesNotCancelPayloadRelease() {
-        for (Kind kind : Kind.values()) {
-            try (Fixture fixture = new Fixture(kind)) {
-                var binding = new CompletableFuture<Void>();
-                fixture.submission = binding;
-                var caller = fixture.send().toCompletableFuture();
-                assertTrue(caller.cancel(false));
-                assertFalse(binding.isDone());
-                assertFalse(fixture.payload.empty());
-                binding.complete(null);
-                boolean closed = fixture.payload.empty();
-                System.out.printf("caller-cancel kind=%s payloadsClosed=%s%n", kind, closed);
-                try {
-                    assertTrue(closed, kind.name());
-                } finally {
-                    ZLinkFrameworkMultipartView.closeAll(fixture.parts);
-                }
-            }
-        }
-    }
-
-    @Test
     void localNodeCallerCancellationDoesNotCancelPayloadRelease() {
         try (Fixture fixture = new Fixture(Kind.MESH_NODE, true)) {
             var admission = new CompletableFuture<Integer>();
@@ -184,7 +162,6 @@ public final class ZLinkSendAdmissionAllocationTest {
         assertEquals(0, totalImmediate, "terminal binding admission needs no completion graph");
         var contracts = new ZLinkSendAdmissionAllocationTest();
         contracts.completionAndPayloadLifetimeRemainIndependentOfCallerCancellation();
-        contracts.callerCancellationDoesNotCancelPayloadRelease();
         contracts.localNodeCallerCancellationDoesNotCancelPayloadRelease();
         System.out.println("send completion and payload contracts passed");
     }

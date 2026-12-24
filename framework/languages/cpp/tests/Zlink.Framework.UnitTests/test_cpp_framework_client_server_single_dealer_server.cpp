@@ -2,8 +2,35 @@
 
 #include "client_server_single_dealer_test_support.hpp"
 
+#include <algorithm>
+
 namespace
 {
+
+bool is_wrong_channel_log (const fw::log_record_t &log)
+{
+    return log.message == "zlink.runtime.client_server.wrong_channel";
+}
+
+std::string log_field (const fw::log_record_t &log, std::string_view key)
+{
+    const auto found = std::find_if (log.fields.begin (), log.fields.end (),
+                                     [&] (const auto &field) { return field.key == key; });
+    return found == log.fields.end () ? std::string () : found->value;
+}
+
+auto invalid_frame_with (fw::dispatch_error_action_t action)
+{
+    return [action] (const fw::message_dispatch_error_event_t &ev) {
+        return ev.reason == fw::dispatch_error_reason_t::invalid_frame && ev.action == action;
+    };
+}
+
+bool is_send_drop (const fw::message_dispatch_error_event_t &ev)
+{
+    return ev.message_kind == fw::dispatch_message_kind_t::send
+           && ev.action == fw::dispatch_error_action_t::drop;
+}
 
 // Design §5.2 #5 + Spec 03 §4.2, §6, §9:
 // Server drain sets ZLINK_ROUTER_OPT_WEIGHT = 0 (including Store mode!).
@@ -200,6 +227,31 @@ TEST (ClientServerSingleDealer, WrongChannelDropsLogsPerMessageAndRepliesProtoco
         dealer.connect (ep);
         ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
 
+        const auto wrong_channel_log_for = [] (std::string_view message_channel) {
+            return [message_channel] (const fw::log_record_t &log) {
+                return is_wrong_channel_log (log) && log_field (log, "server_channel") == "billing"
+                       && log_field (log, "message_channel") == message_channel
+                       && log_field (log, "sender_rid") == "wrong-chan-peer"
+                       && log_field (log, "sender_address").starts_with ("tcp://");
+            };
+        };
+
+        // Spec 03 §3.4: the server learns the sender address from Core monitoring and logs it as
+        // unknown until then, and that event may come after the first messages. Only its
+        // wrong-channel log shows what it knows, so probe on another channel name until the address
+        // is there. The four messages below are sent once, after that.
+        bool address_known = false;
+        const auto probe_deadline = std::chrono::steady_clock::now () + 5s;
+        while (!address_known && std::chrono::steady_clock::now () < probe_deadline) {
+            auto probe = make_channel_record (messaging::message_kind_t::command, "address-probe",
+                                              cs_oneway_t::packet_name, R"({"seq":0})");
+            dealer.send ().message (probe).submit ();
+            address_known =
+              !error_logs.wait_for_matching (1u, wrong_channel_log_for ("address-probe"), 20ms)
+                 .empty ();
+        }
+        ASSERT_TRUE (address_known) << "no wrong-channel log with the sender address in 5 s";
+
         // 2 wrong-channel requests -> both must receive ProtocolError reply.
         for (int i = 0; i < 2; ++i) {
             auto rec = make_channel_record (messaging::message_kind_t::request, "orders",
@@ -238,27 +290,12 @@ TEST (ClientServerSingleDealer, WrongChannelDropsLogsPerMessageAndRepliesProtoco
         EXPECT_EQ (0, state->send_count.load ()) << "wrong-channel sends must not run handler";
 
         // Verify ALL 4 wrong-channel messages produced individual error logs (not suppressed).
-        ASSERT_TRUE (error_logs.wait_for_count (4u, 5s));
-        {
-            const auto entries = error_logs.snapshot ();
-            int matched = 0;
-            for (const auto &entry : entries) {
-                std::map<std::string, std::string> fields;
-                for (const auto &f : entry.fields)
-                    fields.emplace (f.key, f.value);
-                // S9 + P6: verify exact event name, exact sender RID, and real remote address.
-                const bool has_event = entry.message == "zlink.runtime.client_server.wrong_channel";
-                const bool has_server = fields["server_channel"] == "billing";
-                const bool has_msg = fields["message_channel"] == "orders";
-                const bool has_rid = fields["sender_rid"] == "wrong-chan-peer";
-                const bool has_addr = fields["sender_address"].rfind ("tcp://", 0) == 0;
-                if (has_event && has_server && has_msg && has_rid && has_addr)
-                    ++matched;
-            }
-            EXPECT_EQ (4, matched) << "expected 4 zlink.runtime.client_server.wrong_channel logs "
-                                      "with server_channel=billing, message_channel=orders, "
-                                      "sender_rid=wrong-chan-peer, and tcp:// sender_address";
-        }
+        // S9 + P6: exact event name, exact sender RID, and real remote address.
+        EXPECT_EQ (4u,
+                   error_logs.wait_for_matching (4u, wrong_channel_log_for ("orders"), 5s).size ())
+          << "expected 4 zlink.runtime.client_server.wrong_channel logs with "
+             "server_channel=billing, message_channel=orders, sender_rid=wrong-chan-peer, and "
+             "tcp:// sender_address";
 
         // kind=0x01 ServiceRecord (hello) must NOT receive an admit reply.
         {
@@ -397,16 +434,7 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
         EXPECT_EQ ("rejected", decoded.value ().error_code.value_or (""))
           << "fenced request must return Rejected, not Unavailable";
 
-        const auto count_send_drops = [] (const auto &evs) {
-            return std::count_if (evs.begin (), evs.end (), [] (const auto &ev) {
-                return ev.message_kind == fw::dispatch_message_kind_t::send
-                       && ev.action == fw::dispatch_error_action_t::drop;
-            });
-        };
-        ASSERT_TRUE (errors.wait_until_events (
-          [&] (const auto &evs) { return count_send_drops (evs) >= 1; }, 2s))
-          << "fenced one-way send must be dropped and recorded once (spec 03:522)";
-        EXPECT_EQ (1, count_send_drops (errors.snapshot ()))
+        EXPECT_EQ (1u, errors.wait_for_matching (1u, is_send_drop).size ())
           << "fenced one-way send must be dropped and recorded once (spec 03:522)";
 
         fmon.close ();
@@ -495,11 +523,11 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
             ASSERT_TRUE (pump_one_inbound ());
             const auto reply = pending.result ();
             EXPECT_FALSE (reply) << "unparseable ChannelHeader request must NOT receive a reply";
-            ASSERT_TRUE (errors.wait_for_count (1u, 2s));
-            const auto evs = errors.snapshot ();
-            ASSERT_EQ (1u, evs.size ());
-            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
-            EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
+            ASSERT_EQ (
+              1u,
+              errors.wait_for_matching (1u, invalid_frame_with (fw::dispatch_error_action_t::drop))
+                .size ());
+            ASSERT_EQ (1u, errors.snapshot ().size ()) << "nothing else may be recorded";
         }
 
         // Case 2: parseable header with valid correlation_id but invalid metadata (empty key) ->
@@ -532,11 +560,12 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
             EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
             EXPECT_EQ ("protocol_error", decoded.value ().error_code.value_or (""));
             EXPECT_EQ ("corr-ok-1", std::string_view (decoded.value ().correlation_id));
-            ASSERT_TRUE (errors.wait_for_count (2u, 2s));
-            const auto evs = errors.snapshot ();
-            ASSERT_EQ (2u, evs.size ());
-            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[1].reason);
-            EXPECT_EQ (fw::dispatch_error_action_t::reply_error, evs[1].action);
+            ASSERT_EQ (1u, errors
+                             .wait_for_matching (
+                               1u, invalid_frame_with (fw::dispatch_error_action_t::reply_error))
+                             .size ());
+            ASSERT_EQ (2u, errors.snapshot ().size ())
+              << "nothing but the drop of case 1 and this reply may be recorded";
         }
 
         mon.close ();
@@ -644,14 +673,10 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     EXPECT_FALSE (server.accept_manual_inbound (rec));
     rec.close ();
 
-    ASSERT_TRUE (error_logs.wait_for_count (1u, 2s));
-    const auto logs = error_logs.snapshot ();
+    const auto logs = error_logs.wait_for_matching (1u, is_wrong_channel_log);
     ASSERT_EQ (1u, logs.size ());
-    std::map<std::string, std::string> fields;
-    for (const auto &f : logs[0].fields)
-        fields.emplace (f.key, f.value);
-    EXPECT_EQ ("zlink.runtime.client_server.wrong_channel", logs[0].message);
-    EXPECT_EQ ("tcp://127.0.0.1:42002", fields["sender_address"]);
+    ASSERT_EQ (1u, error_logs.snapshot ().size ()) << "nothing else may be logged";
+    EXPECT_EQ ("tcp://127.0.0.1:42002", log_field (logs[0], "sender_address"));
 
     cli_mon.close ();
     dealer.close ();
@@ -758,16 +783,14 @@ TEST (ClientServerSingleDealer, ClientRecordsProtocolErrorOnUnexpectedServerNonR
                                           cs_oneway_t::packet_name, R"({"seq":1})");
     router.send (*client_rid).message (rogue_msg).submit ();
 
-    ASSERT_TRUE (errors.wait_for_count (1u, 2s))
+    const auto is_unsolicited_drop = [] (const fw::message_dispatch_error_event_t &ev) {
+        return invalid_frame_with (fw::dispatch_error_action_t::drop) (ev)
+               && ev.channel_name == "s4-unsolicited";
+    };
+    ASSERT_FALSE (errors.wait_for_matching (1u, is_unsolicited_drop).empty ())
       << "client did not record ProtocolError when receiving unsolicited non-reply message";
-
-    {
-        const auto evs = errors.snapshot ();
-        ASSERT_FALSE (evs.empty ());
-        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
-        EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
-        EXPECT_EQ ("s4-unsolicited", evs[0].channel_name.value_or (""));
-    }
+    EXPECT_TRUE (is_unsolicited_drop (errors.snapshot ().front ()))
+      << "nothing else may be recorded before it";
 
     client.stop ();
     run_c.join ();
@@ -849,11 +872,11 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
         EXPECT_EQ ("protocol_error", decoded.value ().error_code.value_or (""));
         EXPECT_EQ ("s5-corr-1", std::string_view (decoded.value ().correlation_id));
 
-        ASSERT_TRUE (errors.wait_for_count (1u, 2s));
-        const auto evs = errors.snapshot ();
-        ASSERT_EQ (1u, evs.size ());
-        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
-        EXPECT_EQ (fw::dispatch_error_action_t::reply_error, evs[0].action);
+        ASSERT_EQ (1u, errors
+                         .wait_for_matching (
+                           1u, invalid_frame_with (fw::dispatch_error_action_t::reply_error))
+                         .size ());
+        ASSERT_EQ (1u, errors.snapshot ().size ()) << "nothing else may be recorded";
 
         mon.close ();
         dealer.close ();
@@ -1115,8 +1138,8 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
     record.replace_parts (std::move (parts));
     ASSERT_TRUE (owner->mailbox ().try_enqueue (std::move (record)));
 
-    auto drain_task =
-      cs::client_server_location_runtime_test_access_t::drain (cs_runtime, owner, "p5-race");
+    auto drain_task = cs::client_server_location_runtime_test_access_t::drain_on_handler_executor (
+      cs_runtime, owner, "p5-race");
     ASSERT_EQ (std::future_status::ready, gap_entered.wait_for (2s));
 
     // While paused between try_claim_owner and dispatch, wait_for_accepted_callbacks_until MUST NOT
@@ -1276,16 +1299,12 @@ TEST (ClientServerSingleDealer,
         EXPECT_EQ ("rejected", drain_header.value ().error_code.value_or (""));
         EXPECT_EQ ("f5-drain-2", std::string_view (drain_header.value ().correlation_id));
 
-        ASSERT_TRUE (errors.wait_for_count (1u, 2s))
+        const auto is_draining_send_drop = [] (const fw::message_dispatch_error_event_t &ev) {
+            return is_send_drop (ev) && ev.channel_name == "f5-drain";
+        };
+        ASSERT_EQ (1u, errors.wait_for_matching (1u, is_draining_send_drop).size ())
           << "draining one-way send must be dropped and recorded once";
-        {
-            const auto evs = errors.snapshot ();
-            ASSERT_EQ (1u, evs.size ())
-              << "draining one-way send must be dropped and recorded once";
-            EXPECT_EQ (fw::dispatch_message_kind_t::send, evs[0].message_kind);
-            EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
-            EXPECT_EQ ("f5-drain", evs[0].channel_name.value_or (""));
-        }
+        ASSERT_EQ (1u, errors.snapshot ().size ()) << "nothing else may be recorded";
 
         // 4. Complete and reply to in-flight request #1 accepted BEFORE drain.
         if (manual_path) {

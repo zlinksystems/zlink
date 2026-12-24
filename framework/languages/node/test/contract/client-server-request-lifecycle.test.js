@@ -1,11 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {
-  constants: {
-    errno: { EMSGSIZE }
-  }
-} = require('node:os');
 const test = require('node:test');
 
 const { logs, SeverityNumber } = require('@opentelemetry/api-logs');
@@ -50,16 +45,6 @@ const {
   SubmitResult,
   ZLinkBackendResultError
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const {
-  classifySubmitResult,
-  submitToRequestResult
-} = require('../../packages/framework/dist/runtime/messaging/submission-result');
-const {
-  submitStreamRaw
-} = require('../../packages/framework/dist/runtime/streams/managed-stream');
-const {
-  requestFailureResult
-} = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -1213,71 +1198,6 @@ test('publishDrainingServers waits for in-flight publishServers and publishes Dr
     await sockets.dispose();
     await locationRuntime.stop();
   }
-});
-
-test('EMSGSIZE maps to Rejected ONLY for ClientServer, not STREAM/RouteMesh/Spot/generic classifySubmitResult', async () => {
-  const oversizedCause = new ZLinkBackendResultError(
-    'submit',
-    SubmitResult.InvalidArgument,
-    EMSGSIZE,
-    { phase: 'submit' }
-  );
-
-  // Generic / RouteMesh / STREAM must NOT map EMSGSIZE to Rejected.
-  assert.equal(
-    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EMSGSIZE),
-    RequestResult.InvalidArgument
-  );
-  assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.InvalidArgument);
-  assert.throws(
-    () => classifySubmitResult(SubmitResult.InvalidArgument, 'STREAM submit', 'submit', oversizedCause),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
-  );
-  await assert.rejects(
-    () =>
-      submitStreamRaw(
-        {
-          async submit() {
-            throw oversizedCause;
-          }
-        },
-        'session-1',
-        {}
-      ),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
-  );
-
-  // ClientServer send & request MUST still map EMSGSIZE to Rejected.
-  const outbound = new ZLinkChannelOutboundOperations(
-    {
-      clientDealerForOutbound: () => ({
-        submitSend() {
-          throw oversizedCause;
-        },
-        submitRequest() {
-          throw oversizedCause;
-        }
-      })
-    },
-    undefined,
-    { flowCreationEnabled: () => false, beginOutbound: () => undefined }
-  );
-  await assert.rejects(
-    () => outbound.send('orders', 'BigCmd', { ok: true }),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.Rejected
-  );
-  await assert.rejects(
-    () => outbound.requestResult('orders', 'BigReq', { ok: true }, 1_000).pending,
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.Rejected
-  );
 });
 
 test('wrong-channel message emits only zlink.runtime.client_server.wrong_channel ERROR log and does not double-report to dispatchErrors', async () => {

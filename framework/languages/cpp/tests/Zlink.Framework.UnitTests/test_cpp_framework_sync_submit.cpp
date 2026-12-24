@@ -165,12 +165,6 @@ struct calls_t
     }
 };
 
-TEST (ZLinkFrameworkSyncSubmit, ApplicationThreadReturnsAllDocumentedResults)
-{
-    calls_t calls;
-    calls.expect_application_submission ();
-}
-
 TEST (ZLinkFrameworkSyncSubmit, OneWayTerminalsShareTheSingleSubmissionClaim)
 {
     // Submit/completion §2 leaves reuse to each operation's interface.

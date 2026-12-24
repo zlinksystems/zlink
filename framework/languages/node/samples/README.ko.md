@@ -24,7 +24,8 @@ TicTacToe만 MeshNode peer endpoint를 수동으로 설정한다. 다른 sample�
 
 ## 전제 조건
 
-bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+예제 스크립트는 macOS에서 확인하지 않았다.
 
 - **Node.js 22 이상.** `@zlink-systems/zlink`가 `"engines": { "node": ">=22" }`를 선언한다.
   `node --version`으로 확인한다. `@zlink-systems/framework` 0.18.1부터는 Windows용
@@ -46,7 +47,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 `@zlink-systems/*`를 그 샘플이 고정한 버전으로 npm registry에서 받는다. workspace가 아니므로
 샘플마다 따로 설치한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 cd Bingo.Ts
@@ -116,7 +117,7 @@ Linux·WSL에는 별도 빌드 단계가 없다 — 아래 「실행」의 `run_
 샘플마다 `run_sample.sh`(Linux·WSL)와 `run_sample.ps1`(Windows)이 있고, 한 번의 호출은 샘플
 하나를 실행한다. 이 디렉터리에서 그대로 호출한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./Bingo.Ts/run_sample.sh
@@ -140,8 +141,6 @@ self-check와 정리를 모두 담당한다 — Redis를 미리 실행할 필요
 확인할 수 있다.
 
 ## 검증
-
-examples-smoke는 이 블록을 그대로 실행한다.
 
 각 runner는 성공하면 표준 출력 마지막 줄에 `PASS <Sample>`을 기록하고 종료 코드 `0`으로 끝난다.
 

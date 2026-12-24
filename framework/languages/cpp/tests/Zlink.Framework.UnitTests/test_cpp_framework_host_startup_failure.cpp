@@ -136,7 +136,7 @@ bool verifies_startup_conflict (termination_outcome_t outcome, termination_reaso
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     if (!verifies_startup_conflict (termination_outcome_t::stopped, termination_reason_t::none))
         return EXIT_FAILURE;

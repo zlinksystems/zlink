@@ -16,9 +16,8 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
     private readonly Action<TWork> _reject;
     private readonly CancellationToken _disposeDeadline;
+    private readonly ZLinkChannelReplyGate? _replyGate;
     private int _stopped;
-
-    internal ZLinkChannelReplyGate ReplyGate { get; } = new();
 
     internal bool IsStopped => Volatile.Read(ref _stopped) != 0;
 
@@ -29,12 +28,14 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         CancellationToken disposeDeadline,
         Func<TWork, CancellationToken, ValueTask> dispatch,
         Action<TWork> reject,
-        int maximumConcurrentTurns = 1
+        int maximumConcurrentTurns = 1,
+        ZLinkChannelReplyGate? replyGate = null
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentTurns);
         _name = name;
         _disposeDeadline = disposeDeadline;
+        _replyGate = replyGate;
         _errorSink = errorSink;
         _dispatch = dispatch ?? throw new ArgumentNullException(nameof(dispatch));
         _reject = reject ?? throw new ArgumentNullException(nameof(reject));
@@ -100,7 +101,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         }
         catch (OperationCanceledException) when (_disposeDeadline.IsCancellationRequested)
         {
-            await ReplyGate.CloseAsync().ConfigureAwait(false);
+            await CloseReplyGateAsync().ConfigureAwait(false);
             // The host deadline expired while a handler ignores cancellation. The worker is
             // observed late, and its stop source is released only after it completes.
             ZLinkUnawaitedSubmit.Observe(
@@ -179,10 +180,12 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         await failures.CaptureAsync(() => new ValueTask(disposal)).ConfigureAwait(false);
         while (_queue.Reader.TryRead(out var pending))
             failures.Capture(() => Reject(pending));
-        await failures.CaptureAsync(ReplyGate.CloseAsync).ConfigureAwait(false);
+        await failures.CaptureAsync(CloseReplyGateAsync).ConfigureAwait(false);
         failures.Capture(_stop.Dispose);
         failures.ThrowIfAny();
     }
+
+    private ValueTask CloseReplyGateAsync() => _replyGate?.CloseAsync() ?? ValueTask.CompletedTask;
 
     private void Reject(TWork work)
     {
@@ -216,6 +219,56 @@ internal sealed class ZLinkChannelReplyGate
     private const int ClosedBit = int.MinValue;
     private int _state;
     private TaskCompletionSource? _repliesDrained;
+    private ReplyDeadline? _deadline;
+
+    private sealed record ReplyDeadline(TimeSpan At, TimeProvider Clock);
+
+    /// <summary>
+    /// Time left for replies: null until a stop sets a deadline, zero once it has passed.
+    /// </summary>
+    internal TimeSpan? Remaining
+    {
+        get
+        {
+            if (Volatile.Read(ref _deadline) is not { } deadline)
+                return null;
+            var remaining =
+                deadline.At - deadline.Clock.GetElapsedTime(0, deadline.Clock.GetTimestamp());
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
+
+    /// <summary>Sets the monotonic reply deadline. It only ever moves earlier.</summary>
+    internal void LimitDeadline(TimeSpan deadline, TimeProvider clock)
+    {
+        var next = new ReplyDeadline(deadline, clock);
+        var current = Volatile.Read(ref _deadline);
+        while (current is null || deadline < current.At)
+        {
+            var observed = Interlocked.CompareExchange(ref _deadline, next, current);
+            if (ReferenceEquals(observed, current))
+                return;
+            current = observed;
+        }
+    }
+
+    /// <summary>
+    /// Decides, right before a reply is submitted, whether it may still be sent and how long that
+    /// submit may block (client-server channel section 6, step 4). Core reads SNDTIMEO once when
+    /// the submit starts, so the time left has to be on the socket by then.
+    /// </summary>
+    internal bool TryLimitSubmitWait(IRouterSocket router)
+    {
+        if (Remaining is not { } remaining)
+            return true;
+        if (remaining == TimeSpan.Zero)
+            return false;
+        var options = router.Options;
+        var current = options.SendTimeout;
+        if (current is null || current > remaining)
+            options.SendTimeout = remaining;
+        return true;
+    }
 
     internal ValueTask<bool> TryInvokeAsync(Action reply) =>
         reply is null

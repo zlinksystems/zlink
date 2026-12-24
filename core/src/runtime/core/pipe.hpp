@@ -375,6 +375,19 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool read_with_record_admission (
       msg_t *msg_, read_admission_fn *admission_, void *userdata_,
       bool *admission_failed_out_, bool *admission_consumed_out_);
+
+    // The parts behind a first part that was just read. Writers publish only
+    // complete records, so all of them are already in the reader's prefetched
+    // range: counting them needs no dequeue and taking them cannot fail,
+    // whatever happens to the peer meanwhile.
+    //
+    // Returns false when one of them carries request/reply metadata, which only
+    // a first part may. The count is valid either way.
+    bool inspect_record_tail (size_t *part_count_out_);
+    // Moves exactly the counted parts into parts_out_, which need not be
+    // initialized, or drops them when parts_out_ is NULL. The inbound ledger is
+    // published once, for the whole record.
+    void read_record_tail (msg_t *parts_out_, size_t part_count_);
     int reserve_inbound_decoder_frame (
       uint64_t payload_bytes_, unsigned char msg_flags_, bool track_multipart_,
       decoder_frame_reservation_t *reservation_storage_,
@@ -712,8 +725,17 @@ class pipe_t ZLINK_FINAL : public object_t,
     // the record's byte admission.
     bool write_message_unlocked (const msg_t *msg_,
                                  pipe_write_mode_t write_mode_,
-                                 pipe_message_admission_t *admission_out_ = NULL,
-                                 const uint64_t *max_message_bytes_snapshot_ = NULL);
+                                 pipe_message_admission_t *admission_out_ = NULL);
+    //  Queues every part of a record that this owner turn already admitted and
+    //  publishes its ledger once. It decides nothing and cannot fail.
+    void write_admitted_record_unlocked (const msg_t *parts_,
+                                         size_t part_count_,
+                                         uint64_t record_bytes_);
+    void commit_outbound_message_unlocked (uint64_t bytes_written_,
+                                           uint64_t message_bytes_,
+                                           bool counts_message_);
+    //  Test observation point after one frame of a message entered the queue.
+    void observe_write_commit (bool more_);
     pipe_message_admission_t write_state_admission_unlocked () const;
     bool remote_flow_blocked_unlocked () const;
     bool write_state_ready_unlocked (
@@ -771,11 +793,20 @@ class pipe_t ZLINK_FINAL : public object_t,
     void apply_peer_credit_unlocked (uint64_t msgs_read_,
                                      uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
-    //  Same snapshot, but NULL once this endpoint has acknowledged the peer's
-    //  termination. Until then the socket owning the peer cannot be destroyed.
+    //  The peer pipe and the socket owning it cannot be destroyed before this
+    //  endpoint acknowledges the peer's termination. In a state for which this
+    //  returns true they may already be gone.
+    static bool peer_termination_acknowledged (lifecycle_state_t state_);
+    //  Same snapshot, but NULL once the peer's termination is acknowledged.
     pipe_t *retain_unacknowledged_peer_unlocked () const;
+    void add_inbound_incomplete_bytes (uint64_t bytes_);
+    //  state_ is the lifecycle state this read observed in its socket turn.
+    void complete_inbound_record (bool counted_message_,
+                                  bool prefetched_batch_exhausted_,
+                                  lifecycle_state_t state_);
     void account_inbound_frame (const msg_t *msg_,
-                                bool prefetched_batch_exhausted_);
+                                bool prefetched_batch_exhausted_,
+                                lifecycle_state_t state_);
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,
                                              uint64_t *provisional_out_,
                                              uint64_t *committed_out_) const;
@@ -955,6 +986,10 @@ class pipe_t ZLINK_FINAL : public object_t,
         return _test_outbound_provisional_publish_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_outbound_ledger_publish_count () const
+    {
+        return _outbound_ledger_sequence.load (std::memory_order_acquire) / 2;
+    }
     void test_snapshot_outbound_queue_accounting (
       const pipe_t *reader_, uint64_t *provisional_out_,
       uint64_t *committed_out_) const
@@ -1102,6 +1137,12 @@ class pipe_t ZLINK_FINAL : public object_t,
 //  read_internal) are far past the inliner's growth budget, so a three-line
 //  predicate cost a call frame. Moving the bodies here changes no rule and no
 //  order of evaluation; it only lets the caller keep them.
+
+inline bool
+pipe_t::peer_termination_acknowledged (lifecycle_state_t state_)
+{
+    return state_ == term_ack_sent || state_ == term_req_sent2;
+}
 
 inline pipe_t *pipe_t::get_peer () const
 {

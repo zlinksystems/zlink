@@ -433,6 +433,7 @@ TEST_P (RelocationSpiContract, PutIdentity)
     EXPECT_EQ (read.bytes, payload);
     EXPECT_TRUE (std::holds_alternative<blob_conflict_t> (
       store->put (reference, spi_bytes ("different"), 30s).result ().value ()));
+    EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);
 }
 
 // relocation.maximum-blob — Relocation SPI §9:290-309.

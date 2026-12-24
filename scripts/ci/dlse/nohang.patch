@@ -1,0 +1,23 @@
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+index 952d6ea696..f0c9abd1e0 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/LocationRuntimeTests.RecoveryAdmission.cs
+@@ -1119,11 +1119,17 @@ public sealed partial class LocationRuntimeTests
+         var write = leaves ? recovery.LeaveAsync().AsTask() : recovery.JoinAsync();
+         await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+ 
++        try
++        {
+         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+ 
+         Assert.Empty(discarded);
+         Assert.Contains(recovery.Actor, locations.GetHealthSnapshot().StoreOutage!.Executions);
+-        reply.SetResult();
++        }
++        finally
++        {
++            reply.TrySetResult();
++        }
+         await write.WaitAsync(TimeSpan.FromSeconds(5));
+         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+         Assert.Null(locations.GetHealthSnapshot().StoreOutage);

@@ -11,8 +11,9 @@ These decisions were fixed on 2026-09-09; when the layout changes, update this d
 ## 1. What the default build includes and excludes
 
 The framework's default build, CI and release include only the **runtime libraries, unit tests and
-the `cross-language` e2e host**. The following two are excluded from the default and run only
-through their dedicated run scripts.
+the `cross-language` e2e host**. The following two are excluded from the default and run
+through their dedicated run scripts. The samples that a release workflow runs before it publishes are in the
+[release guide §4](release-pipeline.md#4-how-each-channel-works).
 
 | Target | Location | How to run |
 |---|---|---|
@@ -65,7 +66,8 @@ cannot be combined with sample user mode.
 | C++ | The installed `zlink_cpp` CMake package (`find_package(zlink_cpp <version> EXACT)`) | `-DZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE=ON` |
 
 Unreleased binding packages are built with the [local package guide](../../scripts/local-package/README.ko.md)
-and pointed to with `ZLINK_LOCAL_PACKAGE_ROOT`.
+and pointed to with `ZLINK_LOCAL_PACKAGE_ROOT`. In user mode the Java and Kotlin samples also read `maven` under
+that directory before the public registry when the variable is set.
 
 ## 4. C++ presets and dependency setup
 

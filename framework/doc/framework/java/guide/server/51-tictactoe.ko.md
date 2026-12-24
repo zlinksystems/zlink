@@ -253,6 +253,9 @@ join을 다시 보내 현재 state를 받는다.
 ```
 
 Actor는 Entry Spot으로 돌아가고, Entry Spot의 joined callback이 표시를 확인해 destroy를 호출한다.
+Entry Spot의 콜백에서 부른 destroy는 "없애는 중"이라고 기록된 때에
+돌아오고 정리는 콜백이 끝난 뒤에 이어지므로, 같은 콜백에서 같은 ID의 Actor를 다시 만들지 않는다
+([활성화와 수명 §3.2](34-activation-lifetime.ko.md#32-actor의-생성과-소멸은-entry-spot에서-진행된다)).
 
 `Server/src/main/java/systems/zlink/samples/tictactoe/server/play/infrastructure/zlink/spots/entryspot/PlayEntrySpot.java`
 

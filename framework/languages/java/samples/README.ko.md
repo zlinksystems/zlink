@@ -16,7 +16,8 @@ English: [`README.md`](./README.md)
 
 ## 전제 조건
 
-bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+예제 스크립트는 macOS에서 확인하지 않았다.
 
 - **JDK 25.** Gradle toolchain이 25로 고정돼 있다(`gradle/zlink-jvm-baseline.settings.gradle.kts`).
   자동으로 JDK를 내려받는 toolchain resolver(예:
@@ -29,8 +30,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
   제거한다(`redis-common.ps1` / `runner-common.sh`) — Docker가 실행 중이어야 한다.
 
 Python은 필요 없다. Linux 포트 예약 도우미(`runner-common.sh`의
-`zlink_sample_reserve_ports_in_range`)와 Windows ZoneWorld ZW-B8 fault proxy
-(`Support/SessionRouteBlockProxy.java`) 모두 JDK single-file source
+`zlink_sample_reserve_ports_in_range`)는 JDK single-file source
 program(`java <file>.java ...`)으로 돌아 위 JDK 25만 있으면 된다.
 
 ## 내려받기와 설치
@@ -53,7 +53,7 @@ program(`java <file>.java ...`)으로 돌아 위 JDK 25만 있으면 된다.
 CI에서 실행 없이 빌드만 확인하려면, clone한 examples repository의 `samples/` 안에서
 다음을 쓴다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./gradlew projects
@@ -76,7 +76,7 @@ clone한 examples repository의 `samples/` 안에서 실행한다.
 
 Linux·WSL:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 <!-- zlink-lang: java -->
 ```bash title="linux"
@@ -129,8 +129,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\kotlin\ZoneWorld\run_sample.ps1
 <!-- zlink-lang: end -->
 
 ## 검증
-
-examples-smoke는 이 블록을 그대로 실행한다.
 
 각 runner는 역할별 process를 실행하고 준비를 기다린 뒤 probe·client 시나리오를 실행한다. 종료 시 자신이
 시작한 process와 Redis container를 제거한다. `ZLINK_FRAMEWORK_READY`에 도달한 Framework

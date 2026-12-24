@@ -191,7 +191,7 @@ message while a previous `ActorRef`'s lifecycle operation is rejected?
 - Start condition: `actor-recreated` is created on an Actor node and
   the first `ActorRef` the public API returned is kept.
 - Procedure: The Actor is removed using the first `ActorRef`, then a
-  new Actor is created with the same `ActorId` on the same node. The
+  new Actor is created with `GetOrCreate` and the same `ActorId` on the same node. The
   caller server sends one send and one request each by `ActorId`. Then
   a bind or destroy is attempted with the kept previous `ActorRef`.
 - Verification: The new Actor handler processes the send and the

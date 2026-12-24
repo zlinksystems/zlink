@@ -521,6 +521,15 @@ new incarnation within the remaining deadline. Even if multiple processes concur
 [reservation](../00-foundation/02-glossary.en.md#reservation-id) CAS succeeds owns
 the creation execution.
 
+**The turn that called a destroy can't create the same ActorId again.** While a destroy called in one of the two
+turns in [§6.8](#68-termination-and-destroy) is accepted and not yet finished, a `GetOrCreate` for the same ActorId
+called in that turn doesn't wait for the destroy; it ends with `InvalidOperation` before submission, because that
+destroy can need the current turn to end. The same applies to a call that joined a destroy already in progress. A `GetOrCreate`
+called where the runtime can't know the current turn waits like one called in another turn, below.
+`Create` ends with `AlreadyExists`, as it does anywhere else. The message of both errors states that this turn
+destroyed the Actor and that it can be created after the turn ends. A `GetOrCreate` called in another turn waits for
+the destroy under the rule above.
+
 The meaning of each `Created`/`Rejected`/`Failed`/`Existing` state, how a
 later operation joins a concurrent creation race, and how long `OperationId`
 resends preserve the terminal record, are defined by
@@ -570,20 +579,34 @@ The framework proceeds with destroy in the following order.
 | State | Destroy result |
 |---|---|
 | That incarnation no longer exists. | Returns idempotent `false`. |
-| A destroy of that incarnation is in progress. | When called on the owner node, joins the in-progress destroy's terminal and receives the same result. When called on another node, follows the result-observation table below. |
+| A destroy of that incarnation is in progress. | When called on the owner node, joins that destroy and receives the result of step 1; if step 1 has already succeeded, returns `true` at once. When called on another node, follows the result-observation table below. |
 | A different generation of the same ActorId exists. | Ends with `InvalidOperation`. |
 | The Actor is sealed for a move. | Ends with `Unavailable`. |
 
 The framework doesn't re-find the current `ActorRef` and terminate a new
 incarnation.
 
-**When an Actor calls destroy on itself from its own handler turn, the call returns once that
-incarnation's termination is accepted (the step 1 `Closing` CAS succeeded).** The owner runs steps 2
-through 4 after that turn ends. This keeps the turn from waiting on its own termination. The owner
-settles success or failure of steps 2 through 4 on that incarnation's destroy terminal, and later
-destroy calls for the same incarnation join that terminal and receive its result, as the table above
-states. If a remaining step fails, the authority stays `Closing` and takes no new work, and releasing
-the record follows [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
+**A destroy returns when it has the result of the step 1 `Closing` CAS.** The Entry Spot context's destroy and the
+Actor manager's `Destroy` are the same, wherever they are called. A destroy is accepted when that CAS succeeds. The owner
+continues with steps 2 through 4, and no call waits for them.
+
+The remaining steps need that Actor's turn, and a lifecycle callback in progress for that Actor can need the
+[Entry Spot's Spot gate](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-gate). A call that waited
+for the end of the destroy could wait for the end of its own turn, and the runtime can't recognize every such call from
+where it is made. The return point therefore doesn't depend on where the destroy is called.
+
+The remaining steps of a destroy started in one of these two turns run after that turn ends. The two turns are always on
+that Actor's owner node.
+
+- An Actor's destroy of itself, called in its own handler turn
+- A destroy of an Actor in an Entry Spot, called in a Spot handler, timer, or lifecycle callback of that Entry Spot
+
+The remaining steps of a destroy started anywhere else, or where the runtime can't know the current turn, run at once.
+
+The calls that started or joined the destroy on the owner node receive a step 1 failure. A failure in steps 2 through 4 doesn't change the result of a call that already
+returned; the owner records the original error in its diagnostics. If a remaining step fails, the authority stays `Closing`
+and takes no new work, and the same ActorId can't be created again until that record is released. Releasing the record follows
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
 
 **If the step 1 `Closing` CAS fails, that destroy ends with that failure and the incarnation returns
 to its state before the destroy.** The authority stays `Ready` and the Actor keeps taking new work. The
@@ -596,19 +619,22 @@ that node sends command 27 `actorDestroy`
 ([wire command table](../02-channel-transport/06-wire-protocol.en.md#3-command-space)) to the owner the
 authority record names. This command is an infrastructure command with no reply. Its body is `correlation` and the actor
 route fence carrying the `ActorRef`'s ActorId, generation, and owner fence (`actorDestroy` in the normative schema). The owner starts the destroy above for the received incarnation, or
-joins the destroy of the same incarnation if one is in progress. A different generation or a sealed
-Actor is handled as in the table above.
+joins the destroy of the same incarnation if one is in progress. For a different generation or a sealed
+Actor, it doesn't start a destroy, as in the table above. The observation table below decides the calling node's result.
 
-The calling node doesn't wait for a reply from the owner; it observes the terminal through the authority
-in the Location Store. The result is decided by the authority read before sending the command and the
+The calling node doesn't wait for a reply from the owner; it observes the result of step 1 through
+the authority in the Location Store. The result is decided by the authority read before sending the command and the
 observation after it.
 
 | Observation | Result |
 |---|---|
+| No authority exists when read before sending. | Doesn't send the command; ends with `false`. |
 | The authority read before sending already has a different generation. | Doesn't send the command; ends with `InvalidOperation`. |
 | The authority read before sending is sealed. | Doesn't send the command; ends with `Unavailable`. |
-| After sending, the authority of that generation is gone or changes to a larger generation. | Ends with `true`. Generations never go back, so the destroy of that incarnation has finished. |
-| The authority of that generation remains until the deadline. | Ends with the call's existing deadline result. The reason for an owner's destroy failure isn't relayed because there's no reply. |
+| The authority read before sending is already `Closing` for that generation. | Doesn't send the command; ends with `true`. The destroy was already accepted. If the owner lease is invalid, starts the Location runtime §6.1 release before it ends. |
+| The authority read before sending is `Ready` for that generation and its owner lease is invalid. | Doesn't send the command; ends with `Unavailable`. |
+| After sending, the authority of that generation becomes `Closing`, is gone, or changes to a larger generation. | Ends with `true`. That incarnation takes no new work and never comes back. |
+| The authority of that generation remains until the deadline without becoming `Closing`. | Ends with the call's existing deadline result. The reason for an owner's step 1 failure isn't relayed because there's no reply. |
 
 The calling node doesn't delete the authority of an Actor whose owner is alive — the owner is the single
 owner of the destroy steps. An Actor record with no owner, or whose owner lease has ended, follows the
@@ -640,7 +666,7 @@ Bind, rebind, disconnect, and request correlation are defined by
 | Condition | Result |
 |---|---|
 | A logical ActorId has no Ready authority. | Ends with an Actor target error. |
-| No mapping in a call addressed by ActorRef. | Ends with `Unavailable`. |
+| No mapping in a call addressed by ActorRef. | Ends with `Unavailable`. A destroy returns `false` under [§6.8](#68-termination-and-destroy). |
 | A call addressed by ActorRef has a generation differing from the current generation. | Ends with `InvalidOperation`. |
 | The Actor is sealed before commit. | Ends with `Unavailable`. |
 | An operation needing a bound session has no valid binding. | Ends with `InvalidOperation`. It's an ordering issue — a binding must be made first. |
@@ -773,6 +799,19 @@ Gate, Yield, Actor-claim, and self-request observations reference
   and the wrapper doesn't produce a timeout first while admission is pending.
 - Destroy accepts only the same generation and doesn't retarget to a new
   incarnation.
+- A destroy of an Actor in an Entry Spot, called in each of that Entry Spot's Spot handler, timer, and lifecycle
+  callback, returns when the `Closing` CAS succeeds. It returns even while another lifecycle callback for that Actor
+  waits for the same Spot gate, and that callback and the destroy's remaining steps all finish after the calling turn ends.
+- The Entry Spot context's destroy and the Actor manager's `Destroy` return on the success of the `Closing` CAS while
+  the remaining steps haven't finished, wherever they are called: the two turns, an asynchronous completion outside the
+  framework, an application worker, or another node.
+- If the `Closing` CAS fails, the call that started it and the calls that joined on the owner node receive the same failure and the Actor
+  keeps taking new work.
+- A failure in the remaining steps doesn't change the result of a call that already returned, and the owner's
+  diagnostics carry the original error.
+- While a destroy called in one of the two turns is accepted and not yet finished, `Create` for the same ActorId in the same turn ends with
+  `AlreadyExists`, and `GetOrCreate` ends with `InvalidOperation` without waiting. `GetOrCreate` in another turn, or where
+  the runtime can't know the current turn, waits for the destroy to finish and then competes to create a new incarnation.
 
 ---
 

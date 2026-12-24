@@ -53,6 +53,11 @@ runtime RID 를 기준으로 한다. framework CI gate[^ci-gate] 도 같은 범�
 - Linux ARM64
 - macOS ARM64
 
+드문 순서를 찾으려고 같은 경우를 되풀이하는 시험 가운데 `tests/Common/TestRepeat.cs`를 쓰는 것은 평소에 한 번만
+돈다. 되풀이 전체가 0.5초를 넘는 시험에 이것을 쓴다. `ZLINK_TEST_FULL=1`이면 적힌 횟수대로 돈다. 출시 전에는 이
+값으로 돌린다. `scripts/gate/framework-gate.sh`는 이 값을 스스로 켜고, CI에서는 `framework-dotnet.yml`을 `full`을
+켜서 띄운다. .NET 시험 코드에서 이 값을 읽는 곳은 `TestRepeat.cs` 하나다.
+
 ## 3.1 현재 gap closure 상태
 
 아래 표는 공통 spec과 .NET 구현을 대조할 때 확인한 gap의 현재 상태를 구분한다.

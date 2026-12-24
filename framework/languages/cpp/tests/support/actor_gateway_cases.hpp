@@ -16,7 +16,6 @@ namespace zlink::framework::test::actor_gateway
 enum class parked_request_case_t
 {
     replay,
-    direct_replay,
     former_pending_capacity
 };
 

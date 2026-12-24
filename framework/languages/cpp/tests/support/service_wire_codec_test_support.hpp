@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "cpp_source_root.hpp"
 #include "frozen_record_fixture.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
@@ -191,7 +192,7 @@ inline frozen_pb::ActorMembershipSnapshot frozen_membership ()
     return value;
 }
 
-inline nlohmann::json load_fixture (const char *path)
+inline nlohmann::json load_fixture (const std::filesystem::path &path)
 {
     std::ifstream input (path);
     assert (input.good ());
@@ -200,8 +201,7 @@ inline nlohmann::json load_fixture (const char *path)
 
 inline nlohmann::json load_service_golden (std::string_view name)
 {
-    return load_fixture (
-      (std::string (ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR) + '/' + std::string (name)).c_str ());
+    return load_fixture (zlink::framework::test::wire_golden (name));
 }
 
 inline std::vector<std::vector<std::uint8_t>> golden_frames (const nlohmann::json &row)

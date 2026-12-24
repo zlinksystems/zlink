@@ -473,6 +473,9 @@ public sealed partial class StreamConnectorTests
         var payload = new byte[256 * 1024];
         payload[0] = 0x12;
         payload[^1] = 0x34;
+        var received = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var server = Task.Run(async () =>
         {
             using var tcp = await listener.AcceptTcpClientAsync(deadline.Token);
@@ -482,7 +485,7 @@ public sealed partial class StreamConnectorTests
             Assert.Equal("tl", headerCodec.Decode(packet.Header).Name);
             Assert.Equal(payload, packet.Payload);
             await WritePacketAsync(ssl, packet.Header, packet.Payload).WaitAsync(deadline.Token);
-            await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token);
+            await received.Task.WaitAsync(deadline.Token);
         });
 
         await using var connector = ZlinkStreamConnectorFactory.Create(
@@ -493,9 +496,6 @@ public sealed partial class StreamConnectorTests
                 SkipServerCertificateValidation = true,
                 DispatchMode = ZlinkStreamDispatchMode.Immediate,
             }
-        );
-        var received = new TaskCompletionSource<byte[]>(
-            TaskCreationOptions.RunContinuationsAsynchronously
         );
         using var subscription = connector.On(
             "tl",

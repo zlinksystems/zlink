@@ -1,3 +1,5 @@
+using System.Runtime;
+
 namespace Zlink.Framework.UnitTests;
 
 // The allocation tests compare PerCallAllocation results strictly, so the helper itself
@@ -307,6 +309,37 @@ public sealed class PerCallAllocationTests
     }
 
     [Fact]
+    public void Measures_a_window_larger_than_the_gen0_budget()
+    {
+        // 32 MB: several times the gen0 budget the macOS CI machines showed (6 MB).
+        const int calls = 512;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        _sink = new byte[64 * 1024];
+        var expected = (GC.GetAllocatedBytesForCurrentThread() - before) * calls;
+        Assert.Equal(
+            expected,
+            PerCallAllocation.MinWindow(() => _sink = new byte[64 * 1024], calls)
+        );
+    }
+
+    [Fact]
+    public void Reserves_room_only_around_the_measured_action()
+    {
+        var modes = new List<GCLatencyMode>();
+        PerCallAllocation.MinWindow(
+            _ => modes.Add(GCSettings.LatencyMode),
+            1,
+            windows: 1,
+            beforeWindow: _ => modes.Add(GCSettings.LatencyMode),
+            afterWindow: _ => modes.Add(GCSettings.LatencyMode)
+        );
+        // The last attempt is the one without a GC, so nothing ended its region early.
+        Assert.NotEqual(GCLatencyMode.NoGCRegion, modes[^3]);
+        Assert.Equal(GCLatencyMode.NoGCRegion, modes[^2]);
+        Assert.NotEqual(GCLatencyMode.NoGCRegion, modes[^1]);
+    }
+
+    [Fact]
     public void Preserves_an_action_failure_after_a_collection()
     {
         var failure = new InvalidOperationException("action failed after GC");
@@ -335,6 +368,7 @@ public sealed class PerCallAllocationTests
                 PerCallAllocation.MinWindow(() => throw failure, 1)
             )
         );
+        Assert.NotEqual(GCLatencyMode.NoGCRegion, GCSettings.LatencyMode);
         Assert.Equal(0, PerCallAllocation.MinWindow(() => { }, 1));
     }
 }

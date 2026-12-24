@@ -39,9 +39,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
-import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -308,7 +307,7 @@ final class ZLinkClientServerSingleDealerTest {
                 ZLinkClientServerClientRuntime.mergesSameProcessLoopback(
                         "tcp://0.0.0.0:7200", "tcp://localhost:7201"));
 
-        int port = freePort();
+        int port = ZLinkTestPorts.unused();
         DefaultZLinkFrameworkOptions opts = new DefaultZLinkFrameworkOptions();
         opts.addClientServerChannel("local")
                 .server()
@@ -1066,7 +1065,7 @@ final class ZLinkClientServerSingleDealerTest {
 
         // Part 2 (M1, Core 31723f7418): localhost server restart recovers ready, new RID, and new
         // weight.
-        int port = freePort();
+        int port = ZLinkTestPorts.unused();
 
         DefaultZLinkFrameworkOptions srv1Opts = new DefaultZLinkFrameworkOptions();
         srv1Opts.addClientServerChannel("mon-lh")
@@ -1174,11 +1173,5 @@ final class ZLinkClientServerSingleDealerTest {
             Thread.sleep(20);
         }
         assertTrue(condition.getAsBoolean(), message);
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 }

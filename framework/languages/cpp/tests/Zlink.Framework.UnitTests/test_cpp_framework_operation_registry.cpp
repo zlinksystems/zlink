@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "allocation_counter.hpp"
@@ -32,14 +33,11 @@ namespace wire_pb = ::zlink::framework::service::v1;
 namespace foundation = zlink::framework::runtime::foundation;
 namespace runtime = zlink::framework::runtime;
 
-#ifndef ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH
-#error "completion terminal conformance fixture path is required"
-#endif
-
 const nlohmann::json &completion_terminal_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/completion-terminal-v1.json"));
         if (!input)
             throw std::runtime_error (
               "completion terminal conformance fixture could not be opened");
@@ -465,7 +463,8 @@ void verify_shutdown_waits_for_callback_capture_destruction ()
 void verify_frame_only_sink_rejects_typed_reply ()
 {
     using terminal_t = foundation::operation_terminal_t;
-    std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/framework-error-mapping-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     const auto error_reply = [&] (std::string_view code) {
         for (const auto &entry : fixture.at ("receive")) {

@@ -93,7 +93,7 @@ bool success_is_observed ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     fw::completion_owner_t completion_owner;
     const bool ready = already_completed ();

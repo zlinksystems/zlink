@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.RepeatedTest;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -28,6 +27,7 @@ import systems.zlink.framework.runtime.streams.*;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.*;
 import systems.zlink.framework.testsupport.ZLinkStreamTestFrames;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -86,7 +86,7 @@ final class ZLinkMissingLocalActorTest {
         flowLog.close();
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void requestToMissingSameNodeActorIsNotFoundAndEvictsItsRoute() throws Exception {
         try (var fixture = new Fixture()) {
             assertEquals("warm", fixture.request("warm").get(3, TimeUnit.SECONDS));
@@ -106,7 +106,7 @@ final class ZLinkMissingLocalActorTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void boundSessionRequestToDepartedActorCarriesNotFoundToClient() throws Exception {
         try (var fixture = new Fixture();
                 var client = fixture.connect()) {
@@ -189,7 +189,7 @@ final class ZLinkMissingLocalActorTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void replyAfterTimeoutAndActorDepartureDoesNotFailDispatch() throws Exception {
         var requestTimeout = Duration.ofMillis(100);
         var now = new AtomicLong();

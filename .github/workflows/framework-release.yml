@@ -20,19 +20,38 @@ on:
         required: false
         type: string
       publish_registry:
-        description: 'Publish Node and Java packages to public registries'
+        description: 'Publish: Node and Java packages to public registries, C++ archives to the GitHub Release'
         required: true
         default: false
         type: boolean
       cpp_platform:
-        description: 'C++ prebuilt platform (single-platform release retry)'
+        description: 'C++ prebuilt platform (a single one only in a run that does not publish)'
         required: true
         default: all
         type: choice
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
+  # Once a day (03:00 KST) main builds what a release would, without publishing. The owner allowed this
+  # automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The npm packages of a Node release, in publishing order: a package follows what it depends on.
+  # Each name is also its folder in framework/languages/node/packages. release-check.sh reads both
+  # lists and fails for a folder that is in neither, so a new package cannot be forgotten.
+  NODE_PACKAGES: >-
+    stream-wire
+    stream-connector
+    framework
+    framework-codec-protobuf
+    framework-codec-msgpack
+    framework-locations-redis
+    framework-locations-etcd
+    http-client
+    nestjs
+  # Built and tested, but not published.
+  NODE_PACKAGES_UNPUBLISHED: framework-locations-postgresql
 
 jobs:
   resolve:
@@ -44,7 +63,9 @@ jobs:
       java_version: ${{ steps.version.outputs.java_version }}
       cpp_version: ${{ steps.version.outputs.cpp_version }}
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
+      cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
+      cpp_commit: ${{ steps.version.outputs.cpp_commit }}
       publish_registry: ${{ steps.version.outputs.publish_registry }}
     steps:
       - uses: actions/checkout@v5
@@ -71,7 +92,7 @@ jobs:
           else
             target="${REQUESTED_TARGET:-all}"
             version="${REQUESTED_VERSION}"
-            publish_registry="${REQUESTED_PUBLISH}"
+            publish_registry="${REQUESTED_PUBLISH:-false}"
             cpp_platform="${REQUESTED_CPP_PLATFORM:-all}"
           fi
           case "${target}" in cpp|java|node|all) ;; *) echo "Invalid target: ${target}" >&2; exit 1 ;; esac
@@ -81,6 +102,13 @@ jobs:
               ;;
             linux-x64|linux-arm64|macos-arm64|windows-x64)
               [ "${target}" = cpp ] || { echo "A single cpp_platform requires target=cpp" >&2; exit 1; }
+              # A release publishes every platform. examples-cpp needs the packages of two platforms,
+              # so it does not run here, and release-result.py reads the same output.
+              if [ "${publish_registry}" = true ]; then
+                echo "::error::cpp_platform=${cpp_platform} cannot be published: a release publishes every platform. Run again with cpp_platform=all, or without publish_registry." >&2
+                exit 1
+              fi
+              echo "cpp_single_platform=true" >> "${GITHUB_OUTPUT}"
               cpp_platforms="$(python3 -c 'import json,sys; entries=[entry for entry in json.load(open("framework/languages/cpp/packaging/prebuilt-platforms.json"))["include"] if entry["platform"] == sys.argv[1]]; len(entries) == 1 or sys.exit("missing platform definition: " + sys.argv[1]); print(json.dumps({"include": entries}, separators=(",", ":")))' "${cpp_platform}")"
               ;;
             *) echo "Invalid C++ platform: ${cpp_platform}" >&2; exit 1 ;;
@@ -110,14 +138,63 @@ jobs:
           echo "target=${target}" >> "${GITHUB_OUTPUT}"
           echo "cpp_platforms=${cpp_platforms}" >> "${GITHUB_OUTPUT}"
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
+            # The build, the tests and the examples all take this commit, so a tag that moves while the
+            # release runs cannot split them. Only a run that publishes needs the tag; without one it
+            # may not exist yet.
+            cpp_commit="$(git rev-parse HEAD)"
             if [ "${GITHUB_EVENT_NAME}" = push ]; then
               cpp_release_ref="${GITHUB_REF_NAME}"
-            else
+            elif [ "${publish_registry}" = true ]; then
               cpp_release_ref="framework-cpp/v${cpp_version}"
+              git fetch --quiet --depth 1 origin "refs/tags/${cpp_release_ref}"
+              cpp_commit="$(git rev-parse "FETCH_HEAD^{commit}")"
             fi
             echo "cpp_release_ref=${cpp_release_ref}" >>"${GITHUB_OUTPUT}"
+            echo "cpp_commit=${cpp_commit}" >>"${GITHUB_OUTPUT}"
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
+
+      # npm's Trusted Publishing publishes only to a package that already exists. Without this check a
+      # release stops at the missing one, with the packages before it already public.
+      - name: Check that npm has every Node package
+        if: >-
+          steps.version.outputs.publish_registry == 'true' &&
+          (steps.version.outputs.target == 'node' || steps.version.outputs.target == 'all')
+        shell: bash
+        run: |
+          missing=()
+          unknown=()
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            # Without --fail a 404 is an answer, so curl retries only what can pass: a 5xx or no answer.
+            status="$(curl -sSIL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 60 \
+              -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name}")" || true
+            case "${status}" in
+              200) ;;
+              404) missing+=("${name}") ;;
+              *) unknown+=("${name} (HTTP ${status})") ;;
+            esac
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::npm does not have: ${missing[*]}. Publish a first version of each by hand, add this workflow as its trusted publisher on npmjs.com, and run the release again." >&2
+          fi
+          if [ "${#unknown[@]}" -gt 0 ]; then
+            echo "::error::Could not ask npm about: ${unknown[*]}. Nothing is known about these packages; run the release again." >&2
+          fi
+          [ "$(( ${#missing[@]} + ${#unknown[@]} ))" -eq 0 ]
+
+  # A mirror that cannot be written would otherwise show up only after the packages are public, so
+  # every publish job waits for this check. The build jobs do not wait for it.
+  check-mirror-access:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Check write access to the examples repositories
+    needs: resolve
+    uses: ./.github/workflows/examples-mirror.yml
+    secrets: inherit
+    with:
+      check_only: true
+      ref: ${{ github.ref_name }}
+      language: all
 
   build-node-udp-issuer-windows:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
@@ -214,29 +291,43 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
-  release-node:
-    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
-    name: Build and publish Node framework packages
+  # Only builds, in every run; publish-node publishes the tarballs this job packed.
+  build-node:
+    name: Build Node framework packages
     runs-on: ubuntu-24.04
     needs: [resolve, build-node-udp-issuer-windows]
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
+      # A run that does not publish uses the binding of this commit, as framework-node.yml does: main
+      # can use binding API that no published binding has yet.
+      - name: Prepare the Core release runtime for the binding of this commit
+        id: core
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
+      # `npm pack` decides the published bytes, so pack with the npm that publishes them.
+      - name: Install the npm that publish-node uses
         run: npm install -g npm@latest
 
       # A framework release usually follows a binding release by minutes; the
       # registry's metadata appears before its tarball is served (up to ~30 min).
       - name: Wait for the binding package on npm
+        if: needs.resolve.outputs.publish_registry == 'true'
         shell: bash
         run: |
           version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
@@ -269,6 +360,13 @@ jobs:
             && cd "$(dirname "${pin#file:}")" && pwd -P)"
           npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
           test -f "${dest}/$(basename "${pin#file:}")"
+
+      # Changes only the private workspace manifest and its lock file; the packages keep their
+      # dependency on the binding version.
+      - name: Pin the workspace to the Node binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
       # The framework package carries the connect token addon and the Core UDP issuer
       # (native/lib on Linux, native/bin on Windows) so STREAM connect token verification
@@ -311,24 +409,17 @@ jobs:
 
       - name: Build and pack
         working-directory: framework/languages/node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
         run: |
           bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           mkdir -p ../../../dist/framework-node
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
+          for package_dir in ${NODE_PACKAGES}; do
             npm pack "./packages/${package_dir}" \
               --pack-destination ../../../dist/framework-node
+            test -f "../../../dist/framework-node/zlink-systems-${package_dir}-${VERSION}.tgz"
           done
 
       - name: Verify the framework package carries the UDP issuer
@@ -350,40 +441,12 @@ jobs:
             fi
           done
 
-      - name: Publish with npm provenance
-        if: needs.resolve.outputs.publish_registry == 'true'
-        working-directory: framework/languages/node
-        run: |
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
-            name=$(node -p "require('./packages/${package_dir}/package.json').name")
-            version=$(node -p "require('./packages/${package_dir}/package.json').version")
-            # The first release of each package is published manually (npm Trusted
-            # Publishing needs an existing package); re-running the tag must not fail
-            # on versions that are already on the registry.
-            if npm view "${name}@${version}" version >/dev/null 2>&1; then
-              echo "${name}@${version} is already published; skipping"
-              continue
-            fi
-            npm publish "./packages/${package_dir}" --provenance --access public
-          done
-
       # UPM cannot install from npm and never runs a Node build, so the Unity
       # adapter ships off the same tag: `git URL ...#framework-node/vX.Y.Z` is the
       # documented install and this tarball serves offline or vendored projects.
       # Both serve the committed bundle, so the release must refuse to publish a
       # tag whose committed bundle does not match the source it was built from.
-      # release-unity attaches the tarball; this job only produces it, because it
-      # holds the npm publishing credential and must not also hold repo write.
+      # release-unity attaches the tarball.
       - name: Pack the Unity WebGL UPM package
         working-directory: framework/languages/node
         run: |
@@ -397,11 +460,52 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
+  # workflow file, so this job cannot move to another one.
+  publish-node:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Node framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-node]
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/framework-node
+
+      # No registry-url here: it would write an empty _authToken into .npmrc and
+      # npm would then use token auth (404) instead of OIDC trusted publishing.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install npm with Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - name: Publish with npm provenance
+        working-directory: dist/framework-node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
+        run: |
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            # The first release of each package is published manually (npm Trusted
+            # Publishing needs an existing package); re-running the tag must not fail
+            # on versions that are already on the registry.
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already published; skipping"
+              continue
+            fi
+            npm publish "./zlink-systems-${package_dir}-${VERSION}.tgz" --provenance --access public
+          done
+
   wait-tutorial-node:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-node.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-node.result == 'success'
     name: Wait for the published Node and engine server packages
     runs-on: ubuntu-24.04
-    needs: [resolve, release-node]
+    needs: [resolve, publish-node]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -417,9 +521,9 @@ jobs:
         run: |
           set -euo pipefail
           deadline=$(( $(date +%s) + 45 * 60 ))
-          for package_dir in             stream-wire             stream-connector             framework             framework-codec-protobuf             framework-codec-msgpack             framework-locations-redis             framework-locations-postgresql             framework-locations-etcd             http-client             nestjs; do
-            name=$(node -p "require('./framework/languages/node/packages/${package_dir}/package.json').name")
-            url="https://registry.npmjs.org/${name}/-/${name#*/}-${VERSION}.tgz"
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            url="https://registry.npmjs.org/${name}/-/${package_dir}-${VERSION}.tgz"
             until curl -sfI -o /dev/null "${url}"; do
               if [ "$(date +%s)" -ge "${deadline}" ]; then
                 echo "::error::${url} is not served after 45 minutes" >&2
@@ -521,7 +625,7 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-node/v{0}', needs.resolve.outputs.node_version) }}
       language: node
 
-  # Separate from release-node on purpose. That job carries the npm Trusted
+  # Separate from publish-node on purpose. That job carries the npm Trusted
   # Publishing credential (id-token: write); adding contents: write there would put
   # repository write access in the same context as the publishing credential for
   # the sake of one secondary asset. This job only downloads an artifact and
@@ -532,7 +636,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - resolve
-      - release-node
+      - publish-node
     permissions:
       contents: write
     steps:
@@ -609,11 +713,15 @@ jobs:
           path: ${{ runner.temp }}/java-win-x64-udp-issuer
           if-no-files-found: error
 
-  release-java:
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    name: Build and stage Java framework packages
+  # Only builds, in every run; publish-java signs and uploads the repository this job staged.
+  build-java:
+    name: Build Java framework packages
     runs-on: ubuntu-24.04
     needs: [resolve, build-java-udp-issuer-windows]
+    permissions:
+      contents: read
+    env:
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
     steps:
       - uses: actions/checkout@v5
 
@@ -624,7 +732,7 @@ jobs:
 
       # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
       # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
-      # below (assemble and both publish paths) reads these properties.
+      # below reads these properties.
       - name: Download the Windows x64 UDP issuer
         uses: actions/download-artifact@v7
         with:
@@ -648,56 +756,26 @@ jobs:
             echo "zlink.udpIssuerWinX64Dir=${RUNNER_TEMP}/java-win-x64-udp-issuer"
             echo "zlink.requireUdpIssuer=true"
           } >> "${HOME}/.gradle/gradle.properties"
+          # Maven Central refuses some hosted runners (429); ask its mirror first.
+          mkdir -p "${HOME}/.gradle/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
-      # zlink-stream-connector's JavaNodeStreamInteropTest drives the Node
-      # stream-connector (packages/stream-connector/dist) with `node`, so the
-      # Node workspace is built here the same way the Node job builds it.
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
+      # Gradle resolves the binding only from the local package repository, which one of the next two
+      # steps fills: the published binding for a run that publishes, otherwise the binding of this
+      # commit, because main can use binding API that no published binding has yet.
+      - name: Materialize the published Java binding
+        if: needs.resolve.outputs.publish_registry == 'true'
+        run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
-      # A framework release usually follows a binding release by minutes; the
-      # registry's metadata appears before its tarball is served (up to ~30 min).
-      - name: Wait for the binding package on npm
-        shell: bash
-        run: |
-          version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          url="https://registry.npmjs.org/@zlink-systems/zlink/-/zlink-${version}.tgz"
-          for attempt in $(seq 1 45); do
-            if curl -sfIL -o /dev/null "${url}"; then
-              echo "@zlink-systems/zlink@${version} is available"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${url} not served yet; waiting 60s"
-            sleep 60
-          done
-          echo "::error::@zlink-systems/zlink@${version} tarball is not available on npm after 45 minutes" >&2
-          exit 1
+      - name: Build the Java binding of this commit
+        if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
 
-      # The Node workspace build below generates code from zlink-wire, so fetch it first.
+      # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Build the Node workspace for the Java/Node interop tests
-        shell: bash
-        run: |
-          # The workspace manifest pins http-client to a local tarball. Read the
-          # destination out of that pin instead of repeating it here — the two
-          # drifted apart once already (#187 moved the pin to .artifacts/node-install
-          # and this step kept packing into .artifacts/wsl, which broke the Node and
-          # Java releases at 0.12.0).
-          pin="$(node -p "require('./framework/languages/node/package.json').dependencies['@zlink-systems/http-client']")"
-          case "${pin}" in
-            file:*) ;;
-            *) echo "::error::http-client pin is not a local tarball: ${pin}" >&2; exit 1 ;;
-          esac
-          dest="$(cd framework/languages/node && mkdir -p "$(dirname "${pin#file:}")" \
-            && cd "$(dirname "${pin#file:}")" && pwd -P)"
-          npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
-          test -f "${dest}/$(basename "${pin#file:}")"
-          cd framework/languages/node
-          npm ci
-          npm run build
 
       # The Java/Kotlin test suites are load-sensitive (turn-ordering and timing
       # assertions) and each run on the shared 4-vCPU runner failed a different
@@ -720,25 +798,9 @@ jobs:
             unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
           done
 
-      - name: Sign and upload a Maven Central bundle
-        if: needs.resolve.outputs.publish_registry == 'true'
-        env:
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
-          MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-framework-java-central-staging
-          MAVEN_CENTRAL_BUNDLE_PATH: ${{ github.workspace }}/dist/framework-java/zlink-framework-java-${{ needs.resolve.outputs.java_version }}-central-bundle.zip
-        working-directory: framework/languages/java
-        run: |
-          ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
-          bash scripts/upload-central-bundle.sh
-
-      # The dry run stages the same publications the registry path stages, unsigned and
-      # without the upload: centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
+      # centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
       # (framework/languages/java/build.gradle.kts centralBundleDir, repositories block).
-      - name: Build unsigned Maven artifacts for review
-        if: needs.resolve.outputs.publish_registry != 'true'
+      - name: Stage the unsigned Maven publications
         env:
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
         working-directory: framework/languages/java
@@ -747,17 +809,39 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: framework-java-${{ needs.resolve.outputs.java_version }}
-          path: |
-            framework/languages/java/*/build/libs/*.jar
-            dist/framework-java/central-staging/**
-            dist/framework-java/*.zip
+          path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp.
+  publish-java:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Java framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-java]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-java-${{ needs.resolve.outputs.java_version }}
+          path: dist/framework-java/central-staging
+
+      - name: Sign and upload a Maven Central bundle
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
+        run: bash framework/languages/java/scripts/upload-central-bundle.sh
+
   wait-tutorial-java:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-java.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-java.result == 'success'
     name: Wait for the published Java framework package
     runs-on: ubuntu-24.04
-    needs: [resolve, release-java]
+    needs: [resolve, publish-java]
     steps:
       - name: Wait for the Maven Central index (external propagation, not a publish retry)
         env:
@@ -805,47 +889,75 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
       language: kotlin
 
-  release-cpp:
+  # Runs next to the build jobs and makes its own build of the commit that publish-cpp publishes.
+  test-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Test the C++ framework
+    needs: resolve
+    # framework-cpp.yml deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/framework-cpp.yml
+    with:
+      full: true
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
+      # Without a key of its own, the tests of every language in this run would share one
+      # concurrency group and cancel each other.
+      concurrency_key: release-cpp-${{ github.run_id }}
+
+  # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
+  source-cpp:
     if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
     name: Package C++ framework sources
     runs-on: ubuntu-24.04
     needs: resolve
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
 
       - uses: actions/setup-node@v5
         with:
           node-version: 24
 
-      # package-source.py archives the fetched wire folder and runs its
-      # generate-service-wire-codecs.mjs --check, which loads the schema tools (ajv).
+      # package-source.py archives the fetched wire folder and checks that its generated files
+      # are current. The codec check loads the schema tools (ajv), the validator check runs protoc.
       - name: Fetch the zlink-wire generated module
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
 
       - name: Install wire schema tools
-        run: npm ci --prefix framework/runtime/wire/gen --ignore-scripts
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install --yes protobuf-compiler
+          npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
-      - name: Create source archive and verify the tag's recipes
+      - name: Create source archive and verify the recipes
         # release-check.sh --write builds the archive with
         # framework/languages/cpp/scripts/package-source.py (reproducible from
         # the commit) and writes its version and hashes into the vcpkg port and
         # Conan recipe. The release branch ran the same command before the tag,
         # so the tag's recipes must come out unchanged; a difference means the
         # recipes do not describe this archive and the release stops here,
-        # before anything is published (#1941).
+        # before anything is published (#1941). A run that does not publish builds a
+        # commit whose recipes the release branch has not written yet, so it only warns.
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.cpp_version }}
+          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
         run: |
           set -euo pipefail
           bash scripts/dev/release-check.sh --write framework cpp "${VERSION}"
           recipes=(vcpkg/ports/zlink-framework framework/languages/cpp/packaging/conan)
-          if ! git diff --exit-code -- "${recipes[@]}"; then
+          if git diff --exit-code -- "${recipes[@]}"; then
+            echo "The recipes match the source archive."
+          elif [ "${PUBLISHING}" != true ]; then
+            echo "::warning::The vcpkg/Conan recipes do not match this source archive. The release branch has to write them before the tag."
+          else
             echo "::error::The tag's vcpkg/Conan recipes do not match the source archive built from it. Run scripts/dev/release-check.sh --write framework cpp ${VERSION} on the release branch, commit, and tag again." >&2
             exit 1
           fi
@@ -860,39 +972,25 @@ jobs:
           path: dist/framework-cpp/*
           if-no-files-found: error
 
-      - name: Create GitHub Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.resolve.outputs.cpp_release_ref }}
-          name: ZLink Framework v${{ needs.resolve.outputs.cpp_version }}
-          files: dist/framework-cpp/*
-
   prebuilt-cpp:
     if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
     name: Prebuilt C++ framework (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    needs: [resolve, release-cpp]
+    needs: resolve
+    permissions:
+      contents: read
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.cpp_platforms) }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.resolve.outputs.cpp_release_ref }}
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
           fetch-depth: 0
 
       - name: Fetch the zlink-wire generated module
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Verify the checkout is the release tag commit
-        shell: bash
-        env:
-          CPP_RELEASE_REF: ${{ needs.resolve.outputs.cpp_release_ref }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${CPP_RELEASE_REF}^{commit}")"
 
       - uses: actions/setup-node@v5
         with:
@@ -1003,32 +1101,53 @@ jobs:
           path: dist/framework-cpp-prebuilt/*
           if-no-files-found: error
 
-  publish-prebuilt-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
-    name: Attach prebuilt C++ framework archives
-    runs-on: ubuntu-24.04
+  # Runs the examples on the files that prebuilt-cpp uploaded, which publish-cpp then publishes.
+  examples-cpp:
+    if: >-
+      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
+      needs.resolve.outputs.cpp_single_platform != 'true'
+    name: Run the C++ examples on the unpublished packages
     needs: [resolve, prebuilt-cpp]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ needs.resolve.outputs.cpp_commit }}
+      languages: '["cpp"]'
+      packages_artifact: framework-cpp-${{ needs.resolve.outputs.cpp_version }}
+
+  # No status function in the `if`: the implicit success() then requires every job in `needs`,
+  # including the mirror check, the tests and the examples, and a skipped one also holds the
+  # publication back.
+  publish-cpp:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish the C++ framework release
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, test-cpp, source-cpp, prebuilt-cpp, examples-cpp]
     permissions:
       contents: write
     steps:
+      # Matches the source artifact (no suffix) and one artifact per platform.
       - uses: actions/download-artifact@v7
         with:
-          pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-*
-          path: dist/framework-cpp-prebuilt
+          pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
+          path: dist/framework-cpp
           merge-multiple: true
 
-      - name: Attach archives and checksums to the C++ framework release
+      - name: Create or complete the GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve.outputs.cpp_release_ref }}
-          files: dist/framework-cpp-prebuilt/*
+          name: ZLink Framework v${{ needs.resolve.outputs.cpp_version }}
+          files: dist/framework-cpp/*
+          # A re-run after a partial upload replaces what is already there.
           overwrite_files: true
 
   wait-tutorial-cpp:
-    if: github.event_name == 'push' && needs.publish-prebuilt-cpp.result == 'success'
+    if: github.event_name == 'push' && needs.publish-cpp.result == 'success'
     name: Wait for the published C++ framework prebuilt
     runs-on: ubuntu-24.04
-    needs: [resolve, publish-prebuilt-cpp]
+    needs: [resolve, publish-cpp]
     permissions:
       contents: read
     steps:
@@ -1077,6 +1196,50 @@ jobs:
     with:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-cpp/v{0}', needs.resolve.outputs.cpp_version) }}
       language: cpp
+
+  # A skipped job does not fail a run, so a release that stopped half way can look finished.
+  # scripts/ci/release-result.py owns which jobs each release must have run.
+  release-result:
+    if: always()
+    name: Judge the release result
+    runs-on: ubuntu-24.04
+    needs:
+      - resolve
+      - check-mirror-access
+      - build-node-udp-issuer-windows
+      - build-node
+      - publish-node
+      - wait-tutorial-node
+      - tutorial-node
+      - mirror-node
+      - release-unity
+      - build-java-udp-issuer-windows
+      - build-java
+      - publish-java
+      - wait-tutorial-java
+      - tutorial-java
+      - mirror-java
+      - mirror-kotlin
+      - test-cpp
+      - source-cpp
+      - prebuilt-cpp
+      - examples-cpp
+      - publish-cpp
+      - wait-tutorial-cpp
+      - tutorial-cpp
+      - mirror-cpp
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Judge every job of this release
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TARGET: ${{ needs.resolve.outputs.target }}
+          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
+          CPP_SINGLE_PLATFORM: ${{ needs.resolve.outputs.cpp_single_platform }}
+        run: python3 scripts/ci/release-result.py framework-release
 
 # The .NET framework packages are intentionally not pushed here. nuget.org's
 # zlink-dotnet-release Trusted Publishing policy is bound to release-dotnet.yml.

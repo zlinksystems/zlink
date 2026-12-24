@@ -52,8 +52,8 @@ public sealed class StreamDiagnosticDeliveryTests
             using var peer = new TcpClient();
             await peer.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
             var transport = peer.GetStream();
-            // Connecting alone fails the session creation. A frame that the host closes without
-            // reading makes Windows reset the connection and lose the closing frame.
+            // The connection alone starts the failing creation. Data that reaches the server
+            // after its close resets the connection and can discard the rejection.
             if (!failCreation)
             {
                 var header = new ZlinkStreamHeader(

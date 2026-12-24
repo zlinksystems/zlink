@@ -6,6 +6,7 @@
 
 #include "runtime/codecs/serializer_test_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -15,14 +16,6 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-
-#ifndef ZLINK_CODEC_SELECTION_CONFORMANCE_PATH
-#error "codec selection conformance fixture path is required"
-#endif
-
-#ifndef ZLINK_PAYLOAD_OWNERSHIP_CONFORMANCE_PATH
-#error "payload ownership conformance fixture path is required"
-#endif
 
 namespace serializer_registry_test
 {
@@ -155,7 +148,8 @@ namespace
 const nlohmann::json &codec_selection_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_CODEC_SELECTION_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/codec-selection-v1.json"));
         if (!input)
             throw std::runtime_error ("codec selection conformance fixture could not be opened");
         return nlohmann::json::parse (input);
@@ -166,7 +160,8 @@ const nlohmann::json &codec_selection_fixture ()
 const nlohmann::json &payload_ownership_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_PAYLOAD_OWNERSHIP_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/payload-ownership-v1.json"));
         if (!input)
             throw std::runtime_error ("payload ownership conformance fixture could not be opened");
         return nlohmann::json::parse (input);
@@ -176,7 +171,7 @@ const nlohmann::json &payload_ownership_fixture ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     namespace fw = zlink::framework;
     fw::serializer_registry_t marker_serializers;

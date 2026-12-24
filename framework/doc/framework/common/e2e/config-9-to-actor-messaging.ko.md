@@ -143,7 +143,7 @@ Application message의 target은 logical `ActorId`다. 따라서 Actor를 제거
 **검증 질문:** 새 Actor가 ID-only message를 처리하면서 이전 `ActorRef`의 lifecycle operation은 거부되는가.
 
 - 시작 조건: Actor node에 `actor-recreated`를 만들고 public API가 반환한 첫 `ActorRef`를 보관한다.
-- 절차: 첫 `ActorRef`로 Actor를 제거한 뒤 같은 node에 같은 `ActorId`로 새 Actor를 생성한다. Caller
+- 절차: 첫 `ActorRef`로 Actor를 제거한 뒤 같은 node에 같은 `ActorId`로 새 Actor를 `GetOrCreate`로 생성한다. Caller
   server가 `ActorId`로 send와 request를 각각 한 번 보낸다. 그다음 보관한 이전 `ActorRef`로 bind 또는
   destroy를 시도한다.
 - 검증: 새 Actor handler가 send와 request를 각각 한 번 처리하고 request reply를 반환한다. 이전

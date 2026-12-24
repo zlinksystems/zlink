@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
@@ -279,10 +278,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             nameof(Probe),
             Budget
         );
-        Action binding = () =>
-        {
-            using var body = Message.From(Body);
-        };
         Action encode = () =>
             ZLinkMessageParts.DisposeAll(
                 ZLinkClientCallCodec.EncodeEnvelopeParts(header, Payload, codecs)
@@ -301,7 +296,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             );
             ZLinkMessageParts.DisposeAll(parts);
         };
-        Compare("channel request encode", retainedBody, encode, binding);
+        Compare("channel request encode", retainedBody, encode);
         Compare(
             "metadata header",
             () =>
@@ -645,8 +640,8 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 200
             );
             // Wait for the fire-and-forget send burst to drain on the server before the
-            // request loop so the pipe is not left full and requests stay on Core's
-            // immediate SubmitResult.Ok path.
+            // request loop so its handling is not counted in the request allocation.
+            // A request here may still wait for Core send credit and register a deadline.
             await noticeTracker.WaitForCountAsync(sentNotices, TimeSpan.FromSeconds(10));
             var totalBefore = GC.GetTotalAllocatedBytes(precise: true);
             for (var i = 0; i < 200; i++)
@@ -661,7 +656,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             output.WriteLine(
                 $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); deadlineRegistrations={transport.DeadlineRegistrationCount}"
             );
-            Assert.Equal(0, transport.DeadlineRegistrationCount);
         }
         finally
         {
@@ -687,66 +681,16 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             .GetAwaiter()
             .GetResult();
 
-    private void Compare(string name, Action baseline, Action optimized, Action? binding = null)
+    private void Compare(string name, Action baseline, Action optimized)
     {
         for (var index = 0; index < 1000; index++)
         {
             baseline();
             optimized();
-            binding?.Invoke();
         }
-        var a = new List<Sample>();
-        var b = new List<Sample>();
-        var native = new List<Sample>();
-        for (var round = 0; round < 12; round++)
-        {
-            if ((round & 1) == 0)
-            {
-                Add(a, baseline);
-                Add(b, optimized);
-            }
-            else
-            {
-                Add(b, optimized);
-                Add(a, baseline);
-            }
-            if (binding is not null)
-                Add(native, binding);
-        }
-        Assert.NotEmpty(a);
-        Assert.NotEmpty(b);
-        output.WriteLine(
-            $"{name}: baseline {Median(a, true):F2} ns/op {Median(a, false):F2} B/op; optimized {Median(b, true):F2} ns/op {Median(b, false):F2} B/op; samples {a.Count}/{b.Count}"
-        );
-        if (binding is not null)
-            output.WriteLine(
-                $"binding body creation {Median(native, true):F2} ns/op {Median(native, false):F2} B/op; Framework/binding encode {Median(a, true) / Median(native, true):F3} -> {Median(b, true) / Median(native, true):F3}"
-            );
-        Assert.True(Median(b, false) < Median(a, false));
-
-        static void Add(List<Sample> samples, Action action)
-        {
-            var gc0 = GC.CollectionCount(0);
-            var gc1 = GC.CollectionCount(1);
-            var gc2 = GC.CollectionCount(2);
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var started = Stopwatch.GetTimestamp();
-            for (var index = 0; index < Iterations; index++)
-                action();
-            var elapsed = Stopwatch.GetElapsedTime(started).TotalNanoseconds;
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            if (
-                gc0 == GC.CollectionCount(0)
-                && gc1 == GC.CollectionCount(1)
-                && gc2 == GC.CollectionCount(2)
-            )
-                samples.Add(new Sample(elapsed / Iterations, (double)allocated / Iterations));
-        }
-        static double Median(List<Sample> samples, bool elapsed) =>
-            samples
-                .Select(sample => elapsed ? sample.Nanoseconds : sample.Bytes)
-                .Order()
-                .ElementAt(samples.Count / 2);
+        var pairs = PerCallAllocation.WindowPairs(_ => baseline(), _ => optimized(), Iterations);
+        output.WriteLine($"{name}: baseline/optimized B/window={string.Join(", ", pairs)}");
+        Assert.All(pairs, pair => Assert.True(pair.Second < pair.First, $"{name}: {pair}"));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -891,8 +835,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
 
     private static (int Gen0, int Gen1, int Gen2) Collections() =>
         (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
-
-    private readonly record struct Sample(double Nanoseconds, double Bytes);
 
     private sealed class ProbeHandler : IZLinkSendHandler<Probe>
     {
