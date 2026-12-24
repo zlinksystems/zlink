@@ -119,6 +119,7 @@ if [[ "$BROWSER_CHILD" == "0" && "$G4_CHILD" == "0" ]] && scenario_selected ZW-G
   G4_PROVEN=1
   if [[ "$SCENARIO" == "ZW-G4" ]]; then exit 0; fi
 fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required to run ZoneWorld (it provisions a dedicated Redis container)." >&2
   exit 1
@@ -567,7 +568,6 @@ if [[ "$BROWSER_CHILD" == "1" ]]; then
   run_browser_smoke
   exit 0
 fi
-
 
 # G4 owns a fresh process/Store scope. Start an actual cross-owner Actor Join, crash its target
 # after the client arms, require the source-side completion to surface Unavailable, then start a

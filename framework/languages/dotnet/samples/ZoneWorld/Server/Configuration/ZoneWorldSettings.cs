@@ -20,10 +20,7 @@ public sealed record ZoneNodeSettings(
     string? TestD1SourceLeaveFile = null
 );
 
-public sealed record GatewaySettings(
-    string StreamEndpoint,
-    string MeshEndpoint
-);
+public sealed record GatewaySettings(string StreamEndpoint, string MeshEndpoint);
 
 public sealed record OpsSettings(string StreamEndpoint, string MeshEndpoint);
 
