@@ -6,6 +6,7 @@ on:
       node: { description: Run the Node application, default: false, type: boolean }
       tcphold: { description: Hold connections, default: false, type: boolean }
       javarepeat: { description: Repeat one Java test class, default: false, type: boolean }
+      mesh: { description: Run the two-node applications, default: false, type: boolean }
       open3: { description: Bound the open calls, default: false, type: boolean }
       headers: { description: Compile one header, default: false, type: boolean }
       packages: { description: Run the application with the packages in tools-tmp/feed, default: false, type: boolean }
@@ -16,7 +17,7 @@ permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold && !inputs.javarepeat }}
+    if: ${{ !inputs.app && !inputs.node && !inputs.probe && !inputs.queues && !inputs.packages && !inputs.headers && !inputs.open3 && !inputs.tcphold && !inputs.javarepeat && !inputs.mesh }}
     strategy:
       fail-fast: false
       matrix:
@@ -244,3 +245,64 @@ jobs:
       - run: |
           printf '#include <memory_resource>\nint main(){std::pmr::monotonic_buffer_resource r; return r.allocate(8)==nullptr;}\n' > a.cpp
           for v in 13.3 14.0; do echo "== $v"; clang++ -std=c++20 -mmacosx-version-min=$v -c a.cpp 2>&1 | head -4; done
+  mesh-java:
+    if: ${{ inputs.mesh }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 25 }
+      - shell: bash
+        run: |
+          cp -r tools-tmp/mesh-java "$RUNNER_TEMP/mesh-java"; cd "$RUNNER_TEMP/mesh-java"
+          bash ./gradlew --no-daemon -q installDist; ls build/install/answers/lib | grep zlink
+          lib="$PWD/build/install/answers/lib"; [ "$RUNNER_OS" = Windows ] && lib="$(cygpath -m "$lib")"
+          for mode in one two; do for n in 4 16; do
+            timeout 120 java --enable-native-access=ALL-UNNAMED -cp "$lib/*" check.Answers ${{ inputs.seconds }} $n $mode 2>&1 | grep -v '^WARNING: ' || echo "exit $?"
+          done; done
+  mesh-cpp:
+    if: ${{ inputs.mesh }}
+    permissions: { contents: read, actions: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: windows-2025, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/msvc-env
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-cpp-check-${{ matrix.platform }}
+          run-id: 51664315665
+          github-token: ${{ github.token }}
+          path: package
+      - shell: bash
+        run: |
+          set -e
+          mkdir prefix; tar xzf package/*-${{ matrix.platform }}.tar.gz -C prefix --strip-components=1
+          prefix="$PWD/prefix"; [ "$RUNNER_OS" = Windows ] && prefix="$(cygpath -m "$prefix")"
+          cmake -S tools-tmp/mesh-cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix" | tail -2
+          cmake --build build | tail -3
+      # The summary ends a run; the next one does not wait for the process to disappear.
+      - shell: bash
+        run: |
+          cd build
+          for mode in one two; do for n in 4 16; do
+            ./answers ${{ inputs.seconds }} $n $mode > "run-$mode-$n.log" 2>&1 &
+            for _ in $(seq 120); do grep -q '^RESULT\|^node . ended' "run-$mode-$n.log" && break; sleep 1; done
+            sleep 3; cat "run-$mode-$n.log"
+            grep -q '^RESULT' "run-$mode-$n.log" || echo "no summary in 120 s"
+          done; done
