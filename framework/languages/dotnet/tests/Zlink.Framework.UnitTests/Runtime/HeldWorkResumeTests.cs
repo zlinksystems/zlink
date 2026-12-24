@@ -102,6 +102,19 @@ public sealed class HeldWorkResumeTests
         from held in Enum.GetValues<HeldAt>()
         select new object[] { mode, held };
 
+    [Fact]
+    public async Task Publisher_host_force_stop_finishes_with_held_work()
+    {
+        await using var host = await RecoveryHost.StartAsync(
+            ZLinkUserSpotExecutionMode.SpotWide,
+            publisherPort: Runtime.ForcedStopPublishTests.FreePort()
+        );
+        var work = await host.HoldMemberWorkAsync(HeldAt.Mailbox);
+        await host.Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit);
+        await Assert.ThrowsAnyAsync<Exception>(() => work.WaitAsync(Limit));
+        Assert.True(work.IsCompleted);
+    }
+
     [Theory]
     [MemberData(nameof(StopCases))]
     public async Task HostStopEndsHeldMemberWorkWhilePaused(
@@ -1426,13 +1439,15 @@ public sealed class HeldWorkResumeTests
 
         internal void Called() => Interlocked.Increment(ref _calls);
 
-        private RecoveryHost(ZLinkUserSpotExecutionMode mode)
+        private RecoveryHost(ZLinkUserSpotExecutionMode mode, int? publisherPort)
         {
             _store = new(new ZLinkInMemoryLocationStore(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
             services.AddZLinkFramework(builder =>
             {
+                if (publisherPort is { } port)
+                    builder.AddFanoutChannel("held").EnablePublisher(port);
                 builder.DisableImplicitHandlerAutoRegistration();
                 builder.UseTestLocationStore();
                 builder.AddRelocationStore(new InMemoryRelocationStore());
@@ -1473,10 +1488,11 @@ public sealed class HeldWorkResumeTests
             ZLinkUserSpotExecutionMode mode,
             bool instance = false,
             bool joined = true,
-            bool withNext = false
+            bool withNext = false,
+            int? publisherPort = null
         )
         {
-            var host = new RecoveryHost(mode);
+            var host = new RecoveryHost(mode, publisherPort);
             try
             {
                 await host.InitializeAsync(instance, joined, withNext);
