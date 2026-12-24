@@ -539,7 +539,8 @@ document and of [channel messaging](02-channel-messaging.en.md) define that.
 
 When a Client has not yet taken earlier replies, the Server's `ROUTER` may have no room to send to that Client. This
 section defines where a reply waits in that case and when the wait ends. It applies equally to a reply that a handler
-returned and to an error reply that the Framework created. A RouteMesh reply travels on the
+returned and to an error reply that the Framework created, including a rejection that the receiving thread sends without
+handing the request to a handler. A RouteMesh reply travels on the
 [Completion connection](../00-foundation/02-glossary.en.md#completion-connection), which has no limit, so it does not wait
 and is outside this section.
 
@@ -558,11 +559,17 @@ When there is no room, the reply goes to a Framework queue and the calling threa
 - **A waiting reply counts toward [job memory](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory).**
   So when many Clients do not take their replies, the host stops receiving new requests. It does not count toward the
   number of jobs.
+- **A reply enters the queue even at the limit.** When the reply of a handler that was already running goes over the limit, it
+  is neither discarded nor held back. Only receiving new work stops.
 
 **When a reply is submitted again.** While at least one reply waits, the thread (or loop, or lane) that receives on the
 Server socket goes through the Clients each time `ZLINK_POLLOUT` is raised or 5 ms pass, and submits from the front of each
 queue. It stops at a Client without room and goes on to the next one. While no reply waits, there is no timer for this
 interval.
+
+**Resubmission goes on while receiving is stopped.** While the receiving thread waits for a permit or for job memory,
+`ZLINK_POLLOUT` and the 5 ms interval keep working and waiting replies are submitted. When the waiting replies are what fills
+the limit, job memory falls only by sending them, so a host that stopped here as well could never free itself.
 
 The interval is needed because `ZLINK_POLLOUT` is one signal per socket, and another submission on the same socket can clear
 it ([Core ROUTER §10](../../../../../../../core/doc/spec/core/socket/07-router.en.md#10-results-and-readiness)).
@@ -576,6 +583,8 @@ by itself.
 | The connection that carried the request ended | Discarded | `zlink.dispatch_error`, `reason=stale_target`, `action=drop` |
 | The request's deadline passed and 2 more seconds passed | Discarded | `zlink.dispatch_error`, `reason=backpressure`, `action=drop` |
 | The shutdown deadline passed, or the stop was forced ([§6](#6-drain)) | Discarded | `zlink.dispatch_error`, `reason=shutdown`, `action=drop` |
+
+For a reply whose deadline passed, `backpressure` means that it could not be submitted in time for lack of room.
 
 When Core answers that the reply exceeds the Client's maximum message size, a `Rejected` error reply takes its place in the
 queue.
@@ -742,6 +751,9 @@ provided by monitoring.
   a deadline.
 - When two hosts are each other's Client and Server and both reach the job memory limit, the waiting replies still leave
   and both hosts receive requests again.
+- When waiting replies alone bring job memory to the limit and the Client then starts taking replies again, all of them leave
+  and the host receives new requests.
+- The reply of a handler that finished after job memory reached the limit is not discarded and arrives.
 - A normal shutdown submits waiting replies until the shutdown deadline.
 - No resubmission timer runs while no reply waits (internal confirmation condition).
 

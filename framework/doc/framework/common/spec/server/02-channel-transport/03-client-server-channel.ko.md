@@ -476,7 +476,7 @@ application record의 kind 값도 새로 정한다([wire protocol §2](06-wire-p
 
 Client가 앞선 reply를 아직 꺼내지 않았으면 Server의 `ROUTER`에는 그 Client로 보낼 자리가 없을 수 있다. 이 절은 그때
 reply가 어디에서 기다리고 언제 끝나는지를 정한다. Handler가 돌려준 reply와 Framework가 만든 error reply에 똑같이
-적용한다. RouteMesh의 reply는 한도가 없는 [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)으로
+적용하며, 수신을 맡은 스레드가 handler에 넘기지 않고 바로 거절하는 reply도 여기에 든다. RouteMesh의 reply는 한도가 없는 [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)으로
 가므로 기다리지 않으며, 이 절의 대상이 아니다.
 
 **Reply를 내는 호출은 자리를 기다리지 않는다.** Server는 `ROUTER`의 `ZLINK_OPT_SNDTIMEO`를 `0`으로 두고 낸다. 자리가 없으면
@@ -490,10 +490,16 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
   동안 execution gate, Actor claim과 permit을 쥐지 않는다. Encode 실패는 그대로 handler turn 안의 실패다.
 - **기다리는 reply는 [job memory](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에 센다.** 그래서 꺼내 가지
   않는 Client가 많으면 host가 새 request를 받지 않게 된다. Job의 수에는 세지 않는다.
+- **상한에 닿아도 reply는 대기열에 들어간다.** 이미 실행 중이던 handler의 reply가 상한을 넘겨도 버리거나 막지 않는다. 멈추는 것은
+  새로 받는 일뿐이다.
 
 **다시 내는 때.** Server socket의 수신을 맡은 스레드(또는 루프나 lane)가, 기다리는 reply가 하나라도 있는 동안 `ZLINK_POLLOUT`이 서거나
 5ms가 지날 때마다 Client마다 맨 앞의 reply부터 낸다. 자리가 없는 Client는 그 자리에서 멈추고 다음 Client로 넘어간다.
 기다리는 reply가 없으면 이 간격을 위한 timer를 두지 않는다.
+
+**받기를 멈춘 동안에도 다시 낸다.** 수신을 맡은 스레드가 permit이나 job memory를 기다리는 동안에도 `ZLINK_POLLOUT`과 5ms 간격은
+그대로 돌고, 기다리던 reply를 낸다. 상한을 채운 것이 기다리는 reply라면 그것을 내보내야 job memory가 내려가므로, 여기서 함께
+멈추면 host가 스스로 풀려나지 못한다.
 
 간격이 필요한 이유는 `ZLINK_POLLOUT`이 socket마다 하나이고, 같은 socket의 다른 제출이 그 신호를 지울 수 있기 때문이다
 ([Core ROUTER §10](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#10-result와-readiness)).
@@ -506,6 +512,8 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
 | 요청이 온 연결이 끝났다 | 버린다 | `zlink.dispatch_error`, `reason=stale_target`, `action=drop` |
 | Request의 기한이 지나고 2초가 더 지났다 | 버린다 | `zlink.dispatch_error`, `reason=backpressure`, `action=drop` |
 | 종료 기한이 지났거나 강제로 종료했다([§6](#6-drain)) | 버린다 | `zlink.dispatch_error`, `reason=shutdown`, `action=drop` |
+
+기한이 지난 reply의 `backpressure`는 자리가 없어 기한 안에 내지 못했다는 뜻이다.
 
 Core가 Client의 최대 message 크기를 넘었다고 답하면 같은 자리에서 `Rejected` error reply로 바꿔 낸다.
 
@@ -636,6 +644,8 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
   돌아온다. 버린 reply마다 기록이 하나 남는다.
 - `deadline`이 없는 request와, 받은 때 이미 지난 `deadline`을 가진 request의 reply는 기한 때문에 버려지지 않는다.
 - 서로에게 Client이자 Server인 두 host의 job memory가 모두 상한에 닿아도 기다리던 reply가 빠져나가고 두 host가 다시 request를 받는다.
+- 기다리는 reply만으로 job memory가 상한에 닿은 뒤 Client가 다시 꺼내면, reply가 모두 나가고 host가 새 request를 받는다.
+- Job memory가 상한에 닿은 뒤에 끝난 handler의 reply도 버려지지 않고 온다.
 - 정상 종료는 기다리는 reply를 종료 기한까지 내보낸다.
 - 기다리는 reply가 없는 동안에는 다시 내기 위한 timer가 돌지 않는다(내부 확인 조건).
 
