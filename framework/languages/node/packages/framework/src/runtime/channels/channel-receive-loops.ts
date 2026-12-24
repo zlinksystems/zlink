@@ -52,6 +52,7 @@ interface ZLinkChannelLoopReceived {
   parts: readonly Message[];
   payload?: Buffer;
   routingId: unknown;
+  routeGeneration?: bigint;
   spotId?: unknown;
   replyToken: unknown | null;
   send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
@@ -59,6 +60,8 @@ interface ZLinkChannelLoopReceived {
 }
 
 interface ZLinkChannelRequestDispatchLoop {
+  /** Replies that wait for room after their handler has ended. */
+  readonly replies?: { whenEmpty(signal?: AbortSignal): Promise<void> };
   /** Spec 27 §4: with tracing Off, inbound flow fields are neither validated nor carried forward. */
   flowEnabled?(): boolean;
   dispatch(
@@ -66,6 +69,7 @@ interface ZLinkChannelRequestDispatchLoop {
       readonly parts: readonly Message[];
       readonly payload?: Buffer;
       readonly routingId: unknown;
+      readonly routeGeneration?: bigint;
       readonly spotId?: unknown;
       readonly replyToken: unknown | null;
       readonly send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
@@ -76,7 +80,8 @@ interface ZLinkChannelRequestDispatchLoop {
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     receivedAt?: Date,
-    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null,
+    receivedAtMs?: number
   ): boolean | void | Promise<boolean | void>;
 }
 
@@ -248,6 +253,7 @@ class ChannelInboundDispatchItem implements ChannelDispatchItem {
     private readonly received: ZLinkChannelLoopReceived,
     private readonly signal: AbortSignal | undefined,
     private readonly receivedAt: Date,
+    private readonly receivedAtMs: number,
     private readonly arrivalRejectionKind: ZLinkFrameworkErrorKind | null,
     readonly permit: ApplicationJobQueuePermit,
     readonly reportError: ChannelDispatchErrorReporter | undefined
@@ -258,7 +264,8 @@ class ChannelInboundDispatchItem implements ChannelDispatchItem {
       this.received,
       this.signal,
       this.receivedAt,
-      this.arrivalRejectionKind
+      this.arrivalRejectionKind,
+      this.receivedAtMs
     );
   }
 
@@ -421,6 +428,7 @@ export class ZLinkChannelReceiveLoop {
                 break;
               }
               const receivedAt = this.receivedAtClock();
+              const receivedAtMs = performance.now();
               const arrivalRejectionKind: ZLinkFrameworkErrorKind | null =
                 this.inspectAdmission?.() ?? null;
               const receivedBytes =
@@ -453,6 +461,7 @@ export class ZLinkChannelReceiveLoop {
                     received,
                     signal,
                     receivedAt,
+                    receivedAtMs,
                     arrivalRejectionKind,
                     applicationJobPermit,
                     this.reportError
@@ -478,8 +487,10 @@ export class ZLinkChannelReceiveLoop {
     }
   }
 
-  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
-    return this.pending.waitForZero(signal);
+  /** Accepted work has ended when no handler runs and no reply waits for room. */
+  async waitForAcceptedWork(signal?: AbortSignal): Promise<void> {
+    await this.pending.waitForZero(signal);
+    await this.dispatcher.replies?.whenEmpty(signal);
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
@@ -487,7 +498,7 @@ export class ZLinkChannelReceiveLoop {
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero(signal);
+      await this.waitForAcceptedWork(signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -498,7 +509,8 @@ export class ZLinkChannelReceiveLoop {
     received: ZLinkChannelLoopReceived,
     signal: AbortSignal | undefined,
     receivedAt: Date,
-    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null,
+    receivedAtMs?: number
   ): boolean | void | Promise<boolean | void> {
     return this.dispatcher.dispatch(
       received,
@@ -506,7 +518,8 @@ export class ZLinkChannelReceiveLoop {
       signal,
       undefined,
       receivedAt,
-      arrivalRejectionKind
+      arrivalRejectionKind,
+      receivedAtMs
     );
   }
 
