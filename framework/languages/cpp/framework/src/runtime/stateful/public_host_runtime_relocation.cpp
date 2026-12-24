@@ -1504,12 +1504,18 @@ public_host_runtime_t::cut_relocation_source (
         for (std::size_t index = 0; index != participants.size (); ++index)
             queues[index] = co_await locate (participants[index]);
     const auto gate = queues[gate_index];
-    if (gate)
+    if (gate) {
+        binding->started_handlers = [weak_gate = std::weak_ptr (gate)] {
+            const auto sealed = weak_gate.lock ();
+            return sealed ? sealed->started_handlers_ended ()
+                          : task_t<void> (result_t<void>::success ());
+        };
         binding->reopen = [this, participants, gate_index, weak_gate = std::weak_ptr (gate),
                            weak_binding = std::weak_ptr (binding), resume] {
             return reopen_relocation_source (this, participants, gate_index, weak_gate,
                                              weak_binding, resume);
         };
+    }
     std::vector<std::string> owners;
     owners.reserve (participants.size ());
     for (const auto &participant : participants)
