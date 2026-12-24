@@ -994,7 +994,7 @@ void test_owner_held_complete_record_uses_one_empty_pipe_exception ()
     close_sync_socket (owner_handle);
 }
 
-void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
+void test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read ()
 {
     void *owner_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
     zlink::socket_base_t *socket = as_socket_handle (owner_handle).socket;
@@ -1027,14 +1027,34 @@ void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
         TEST_ASSERT_SUCCESS_ERRNO (received.init ());
         TEST_ASSERT_TRUE (pipes[1]->read (&received));
         TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        // Only this record is left, so its middle and final parts may exceed the HWM.
         zlink::msg_t middle;
         TEST_ASSERT_SUCCESS_ERRNO (middle.init_size (1024));
         middle.set_flags (zlink::msg_t::more);
-        TEST_ASSERT_FALSE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
-        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
-        TEST_ASSERT_SUCCESS_ERRNO (middle.close ());
-        pipes[0]->rollback ();
-        pipes[0]->flush ();
+        TEST_ASSERT_TRUE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (middle.init ());
+        zlink::msg_t last;
+        TEST_ASSERT_SUCCESS_ERRNO (last.init_size (1024));
+        TEST_ASSERT_TRUE (
+          pipes[0]->write_and_flush (&last, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (last.init ());
+
+        // The next record waits until this one is read.
+        zlink::msg_t next;
+        TEST_ASSERT_SUCCESS_ERRNO (next.init_size (1));
+        zlink::pipe_message_admission_t admission = zlink::pipe_message_admission_ready;
+        TEST_ASSERT_FALSE (
+          pipes[0]->write_and_flush (&next, &admission, zlink::pipe_write_complete_record));
+        TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_hwm_full, admission);
+        TEST_ASSERT_SUCCESS_ERRNO (next.close ());
+        const size_t sizes[] = {6, 1024, 1024};
+        for (size_t i = 0; i < 3; ++i) {
+            TEST_ASSERT_SUCCESS_ERRNO (received.init ());
+            TEST_ASSERT_TRUE (pipes[1]->read (&received));
+            TEST_ASSERT_EQUAL_UINT64 (sizes[i], received.size ());
+            TEST_ASSERT_EQUAL_INT (i != 2, (received.flags () & zlink::msg_t::more) != 0);
+            TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        }
         TEST_ASSERT_FALSE (pipes[1]->check_read ());
     }
     pipes[0]->terminate (false);
@@ -1700,6 +1720,154 @@ void test_size_credit_wait_rechecks_hwm_change_in_arm_hook ()
             TEST_ASSERT_EQUAL_INT (0, wakes);
         }
     }
+}
+
+namespace
+{
+bool submit_two_part_record (zlink::pipe_t *writer_, size_t first_size_, size_t final_size_,
+                             zlink::pipe_write_mode_t mode_, zlink::pipe_t *read_between_ = NULL)
+{
+    zlink::msg_t parts[2];
+    TEST_ASSERT_SUCCESS_ERRNO (parts[0].init_size (first_size_));
+    parts[0].set_flags (zlink::msg_t::more);
+    TEST_ASSERT_SUCCESS_ERRNO (parts[1].init_size (final_size_));
+    const bool first_written = writer_->write (&parts[0], NULL, mode_);
+    if (read_between_)
+        read_credit_test_frame (read_between_);
+    const bool written = first_written && writer_->write_and_flush (&parts[1], NULL, mode_);
+    if (!written) {
+        const int submit_errno = errno;
+        writer_->rollback ();
+        if (!first_written)
+            TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        errno = submit_errno;
+    }
+    return written;
+}
+
+enum drain_point_t
+{
+    drain_between_parts,
+    drain_before_wait,
+    drain_after_refusal
+};
+
+struct drained_record_case_t
+{
+    size_t first_size;
+    size_t final_size;
+    zlink::pipe_write_mode_t mode;
+    drain_point_t drain;
+    bool admitted;
+};
+
+//  A record larger than the HWM starts while an earlier record is still queued.
+//  A reader that takes the earlier record before it can observe the writer's
+//  wait sends no wake, and nothing is left to read after that.
+void run_oversize_record_after_drain (const drained_record_case_t &case_)
+{
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::object_t *parents[] = {as_socket_handle (writer_handle).socket,
+                                  as_socket_handle (reader_handle).socket};
+    const uint64_t hwm = 65536;
+    const uint64_t hwms[] = {hwm, hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate));
+
+    pipe_cleanup_sink_t sink;
+    pipes[0]->set_event_sink (&sink);
+    pipes[1]->set_event_sink (&sink);
+
+    zlink::msg_t queued;
+    TEST_ASSERT_SUCCESS_ERRNO (queued.init_size (16));
+    TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&queued));
+
+    if (case_.drain == drain_before_wait)
+        zlink::test_set_pipe_before_credit_wait_hook (&read_credit_test_frame, pipes[1]);
+    const bool admitted =
+      submit_two_part_record (pipes[0], case_.first_size, case_.final_size, case_.mode,
+                              case_.drain == drain_between_parts ? pipes[1] : NULL);
+    const int admission_errno = errno;
+    zlink::test_set_pipe_before_credit_wait_hook (NULL, NULL);
+    if (case_.drain == drain_after_refusal)
+        read_credit_test_frame (pipes[1]);
+    process_socket_control_commands (writer_handle);
+    const int wakes = sink.write_activated_count;
+
+    // Whatever became of the large record, a drained pipe takes a small one.
+    bool resubmitted = false;
+    if (admitted) {
+        read_two_credit_test_frames (pipes[1]);
+        process_socket_control_commands (writer_handle);
+    } else if (case_.mode == zlink::pipe_write_complete_record) {
+        resubmitted =
+          submit_two_part_record (pipes[0], case_.first_size, case_.final_size, case_.mode);
+        if (resubmitted) {
+            read_two_credit_test_frames (pipes[1]);
+            process_socket_control_commands (writer_handle);
+        }
+    }
+    zlink::msg_t later;
+    TEST_ASSERT_SUCCESS_ERRNO (later.init_size (16));
+    const bool later_admitted = pipes[0]->write_and_flush (&later);
+    if (!later_admitted)
+        TEST_ASSERT_SUCCESS_ERRNO (later.close ());
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    process_socket_control_commands (reader_handle);
+    process_socket_control_commands (writer_handle);
+    process_socket_control_commands (reader_handle);
+    TEST_ASSERT_EQUAL_INT (2, sink.terminated_count);
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_TRUE (later_admitted);
+    TEST_ASSERT_EQUAL_INT (case_.admitted, admitted);
+    if (!admitted) {
+        TEST_ASSERT_EQUAL_INT (EAGAIN, admission_errno);
+        TEST_ASSERT_EQUAL_INT (case_.drain == drain_after_refusal ? 1 : 0, wakes);
+        TEST_ASSERT_EQUAL_INT (case_.mode == zlink::pipe_write_complete_record, resubmitted);
+    }
+}
+}
+
+void test_oversize_final_part_is_admitted_when_the_pipe_drains_between_parts ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_between_parts, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_final_part_is_admitted_when_the_pipe_drains_before_the_wait ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_before_wait, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_first_part_is_admitted_when_the_pipe_drains_before_the_wait ()
+{
+    const drained_record_case_t drained = {98304, 100, zlink::pipe_write_complete_record,
+                                           drain_before_wait, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_final_part_wakes_when_the_pipe_drains_later ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_after_refusal, false};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_refused_incremental_part_keeps_a_drained_pipe_writable ()
+{
+    const drained_record_case_t drained = {98304, 100, zlink::pipe_write_incremental,
+                                           drain_before_wait, false};
+    run_oversize_record_after_drain (drained);
 }
 
 void test_completion_pipe_does_not_apply_hwm_admission ()
@@ -2744,7 +2912,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_empty_pipe_incomplete_multipart_stops_at_max_message_size);
     RUN_TEST (test_empty_pipe_oversize_exception_applies_only_to_complete_message);
     RUN_TEST (test_owner_held_complete_record_uses_one_empty_pipe_exception);
-    RUN_TEST (test_complete_record_empty_eligibility_is_fixed_before_first_frame);
+    RUN_TEST (test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read);
     RUN_TEST (test_drained_pipe_oversize_multipart_uses_fresh_peer_credit);
     RUN_TEST (test_physical_queue_snapshot_accounts_multipart_once);
     RUN_TEST (test_physical_queue_deferred_shrink_applies_on_drain);
@@ -2757,6 +2925,11 @@ int main (int argc, char **argv)
     RUN_TEST (test_size_credit_wait_rechecks_hwm_increase);
     RUN_TEST (test_size_credit_wait_shrink_blocks_premature_reader_activate_write);
     RUN_TEST (test_size_credit_wait_rechecks_hwm_change_in_arm_hook);
+    RUN_TEST (test_oversize_final_part_is_admitted_when_the_pipe_drains_between_parts);
+    RUN_TEST (test_oversize_final_part_is_admitted_when_the_pipe_drains_before_the_wait);
+    RUN_TEST (test_oversize_first_part_is_admitted_when_the_pipe_drains_before_the_wait);
+    RUN_TEST (test_oversize_final_part_wakes_when_the_pipe_drains_later);
+    RUN_TEST (test_refused_incremental_part_keeps_a_drained_pipe_writable);
     RUN_TEST (test_completion_pipe_does_not_apply_hwm_admission);
     RUN_TEST (test_session_completion_control_balances_registry_charge);
     RUN_TEST (test_conflate_replacement_releases_physical_queue_charge);
