@@ -3,13 +3,22 @@
 
 #include <array>
 #include <chrono>
-#include <cstdint>
+#include <cstddef>
+
+namespace zlink::framework
+{
+
+// Location Store §8.1. Names one namespace of one Location Store.
+struct store_id_t
+{
+    std::array<std::byte, 16> bytes{};
+    friend bool operator== (const store_id_t &, const store_id_t &) = default;
+};
+
+} // namespace zlink::framework
 
 namespace zlink::framework::runtime
 {
-
-// Location Store §8.1: the random value that names one Store namespace.
-using store_id_t = std::array<std::uint8_t, 16>;
 
 // A Store time together with the Store that gave it. A livenessAck carries it.
 struct store_time_t

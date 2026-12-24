@@ -151,6 +151,7 @@ int main (int argc, char **argv)
     verify_application_owner_drain_transitions ();
     verify_independent_mailbox_domains_and_claim_fence ();
     verify_liveness_reuses_probe_and_fences_reconnect ();
+    verify_liveness_confirmation_replaces_the_outstanding_probe ();
     verify_liveness_shared_record_contract ();
     verify_completion_receipt_without_application_receive ();
     verify_location_descriptor_cas_snapshot_and_watch ();

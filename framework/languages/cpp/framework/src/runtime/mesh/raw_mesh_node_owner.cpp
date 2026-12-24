@@ -3411,6 +3411,21 @@ raw_mesh_node_owner_t::tick_due_liveness (service_liveness_registry_t::clock_t::
     }
 }
 
+void raw_mesh_node_owner_t::confirm_peer (const std::vector<std::uint8_t> &node_routing_id,
+                                          std::span<const std::uint8_t> connection_id,
+                                          std::uint64_t confirmation,
+                                          service_liveness_registry_t::clock_t::time_point now)
+{
+    _lane.run_sync ([&] {
+        const auto probe =
+          _liveness.confirm_owned (node_routing_id, connection_id, confirmation, now);
+        if (probe)
+            (void) submit_header_only_on_lane (
+              node_routing_id, protocol::encode_liveness (
+                                 protocol::service_command_t::kLivenessProbe, probe->probe_id));
+    });
+}
+
 std::string raw_mesh_node_owner_t::owner_key (const std::vector<std::uint8_t> &routing_id)
 {
     std::ostringstream stream;
