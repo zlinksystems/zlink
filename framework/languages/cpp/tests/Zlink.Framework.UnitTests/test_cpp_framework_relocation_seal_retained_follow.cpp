@@ -11,6 +11,7 @@
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
