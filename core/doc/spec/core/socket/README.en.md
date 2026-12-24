@@ -480,9 +480,9 @@ separate parts. When the whole record fits the byte HWM, Core can admit it to th
 otherwise it applies the HWM one frame at a time
 ([Auto HWM](../systems/06-auto-hwm.en.md#message-processing-sequence)). A record admitted one
 frame at a time gets this exception at its final frame, once every earlier message has left the pipe
-and only that record remains. When the frames before the final one already exceed the HWM in total, the
-receiver never receives the record even though the sender reported success. Send it as one part or raise
-the HWM. Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
+and only that record remains. When the frames before the final one already exceed the receiver's
+HWM in total, the receiver never receives the record even though the sender reported success. Send it as
+one part or raise the receiver's HWM. Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
 Admission charges one frame at a time. An ordinary frame is charged its

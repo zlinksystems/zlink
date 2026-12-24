@@ -475,8 +475,9 @@ Multipart는 각 frame의 charge를 누적한다. Decoder는 wire header에서 f
 전에 멈춘다. 다만 앞의 message가 모두 빠져 queue에 그 multipart만 남으면, 보내는 쪽과 받는 쪽
 모두 마지막 frame이 HWM을 넘더라도 그 final frame을 받아 record 한 건을 완성한다. 이 자격은 첫
 frame 때 고정하지 않고 마지막 frame을 판정할 때 정한다. 따라서 HWM을 넘을 수 있는 것은 언제나 연결
-방향마다 record 한 건이다. 중간 `MORE` frame에는 적용하지 않는다. 가운데 frame까지의 합이 HWM을
-넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 HWM을 키운다. Allocation 실패나 protocol
+방향마다 record 한 건이다. 받는 쪽은 중간 `MORE` frame에는 이 예외를 적용하지 않는다. 따라서 가운데
+frame까지의 합이 받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로
+보내거나 받는 쪽의 HWM을 키운다. Allocation 실패나 protocol
 오류로 multipart를 폐기하면 그 multipart가 예약하거나 queue에 기록한 charge를 모두 반환한다.
 
 비어 있는 queue에는 전체 charge를 admission 시점에 아는 complete message 한 건을 HWM보다 크더라도 받아들일 수 있다. 이 예외는 두 message에 동시에 적용하지 않으며 `ZLINK_OPT_MAXMSGSIZE` 검사를 건너뛰지 않는다.
