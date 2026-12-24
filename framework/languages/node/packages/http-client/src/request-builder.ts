@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '@zlink-systems/framework';
+import {
+  createProtobufMessageTypes,
+  rejectProtobufEncode
+} from '@zlink-systems/stream-wire/internal/json';
 import type { ZLinkHttpClient, ZLinkHttpClientBuilder } from './client';
 import type { HttpRequestSpec } from './runtime/request-performer';
 import {
@@ -138,7 +142,7 @@ export class ZLinkHttpRequestBuilder {
       this.headersValue[HttpHeaderName.ContentType] = contentType;
       return this;
     }
-    this.bodyValue = JSON.stringify(value);
+    this.bodyValue = JSON.stringify(value, httpJsonReplacer);
     this.headersValue[HttpHeaderName.ContentType] ??= HttpContentType.Json;
     return this;
   }
@@ -382,4 +386,21 @@ function safeJsonReviver(key: string, value: unknown): unknown {
     return undefined;
   }
   return value;
+}
+
+const protobufTypes = createProtobufMessageTypes();
+
+function httpJsonReplacer(this: Record<string, unknown>, key: string, item: unknown): unknown {
+  // The holder retains the message even when toJSON has projected it to a plain object.
+  const type = protobufTypes.ofValue(this[key]);
+  try {
+    rejectProtobufEncode(type);
+  } catch (cause) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ProtocolError,
+      'HTTP JSON body cannot contain a Protobuf message',
+      cause
+    );
+  }
+  return item;
 }

@@ -887,3 +887,61 @@ test('presents client certificate for mTLS', async () => {
     await server.close();
   }
 });
+
+test('typed HTTP body preserves JSON.stringify behavior', { timeout: 15000 }, async () => {
+  const received = [];
+  const server = await startServer(async (req, res) => {
+    received.push(await readBody(req));
+    res.end();
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  try {
+    const dto = {
+      date: new Date(0),
+      missing: undefined,
+      items: [undefined, { toJSON: (key) => ({ key }) }]
+    };
+    await client.post('/json').body(dto).submitRaw();
+    assert.deepEqual(received, [JSON.stringify(dto)]);
+    const cycle = {};
+    cycle.self = cycle;
+    for (const value of [cycle, 1n]) {
+      assert.throws(() => client.post('/json').body(value), TypeError);
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+for (const generator of ['static', 'reflection']) {
+  for (const position of ['root', 'field', 'array']) {
+    test(`typed HTTP body rejects ${generator} protobuf at ${position}`, { timeout: 30000 }, async (t) => {
+      const { createPbjsFixture } = require('./helpers/pbjs-fixture');
+      const protobuf = require('protobufjs');
+      const type = generator === 'static'
+        ? require(createPbjsFixture(t)('item.js')).zlink.codec.generated.Probe
+        : protobuf.parse('message Item { string text = 1; }').root.lookupType('Item');
+      const message = type.create({ text: 'example' });
+      message.toJSON = () => ({ text: 'example' });
+      const value = { root: message, field: { message }, array: [message] }[position];
+      let requests = 0;
+      const server = await startServer((_req, res) => {
+        requests++;
+        res.end();
+      });
+      const client = ZLinkHttpClient.create(server.baseUrl).build();
+      try {
+        await assert.rejects(
+          async () => client.post('/json').body(value).submitRaw(),
+          (error) => error instanceof ZLinkFrameworkException &&
+            error.kind === ZLinkFrameworkErrorKind.ProtocolError && /Protobuf/.test(error.message)
+        );
+      } finally {
+        await client.close();
+        await server.close();
+        assert.equal(requests, 0);
+      }
+    });
+  }
+}
