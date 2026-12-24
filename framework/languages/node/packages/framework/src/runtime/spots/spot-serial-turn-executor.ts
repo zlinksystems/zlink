@@ -45,6 +45,8 @@ export class ZLinkSpotSerialTurnExecutor {
   private readonly scheduler: ZLinkSerialExecutionQueue;
   private depth = 0;
   private executionBarrier: ZLinkExecutionBarrier | undefined;
+  /** This queue belongs to one member Actor rather than to the Spot. */
+  private member = false;
   // Undefined before the first segment and null when idle after execution starts.
   private activeSegment: { readonly turn: ZLinkSpotSerialTurn } | null | undefined;
   private lastActivityAtMs = performance.now();
@@ -137,7 +139,7 @@ export class ZLinkSpotSerialTurnExecutor {
     return this.activeSegment?.turn === turn && !turn.isSuspended;
   }
 
-  setExecutionBarrier(barrier: ZLinkExecutionBarrier): void {
+  setExecutionBarrier(barrier: ZLinkExecutionBarrier, member = false): void {
     if (this.executionBarrier !== undefined && this.executionBarrier !== barrier) {
       throw new Error('ZLink Spot serial executor already belongs to another execution barrier.');
     }
@@ -145,6 +147,7 @@ export class ZLinkSpotSerialTurnExecutor {
       throw new Error('ZLink execution barrier must be attached before the first serial turn.');
     }
     this.executionBarrier = barrier;
+    this.member = member;
   }
 
   /** Runs `operation` in serial order, one turn at a time. */
@@ -160,6 +163,14 @@ export class ZLinkSpotSerialTurnExecutor {
       );
     }
     return this.enqueueApplicationTurn(operation, workOptions, replay);
+  }
+
+  /** Runs a member's departure in the Spot FIFO; it continues after a PerActor Spot relocated. */
+  executeDeparture<T>(operation: () => Promise<T> | T): Promise<T> {
+    return this.executeLifecycleOperation(
+      () => this.enqueueApplicationTurn(operation, undefined, undefined, false, undefined, true),
+      true
+    );
   }
 
   /** Reserves the ordinary Spot FIFO while target preparation still holds its gate. */
@@ -196,7 +207,7 @@ export class ZLinkSpotSerialTurnExecutor {
     this.lastActivityAtMs = performance.now();
     let barrierClaim: ZLinkExecutionBarrierClaim | undefined;
     try {
-      const entry = this.executionBarrier?.enter();
+      const entry = this.executionBarrier?.enter(this.member);
       barrierClaim = entry instanceof Promise ? await entry : entry;
       const refusal = this.applicationAdmissionRefusal(replay !== undefined);
       if (refusal !== undefined) throw refusal;
@@ -241,7 +252,10 @@ export class ZLinkSpotSerialTurnExecutor {
   }
 
   /** Admits membership work and holds the lifecycle FIFO until its result settles. */
-  executeLifecycleOperation<T>(operation: () => Promise<T> | T): Promise<T> {
+  executeLifecycleOperation<T>(
+    operation: () => Promise<T> | T,
+    member = this.member
+  ): Promise<T> {
     const requireAdmission = (): void => {
       if (this.lifecycleAdmissionClosed) {
         throw ZLinkSpotSerialTurnExecutor.closingAdmissionError();
@@ -250,7 +264,7 @@ export class ZLinkSpotSerialTurnExecutor {
     let entry: ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> | undefined;
     try {
       requireAdmission();
-      entry = this.executionBarrier?.enter();
+      entry = this.executionBarrier?.enter(member);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -309,12 +323,13 @@ export class ZLinkSpotSerialTurnExecutor {
     workOptions?: ZLinkSerialWorkOptions,
     replay?: (failure?: unknown) => Promise<T>,
     retainWhilePreparing = false,
-    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
+    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>,
+    member = this.member
   ): Promise<T> {
     this.lastActivityAtMs = performance.now();
     let barrierClaim: ZLinkExecutionBarrierClaim | undefined;
     try {
-      const entry = this.executionBarrier?.enter();
+      const entry = this.executionBarrier?.enter(member);
       if (
         entry instanceof Promise &&
         retainWhilePreparing &&
@@ -427,7 +442,7 @@ export class ZLinkSpotSerialTurnExecutor {
       context.release();
       const executor = this;
       const work = record;
-      return Promise.resolve(executor.executionBarrier?.enter()).then((claim) =>
+      return Promise.resolve(executor.executionBarrier?.enter(executor.member)).then((claim) =>
         executor.runTurn(work.operation, work.resolve, work.reject, claim, work.release, work)
       );
     }
