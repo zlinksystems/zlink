@@ -3204,7 +3204,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         var hasSessionBoundCallback = HasCallback(nameof(IZLinkActor.OnSessionBoundAsync));
         var hasDuplicateBindCallback = HasCallback(nameof(IZLinkActor.OnDuplicateBindAsync));
         bool NeedsDuplicateDecision(out ZLinkActorBoundSession current) =>
-            state.TryGetBoundSession(out current)
+            state.TryGetBoundSessionForInbound(out current)
             && !current.IsSamePhysicalSessionOwner(sourceNodeRid, sourceNodeGeneration, sessionRid)
             && hasDuplicateBindCallback;
         if (!NeedsDuplicateDecision(out _) && !hasSessionBoundCallback)

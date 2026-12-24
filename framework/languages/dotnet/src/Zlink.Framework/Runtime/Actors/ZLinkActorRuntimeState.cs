@@ -721,7 +721,8 @@ internal sealed class ZLinkActorRuntimeState(
             );
 
             PurgeExpiredSessionBindingTombstones();
-            if (_boundSession is { } current)
+            var previous = GetCurrentBindingOnLane();
+            if (previous is { } current)
             {
                 if (
                     current.SessionNodeRid == replacement.SessionNodeRid
@@ -735,7 +736,7 @@ internal sealed class ZLinkActorRuntimeState(
                 }
             }
             if (
-                _boundSession is { } registered
+                previous is { } registered
                 && registered.SessionNodeRid == replacement.SessionNodeRid
                 && registered.SessionOwnerNodeGeneration == replacement.SessionOwnerNodeGeneration
                 && replacement.BindingGeneration <= registered.BindingGeneration
@@ -746,7 +747,6 @@ internal sealed class ZLinkActorRuntimeState(
                     ZLinkRetryAdvice.DoNotRetry
                 );
             EnsureBindingTokenCanBeUsed(replacement);
-            var previous = _boundSession;
             if (previous is { } retired)
                 RememberRetiredSessionBinding(retired, beforePublish);
             else
@@ -918,6 +918,7 @@ internal sealed class ZLinkActorRuntimeState(
                 _pendingSessionRoute is { } pending
                 && pending.Route.SessionRid is { } pendingSessionRid
                 && pendingSessionRid == sessionRid
+                && !IsBoundAfterRelocationOnLane(pending)
             )
             {
                 _pendingSessionRoute = pending with
@@ -953,6 +954,7 @@ internal sealed class ZLinkActorRuntimeState(
                 _pendingSessionRoute is { } pending
                 && pending.Route.SessionRid is { } pendingSessionRid
                 && pendingSessionRid == sessionRid
+                && !IsBoundAfterRelocationOnLane(pending)
             )
             {
                 if (acceptedHighWater <= pending.Route.AcceptedHighWater)
@@ -1182,7 +1184,8 @@ internal sealed class ZLinkActorRuntimeState(
                 || !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
             )
                 return;
-            _boundSession = CreateCommittedRelocationSession(pending);
+            // A Session can bind while the old binding's route update is still being sent.
+            _boundSession = GetCurrentBindingOnLane();
             _pendingSessionRoute = null;
         });
     }
@@ -1267,15 +1270,32 @@ internal sealed class ZLinkActorRuntimeState(
         return route.HasValue;
     }
 
-    private ZLinkActorBoundSession? GetBoundSessionForOutboundOnLane()
+    // The one decision between the binding that relocated with the Actor and the one bound
+    // here. A committed target accepts frames and pushes through the relocated binding before
+    // it is promoted to _boundSession, until a later bind or a tombstone retires it.
+    private ZLinkActorBoundSession? GetCurrentBindingOnLane()
     {
-        // A committed target can push before its staged route is promoted.
         if (
-            _pendingSessionRoute is
-            { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
+            _pendingSessionRoute
+                is not { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
+            || IsBoundAfterRelocationOnLane(pending)
         )
-            return CreateCommittedRelocationSession(pending);
-        return _boundSession;
+            return _boundSession;
+        var relocated = CreateCommittedRelocationSession(pending);
+        return _sessionBindingTombstones.ContainsKey(relocated.BindingToken) ? null : relocated;
+    }
+
+    // Binding generations order the binds of one Session owner lifecycle. Another owner counts
+    // on its own, so there the Actor authority tells a bind on this node from an older stay.
+    private bool IsBoundAfterRelocationOnLane(ZLinkPendingActorSessionRoute pending)
+    {
+        if (pending.TargetActor is null || _boundSession is not { } bound)
+            return false;
+        return
+            bound.SessionNodeRid == pending.Route.NodeRid
+            && bound.SessionOwnerNodeGeneration == pending.Route.SessionOwnerNodeGeneration
+            ? bound.BindingGeneration > pending.Route.BindingGeneration
+            : bound.AuthorityOwnerGeneration >= pending.TargetAuthorityOwnerGeneration;
     }
 
     internal (
@@ -1284,7 +1304,7 @@ internal sealed class ZLinkActorRuntimeState(
     ) ResolveBoundSessionPush(bool close) =>
         RunState(() =>
         {
-            var route = close ? _boundSession : GetBoundSessionForOutboundOnLane();
+            var route = close ? _boundSession : GetCurrentBindingOnLane();
             var failure = BoundSessionPushFailureOnLane(route.HasValue);
             return (failure.HasValue ? null : route, failure.GetValueOrDefault());
         });
@@ -1315,26 +1335,9 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
     {
-        var result = RunState(() =>
-        {
-            // During relocation, the target accepts frames before the staged
-            // route is promoted to _boundSession. Use the committed target
-            // projection while retaining the source session identity fence.
-            if (
-                _pendingSessionRoute is
-                { TargetActor: not null, TargetAuthorityOwnerGeneration: > 0 } pending
-            )
-            {
-                return (true, CreateCommittedRelocationSession(pending));
-            }
-            if (_boundSession is { } current)
-            {
-                return (true, current);
-            }
-            return (false, default(ZLinkActorBoundSession));
-        });
-        session = result.Item2;
-        return result.Item1;
+        var current = RunState(GetCurrentBindingOnLane);
+        session = current.GetValueOrDefault();
+        return current.HasValue;
     }
 
     private static ZLinkActorBoundSession CreateCommittedRelocationSession(
