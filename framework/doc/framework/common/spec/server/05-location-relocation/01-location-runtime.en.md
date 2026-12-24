@@ -1138,6 +1138,9 @@ In the following cases, the same object can run on two hosts at once.
 - **The Store was emptied while hosts were alive.** An emptied Store has no records, so another host can create
   the same object without a wait. The old host learns of this only at its next renewal. For this reason, operators
   must stop every host that used the Store before they empty it.
+- **The wall clock was set back while the host was suspended.** On a platform without a monotonic clock that counts
+  suspended time, the host may not notice that it was paused. It then runs without the check of rule 4 until its next
+  renewal or news of the expiry tells it that it lost the lease.
 - **A callback that already started runs until it finishes.** Blocking new turns does not guarantee that a callback
   that already started has ended. This limitation also remains with lease/fencing in Orleans and Akka.
 
