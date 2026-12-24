@@ -66,10 +66,13 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                     new FakeRouter() {
                         @Override
                         public boolean waitForReadable(Duration timeout) {
-                            if (recvCount.get() >= 1) {
+                            if (recvCount.get() >= 2) {
                                 secondTurnFinished.countDown();
                                 return false;
                             }
+                            // The batch time budget can end Turn 1's batch before it asks for the
+                            // next permit. Its next batch asks first and flushes twice until then.
+                            if (recvCount.get() == 1) postRegisterFlushes.set(-2);
                             return true;
                         }
 
@@ -92,13 +95,17 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                                 permit.queued();
                                 heldRef.set(permit);
                                 staged.incrementAndGet();
-                                // Release immediately once the waiter is registered so the grant
-                                // starts the next turn while the first turn unwinds.
+                                // The grant starts Turn 2 only after Turn 1 registered its wait
+                                // and ended: its thread then idles in the pool, its only timed
+                                // wait.
+                                var firstTurn = Thread.currentThread();
                                 releaser.execute(
                                         () -> {
                                             long deadline =
                                                     System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                                            while (queue.snapshot().capacityWaiters() == 0
+                                            while ((queue.snapshot().capacityWaiters() == 0
+                                                            || firstTurn.getState()
+                                                                    != Thread.State.TIMED_WAITING)
                                                     && System.nanoTime() < deadline) {
                                                 Thread.onSpinWait();
                                             }
