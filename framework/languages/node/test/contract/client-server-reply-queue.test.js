@@ -1,0 +1,299 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { constants: osConstants } = require('node:os');
+const test = require('node:test');
+const { logs } = require('@opentelemetry/api-logs');
+const framework = require('../../packages/framework/dist/internal');
+const {
+  ClientServerReplyQueue,
+  ZLinkWaitingReply
+} = require('../../packages/framework/dist/runtime/channels/client-server-reply-queue');
+const {
+  decodeChannelReply
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+
+const ACCEPT = undefined;
+const refuse = (result, nativeErrno = 0) => Object.assign(new Error('refused'), { result, nativeErrno });
+const FULL = refuse(SubmitResult.Backpressured);
+
+/** A queue over a ROUTER whose `answer(rid, token)` gives an error to refuse the reply with. */
+function fakeQueue(t, answer) {
+  let nowMs = 1_000;
+  t.mock.method(performance, 'now', () => nowMs);
+  const attempts = [];
+  const sent = [];
+  const closed = [];
+  const disconnected = [];
+  const reports = [];
+  let writable;
+  const router = {
+    reply(routingId, replyToken) {
+      return {
+        message(part) {
+          return {
+            submit() {
+              attempts.push(replyToken);
+              const refusal = answer(routingId, replyToken, part);
+              if (refusal !== ACCEPT) throw refusal;
+              sent.push({ replyToken, part });
+            }
+          };
+        }
+      };
+    },
+    retainReply: (parts) =>
+      parts.map((part) => ({ data: () => part, close: () => closed.push(String(part)) })),
+    setWritableHandler(handler) {
+      writable = handler;
+    },
+    disconnectRoute(routingId, routeGeneration) {
+      disconnected.push([routingId, routeGeneration]);
+      return true;
+    }
+  };
+  const queue = new ClientServerReplyQueue('work', { report: (event) => reports.push(event) });
+  t.after(() => queue.close());
+  const receivedAt = new Date('2026-01-01T00:00:00Z');
+  return {
+    queue,
+    attempts,
+    sent,
+    closed,
+    disconnected,
+    reports: () => reports.map(({ correlationId, reason, action }) => [correlationId, reason, action]),
+    tokens: () => sent.map(({ replyToken }) => replyToken),
+    errorKind(token) {
+      const { part } = sent.find(({ replyToken }) => replyToken === token);
+      try {
+        decodeChannelReply([{ data: () => part, close() {} }], undefined, undefined, undefined, true);
+      } catch (error) {
+        return error.kind;
+      }
+      return undefined;
+    },
+    writable: () => writable?.(),
+    watched: () => writable !== undefined,
+    advance: (ms) => {
+      nowMs += ms;
+    },
+    /** Lets the retry timer run at least once. */
+    async rounds() {
+      const before = attempts.length;
+      while (attempts.length === before && writable !== undefined)
+        await new Promise((resolve) => setTimeout(resolve, 1));
+    },
+    submit(replyToken, { routingId = 'a', routeGeneration = 1n, deadline = null } = {}) {
+      const written = queue.submit(
+        {
+          router,
+          routingId,
+          replyToken,
+          routeGeneration,
+          header: {
+            channelName: 'work',
+            messageName: 'Ask',
+            correlationId: String(replyToken).padStart(32, '0'),
+            deadline
+          },
+          receivedAt,
+          receivedAtMs: 1_000
+        },
+        [Buffer.from(`reply-${replyToken}`)]
+      );
+      return written;
+    }
+  };
+}
+
+const id = (token) => String(token).padStart(32, '0');
+
+test('Waiting replies leave in order, once each, and nothing is scheduled afterwards', async (t) => {
+  let full = true;
+  const fake = fakeQueue(t, () => (full ? FULL : ACCEPT));
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const told = [];
+  for (const token of [1, 2, 3]) {
+    const written = fake.submit(token);
+    assert.ok(written instanceof ZLinkWaitingReply);
+    written.onSent = () => told.push(token);
+  }
+  assert.deepEqual(fake.attempts, [1]);
+  assert.equal(fake.watched(), true);
+  await fake.rounds();
+  assert.deepEqual(told, []);
+  full = false;
+  await fake.queue.whenEmpty();
+  assert.deepEqual(fake.tokens(), [1, 2, 3]);
+  assert.deepEqual(told, [1, 2, 3]);
+  assert.deepEqual(fake.reports(), []);
+  assert.equal(fake.watched(), false);
+
+  timers.mock.resetCalls();
+  assert.equal(fake.submit(4), undefined);
+  assert.deepEqual(fake.tokens(), [1, 2, 3, 4]);
+  assert.equal(timers.mock.callCount(), 0);
+});
+
+test('A writable signal submits at once, but not again before the timer when nothing left', (t) => {
+  let full = true;
+  const fake = fakeQueue(t, () => (full ? FULL : ACCEPT));
+  fake.submit(1);
+  fake.writable();
+  assert.equal(fake.attempts.length, 2);
+  fake.writable();
+  assert.equal(fake.attempts.length, 2);
+  full = false;
+});
+
+test('Replies to another connection and to a reconnected Client do not wait', (t) => {
+  const fake = fakeQueue(t, (_rid, token) => (token < 10 ? FULL : ACCEPT));
+  fake.submit(1);
+  assert.equal(fake.submit(10, { routingId: 'b' }), undefined);
+  assert.equal(fake.submit(11, { routeGeneration: 2n }), undefined);
+  assert.ok(fake.submit(12) instanceof ZLinkWaitingReply);
+  assert.deepEqual(fake.tokens(), [10, 11]);
+});
+
+test('A connection whose replies keep coming does not hold back another connection', (t) => {
+  let full = true;
+  const fake = fakeQueue(t, () => (full ? FULL : ACCEPT));
+  const submitNext = (token) => {
+    const written = fake.submit(token);
+    if (written !== undefined) written.onSent = () => submitNext(token + 1);
+  };
+  submitNext(1);
+  fake.submit(100, { routingId: 'b' });
+  full = false;
+  fake.writable();
+  assert.deepEqual(fake.tokens(), [1, 100]);
+  fake.writable();
+  assert.deepEqual(fake.tokens(), [1, 100, 2]);
+});
+
+test('A reply past its request deadline becomes a DeadlineExceeded reply in its place', async (t) => {
+  let full = true;
+  const fake = fakeQueue(t, () => (full ? FULL : ACCEPT));
+  fake.submit(1);
+  fake.submit(2, { deadline: '2026-01-01T09:00:03.5+09:00' });
+  fake.submit(3, { deadline: '2025-12-31T23:59:59Z' });
+  fake.submit(4, { deadline: 'soon' });
+  // Only the time that passes after the arrival counts, whatever the wall clock says.
+  t.mock.method(Date, 'now', () => Date.parse('2027-01-01T00:00:00Z'));
+  fake.advance(5_499);
+  await fake.rounds();
+  assert.deepEqual(fake.reports(), []);
+  fake.advance(1);
+  await fake.rounds();
+  assert.deepEqual(fake.reports(), [[id(2), 'backpressure', 'reply_error']]);
+  assert.deepEqual(fake.closed, ['reply-2']);
+  // One that comes after its deadline is replaced when it has to wait.
+  fake.submit(5, { deadline: '2026-01-01T00:00:01Z' });
+  assert.equal(fake.reports().length, 2);
+  full = false;
+  await fake.queue.whenEmpty();
+  assert.deepEqual(fake.tokens(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(
+    [1, 2, 3, 4, 5].map((token) => fake.sent.find((entry) => entry.replyToken === token).part).map(
+      (part) => (Buffer.isBuffer(part) ? 'error' : String(part.data()))
+    ),
+    ['reply-1', 'error', 'reply-3', 'reply-4', 'error']
+  );
+  assert.equal(fake.errorKind(2), framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+  assert.equal(fake.reports().length, 2);
+});
+
+test('A reply that has room leaves unchanged after its request deadline', (t) => {
+  const fake = fakeQueue(t, () => ACCEPT);
+  fake.advance(60_000);
+  assert.equal(fake.submit(1, { deadline: '2026-01-01T00:00:01Z' }), undefined);
+  assert.equal(String(fake.sent[0].part), 'reply-1');
+  assert.deepEqual(fake.reports(), []);
+});
+
+test('A reply whose connection or socket has ended is dropped with one record', async (t) => {
+  const { NotConnected, NotFound, Terminated } = SubmitResult;
+  for (const [result, reason] of [
+    [NotConnected, 'stale_target'],
+    [NotFound, 'stale_target'],
+    [Terminated, 'shutdown']
+  ]) {
+    let refusal = FULL;
+    const fake = fakeQueue(t, () => refusal);
+    fake.submit(1).onSent = () => assert.fail('a dropped reply is not sent');
+    refusal = refuse(result);
+    await fake.queue.whenEmpty();
+    assert.deepEqual(fake.closed, ['reply-1']);
+    fake.submit(2);
+    assert.deepEqual(fake.reports(), [
+      [id(1), reason, 'drop'],
+      [id(2), reason, 'drop']
+    ]);
+    t.mock.restoreAll();
+  }
+});
+
+test('A reply that Core refuses for another reason is answered with a small error', async (t) => {
+  const { InvalidArgument, OutOfMemory } = SubmitResult;
+  const { InternalFailure, Rejected } = framework.ZLinkFrameworkErrorKind;
+  for (const [refusal, kind, records] of [
+    [refuse(OutOfMemory), InternalFailure, 1],
+    [refuse(InvalidArgument, osConstants.errno.EMSGSIZE), Rejected, 0]
+  ]) {
+    let left = 3;
+    const fake = fakeQueue(t, () => (left-- > 0 ? refusal : ACCEPT));
+    fake.submit(1);
+    assert.equal(fake.attempts.length, 2);
+    await fake.queue.whenEmpty();
+    assert.deepEqual(fake.tokens(), [1]);
+    assert.equal(fake.errorKind(1), kind);
+    assert.equal(fake.reports().length, records);
+    t.mock.restoreAll();
+  }
+});
+
+test('Closing drops the waiting replies and every later one', async (t) => {
+  const fake = fakeQueue(t, () => FULL);
+  fake.submit(1);
+  fake.submit(2);
+  const empty = fake.queue.whenEmpty();
+  fake.queue.close();
+  await empty;
+  fake.submit(3);
+  assert.equal(fake.attempts.length, 1);
+  assert.equal(fake.watched(), false);
+  assert.deepEqual(
+    fake.reports(),
+    [1, 2, 3].map((token) => [id(token), 'shutdown', 'drop'])
+  );
+});
+
+test('The 60 seconds count from the first waiting reply or the last one that left', async (t) => {
+  const emitted = [];
+  t.mock.method(logs, 'getLogger', () => ({ emit: (record) => emitted.push(record) }));
+  let room = 0;
+  const fake = fakeQueue(t, () => (room-- > 0 ? ACCEPT : FULL));
+  for (const token of [1, 2, 3]) fake.submit(token);
+  fake.advance(50_000);
+  room = 1;
+  await fake.rounds();
+  assert.deepEqual(fake.tokens(), [1]);
+  fake.advance(59_999);
+  fake.submit(4);
+  await fake.rounds();
+  assert.deepEqual(fake.disconnected, []);
+  fake.advance(1);
+  await fake.queue.whenEmpty();
+  assert.deepEqual(fake.disconnected, [['a', 1n]]);
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(
+    fake.reports(),
+    [2, 3, 4].map((token) => [id(token), 'stale_target', 'drop'])
+  );
+
+  fake.advance(60_000);
+  fake.submit(5);
+  await fake.rounds();
+  assert.equal(fake.disconnected.length, 1);
+});

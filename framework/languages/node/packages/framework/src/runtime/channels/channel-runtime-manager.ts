@@ -53,12 +53,8 @@ export class ZLinkChannelRuntimeManager {
   private readonly outbound: ZLinkChannelOutboundOperations;
   private readonly lifecycle: ZLinkChannelRuntimeLifecycle;
 
-  beginClientServerReplyDrain(remainingMs: number): void {
-    this.sockets.beginClientServerReplyDrain(remainingMs);
-  }
-
-  disableClientServerReplyWait(): void {
-    this.sockets.disableClientServerReplyWait();
+  closeClientServerReplies(): void {
+    this.lifecycle.closeClientServerReplies();
   }
 
   constructor(
@@ -497,7 +493,6 @@ export class ZLinkChannelRuntimeManager {
     listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
   ): Promise<void> {
     this.requests.close();
-    this.sockets.disableClientServerReplyWait();
     await this.lifecycle.dispose(signal, listenerLingerDeadline);
   }
 }
