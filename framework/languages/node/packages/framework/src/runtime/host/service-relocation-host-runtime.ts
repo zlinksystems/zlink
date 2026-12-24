@@ -2360,18 +2360,32 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       'user_spot',
       spotAuthority.allocation.stableType
     );
+    const store = this.requireLocationStore();
+    const memberRequirements = await Promise.all(
+      Array.from(activation.memberActorIds(), async (actorId) => {
+        const authority = await requireAuthority(store, encodeAuthorityKey('actor', actorId), signal);
+        const stableType = authority.allocation.stableType;
+        return {
+          objectKind: 'actor' as const,
+          stableType,
+          policy: this.actorRegistration(meshName, stableType).relocation.kind,
+          count: 1
+        };
+      })
+    );
     target ??= await this.selectTarget(
       meshName,
       this.requireMeshNode(meshName).status().routingId,
       targetApplicationVersion,
-      [
+      relocationTargetRequirements([
         {
           objectKind: 'user_spot',
           stableType: spotAuthority.allocation.stableType,
           policy: spotRegistration.relocation.kind,
           count: 1
-        }
-      ],
+        },
+        ...memberRequirements
+      ]),
       signal
     );
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;

@@ -1,0 +1,12 @@
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/index.ts a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 0368ff1716..249fa353ab 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -1805,7 +1805,6 @@ export class DefaultZLinkSpotManager {
+     signal?: AbortSignal
+   ): Promise<void> {
+     await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+-    this.completeRelocationSource(actor.context.meshName, spotId);
+   }
+ 
+   async prepareActorLeaveForTransfer(
