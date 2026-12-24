@@ -292,7 +292,7 @@ internal static class ZLinkActorHandoffIngress
         if (frame.RouteContext.BoundSession is not { } tail)
             return true;
 
-        var hasBinding = state.TryGetBoundSessionForInbound(out var binding);
+        var hasBinding = state.TryGetBoundSession(out var binding);
         var followed = frame.RouteContext.MessageFollowHopCount != 0;
         var matchesBinding =
             hasBinding
@@ -325,7 +325,7 @@ internal static class ZLinkActorHandoffIngress
             disconnect
             || matchesBinding
                 && state.RecordRelocatedSessionAccepted(
-                    frame.SourceSessionRid,
+                    binding.BindingToken,
                     tail.SourceSessionSequence
                 )
         )
