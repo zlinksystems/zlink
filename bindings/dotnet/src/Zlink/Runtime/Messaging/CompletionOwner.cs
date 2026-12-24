@@ -182,7 +182,7 @@ internal sealed class CompletionOwner
                     throw;
                 }
                 return new RequestSubmission(SubmitResult.Backpressured,
-                    entry.Admitted, entry.Task);
+                    entry.Admitted, entry.Task, entry);
             }
 
             var submitFailure = attempt.CreateFailure();
@@ -1165,6 +1165,26 @@ internal sealed class CompletionOwner
 
         internal void FailLifecycle() => Stop(false);
 
+        // Takes back what still waits for room. A native submit that is running
+        // decides by its own result, so this joins that one call first.
+        public bool TryWithdraw()
+        {
+            while (true)
+            {
+                var state = Join();
+                var phase = state & Phase;
+                if (phase is not (Writable or Queued))
+                    return false;
+                // A waiting token stays registered until its WRITABLE record is taken.
+                // A queued retry has already used up its token.
+                var detached = phase == Writable;
+                if (!Change(state, detached ? Detached : Terminal))
+                    continue;
+                Finish(null, cancelled: true, detached: detached);
+                return true;
+            }
+        }
+
         private void Stop(bool cancel)
         {
             while (true)
@@ -1313,7 +1333,7 @@ internal sealed class CompletionOwner
         }
     }
 
-    private sealed class RequestCompletionEntry : CompletionEntry
+    private sealed class RequestCompletionEntry : CompletionEntry, IWithdrawableRequest
     {
         private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();
         private readonly uint _timeoutMs;
