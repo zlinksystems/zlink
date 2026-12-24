@@ -265,19 +265,8 @@ so exactly one target is decided when a Spot is newly created.
 <a id="relocation-store"></a>
 ### Relocation Store
 
-The storage that keeps, as an opaque byte payload, the activation envelope needed for
-an Instance Spot's cold activation and the reply payload/completion result of a
-request that completes after relocation. It doesn't handle the authority the Location
-Store manages, and stores only the payload before it's published to the Location Store
-and the already-published payload, under a reference the framework issues.
-
-| Item | Content |
-|---|---|
-| Shape | Distributed provider capability |
-| .NET notation | `IZLinkRelocationStore`; a provider interface offering `Put`/`Read`/`Renew`/`Delete` operations. |
-| Public composition | An immutable payload identified by a framework-issued opaque reference, managing retention and a provider-relative expiration time (`StoreNow`). |
-| Creation/management | A provider package implements the SPI, and the framework calls the registered provider instance. The application doesn't call this SPI directly. |
-| Lifetime | Kept for the retention the framework specifies; extended with `Renew` or explicitly removed with `Delete`. |
+The old registration surface of a provider that keeps payloads as opaque bytes. The framework stores nothing in it and
+doesn't require its registration ([Location runtime §2](../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 
 <a id="object-role"></a>
 ### Object Client and Object Server Role
@@ -622,8 +611,8 @@ specified Instance intent.
 |---|---|
 | Shape | Framework lifecycle process |
 | .NET notation | No independent public type. Observed through the `InstanceSpot(...)` call and `IZLinkInstanceSpot` lifecycle callbacks. |
-| Public composition | Made up of the stages: target selection, durable envelope storage, reservation, factory/initialize, inbox first record, Ready commit, and first handler dispatch. |
-| Lifetime | Starts from Missing authority and ends in Ready or a fenced terminal failure. |
+| Public composition | Made up of the stages: target selection, reservation, factory/initialize, Ready commit, and running the first message. |
+| Lifetime | Starts from Missing authority and ends when the queue opens after `Ready` is published, or in a fenced terminal failure. |
 
 The order of each stage, the coordination among competing targets, and the sequence
 diagram are owned by
@@ -633,15 +622,15 @@ diagram are owned by
 ### Activation Envelope
 
 A delivery unit sent to the target, bundling the first application message together
-with the information needed for Spot creation and reply. The target holds this
-message and places it on the same Spot queue once, after the Spot becomes Ready.
+with the information needed for Spot creation and reply. The target keeps this
+message in memory and runs it once, before any other message, after the Spot becomes Ready.
 
 | Item | Content |
 |---|---|
 | Shape | Framework-internal composite envelope |
 | .NET notation | No public type. The composition table below is contract pseudocode. |
-| Creation/management | Created once by the source framework when it starts a call to a Missing Instance Spot, and preserved by the target runtime and the Relocation Store. |
-| Lifetime | Kept until the first handler's terminal completion, the replay cursor update, and the release of the recovery pointer. It also ends when the authority is released because its owner lease is invalid. |
+| Creation/management | Created once by the source framework when it starts a call to a Missing Instance Spot, and kept in memory by the target runtime. It isn't stored in a store. |
+| Lifetime | Kept until the first message's handler finishes. It's lost when the target process ends ([Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message)). |
 
 | Public composition | Meaning |
 |---|---|
@@ -845,78 +834,15 @@ first secures creation authority runs the factory.
 ### Activation Barrier
 
 A boundary preventing the first application message from being delivered to the
-handler before Spot initialization and confirmation of the durable activation
-inbox's first record finish. The framework opens this boundary after confirming the
-`Ready` authority — which keeps the recovery root and replay cursor — and restoring
-the first record to the head of the queue.
+handler before Spot initialization finishes. The framework keeps the first message at the head of the
+queue, confirms the `Ready` authority, and then opens this boundary.
 
 | Item | Content |
 |---|---|
 | Shape | Framework-internal admission barrier |
 | .NET notation | No public type |
-| Public composition | Jointly checks initialize completion, the durable inbox first record, Ready authority, and the local queue-head restore condition. |
+| Public composition | Jointly checks initialize completion, Ready authority, and the first message at the queue head. |
 | Lifetime | Kept from the start of cold activation until every condition is met and first-handler admission opens. |
-
-<a id="durable-activation-inbox"></a>
-### Durable Activation Inbox
-
-A record storing an Instance Spot cold activation's first application message so it
-can be restored if the activation is interrupted within the same execution lifecycle.
-[Wire protocol §8](../02-channel-transport/06-wire-protocol.en.md#8-instance-spot-cold-activation-recovery) defines when it is restored. The framework only publishes the
-Spot's `Ready` authority after confirming this message as the first record.
-
-| Item | Content |
-|---|---|
-| Shape | Durable ordered record sequence |
-| .NET notation | No public type |
-| Public composition | Preserves the inbox sequence, the complete activation envelope, and processing-completion state. The provider doesn't interpret the envelope payload. |
-| Creation/management | The target runtime confirms the first record in the Relocation Store and durably records handler completion. |
-| Lifetime | Created before Ready; kept as recovery evidence until first-handler completion, the replay cursor update, and the release of the recovery pointer. It also ends when the authority is released because its owner lease is invalid. |
-
-<a id="replay-cursor"></a>
-### Replay Cursor
-
-The last position durably recorded as processed in the durable activation inbox. The
-framework updates the cursor to that inbox sequence after recording the first
-handler's completion.
-
-| Item | Content |
-|---|---|
-| Shape | Monotonic inbox position |
-| .NET notation | No public type |
-| Public composition | A single inbox sequence — the last one whose terminal completion was recorded. The concrete encoding isn't part of the public contract. |
-| Creation/management | Updated by the target runtime after durably recording the handler's terminal completion. |
-| Lifetime | Included in the Ready authority's recovery pointer; kept until the pointer is released. Never rolled back to an earlier position. |
-
-<a id="activation-recovery-pointer"></a>
-### Activation Recovery Pointer
-
-Information that keeps the `Ready` authority pointed at the recovery root and replay
-cursor used when recovering a cold activation. This pointer isn't removed on its
-own before the first handler completes and the cursor update finishes. Releasing the authority removes the pointer with it.
-
-| Item | Content |
-|---|---|
-| Shape | A composite pointer of a recovery root reference and a cursor |
-| .NET notation | No public type. Included in authority's opaque framework payload. |
-| Public composition | Points jointly at an immutable activation recovery root reference and the current replay cursor. |
-| Creation/management | Recorded into the authority payload by the Ready commit, and removed by an expected-version `Preserve` CAS. |
-| Lifetime | Exists only for a Ready Instance's cold activation. It also ends when the authority is released because its owner lease is invalid. Can't exist on Creating/Closing/Relocating authority or on Actor/Entry/User Spot. |
-
-<a id="recovery-receipt"></a>
-### Recovery Receipt
-
-Information confirming the link between the activation recovery root stored in the
-Relocation Store and the Pending creation authority. The Location Store records this
-together with the creation reservation and returns it on a direct read.
-
-| Item | Content |
-|---|---|
-| Shape | Immutable content verification record |
-| .NET notation | No dedicated public type. On the provider surface it's expressed as a content reference, a `ReadOnlyMemory<byte>` SHA-256, and encoded size. |
-| Public composition | Includes the recovery root reference, SHA-256 hash, and encoded byte size. |
-| Creation/management | The target stores the root first, then atomically links it to the Location Store reservation. |
-| Lifetime | Kept together with the Pending creation authority until Ready commit or fenced-failure cleanup. |
 
 <a id="reservation-fence"></a>
 ### Reservation Fence
@@ -2434,7 +2360,7 @@ binding. On a successful bind, a route built from the verified `ActorRef` locati
 stored, and relay/disconnect notification and Actor push use this stored route.
 The route isn't re-selected by re-querying the Location Store on every message.
 
-The Location Store and Relocation Store don't store or update the binding route. The
+The Location Store doesn't store or update the binding route. The
 procedure by which the target requests a route update during Actor relocation, which
 Actor's route changes, and the conditions under which other Actors' routes and
 connections are kept, are owned by

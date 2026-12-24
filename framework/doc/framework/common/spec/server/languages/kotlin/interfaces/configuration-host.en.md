@@ -21,24 +21,14 @@ direct handler can't be registered. Specifying an Object Client RID as
 a Node direct target ends as not-found without switching to a different
 RID.
 
-`ZLinkFrameworkOptions.addLocationStore(...)` and
-`addRelocationStore(...)` use the Java public member unchanged. If even
-one factory selected `recreateOnRelocation()` or `preserveStateWith(...)`,
-or even one Instance Spot factory exists, exactly one Relocation Store
-must be registered. A missing or duplicate registration is a
-configuration error before socket bind. A Relocation Store isn't
-required for a same-node configuration with no
-[Instance Spot](../../../00-foundation/02-glossary.en.md#entry-user-instance-spot)
-factory that only selected `disableRelocation()`. A Kotlin DSL or
-Redis-specific registration helper bundling both capabilities isn't
-provided. The application state/queue/timer handoff payload of a
+`ZLinkFrameworkOptions.addLocationStore(...)` uses the Java public member unchanged. No factory needs a
+Relocation Store registration ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+A missing or duplicate Location Store registration is a configuration error before socket bind. A
+Redis-specific registration helper isn't provided. The application state/queue/timer handoff payload of a
 cross-node Actor/[Spot](../../../00-foundation/02-glossary.en.md#spot) move isn't
-stored in the Relocation Store. The source keeps the payload in memory
+stored. The source keeps the payload in memory
 and transfers it as chunks directly over the source–target ordered mesh
-connection, and source memory is the restore origin. The Relocation
-Store keeps owning the Instance Spot cold activation record and the
-terminal record of a pending request completed after relocation, so the
-registration requirement above is kept. A
+connection, and source memory is the restore origin. A
 same-node Actor join doesn't create a relocation payload, and a
 cross-node move on a factory that selected `disableRelocation()` is
 rejected before capture.
@@ -293,12 +283,9 @@ the caller. If `stableTypeLimit(...)` is omitted, it shares the node
 limit, and an explicit value must be 1..`Int.MAX_VALUE`. 0 and a
 negative value are a configuration error during callback execution.
 
-An Object Server with even one factory that selected
-`recreateOnRelocation()` or `preserveStateWith(...)`, or even one
-registered Instance Spot factory, registers exactly one Relocation Store
-with the Java root's `addRelocationStore(...)`. Only a same-node
-configuration with no Instance Spot factory where every factory
-selected `disableRelocation()` can omit this.
+An Object Server needs a Location Store registration. It needs no Relocation Store registration, also with a relocation
+policy or an Instance Spot factory
+([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 
 ## Generated JVM Signature
 

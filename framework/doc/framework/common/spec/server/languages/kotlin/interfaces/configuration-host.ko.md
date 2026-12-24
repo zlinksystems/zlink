@@ -16,17 +16,12 @@ Object Client peer 필요성은 [Channel topology §8](../../../02-channel-trans
 Object Client에도 RouteMesh Channel Server를 등록할 수 있지만 application Node direct handler는 등록할
 수 없다. Object Client RID를 Node direct target으로 지정하면 다른 RID로 바꾸지 않고 not-found로 끝낸다.
 
-`ZLinkFrameworkOptions.addLocationStore(...)`와 `addRelocationStore(...)`는 Java public member를 그대로 사용한다.
-`recreateOnRelocation()` 또는 `preserveStateWith(...)`를 선택한 factory가 하나라도 있거나 Instance Spot
-factory가 하나라도 있으면 Relocation Store를 정확히 하나 등록해야 한다. Missing·duplicate registration은
-socket bind 전에 configuration error다. [Instance Spot](../../../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot) factory가 없고
-`disableRelocation()`만 선택한 same-node 구성에는 Relocation Store가 필수가 아니다. 두 capability를 묶는
-Kotlin DSL이나 Redis 전용 registration helper는 제공하지 않는다.
+`ZLinkFrameworkOptions.addLocationStore(...)`는 Java public member를 그대로 사용한다. Relocation Store 등록은 어느
+factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store가 없거나 중복 등록되면 socket bind 전에
+configuration error다. Redis 전용 registration helper는 제공하지 않는다.
 Cross-node Actor·[Spot](../../../00-foundation/02-glossary.ko.md#spot) 이동의 application state·queue·timer handoff
-payload는 Relocation Store에 저장하지 않는다. Source가 payload를 memory에 유지한 채 source–target
-ordered mesh 연결로 직접 chunk 전송하며, source memory가 복원 원본이다. Relocation Store는 Instance
-Spot cold activation 기록과 relocation 뒤 완료되는 pending request의 terminal 기록을 계속 소유하므로
-위 등록 요구는 유지된다. Same-node Actor join은 relocation payload를 만들지 않고,
+payload는 저장하지 않는다. Source가 payload를 memory에 유지한 채 source–target
+ordered mesh 연결로 직접 chunk 전송하며, source memory가 복원 원본이다. Same-node Actor join은 relocation payload를 만들지 않고,
 `disableRelocation()`을 선택한 cross-node 이동은 capture 전에 거부한다.
 
 다음 Java builder member는 Kotlin에서 property 변환 없이 같은 JVM signature로 직접 호출한다.
@@ -252,9 +247,7 @@ builder를 다시 호출하면 configuration error다. Callback이 예외를 던
 예외를 호출자에게 전달한다. `stableTypeLimit(...)`을 생략하면 node limit을 공유하며 명시한 값은
 1..`Int.MAX_VALUE`여야 한다. 0과 음수는 callback 실행 중 configuration error다.
 
-`recreateOnRelocation()` 또는 `preserveStateWith(...)`를 선택한 factory가 하나라도 있거나 Instance Spot factory가 하나라도 등록된 Object Server는
-Java root의 `addRelocationStore(...)`로 Relocation Store를 정확히 하나 등록한다. Instance Spot factory가 없고
-모든 factory가 `disableRelocation()`을 선택한 same-node 구성만 이를 생략할 수 있다.
+Object Server에는 Location Store 등록이 필요하다. Relocation policy나 Instance Spot factory가 있어도 Relocation Store 등록은 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
 
 ## generated JVM signature
 

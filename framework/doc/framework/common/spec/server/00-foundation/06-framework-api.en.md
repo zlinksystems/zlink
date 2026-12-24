@@ -37,7 +37,6 @@ configuration provides the following capabilities.
 | classic fanout | Registers a publisher/subscriber channel independent of MeshNode |
 | STREAM node | Registers a STREAM endpoint and session handler |
 | [Location Store](02-glossary.en.md#location-store) | Registers an instance to atomically store owner, location, generation, relocation authority, and aggregates |
-| [Relocation Store](02-glossary.en.md#relocation-store) | Registers an instance to store the activation envelope an Instance [Spot](02-glossary.en.md#spot)'s cold activation needs and cross-node relocation's immutable state/journal/replay payload completed after relocation |
 | codec extension | Registers a typed-payload serializer |
 | handler and filter | Registers dispatch handlers, filters, and metadata policy |
 | worker | Configures the worker scheduler's concurrency and idle timeout. It has no queue cap |
@@ -771,7 +770,7 @@ the concrete types of the server extension object and connector option must also
 default JSON codec is used without separate registration, and other codecs are also
 registered once on the root or connector instance, not per message.
 
-## 13. Location Store and Relocation Store Registration
+## 13. Location Store Registration
 
 A host using a classic fanout publisher participating in automatic discovery, an endpoint-
 less fanout subscriber, or the Object Client/Server role explicitly registers a location
@@ -784,28 +783,17 @@ detailed contract is owned by [Redis Location Store](../05-location-relocation/0
 process-local in-memory store can only be used in contract tests within one process.
 
 A host with object role `None` that only uses manual peer can configure a MeshNode without
-a store. If an Object Server factory has even one `RecreateOnRelocation` or
-`PreserveStateWith` policy, or even one
-[Instance Spot](02-glossary.en.md#entry-spot-user-spot-and-instance-spot) factory, exactly
-one opaque Relocation Store must be registered. A same-node Actor join doesn't create a
-relocation payload, but this condition isn't relaxed because a future cross-node join and
-host `Relocate` can't be ruled out at factory registration time. Only a same-node
-configuration with no Instance Spot factory and every factory `DisableRelocation` can omit
-the Relocation Store, and cross-node relocation is rejected before capture.
+a store. The Location Store is the only Store that Actor/Spot relocation and Instance Spot cold
+activation need. There's no other Store for the state to move or the first message. When every factory
+is `DisableRelocation`, cross-node relocation is rejected before capture.
 
 If the location provider doesn't provide owner/relocation authority compare-exchange,
-generic placement reservation/aggregate commit, and store clock capability, or the required
-Relocation Store is missing or duplicated, it fails as a startup configuration error before
-socket bind. A dedicated API to register both Stores together, or to register a Redis
-implementation directly, isn't provided. The official Redis Relocation Store and cross-store
-rules are owned by [Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.en.md); the Store
-interface and per-operation usage conditions are owned by
+generic placement reservation/aggregate commit, and store clock capability, it fails as a startup
+configuration error before socket bind. A dedicated API to register a Redis implementation directly
+isn't provided. The Store interface and per-operation usage conditions are owned by
 [40 Location Runtime](../05-location-relocation/01-location-runtime.en.md).
 
-The Location Store interface and Relocation Store interface don't inherit from each other.
-The root independently provides two registration operations, each taking its own generic
-Store instance. A per-Actor/Spot Store, a bundle registering both Stores at once, and a
-Redis-only registration operation aren't part of the public contract.
+A per-Actor/Spot Store and a Redis-only registration operation aren't part of the public contract.
 
 ## 14. Classic Fanout Registration
 
@@ -924,29 +912,25 @@ The source doesn't first create an owner claim or reservation.
 Even if multiple targets or duplicate messages compete, only one runtime actually proceeds
 with creation. The sequence is as follows.
 
-1. The target runtime stores the complete [activation envelope](02-glossary.en.md#activation-envelope)
-   in the Relocation Store as an immutable recovery root.
+1. The target runtime keeps the complete [activation envelope](02-glossary.en.md#activation-envelope)
+   in memory.
 2. The same target runtime checks the Location Store's current location information and
    whether the same Spot instance already exists on this node.
 3. If neither exists, it secures, in a single reservation, the authority to proceed with
    creation on this node together with the needed capacity. The location provider returns a
-   fence identifying the reservation and a recovery root receipt, together with the
-   in-progress location information.
+   fence identifying the reservation, together with the in-progress location information.
 4. Even if multiple targets or duplicate messages compete, only the runtime that secures
-   this reservation first runs the factory and initialization, and confirms the activation
-   envelope's message as the first record of the [durable activation inbox](02-glossary.en.md#durable-activation-inbox).
-5. While keeping the handler barrier, it commits a `Ready` including the recovery
-   root/cursor, restores the first record to the local queue head, and then opens the
+   this reservation first runs the factory and initialization.
+5. It keeps the first message at the head of the local queue, commits `Ready`, and then opens the
    barrier.
 
 [Spot address messaging §4.2](../03-spot-actor/06-spot-address-messaging.en.md#42-when-several-nodes-receive-the-first-message-at-once)
 defines the losing runtime's result. The source does not resend the same message after `Ready`. This sequence doesn't split the public call into
 check and create, and doesn't expose the target node to the application.
 
-The recovery pointer is only removed via a Preserve CAS after durably recording the first
-handler's terminal completion and updating the cursor to the inbox sequence — it isn't
-removed by queue admission alone. It also disappears when the authority is released under
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) because its owner lease is invalid.
+The first message isn't stored. What happens when the target process ends or its owner lease becomes
+invalid is defined by
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message).
 
 The following diagram shows a race in which two targets receive the same Missing Instance
 Spot message at the same time — only one secures the reservation and proceeds with
@@ -958,19 +942,16 @@ sequenceDiagram
     participant TA as Target runtime A
     participant TB as Target runtime B
     participant Loc as Location Store
-    participant Rel as Relocation Store
 
     Src->>TA: activation envelope (first message/deadline/target descriptor fence)
     Src->>TB: activation envelope (same message, competing target)
-    TA->>Rel: store activation envelope as immutable recovery root
-    TB->>Rel: store activation envelope as immutable recovery root
     TA->>Loc: query current location info + check local Spot instance existence
     TB->>Loc: query current location info + check local Spot instance existence
-    Loc-->>TA: reservation secured (fence, recovery root receipt)
+    Loc-->>TA: reservation secured (fence)
     Loc--xTB: reservation failed — already secured by the other target
-    Note over TA: run factory/initialize<br/>confirm message as first record of durable inbox
-    TA->>Loc: commit Ready including recovery root/cursor
-    Note over TA: restore first record to local queue head → open barrier
+    Note over TA: run factory/initialize
+    TA->>Loc: commit Ready
+    Note over TA: open barrier with the first message at the queue head
     Note over TB: doesn't create a local Spot instance (doesn't join)
     Note over Src: doesn't resend the same message after Ready
 ```
@@ -1226,8 +1207,7 @@ messages.
 - duplicate User/Instance Spot stable types, actor-free Instance lifecycle, and per-node/
   per-type active/pending capacity
 - a single chosen policy across every Actor/User Spot/Instance Spot factory callback,
-  matching of state adapter kind to target type, and exactly one Relocation Store when even
-  one Instance Spot factory exists or `RecreateOnRelocation`/`PreserveStateWith` is used
+  matching of state adapter kind to target type
 - authority CAS/store clock capability when using a distributed owner or relocation
 - placement reservation/aggregate commit capability and object descriptor limits
 - the combination of route cache age/Message Follow duration and host termination deadline
@@ -1280,9 +1260,6 @@ conditions this section summarizes.
   startup.
 - If an Actor/User Spot/Instance Spot factory doesn't choose exactly one of
   `DisableRelocation`, `RecreateOnRelocation`, `PreserveStateWith`, startup fails.
-- If even one Instance Spot factory exists, or a factory uses
-  `RecreateOnRelocation`/`PreserveStateWith`, and exactly one Relocation Store isn't
-  registered, startup fails.
 - If Object Client/Server role or automatic discovery is used and a location store isn't
   registered, startup fails.
 - Registering a handler under the same dispatch key (owner and message kind) twice fails

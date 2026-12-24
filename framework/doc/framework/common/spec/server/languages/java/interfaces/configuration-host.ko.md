@@ -343,11 +343,9 @@ active owner와 충돌하면 새 UUID로 다시 시도하지 않고 즉시 confi
 
 Location provider는 `ZLinkLocationStore`를 통해 Framework의 opaque record read, version 조건부 atomic
 batch와 bounded snapshot scan을 제공한다. 별도 domain별 Store instance를 host에 등록하지 않는다.
-`recreateOnRelocation()` 또는 `preserveStateWith(...)`를
-하나라도 선택했거나 Instance Spot factory를 하나라도 등록한 host는 `ZLinkRelocationStore`를 정확히 하나 등록한다.
-Instance Spot factory가 없고 모든 factory가 `disableRelocation()`을 선택하며 same-node join만 사용하는 host는 Relocation Store가 없어도 된다.
-Missing 또는 duplicate Store registration은 socket bind 전에 startup
-configuration error다. Location과 Relocation capability를 함께 등록하는 API와 Redis 전용 registration helper는
+`ZLinkRelocationStore` 등록은 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
+Location Store가 없거나 중복 등록되면 socket bind 전에 startup
+configuration error다. Redis 전용 registration helper는
 제공하지 않는다.
 
 `ApplicationVersion`은 `0..Long.MAX_VALUE` 범위의 배포 순번이다. 음수는 startup validation에서 거부한다.

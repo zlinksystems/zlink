@@ -538,13 +538,11 @@ Object placement와 activation의 처리 규칙은 다음과 같다.
 
 Instance cold activation의 순서는 다음과 같다.
 
-1. durable inbox first record를 확정한다.
-2. recovery root·cursor를 포함해, application message를 받을 수 있는 상태인
-   [`Ready`](../00-foundation/02-glossary.ko.md#ready)를 commit한다.
-3. 현재 Actor나 Spot을 실제로 실행하는 MeshNode인
-   [Owner](../00-foundation/02-glossary.ko.md#owner)의 lease에서 계산한 admission deadline을
-   적용해 first record를 local queue head로 복원한다.
-4. Framework activation barrier를 연다.
+1. Application message를 받을 수 있는 상태인
+   [`Ready`](../00-foundation/02-glossary.ko.md#ready)를 commit한다. 최초 message는 local queue 선두에 둔다.
+2. 현재 Actor나 Spot을 실제로 실행하는 MeshNode인
+   [Owner](../00-foundation/02-glossary.ko.md#owner)의 lease에서 계산한 admission deadline을 적용한다.
+3. Framework activation barrier를 연다.
 
 ## 15. 오류 처리
 

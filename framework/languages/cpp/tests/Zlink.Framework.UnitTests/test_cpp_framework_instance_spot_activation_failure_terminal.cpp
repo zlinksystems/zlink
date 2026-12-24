@@ -136,6 +136,20 @@ TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost
     target->close ();
 }
 
+double pending_activation_messages (const std::vector<metric_test::sdk::MetricData> &collected)
+{
+    for (const auto &metric : collected) {
+        if (metric.instrument_descriptor.name_ != "zlink.instance_spot.pending.messages")
+            continue;
+        for (const auto &point : metric.point_data_attr_)
+            if (const auto *last =
+                  opentelemetry::nostd::get_if<metric_test::sdk::LastValuePointData> (
+                    &point.point_data))
+                return opentelemetry::nostd::get<double> (last->value_);
+    }
+    return -1;
+}
+
 enum class activation_failure_t
 {
     deadline,
@@ -279,7 +293,9 @@ static void verify_activation_failure_terminal (bool local,
             return registered_type && type == "room-type"
                      ? std::make_optional (fw::detail::factory_relocation_kind_t::disabled)
                      : std::nullopt;
-        }});
+        },
+        {},
+        {"room-type"}});
     target->start ();
     auto cleanup = std::unique_ptr<host::public_host_runtime_t,
                                    std::function<void (host::public_host_runtime_t *)>> (
@@ -381,6 +397,10 @@ static void verify_activation_failure_terminal (bool local,
               });
             EXPECT_EQ (std::future_status::ready,
                        initialization_entered.get_future ().wait_for (1s));
+            // The activation still waits for admission, so its type counts one pending message.
+            // The other cases use a 100 ms deadline that may already have ended the wait.
+            if (expire_admission)
+                EXPECT_DOUBLE_EQ (1, pending_activation_messages (metrics.collect ()));
             std::future<bool> expired;
             if (expire_admission)
                 expired = std::async (std::launch::async, [&] {

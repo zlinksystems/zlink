@@ -311,7 +311,7 @@ type을 등록했어도 하나의 type으로 센다 — 서로 다른 type이 �
 stable type을 명시해야 한다. Source가 target node를
 선택하고 최초 application message와 Spot 생성에 필요한 정보를 하나의
 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)로 함께 전달하는 절차,
-target의 생성 권한 확보, durable inbox 복원과 barrier 개방 순서는
+target의 생성 권한 확보, 최초 message의 처리와 barrier 개방 순서는
 [Spot 주소 메시징](06-spot-address-messaging.ko.md)이 정의한다.
 
 [Spot authority](../00-foundation/02-glossary.ko.md#authority)가 이미 존재하면 Location Store에
@@ -864,7 +864,7 @@ Logical Multicast의 remote·local target 수와 target별 결과는 publish 전
 - Source는 자신을 owner로 먼저 기록하지 않고 최초 message가 포함된 activation
   envelope를 선택한 target에 제출한다.
 
-Process 종료 뒤 Reserved authority의 정리, 같은 실행에서의 복원, durable inbox 확정과 Serving gate 개방
+Process 종료 뒤 Reserved authority의 정리, 최초 message의 처리
 순서의 검증 요구는 [Spot 주소 메시징](06-spot-address-messaging.ko.md)이 소유한다.
 
 ### 8.3 Spot에서 시작한 Channel 호출

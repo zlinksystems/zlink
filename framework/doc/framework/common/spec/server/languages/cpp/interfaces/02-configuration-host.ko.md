@@ -673,14 +673,8 @@ interface가 아니다. application은 위 builder method로만 HTTP 설정을 �
 Location runtime을 사용하는 application은 `add_location_store<TStore>()`가 반환한 store options builder로
 연결 정보와 key prefix를 이어서 설정한다. 미리 만든 store instance를 받는 overload도 호환성을 위해 유지한다.
 Application은 Location Store를 정확히 하나 등록한다.
-`RecreateOnRelocation` 또는 `PreserveStateWith` factory가 하나라도 있거나 Instance Spot factory가 하나라도 있으면
-`add_relocation_store(...)`로 Relocation Store도 정확히 하나 등록한다. [Instance Spot](../../../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot) factory가 없고
-`DisableRelocation` factory만 있는 same-node 구성에는 Relocation Store가 필요하지 않다. 필요한 Store가 없거나
-같은 capability가 중복 등록되면 Framework는 socket bind 전에 configuration error로 종료한다.
-Relocation Store는 Actor·Spot relocation의 state·queue·timer handoff payload를 보관하지 않는다 —
-handoff payload는 source memory에서 target으로 직접 전송한다. Store는 Instance Spot cold activation의
-최초 message·생성 정보 기록과, relocation 뒤 완료되는 pending request의 terminal 결과 기록을
-소유하므로 이 등록 요구는 그대로 유지된다.
+Relocation Store 등록은 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store가 없거나 중복 등록되면
+Framework는 socket bind 전에 configuration error로 종료한다.
 
 `configure_network()`는 process 전체의 BindHost와 AdvertiseHost 기본값을 반환하며 listener별 설정이 이 값을
 재정의한다. `worker()`는 worker pool의 최소·최대 thread 수와 idle timeout을 반환한다.

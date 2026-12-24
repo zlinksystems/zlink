@@ -147,8 +147,7 @@ rebind·disconnect·relocation 중 Session의 책임을 다룬다.
 
 ### 05-location-relocation
 
-Actor·Spot의 현재 위치를 찾는 방법(Location Store), relocation 뒤 완료되는 request를
-복구하는 방법(Relocation Store), 계획된 이동(Host relocation, Actor Join 등)의 공통
+Actor·Spot의 현재 위치를 찾고 relocation 뒤 완료되는 request의 결과를 두는 방법(Location Store), 계획된 이동(Host relocation, Actor Join 등)의 공통
 순서와 자동 failover의 경계를 다룬다.
 
 | 문서 | 답하는 질문 | 층 |

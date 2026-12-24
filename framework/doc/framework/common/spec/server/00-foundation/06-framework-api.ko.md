@@ -34,7 +34,6 @@ Framework root는 process의 host lifecycle과 DI에 한 번 등록한다. Root 
 | classic fanout | MeshNode와 독립된 publisher/subscriber channel을 등록한다 |
 | STREAM node | STREAM endpoint와 session handler를 등록한다 |
 | [Location Store](02-glossary.ko.md#location-store) | owner, location, generation, relocation authority와 aggregate를 원자적으로 저장할 instance를 등록한다 |
-| [Relocation Store](02-glossary.ko.md#relocation-store) | 주소와 상태를 가진 논리 instance인 [Spot](02-glossary.ko.md#spot)의 Instance 종류가 cold activation할 때 필요한 activation envelope와 relocation 뒤 완료되는 cross-node relocation의 immutable state·journal·replay payload를 저장할 instance를 등록한다 |
 | codec extension | typed payload serializer를 등록한다 |
 | handler와 filter | dispatch handler, filter와 metadata policy를 등록한다 |
 | worker | worker scheduler의 동시성과 idle timeout을 설정한다. queue 상한은 두지 않는다 |
@@ -671,7 +670,7 @@ Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet
 타입까지 같아야 한다는 뜻은 아니다. JSON 기본 codec은 별도 등록 없이 사용하며, 다른 codec도 메시지마다
 등록하지 않고 root 또는 connector instance에 한 번 등록한다.
 
-## 13. Location Store와 Relocation Store 등록
+## 13. Location Store 등록
 
 자동 discovery에 참여하는 classic fanout publisher, endpoint 없는 fanout subscriber와 Object Client·Server
 role을 사용하는 host는 location store를 명시적으로 등록한다. 공식 production store는 별도 package로
@@ -684,21 +683,15 @@ Redis connection과 key prefix는 store instance를 만들 때 설정한다. 자
 한 process 안의 contract test에서만 사용할 수 있다.
 
 Object role이 `None`이고 manual peer만 사용하는 host는 store 없이 MeshNode를 구성할 수 있다.
-Object Server factory에 `RecreateOnRelocation` 또는 `PreserveStateWith` policy가 하나라도 있거나 [Instance Spot](02-glossary.ko.md#entry-spot-user-spot과-instance-spot) factory가 하나라도
-있으면 opaque Relocation Store를 정확히 하나 등록해야 한다. Same-node Actor join은 Relocation payload를 만들지
-않지만 factory 등록 시점에는 향후 cross-node join과 host `Relocate`를 배제할 수 없으므로 이 조건을 완화하지 않는다.
-Instance Spot factory가 없고 모든 factory가 `DisableRelocation`인 same-node 구성만 Relocation Store를 생략할 수 있으며,
-cross-node relocation은 capture 전에 거부한다.
+Actor·Spot relocation과 Instance Spot cold activation에 필요한 Store는 Location Store 하나다. 이동할 state와 최초
+message를 저장하는 다른 Store는 없다. 모든 factory가 `DisableRelocation`이면 cross-node relocation은 capture 전에 거부한다.
 
 Location provider가 owner·relocation authority compare-exchange, generic placement reservation·aggregate commit과
-store clock capability를 제공하지 않거나 required Relocation Store가 없거나 둘 이상이면 socket bind 전에 startup
-configuration error로 실패한다. 두 Store를 함께 등록하거나 Redis 구현을 직접 등록하는 전용 API는 제공하지
-않는다. 공식 Redis Relocation Store와 cross-store 규칙은 [Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.ko.md),
-Store interface와 이동별 사용 조건은 [40 Location runtime](../05-location-relocation/01-location-runtime.ko.md)이 소유한다.
+store clock capability를 제공하지 않으면 socket bind 전에 startup
+configuration error로 실패한다. Redis 구현을 직접 등록하는 전용 API는 제공하지
+않는다. Store interface와 이동별 사용 조건은 [40 Location runtime](../05-location-relocation/01-location-runtime.ko.md)이 소유한다.
 
-Location Store interface와 Relocation Store interface는 서로 상속하지 않는다. Root는 각각의 generic Store instance를
-받는 두 registration operation을 독립적으로 제공한다. Actor·Spot별 Store, 두 Store를 한 번에 등록하는 bundle과
-Redis 전용 registration operation은 public contract에 포함하지 않는다.
+Actor·Spot별 Store와 Redis 전용 registration operation은 public contract에 포함하지 않는다.
 
 ## 14. Classic fanout 등록
 
@@ -798,25 +791,21 @@ eligible target으로 전송한다. Source는 owner claim이나 reservation을 �
 
 여러 target이나 중복 message가 경쟁해도 실제로 생성을 진행하는 runtime은 하나다. 순서는 다음과 같다.
 
-1. Target runtime이 complete [activation envelope](02-glossary.ko.md#activation-envelope)를 Relocation
-   Store에 immutable recovery root로 저장한다.
+1. Target runtime이 complete [activation envelope](02-glossary.ko.md#activation-envelope)를 memory에 둔다.
 2. 같은 target runtime이 Location Store의 현재 위치정보와 이 node에 같은 Spot instance가 이미 있는지
    확인한다.
 3. 둘 다 없으면 이 node에서 생성을 진행할 권한과 필요한 capacity를 하나의 reservation으로 확보한다.
-   Location provider는 생성 중인 위치정보와 함께 reservation을 식별하는 fence와 recovery root receipt를
-   반환한다.
+   Location provider는 생성 중인 위치정보와 함께 reservation을 식별하는 fence를 반환한다.
 4. 여러 target이나 중복 message가 경쟁해도 이 reservation을 먼저 확보한 runtime만 factory와 initialize를
-   실행하고, activation envelope의 message를 [durable activation inbox](02-glossary.ko.md#durable-activation-inbox)의 첫 record로 확정한다.
-5. Handler barrier를 유지한 상태에서 recovery root·cursor를 포함한 `Ready`를 commit하고, 첫 record를
-   local queue head로 복원한 뒤 barrier를 연다.
+   실행한다.
+5. 최초 message를 local queue 선두에 둔 채 `Ready`를 commit한 뒤 barrier를 연다.
 
 경쟁에서 진 runtime의 결과는 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)가
 정한다. Source는 `Ready` 뒤 같은 message를 다시 전송하지 않는다. 이 순서는 public call을 check와 create로 나누거나 application에 target node를 노출하지
 않는다.
 
-Recovery pointer는 첫 handler terminal completion을 durable하게 기록하고 cursor를 inbox sequence까지 갱신한 뒤에만
-Preserve CAS로 제거한다. Queue admission만으로 제거하지 않는다. Owner lease가 무효가 되어
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)로 authority를 해제하면 함께 없어진다.
+최초 message는 저장하지 않는다. Target process가 종료되거나 owner lease가 무효가 됐을 때의 결과는
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)이 정한다.
 
 다음 그림은 두 target이 같은 Missing Instance Spot message를 동시에 받았을 때, 한 쪽만 reservation을
 확보해 생성을 진행하고 다른 쪽은 합류하지 않는 경쟁 흐름을 보여준다.
@@ -827,19 +816,16 @@ sequenceDiagram
     participant TA as Target runtime A
     participant TB as Target runtime B
     participant Loc as Location Store
-    participant Rel as Relocation Store
 
     Src->>TA: activation envelope (최초 message·deadline·target descriptor fence)
     Src->>TB: activation envelope (같은 message, 경쟁 target)
-    TA->>Rel: activation envelope를 immutable recovery root로 저장
-    TB->>Rel: activation envelope를 immutable recovery root로 저장
     TA->>Loc: 현재 위치정보 조회 + local Spot instance 존재 확인
     TB->>Loc: 현재 위치정보 조회 + local Spot instance 존재 확인
-    Loc-->>TA: reservation 확보 (fence, recovery root receipt)
+    Loc-->>TA: reservation 확보 (fence)
     Loc--xTB: reservation 실패 — 다른 target이 이미 확보
-    Note over TA: factory·initialize 실행<br/>message를 durable inbox 첫 record로 확정
-    TA->>Loc: recovery root·cursor를 포함한 Ready commit
-    Note over TA: 첫 record를 local queue head로 복원 → barrier open
+    Note over TA: factory·initialize 실행
+    TA->>Loc: Ready commit
+    Note over TA: 최초 message를 queue 선두에 둔 채 barrier open
     Note over TB: local Spot instance를 만들지 않는다 (합류하지 않음)
     Note over Src: Ready 이후 같은 message를 다시 전송하지 않는다
 ```
@@ -1063,8 +1049,7 @@ Framework는 host가 message를 받기 전에 최소한 다음 설정을 검증�
 - Object role과 manager·factory·placement target의 일치
 - Spot, Actor, STREAM session factory와 owner 관계
 - User·Instance Spot stable type 중복, actor-free Instance lifecycle, node·type별 active·pending capacity
-- 모든 Actor·User Spot·Instance Spot factory callback의 policy 단일 선택, state adapter kind와 대상 type의 일치,
-  Instance Spot factory가 하나라도 있거나 `RecreateOnRelocation` 또는 `PreserveStateWith` 사용 시 정확히 하나의 Relocation Store
+- 모든 Actor·User Spot·Instance Spot factory callback의 policy 단일 선택, state adapter kind와 대상 type의 일치
 - 분산 owner 또는 relocation을 사용할 때 authority CAS·store clock capability
 - placement reservation·aggregate commit capability와 object descriptor limit
 - route cache age·Message Follow duration 조합과 host termination deadline
@@ -1110,8 +1095,6 @@ filter 실행 순서와 codec registry의 송수신 결과만으로 다음을 �
 - 같은 stable type의 factory를 Object Server builder에 중복 등록하면 startup이 실패한다.
 - Actor·User Spot·Instance Spot factory가 `DisableRelocation`·`RecreateOnRelocation`·
   `PreserveStateWith` 가운데 정확히 하나를 선택하지 않으면 startup이 실패한다.
-- Instance Spot factory가 하나라도 있거나 `RecreateOnRelocation`·`PreserveStateWith`를 사용하는
-  factory가 있는데 Relocation Store를 정확히 하나 등록하지 않으면 startup이 실패한다.
 - Object Client·Server role이나 automatic discovery 기능을 사용하는데 location store를 등록하지 않으면
   startup이 실패한다.
 - 같은 dispatch key(owner와 message kind)로 handler를 중복 등록하면 startup이 실패한다.

@@ -341,7 +341,7 @@ are two or more distinct types, the caller must specify a stable type. The
 procedure by which the source selects a target node and delivers the first
 application message together with the information needed for Spot creation as a
 single [activation envelope](../00-foundation/02-glossary.en.md#activation-envelope), the target's
-securing of creation authority, durable inbox restoration, and the barrier-opening
+securing of creation authority, the processing of the first message, and the barrier-opening
 order, are defined by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 If [Spot authority](../00-foundation/02-glossary.en.md#authority) already exists, the Spot kind,
@@ -940,7 +940,7 @@ return values/errnos).
   selected target without first recording itself as owner.
 
 The verification requirements for cleaning up a Reserved authority after its process
-ends, restoration within the same execution, durable inbox confirmation, and the Serving gate opening order are
+ends and processing the first message are
 owned by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 ### 8.3 Channel Calls Started from a Spot
