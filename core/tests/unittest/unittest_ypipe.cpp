@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -135,6 +137,56 @@ void test_read_reports_prefetched_batch_tail ()
     TEST_ASSERT_TRUE (ypipe.read (&read_value, &batch_tail));
     TEST_ASSERT_EQUAL_INT (3, read_value);
     TEST_ASSERT_TRUE (batch_tail);
+}
+
+struct int_visit_context_t
+{
+    int stop_at;
+    std::vector<int> seen;
+};
+
+bool visit_int (const int &value_, void *userdata_)
+{
+    int_visit_context_t *const context =
+      static_cast<int_visit_context_t *> (userdata_);
+    context->seen.push_back (value_);
+    return value_ != context->stop_at;
+}
+
+// A visit walks the prefetched range across chunks, takes nothing out and does
+// not look at what the reader has not prefetched yet.
+void test_visit_prefetched_is_bounded_by_the_prefetched_range ()
+{
+    zlink::ypipe_t<int, 2> ypipe;
+    int_visit_context_t none = {0, std::vector<int> ()};
+    TEST_ASSERT_FALSE (ypipe.visit_prefetched (&visit_int, &none));
+    TEST_ASSERT_TRUE (none.seen.empty ());
+
+    for (int i = 1; i <= 5; ++i)
+        ypipe.write (i, false);
+    ypipe.flush ();
+    int value = -1;
+    TEST_ASSERT_TRUE (ypipe.read (&value));
+    TEST_ASSERT_EQUAL_INT (1, value);
+    // Published after the reader prefetched 1..5.
+    ypipe.write (6, false);
+    ypipe.flush ();
+
+    int_visit_context_t to_four = {4, std::vector<int> ()};
+    TEST_ASSERT_TRUE (ypipe.visit_prefetched (&visit_int, &to_four));
+    TEST_ASSERT_EQUAL_UINT64 (3, to_four.seen.size ());
+    TEST_ASSERT_EQUAL_INT (2, to_four.seen.front ());
+
+    int_visit_context_t past_range = {6, std::vector<int> ()};
+    TEST_ASSERT_FALSE (ypipe.visit_prefetched (&visit_int, &past_range));
+    TEST_ASSERT_EQUAL_UINT64 (4, past_range.seen.size ());
+    TEST_ASSERT_EQUAL_INT (5, past_range.seen.back ());
+
+    for (int i = 2; i <= 6; ++i) {
+        TEST_ASSERT_TRUE (ypipe.read (&value));
+        TEST_ASSERT_EQUAL_INT (i, value);
+    }
+    TEST_ASSERT_FALSE (ypipe.check_read ());
 }
 
 struct int_read_context_t
@@ -413,6 +465,67 @@ void test_conflate_complete_records_topics_rollback_and_ownership ()
         TEST_ASSERT_EQUAL_UINT64 (1, replaced.complete_messages);
     }
     TEST_ASSERT_EQUAL_INT (12, freed);
+}
+
+struct msg_visit_context_t
+{
+    std::vector<std::string> seen;
+};
+
+bool visit_record_part (const zlink::msg_t &msg_, void *userdata_)
+{
+    zlink::msg_t &msg = const_cast<zlink::msg_t &> (msg_);
+    static_cast<msg_visit_context_t *> (userdata_)->seen.push_back (
+      std::string (static_cast<const char *> (msg.data ()), msg.size ()));
+    return (msg_.flags () & zlink::msg_t::more) != 0;
+}
+
+void write_conflate_record (zlink::ypipe_conflate_t<zlink::msg_t> *pipe_,
+                            const char *const (&parts_)[3])
+{
+    for (size_t i = 0; i < 3; ++i) {
+        zlink::msg_t part;
+        TEST_ASSERT_EQUAL_INT (
+          0, part.init_buffer (parts_[i], strlen (parts_[i])));
+        if (i < 2)
+            part.set_flags (zlink::msg_t::more);
+        pipe_->write (part, i < 2);
+    }
+    pipe_->flush ();
+}
+
+// Once its first part was read, the rest of a record belongs to the reader: a
+// newer record of the same topic replaces neither what a visit sees nor what
+// the following reads take.
+void test_conflate_visit_sees_the_rest_of_the_started_record ()
+{
+    zlink::ypipe_conflate_t<zlink::msg_t> pipe;
+    const char *const old_record[3] = {"topic", "old-1", "old-2"};
+    const char *const new_record[3] = {"topic", "new-1", "new-2"};
+    write_conflate_record (&pipe, old_record);
+    msg_visit_context_t none;
+    TEST_ASSERT_TRUE (pipe.check_read ());
+    TEST_ASSERT_FALSE (pipe.visit_prefetched (&visit_record_part, &none));
+    TEST_ASSERT_TRUE (none.seen.empty ());
+
+    zlink::msg_t part;
+    TEST_ASSERT_TRUE (pipe.read (&part));
+    TEST_ASSERT_EQUAL_INT (0, part.close ());
+    write_conflate_record (&pipe, new_record);
+    msg_visit_context_t rest;
+    TEST_ASSERT_TRUE (pipe.visit_prefetched (&visit_record_part, &rest));
+    TEST_ASSERT_EQUAL_UINT64 (2, rest.seen.size ());
+    for (size_t i = 0; i < 2; ++i) {
+        TEST_ASSERT_EQUAL_STRING (old_record[i + 1], rest.seen[i].c_str ());
+        TEST_ASSERT_TRUE (pipe.read (&part));
+        TEST_ASSERT_EQUAL_MEMORY (old_record[i + 1], part.data (), 5);
+        TEST_ASSERT_EQUAL_INT (0, part.close ());
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        TEST_ASSERT_TRUE (pipe.read (&part));
+        TEST_ASSERT_EQUAL_MEMORY (new_record[i], part.data (), 5);
+        TEST_ASSERT_EQUAL_INT (0, part.close ());
+    }
 }
 
 void test_conflate_concurrent_multipart_and_wake ()
@@ -1123,11 +1236,13 @@ int main (void)
     RUN_TEST (test_write_complete_and_check_read_and_read);
     RUN_TEST (test_write_complete_and_flush_and_check_read_and_read);
     RUN_TEST (test_read_reports_prefetched_batch_tail);
+    RUN_TEST (test_visit_prefetched_is_bounded_by_the_prefetched_range);
     RUN_TEST (test_published_probe_does_not_put_empty_reader_to_sleep);
     RUN_TEST (test_read_if_distinguishes_empty_rejected_and_consumed);
     RUN_TEST (test_read_if_reports_prefetched_batch_tail);
     RUN_TEST (test_conflate_read_if_retains_or_consumes_under_one_decision);
     RUN_TEST (test_conflate_complete_records_topics_rollback_and_ownership);
+    RUN_TEST (test_conflate_visit_sees_the_rest_of_the_started_record);
     RUN_TEST (test_conflate_concurrent_multipart_and_wake);
     RUN_TEST (test_conflate_empty_reader_wake_exchange);
     RUN_TEST (test_conflate_publication_races_empty_observation);

@@ -82,6 +82,8 @@ class router_t : public routing_socket_base_t
                       pipe_t::read_admission_fn *admission_ = NULL,
                       void *admission_userdata_ = NULL,
                       uint64_t *route_binding_token_out_ = NULL) ZLINK_OVERRIDE;
+    zlink::pipe_t *xopen_record_source () ZLINK_OVERRIDE;
+    void xend_record () ZLINK_OVERRIDE;
     bool xhas_in () ZLINK_OVERRIDE;
     bool has_route_change () const ZLINK_OVERRIDE;
     int routes_snapshot (zlink_router_route_t *routes_, size_t capacity_,

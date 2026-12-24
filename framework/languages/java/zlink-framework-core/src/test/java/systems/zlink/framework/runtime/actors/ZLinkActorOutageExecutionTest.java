@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -23,7 +24,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkActorOutageExecutionTest {
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void memberDisposalIsDirectionalInBothGateModes() {
         for (boolean provider : new boolean[] {false, true}) {
             for (var mode : ZLinkUserSpotExecutionMode.values()) {
@@ -108,8 +109,8 @@ final class ZLinkActorOutageExecutionTest {
                                     });
                     ZLinkSpotCloseCallAccess.executionPolicy(spotQueue, spotExecution);
                     spotExecution.ready().toCompletableFuture().join();
-                    actors.confirmReady("first").toCompletableFuture().join();
-                    actors.confirmReady("second").toCompletableFuture().join();
+                    actors.confirmReady("first", null).toCompletableFuture().join();
+                    actors.confirmReady("second", null).toCompletableFuture().join();
                     var firstTurn =
                             actors.dispatches.prepareAsync("first").toCompletableFuture().join();
                     var secondTurn =
@@ -159,7 +160,7 @@ final class ZLinkActorOutageExecutionTest {
                                             .join());
                     var replacement = actor(actors, "first", spot, 2);
                     currentFirst.set(replacement);
-                    actors.confirmReady("first").toCompletableFuture().join();
+                    actors.confirmReady("first", null).toCompletableFuture().join();
                     var freshTurn =
                             actors.dispatches.prepareAsync("first").toCompletableFuture().join();
                     oldRemote.complete(null);

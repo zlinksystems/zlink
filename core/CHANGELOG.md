@@ -12,6 +12,32 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, `libzlink_udp_client.dylib` has the install name `@rpath/libzlink_udp_client.dylib`, like `libzlink`. With `@loader_path`, a program that links it found it only when the program was in the library's own folder (#849).
+- A ROUTER or DEALER receive that already holds the first part of a complete record now returns the whole record even when its connection ends during the call (#56).
+- The TCP keepalive options (`ZLINK_OPT_TCP_KEEPALIVE`, `_IDLE`, `_CNT`, `_INTVL`) take effect in the macOS arm64 package. Since 1.31.0 that package was built on an Intel machine, where the build could not run its feature probes and left the keepalive code out, so setting the options succeeded but did nothing. The probes now only compile, so the result no longer depends on the build machine (#799).
+- `ZLINK_OPT_BINDTODEVICE` works in the macOS arm64 package. For the same reason it was refused with `ENOTSUP` since 1.31.0 (#799).
+- On Windows, the CMake package lists the two OpenSSL DLLs that `zlink.dll` loads. An application that copies `$<TARGET_RUNTIME_DLLS>` beside its program now also starts on a machine without its own OpenSSL (#849).
+- Closing a socket while it is still connecting no longer frees a connection attempt before the operating system has finished it. The late completion could use freed memory; this affected tcp, ipc, tls and ws (#56).
+
+### Changed
+
+- Multipart records are admitted, accounted, and read once per record instead of once per part (#56).
+
+## [1.33.0]
+
+### Fixed
+
+- `zlink_reply()` sends a reply only over the connection pair that carried its REQUEST. Before, a late reply could go to another connection with the same routing ID, and a different request waiting there could end with that reply as its own result. The fix is on the replying side: upgrade the process whose ROUTER calls `zlink_reply()`; upgrading only the requesting side does not fix it (#56).
+- After a reply ends with `ZLINK_SUBMIT_BACKPRESSURED`, `ZLINK_POLLOUT` follows the connection pair that the reply waits for instead of the connection currently selected for the routing ID, and it also rises when that pair ends (#56).
+
+### Changed
+
+- A reply token ends together with the connection pair that carried its REQUEST. A reply after that returns `ZLINK_SUBMIT_NOT_FOUND`; a reply that meets the end while it is being submitted returns `ZLINK_SUBMIT_NOT_CONNECTED` and consumes the token. Neither waits for the peer to reconnect, and submitting again does not succeed (#56).
+
+Public API and ABI are unchanged (`core/include/zlink/socket/api.h` changes a comment only); linker SOVERSION remains 0.
+
 ## [1.32.0]
 
 ### Added

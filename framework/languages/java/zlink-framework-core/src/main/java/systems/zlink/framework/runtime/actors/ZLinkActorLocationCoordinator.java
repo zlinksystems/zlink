@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class ZLinkActorLocationCoordinator {
     private final Function<String, String> actorTypeResolver;
@@ -57,6 +58,7 @@ final class ZLinkActorLocationCoordinator {
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution executionAsync(
             String key,
             java.util.function.BooleanSupplier steady,
+            java.util.function.BooleanSupplier relocating,
             java.util.function.Function<
                             systems.zlink.framework.runtime.internal.locations
                                     .ZLinkAuthoritySnapshot,
@@ -66,7 +68,7 @@ final class ZLinkActorLocationCoordinator {
             java.util.function.Supplier<CompletionStage<Void>> cleanup) {
         return lifecycle == null
                 ? null
-                : lifecycle.executionAsync(key, steady, apply, parent, cleanup);
+                : lifecycle.executionAsync(key, steady, relocating, apply, parent, cleanup);
     }
 
     void ensureOwnerAdmissionOpen() {
@@ -244,61 +246,73 @@ final class ZLinkActorLocationCoordinator {
                 lifecycle
                         .readActorDestroyAuthority(requested.actorId(), open)
                         .thenCompose(
-                                read -> {
-                                    if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
-                                        return localDestroy.apply(requested);
-                                    }
-                                    if (snapshot.objectGeneration()
-                                            != requested.objectGeneration()) {
-                                        throw new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                                                "Actor destroy generation is stale: "
-                                                        + requested.actorId());
-                                    }
-                                    var authority = destroyAuthority(requested.actorId(), snapshot);
-                                    var target = destroyFence(snapshot, authority);
-                                    if (target.actor()
-                                            .nodeRid()
-                                            .equals(node.status().routingId())) {
-                                        if (authority.state()
-                                                == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
-                                            return localDestroy
-                                                    .apply(requested)
-                                                    .thenCompose(
-                                                            destroyed ->
-                                                                    destroyed
-                                                                            ? CompletableFuture
-                                                                                    .completedFuture(
-                                                                                            true)
-                                                                            : lifecycle
-                                                                                    .releaseEndedActorClosing(
-                                                                                            requested
-                                                                                                    .actorId(),
-                                                                                            snapshot,
-                                                                                            open));
-                                        }
-                                        return localDestroy.apply(requested);
-                                    }
-                                    var release =
-                                            authority.state()
-                                                            == ZLinkActorAuthorityPayloadCodec.State
-                                                                    .CLOSING
-                                                    ? lifecycle.releaseEndedActorClosing(
-                                                            requested.actorId(), snapshot, open)
-                                                    : CompletableFuture.completedFuture(false);
-                                    return release.thenCompose(
-                                            released ->
-                                                    released
-                                                            ? CompletableFuture.completedFuture(
-                                                                    true)
-                                                            : node.sendActorDestroy(target)
-                                                                    .thenCompose(
-                                                                            ignored ->
-                                                                                    observeDestroy(
-                                                                                            requested,
-                                                                                            open)));
-                                }),
+                                read ->
+                                        read instanceof ZLinkAuthoritySnapshot snapshot
+                                                ? destroyFound(
+                                                        requested,
+                                                        snapshot,
+                                                        node,
+                                                        open,
+                                                        localDestroy)
+                                                : localDestroy.apply(requested)),
                 deadline);
+    }
+
+    /**
+     * Decides the result from the authority that was read before command 27 (spec
+     * 03-spot-actor/04-actor-model §6.8). {@link #observeDestroy} decides it after the command.
+     */
+    private CompletionStage<Boolean> destroyFound(
+            ActorRef requested,
+            ZLinkAuthoritySnapshot snapshot,
+            ZLinkInternalMeshNode node,
+            ZLinkStoreCancellation cancellation,
+            Function<ActorRef, CompletionStage<Boolean>> localDestroy) {
+        String actorId = requested.actorId();
+        if (snapshot.objectGeneration() != requested.objectGeneration()) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                    "Actor destroy generation is stale: " + actorId);
+        }
+        var target = destroyFence(snapshot, destroyAuthority(actorId, snapshot));
+        boolean ownNode = target.actor().nodeRid().equals(node.status().routingId());
+        CompletionStage<Boolean> joined =
+                ownNode ? localDestroy.apply(requested) : CompletableFuture.completedFuture(false);
+        return joined.thenCompose(
+                accepted -> {
+                    if (accepted) return CompletableFuture.completedFuture(true);
+                    if (snapshot.actorClosing()) {
+                        // Already accepted. The release (Location runtime §6.1) removes the record
+                        // of an ended owner and leaves the record of a live one.
+                        return lifecycle
+                                .releaseEndedActorClosing(actorId, snapshot, cancellation)
+                                .thenApply(released -> true);
+                    }
+                    return lifecycle
+                            .hasLiveOwner(snapshot)
+                            .thenCompose(
+                                    live -> {
+                                        if (!live) {
+                                            throw new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                    "Actor destroy owner lease is not valid: "
+                                                            + actorId);
+                                        }
+                                        // This owner has ended the incarnation since the read.
+                                        if (ownNode) {
+                                            return CompletableFuture.completedFuture(false);
+                                        }
+                                        return beforeDeadline(
+                                                cancellation,
+                                                () ->
+                                                        node.sendActorDestroy(target)
+                                                                .thenCompose(
+                                                                        sent ->
+                                                                                observeDestroy(
+                                                                                        requested,
+                                                                                        cancellation)));
+                                    });
+                });
     }
 
     CompletionStage<Void> receiveDestroy(
@@ -333,36 +347,33 @@ final class ZLinkActorLocationCoordinator {
                         });
     }
 
+    /** Observes the owner's Closing CAS. The rest of the destroy is not awaited. */
     private CompletionStage<Boolean> observeDestroy(
             ActorRef requested, ZLinkStoreCancellation cancellation) {
-        if (cancellation.isCancellationRequested()) {
-            return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
-        }
-        return lifecycle
-                .readActorDestroyAuthority(requested.actorId(), cancellation)
+        return beforeDeadline(
+                        cancellation,
+                        () ->
+                                lifecycle.readActorDestroyAuthority(
+                                        requested.actorId(), cancellation))
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || snapshot.objectGeneration() > requested.objectGeneration()) {
+                                    || snapshot.objectGeneration() > requested.objectGeneration()
+                                    || snapshot.actorClosing()) {
                                 return CompletableFuture.completedFuture(true);
                             }
-                            var released =
-                                    snapshot.objectGeneration() == requested.objectGeneration()
-                                                    && snapshot.actorClosing()
-                                            ? lifecycle.releaseEndedActorClosing(
-                                                    requested.actorId(), snapshot, cancellation)
-                                            : CompletableFuture.completedFuture(false);
-                            return released.thenCompose(
-                                    done ->
-                                            done
-                                                    ? CompletableFuture.completedFuture(true)
-                                                    : ZLinkActorCreationCoordinator.awaitConflict()
-                                                            .thenCompose(
-                                                                    ignored ->
-                                                                            observeDestroy(
-                                                                                    requested,
-                                                                                    cancellation)));
+                            return ZLinkActorCreationCoordinator.awaitConflict()
+                                    .thenCompose(
+                                            ignored -> observeDestroy(requested, cancellation));
                         });
+    }
+
+    /** Starts the next step of a destroy call, or ends the call when its deadline has passed. */
+    private static <T> CompletionStage<T> beforeDeadline(
+            ZLinkStoreCancellation cancellation, Supplier<CompletionStage<T>> step) {
+        return cancellation.isCancellationRequested()
+                ? CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null))
+                : step.get();
     }
 
     private static ZLinkActorAuthorityPayloadCodec.ActorAuthority destroyAuthority(

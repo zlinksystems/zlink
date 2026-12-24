@@ -2,10 +2,12 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include <nlohmann/json.hpp>
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 
 using kind_t = zlink::framework::framework_error_kind_t;
 int main ()
@@ -22,7 +24,8 @@ int main ()
                                               {"InvalidOperation", kind_t::invalid_operation},
                                               {"DataLost", kind_t::data_lost},
                                               {"InternalFailure", kind_t::internal_failure}};
-    std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/framework-error-mapping-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     const zlink::framework::runtime::messaging::request_failure_mapper_t mapper;
     int failures = 0;
@@ -97,7 +100,9 @@ int main ()
         std::cerr << "unknown failure code mismatch\n";
         ++failures;
     }
+    std::set<std::string> sent_kinds;
     for (const auto &row : fixture.at ("send")) {
+        sent_kinds.insert (row.at ("kind").get<std::string> ());
         const auto result = mapper.target_failure_reply (kinds.at (row.at ("kind")));
         if (!result
             || result->terminal_result
@@ -109,6 +114,10 @@ int main ()
             std::cerr << "send mismatch: " << row.at ("kind") << '\n';
             ++failures;
         }
+    }
+    if (sent_kinds.size () != kinds.size ()) {
+        std::cerr << "send table does not cover every error kind\n";
+        ++failures;
     }
     for (const auto &row : fixture.at ("send")) {
         const auto code = mapper.target_failure_code (kinds.at (row.at ("kind")));

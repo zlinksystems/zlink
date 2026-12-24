@@ -87,9 +87,7 @@ internal static class NativeLibraryLoader
     private static bool TryLoadPackagedCandidates(out IntPtr handle)
     {
         handle = IntPtr.Zero;
-        var rid = GetRid();
-        foreach (var baseDir in GetBaseDirs())
-        foreach (var candidate in GetCandidates(baseDir, rid))
+        foreach (var candidate in GetCandidates())
         {
             if (!File.Exists(candidate))
                 continue;
@@ -165,13 +163,19 @@ internal static class NativeLibraryLoader
         }
     }
 
-    private static IEnumerable<string> GetCandidates(string baseDir, string rid)
+    private static IEnumerable<string> GetCandidates()
     {
-        var libNames = GetLibNames();
-        foreach (var libName in libNames)
-        {
-            yield return Path.Combine(baseDir, "runtimes", rid, "native", libName);
-        }
+        // Publishing without a RID keeps the package's runtimes folder. In every
+        // other layout the runtime knows where it put the app's native files:
+        // next to the executable or in a single-file extraction folder.
+        var packageDir = Path.Combine("runtimes", GetRid(), "native");
+        var runtimeDirs = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? "";
+        return from dir in GetBaseDirs()
+                .Select(baseDir => Path.Combine(baseDir, packageDir))
+                .Concat(runtimeDirs.Split(Path.PathSeparator,
+                    StringSplitOptions.RemoveEmptyEntries))
+            from libName in GetLibNames()
+            select Path.Combine(dir, libName);
     }
 
     private static IEnumerable<string> GetBaseDirs()

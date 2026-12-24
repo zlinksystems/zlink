@@ -1275,6 +1275,7 @@ public sealed class SingleDealerClientTests
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             var notifications = 0;
+            var stopping = false;
             var disconnectedObserved = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
@@ -1283,29 +1284,29 @@ public sealed class SingleDealerClientTests
                 var count = Interlocked.Increment(ref notifications);
                 if (count == 1)
                     throw new InvalidOperationException("subscriber-boom");
-                if (transport.ReadyCount == 0)
+                // Notifications before the first ready connection also see no ready peer.
+                if (Volatile.Read(ref stopping) && transport.ReadyCount == 0)
                     disconnectedObserved.TrySetResult();
             };
 
-            // Connect triggers the first StateChanged inside RunReceiveLoopAsync, which throws.
+            // The first StateChanged inside RunReceiveLoopAsync throws.
             await serverRuntime.StartAsync(CancellationToken.None);
             try
             {
                 await WaitUntilAsync(
-                    () => Volatile.Read(ref notifications) >= 1 && transport.ReadyCount == 1,
+                    () => !reportedErrors.IsEmpty && transport.ReadyCount == 1,
                     TimeSpan.FromSeconds(5)
                 );
                 Assert.Contains(reportedErrors, ex => ex.Message.Contains("subscriber-boom"));
             }
             finally
             {
+                Volatile.Write(ref stopping, true);
                 await serverRuntime.StopAsync(CancellationToken.None);
             }
 
             // Stopping the server must still be observed by the same receive loop.
             await disconnectedObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, transport.ReadyCount);
-            Assert.True(Volatile.Read(ref notifications) >= 2);
         }
         finally
         {
@@ -1729,7 +1730,8 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action? onRequest = null
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
@@ -1738,7 +1740,8 @@ public sealed class SingleDealerClientTests
                 snapshotAttempts,
                 onConnect,
                 onCreateDealer,
-                wrapDealer
+                wrapDealer,
+                onRequest
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1750,7 +1753,8 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action? onRequest = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1771,7 +1775,7 @@ public sealed class SingleDealerClientTests
             onCreateDealer?.Invoke();
             var socket = inner.CreateDealerSocket();
             return wrapDealer
-                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect)
+                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect, onRequest)
                 : socket;
         }
 
@@ -1795,7 +1799,8 @@ public sealed class SingleDealerClientTests
     private sealed class InterceptingDealerSocket(
         IDealerSocket inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onRequest = null
     ) : IDealerSocket, ITestUnderlyingSocket
     {
         IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
@@ -1824,7 +1829,11 @@ public sealed class SingleDealerClientTests
 
         public SendOperation Send() => inner.Send();
 
-        public RequestOperation Request() => inner.Request();
+        public RequestOperation Request()
+        {
+            onRequest?.Invoke();
+            return inner.Request();
+        }
 
         public bool Recv(Received result, RecvFlags flags = RecvFlags.None) =>
             inner.Recv(result, flags);

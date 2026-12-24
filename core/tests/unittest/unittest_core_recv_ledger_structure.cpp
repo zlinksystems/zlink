@@ -8,12 +8,14 @@
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
+#include "pipe_credit_hook_guard.hpp"
 
 #include "api/socket/socket_api_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include "core/mailbox.hpp"
 #include "core/msg.hpp"
 #include "core/pipe.hpp"
+#include "core/recv_tls_view.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "sockets/router/router.hpp"
 #include "utils/config.hpp"
@@ -22,6 +24,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <thread>
 #include <vector>
 
@@ -82,6 +85,39 @@ bool msg_equals (zlink_msg_t *msg_, const char *text_)
            && (len == 0 || memcmp (zlink_msg_data (msg_), text_, len) == 0);
 }
 
+// Holds a message in this thread's receive TLS view. A receive that exports its
+// parts through the view resets it first, which drops the message.
+class recv_tls_view_marker_t
+{
+  public:
+    recv_tls_view_marker_t ()
+    {
+        zlink_msg_t *view = NULL;
+        size_t count = 0;
+        zlink_msg_t marker;
+        init_msg_str (&marker, "tls-marker");
+        TEST_ASSERT_SUCCESS_ERRNO (
+          zlink::recv_tls_view::begin (&view, &count));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink::recv_tls_view::push (&marker));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&marker));
+    }
+    ~recv_tls_view_marker_t () { zlink::recv_tls_view::abort (); }
+
+    void assert_untouched ()
+    {
+        zlink::recv_tls_view::storage_t &view =
+          zlink::recv_tls_view::storage ();
+        TEST_ASSERT_EQUAL_UINT (1, view.count);
+        TEST_ASSERT_TRUE (msg_equals (&view.parts[0], "tls-marker"));
+    }
+};
+
+void assert_nothing_staged (void *socket_)
+{
+    TEST_ASSERT_FALSE (
+      as_socket_handle (socket_).socket->part_helper_recv_ready ());
+}
+
 // RX1: ROUTER multipart receive adopts directly into caller slots when
 // capacity is exact or excess, and falls back to ENOBUFS staging when short.
 void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
@@ -112,15 +148,13 @@ void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
           ZLINK_SUBMIT_OK,
           zlink_send (dealer, sparts, 2, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
           zlink_router_recv (router, &src, &tok, rparts, 2, &rcount,
                              ZLINK_RECV_FLAGS_NONE));
-        const uint64_t after =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
-        TEST_ASSERT_EQUAL_UINT64 (before + 1, after);
+        tls_view.assert_untouched ();
+        assert_nothing_staged (router);
         TEST_ASSERT_NOT_NULL (src);
         TEST_ASSERT_EQUAL_UINT8 (5, src->size);
         TEST_ASSERT_EQUAL_MEMORY ("RX1-D", src->data, 5);
@@ -142,15 +176,13 @@ void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
           ZLINK_SUBMIT_OK,
           zlink_send (dealer, sparts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
           zlink_router_recv (router, &src, &tok, rparts, 5, &rcount,
                              ZLINK_RECV_FLAGS_NONE));
-        const uint64_t after =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
-        TEST_ASSERT_EQUAL_UINT64 (before + 1, after);
+        tls_view.assert_untouched ();
+        assert_nothing_staged (router);
         TEST_ASSERT_EQUAL_UINT (3, rcount);
         TEST_ASSERT_TRUE (msg_equals (&rparts[0], "r3-ex-0"));
         TEST_ASSERT_TRUE (msg_equals (&rparts[1], "r3-ex-1"));
@@ -168,8 +200,7 @@ void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
           ZLINK_SUBMIT_OK,
           zlink_send (dealer, sparts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         errno = 0;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_BUFFER_TOO_SMALL,
@@ -177,9 +208,9 @@ void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
                              ZLINK_RECV_FLAGS_NONE));
         TEST_ASSERT_EQUAL_INT (ENOBUFS, zlink_errno ());
         TEST_ASSERT_EQUAL_UINT (3, rcount);
-        TEST_ASSERT_EQUAL_UINT64 (
-          before,
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ());
+        tls_view.assert_untouched ();
+        TEST_ASSERT_TRUE (
+          as_socket_handle (router).socket->part_helper_recv_ready ());
 
         // Retry with exact capacity (3) takes the staged record intact.
         TEST_ASSERT_EQUAL_INT (
@@ -205,15 +236,13 @@ void test_rx1_router_multipart_direct_adopt_exact_excess_and_short ()
                          NULL, &cid));
         TEST_ASSERT_TRUE (cid != 0);
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
           zlink_router_recv (router, &src, &tok, rparts, 2, &rcount,
                              ZLINK_RECV_FLAGS_NONE));
-        TEST_ASSERT_EQUAL_UINT64 (
-          before + 1,
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ());
+        tls_view.assert_untouched ();
+        assert_nothing_staged (router);
         TEST_ASSERT_NOT_NULL (src);
         TEST_ASSERT_TRUE (tok != 0);
         TEST_ASSERT_EQUAL_UINT (2, rcount);
@@ -286,14 +315,12 @@ void test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short ()
           zlink_send_rid (router, &dealer_rid, sparts, 2, ZLINK_SEND_FLAGS_NONE,
                           NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
           zlink_recv (dealer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
-        TEST_ASSERT_EQUAL_UINT64 (
-          before + 1,
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ());
+        tls_view.assert_untouched ();
+        assert_nothing_staged (dealer);
         TEST_ASSERT_EQUAL_UINT (2, rcount);
         TEST_ASSERT_TRUE (msg_equals (&rparts[0], "d2-exact-0"));
         TEST_ASSERT_TRUE (msg_equals (&rparts[1], "d2-exact-1"));
@@ -311,14 +338,12 @@ void test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short ()
           zlink_send_rid (router, &dealer_rid, sparts, 3, ZLINK_SEND_FLAGS_NONE,
                           NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
           zlink_recv (dealer, NULL, rparts, 5, &rcount, ZLINK_RECV_FLAGS_NONE));
-        TEST_ASSERT_EQUAL_UINT64 (
-          before + 1,
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ());
+        tls_view.assert_untouched ();
+        assert_nothing_staged (dealer);
         TEST_ASSERT_EQUAL_UINT (3, rcount);
         TEST_ASSERT_TRUE (msg_equals (&rparts[0], "d3-ex-0"));
         TEST_ASSERT_TRUE (msg_equals (&rparts[1], "d3-ex-1"));
@@ -337,17 +362,16 @@ void test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short ()
           zlink_send_rid (router, &dealer_rid, sparts, 3, ZLINK_SEND_FLAGS_NONE,
                           NULL, NULL));
 
-        const uint64_t before =
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ();
+        recv_tls_view_marker_t tls_view;
         errno = 0;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_BUFFER_TOO_SMALL,
           zlink_recv (dealer, NULL, rparts, 1, &rcount, ZLINK_RECV_FLAGS_NONE));
         TEST_ASSERT_EQUAL_INT (ENOBUFS, zlink_errno ());
         TEST_ASSERT_EQUAL_UINT (3, rcount);
-        TEST_ASSERT_EQUAL_UINT64 (
-          before,
-          zlink::socket_reqrep_internal::test_multipart_direct_adopt_count ());
+        tls_view.assert_untouched ();
+        TEST_ASSERT_TRUE (
+          as_socket_handle (dealer).socket->part_helper_recv_ready ());
 
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
@@ -787,6 +811,187 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
     test_context_socket_close (pb);
 }
 
+void count_read_ledger_publication (
+  zlink::pipe_t *pipe_, zlink::pipe_decoder_credit_test_point_t point_,
+  void *userdata_)
+{
+    LIBZLINK_UNUSED (pipe_);
+    if (point_ == zlink::pipe_decoder_read_ledger_published)
+        static_cast<std::atomic<int> *> (userdata_)->fetch_add (1);
+}
+
+// Writes a whole record, or rolls it back and leaves the writer waiting for
+// credit when it does not fit. Returns its accounted bytes, 0 when refused.
+uint64_t try_write_record (zlink::pipe_t *pipe_, size_t part_count_)
+{
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < part_count_; ++i) {
+        zlink::msg_t part;
+        TEST_ASSERT_EQUAL_INT (0, part.init_size (100 + i));
+        if (i + 1 < part_count_)
+            part.set_flags (zlink::msg_t::more);
+        bytes += zlink::pipe_t::test_frame_accounted_bytes (&part);
+        if (!pipe_->write (&part)) {
+            TEST_ASSERT_EQUAL_INT (0, part.close ());
+            pipe_->rollback ();
+            return 0;
+        }
+    }
+    pipe_->flush ();
+    return bytes;
+}
+
+// Takes one record, its parts behind the first one either in one step or one
+// by one. Asserts nothing: it runs with the credit hook installed.
+bool take_record_parts (zlink::pipe_t *reader_, zlink::msg_t *parts_,
+                        size_t part_count_, bool whole_tail_)
+{
+    if (!reader_->read (&parts_[0]))
+        return false;
+    if (whole_tail_ && part_count_ > 1) {
+        size_t tail_count = 0;
+        if (!reader_->inspect_record_tail (&tail_count)
+            || tail_count != part_count_ - 1)
+            return false;
+        reader_->read_record_tail (&parts_[1], tail_count);
+        return true;
+    }
+    for (size_t i = 1; i < part_count_; ++i)
+        if (!reader_->read (&parts_[i]))
+            return false;
+    return true;
+}
+
+void read_record (zlink::pipe_t *reader_, size_t part_count_, bool whole_tail_,
+                  std::atomic<int> *publications_)
+{
+    zlink::msg_t parts[4];
+    for (size_t i = 0; i < part_count_; ++i)
+        TEST_ASSERT_EQUAL_INT (0, parts[i].init ());
+    bool taken = false;
+    {
+        const pipe_credit_hook_guard_t hook (&count_read_ledger_publication,
+                                             publications_);
+        taken = take_record_parts (reader_, parts, part_count_, whole_tail_);
+    }
+    TEST_ASSERT_TRUE (taken);
+    for (size_t i = 0; i < part_count_; ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (100 + i, parts[i].size ());
+        TEST_ASSERT_EQUAL_INT (0, parts[i].close ());
+    }
+}
+
+size_t ledger_part_count (size_t record_)
+{
+    return 1 + record_ % 4;
+}
+
+struct record_tail_ledger_t
+{
+    record_tail_ledger_t () : publications (0), refusals (0) {}
+    // Per record: the reader's byte total, the bytes a snapshot still sees
+    // queued, and how often the writer was woken so far.
+    std::vector<uint64_t> bytes_read;
+    std::vector<uint64_t> queued;
+    std::vector<int> wakes;
+    std::atomic<int> publications;
+    int refusals;
+};
+
+void drain_records (zlink::transport_lane_t lane_, bool whole_tail_,
+                    size_t record_count_, record_tail_ledger_t *ledger_)
+{
+    void *owner_sock = test_context_socket (ZLINK_SOCKET_PAIR);
+    configure_socket (owner_sock);
+    zlink::socket_base_t *const owner = as_socket_handle (owner_sock).socket;
+    zlink::object_t *parents[2] = {owner, owner};
+    const uint64_t hwms[2] = {2048, 2048};
+    const bool conflates[2] = {false, false};
+    zlink::pipepair_options_t options;
+    options.lane = lane_;
+    ledger_test_sink_t sinks[2];
+    zlink::pipe_t *pipes[2] = {NULL, NULL};
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::pipepair (parents, pipes, hwms, conflates, options));
+    pipes[0]->set_event_sink (&sinks[0]);
+    pipes[1]->set_event_sink (&sinks[1]);
+
+    std::deque<uint64_t> queued;
+    uint64_t queued_bytes = 0;
+    size_t written = 0;
+    for (size_t record = 0; record < record_count_; ++record) {
+        // Fill the queue until it refuses, so a waiting writer watches every
+        // read. A few records always stay queued behind the one read below.
+        while (written < record_count_ && queued.size () < 8) {
+            const uint64_t bytes =
+              try_write_record (pipes[0], ledger_part_count (written));
+            if (bytes == 0) {
+                ++ledger_->refusals;
+                break;
+            }
+            queued.push_back (bytes);
+            queued_bytes += bytes;
+            ++written;
+        }
+        TEST_ASSERT_FALSE (queued.empty ());
+        read_record (pipes[1], ledger_part_count (record), whole_tail_,
+                     &ledger_->publications);
+        queued_bytes -= queued.front ();
+        queued.pop_front ();
+
+        uint64_t provisional = 77;
+        uint64_t committed = 77;
+        pipes[0]->test_snapshot_outbound_queue_accounting (
+          pipes[1], &provisional, &committed);
+        TEST_ASSERT_EQUAL_UINT64 (0, provisional);
+        TEST_ASSERT_EQUAL_UINT64 (queued_bytes, committed);
+        ledger_->queued.push_back (committed);
+        ledger_->bytes_read.push_back (pipes[1]->get_bytes_read ());
+        TEST_ASSERT_SUCCESS_ERRNO (owner->test_process_commands_only ());
+        ledger_->wakes.push_back (sinks[0].write_activated_count.load ());
+    }
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    int events = 0;
+    size_t events_size = sizeof (events);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (owner_sock, ZLINK_OPT_EVENTS,
+                                                 &events, &events_size));
+    test_context_socket_close (owner_sock);
+}
+
+// L1c: Reading the parts behind the first one in one step leaves the same
+// ledger, record by record, as reading them one by one: the same byte total,
+// the same queued bytes in a snapshot taken while later records wait (so the
+// published prefix of a finished record is gone), one publication per record,
+// and the writer woken after the same records.
+void run_record_tail_ledger (zlink::transport_lane_t lane_)
+{
+    const size_t record_count = 64;
+    record_tail_ledger_t by_part;
+    record_tail_ledger_t whole;
+    drain_records (lane_, false, record_count, &by_part);
+    drain_records (lane_, true, record_count, &whole);
+    TEST_ASSERT_EQUAL_INT (by_part.refusals, whole.refusals);
+    if (lane_ == zlink::transport_lane_application) {
+        TEST_ASSERT_TRUE (by_part.refusals > 0);
+        TEST_ASSERT_TRUE (by_part.wakes.back () > 0);
+    }
+    TEST_ASSERT_EQUAL_INT (record_count, by_part.publications.load ());
+    TEST_ASSERT_EQUAL_INT (record_count, whole.publications.load ());
+    for (size_t i = 0; i < record_count; ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (by_part.bytes_read[i], whole.bytes_read[i]);
+        TEST_ASSERT_EQUAL_UINT64 (by_part.queued[i], whole.queued[i]);
+        TEST_ASSERT_EQUAL_INT (by_part.wakes[i], whole.wakes[i]);
+    }
+}
+
+void test_l1c_record_tail_ledger_matches_part_by_part_reads ()
+{
+    run_record_tail_ledger (zlink::transport_lane_application);
+    run_record_tail_ledger (zlink::transport_lane_completion);
+}
+
 // L1b: Committed outbound bytes are published once via _bytes_written; single-
 // part sends perform 0 provisional publishes, multipart provisional/commit/
 // rollback snapshots are exact, and concurrent snapshots never double-count.
@@ -979,7 +1184,8 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
 void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
 {
     const size_t k_clients = 8;
-    const size_t k_payload_bytes = 4096;
+    // static: MSVC wants a capture for a local constant used inside the lambdas.
+    static const size_t k_payload_bytes = 4096;
     const size_t poll_rate = static_cast<size_t> (zlink::inbound_poll_rate);
     const size_t per_active_burst = (poll_rate / 2) + 1;
     // One extra message sent after per_active_burst is decoded forces the
@@ -1326,5 +1532,6 @@ int main ()
     RUN_TEST (test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe);
     RUN_TEST (test_l1a_seqlock_ledger_publish_consistent_and_credit_wake);
     RUN_TEST (test_l1b_unified_outbound_accounting_no_double_count);
+    RUN_TEST (test_l1c_record_tail_ledger_matches_part_by_part_reads);
     return UNITY_END ();
 }

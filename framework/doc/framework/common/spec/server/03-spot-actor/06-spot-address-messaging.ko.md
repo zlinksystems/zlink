@@ -308,6 +308,7 @@ Terminal call은 별도 check와 send로 나누지 않고 다음 순서로 resol
 
 1. global Spot ID의 current authority를 조회한다.
 2. Owner lease가 유효한 Ready authority가 있으면 저장된 kind와 stable type을 사용해 current owner로 전송한다.
+   caller가 명시한 type이 저장된 type과 다르면 `TypeMismatch`다.
 3. authority가 Missing이고 Instance intent가 없으면 §9 표의 결과로 끝낸다.
 4. authority가 Missing이거나 owner lease가 무효인 Ready이고 Instance intent가 있으면 eligible Object
    Mesh를 선택한다. 뒤의 경우 source는 authority를 Missing으로 보고하지 않고, 저장된 kind·stable type·Mesh로
@@ -318,14 +319,16 @@ Terminal call은 별도 check와 send로 나누지 않고 다음 순서로 resol
    단계부터 후보 계산에 사용하는 descriptor는 owner lease가 유효한 것으로 한정한다 —
    판정 기준은
    [Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)이
-   정한다. `InMesh`를 생략했고 후보가 0개이면 `NotConfigured`, 둘 이상이면
+   정한다. authority가 Missing이고 `InMesh`를 생략했을 때 후보가 0개이면 `NotConfigured`, 둘 이상이면
    `InvalidOperation`이다.
-5. stable type을 명시하면 해당 capability를 가진 serving node만 후보로 사용한다. 해당 type을
-   제공하는 node가 없으면 `NotFound`다.
-6. stable type을 생략하면 선택한 Mesh의 serving descriptor에 등록된 distinct Instance type을
+5. authority가 Missing이고 stable type을 명시하면 해당 capability를 가진 serving node만 후보로 사용한다.
+   해당 type을 제공하는 node가 없으면 `NotFound`다.
+6. authority가 Missing이고 stable type을 생략하면 선택한 Mesh의 serving descriptor에 등록된 distinct Instance type을
    계산한다. 하나면 자동 선택하고, 0개이면 `NotFound`, 둘 이상이면 required type을 생략한
    `InvalidOperation`이다.
-7. 선택한 stable type을 제공하면서 더 받을 수 있는 node가 없으면 `Unavailable`이다.
+7. 선택한 stable type을 제공하면서 더 받을 수 있는 node가 없으면 `Unavailable`이다. Owner lease가 무효인
+   Ready에서는 저장된 stable type이 선택한 type이다. 그 type을 제공하는 node가 하나도 없어도 `NotFound`가
+   아니라 `Unavailable`이다.
 8. Source는 다음 값을 하나의 activation envelope에 넣어 target으로 보낸다 — global Spot ID,
    선택한 Mesh·stable type과 target descriptor fence, source node RID·lifecycle
    generation·optional source Spot ID, operation identity·reply correlation·deadline, command
@@ -404,10 +407,13 @@ reservation 해제에 넘긴다.** 해제가 확인된 뒤 activation recovery �
 recovery root를 삭제한다. Stored creation intent를 재개하는 범위는
 [Object lifecycle §3](09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)을 따른다.
 
-**`Ready` commit 뒤 queue 선두를 복원하기 전에 종료되었다면 recovery root와 cursor로 최초
-record를 먼저 복원한다.** 이 복원이 끝나기 전에는 해당 owner가 application message를 받도록
-Serving gate를 열지 않는다 — 위 §4.1 11단계가 정의하는 barrier가 재시작 뒤에도 같은 순서로
-다시 적용된다는 뜻이다.
+**`Ready` commit 뒤 최초 message의 완료를 기록하기 전에 process가 종료됐으면, 다시 시작한 host는 그
+message를 이어받지 않는다.** Authority는
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 조건으로 해제되고,
+다음 Instance intent message가 새 incarnation을 만든다. 같은 실행 세대이고 그 authority의 owner lease가 유효한
+동안 복원이 끊겼으면 recovery root와
+cursor로 최초 record를 먼저 복원하며, 끝나기 전에는 그 owner의 Serving gate를 열지 않는다(§4.1 11단계). Owner lease가
+무효가 된 authority의 activation에는, 그 handler가 아직 돌고 있어도 새 message가 합류하지 않는다.
 
 ### 4.2 여러 node가 동시에 첫 message를 받는 경우
 
@@ -416,8 +422,9 @@ Serving gate를 열지 않는다 — 위 §4.1 11단계가 정의하는 barrier�
 target에 도착해도 Store에서 생성 권한을 얻은 target 하나만 factory를 실행한다. 나머지 target은
 local Spot을 만들지 않는다.
 
-**한 target은 같은 Spot ID의 local activation을 하나만 둔다.** 그 target에서 같은 Spot의 activation이
-진행 중일 때 도착한 Instance-intent operation은 `Reserve`를 다시 시도하지 않고 그 activation에 합류한다.
+**한 target은 같은 Spot ID에서 owner lease가 유효한 local activation을 하나만 둔다.** Owner lease가 무효가 된
+authority의 activation은 여기서 세지 않는다. 그 handler가 늦게 끝나도 새 activation을 바꾸지 않는다. 그
+target에서 같은 Spot의 유효한 activation이 진행 중일 때 도착한 Instance-intent operation은 `Reserve`를 다시 시도하지 않고 그 activation에 합류한다.
 합류한 operation은 activation이 `Ready`가 된 뒤 target에 도착한 순서대로 queue에 들어간다. Activation 실패는
 합류한 각 operation의 원래 identity·deadline·reply correlation·reply route를 보존해 기존 완료 계약으로
 처리한다. Request는 이미 확정된 terminal을 유지하고, 아직 유효하면 원래 reply route로 activation 오류를 한 번

@@ -16,6 +16,7 @@ import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactoryTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -171,25 +172,6 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             assertEquals(1, handled.get());
             assertEquals(0, queue.snapshot().permitsInUse());
             assertEquals(0, queue.snapshot().capacityWaiters());
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void localAdmissionCompletesBeforeTheReply(boolean actor) throws Exception {
-        heldReply = new CompletableFuture<>();
-        var options = admissionOptions();
-        try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
-            createLocalTargets(runtime);
-            var result = submitLocal(runtime, actor, Duration.ofSeconds(1), true);
-            result.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
-            assertFalse(result.toCompletableFuture().isDone());
-            heldReply.complete("reply");
-            assertEquals("reply", result.toCompletableFuture().get(2, TimeUnit.SECONDS));
-        } finally {
-            heldReply.complete("reply");
         }
     }
 
@@ -362,6 +344,10 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                     CompletableFuture.anyOf(enqueued, result.toCompletableFuture()).get();
                     enqueued.get();
                     assertTrue(runtime.actorManager().destroy(actor).toCompletableFuture().get());
+                    ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                    ZLinkFrameworkRuntimeTestAccess.actors(runtime), "actor-a")
+                            .toCompletableFuture()
+                            .get();
                     assertFalse(result.admitted().toCompletableFuture().isDone());
                 } finally {
                     logger.removeHandler(observer);
@@ -546,13 +532,17 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         heldReply = new CompletableFuture<>();
         heldEntered = new CompletableFuture<>();
         var options = admissionOptions();
+        // The handler is released first: the runtime waits for it, so a failed check would hang.
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options, new ZLinkJavaBackendAdapterFactory());
+                AutoCloseable release = () -> heldReply.complete("released")) {
             createLocalTargets(runtime);
             var active =
                     submitLocal(runtime, actor, Duration.ofSeconds(5), new Probe(true, "active"));
             heldEntered.get(2, TimeUnit.SECONDS);
+            active.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertFalse(active.toCompletableFuture().isDone());
             var pending =
                     submitLocal(runtime, actor, Duration.ofSeconds(1), new Probe(false, "pending"));
             pending.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
@@ -561,7 +551,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime
                     .advanceToDeadline(locations);
             heldReply.complete("released");
-            active.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertEquals("released", active.toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals(1, handled.get());
             var rejected = submitLocal(runtime, actor, Duration.ofSeconds(1), false);
             var rejection =

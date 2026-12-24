@@ -641,7 +641,7 @@ message and places it on the same Spot queue once, after the Spot becomes Ready.
 | Shape | Framework-internal composite envelope |
 | .NET notation | No public type. The composition table below is contract pseudocode. |
 | Creation/management | Created once by the source framework when it starts a call to a Missing Instance Spot, and preserved by the target runtime and the Relocation Store. |
-| Lifetime | Kept until the first handler's terminal completion, the replay cursor update, and the release of the recovery pointer. |
+| Lifetime | Kept until the first handler's terminal completion, the replay cursor update, and the release of the recovery pointer. It also ends when the authority is released because its owner lease is invalid. |
 
 | Public composition | Meaning |
 |---|---|
@@ -861,7 +861,8 @@ the first record to the head of the queue.
 ### Durable Activation Inbox
 
 A record storing an Instance Spot cold activation's first application message so it
-can be restored even after a process restart. The framework only publishes the
+can be restored if the activation is interrupted within the same execution lifecycle.
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.en.md#8-instance-spot-cold-activation-recovery) defines when it is restored. The framework only publishes the
 Spot's `Ready` authority after confirming this message as the first record.
 
 | Item | Content |
@@ -870,7 +871,7 @@ Spot's `Ready` authority after confirming this message as the first record.
 | .NET notation | No public type |
 | Public composition | Preserves the inbox sequence, the complete activation envelope, and processing-completion state. The provider doesn't interpret the envelope payload. |
 | Creation/management | The target runtime confirms the first record in the Relocation Store and durably records handler completion. |
-| Lifetime | Created before Ready; kept as recovery evidence until first-handler completion, the replay cursor update, and the release of the recovery pointer. |
+| Lifetime | Created before Ready; kept as recovery evidence until first-handler completion, the replay cursor update, and the release of the recovery pointer. It also ends when the authority is released because its owner lease is invalid. |
 
 <a id="replay-cursor"></a>
 ### Replay Cursor
@@ -891,8 +892,8 @@ handler's completion.
 ### Activation Recovery Pointer
 
 Information that keeps the `Ready` authority pointed at the recovery root and replay
-cursor used when recovering a cold activation. This pointer isn't removed before
-the first handler completes and the cursor update finishes.
+cursor used when recovering a cold activation. This pointer isn't removed on its
+own before the first handler completes and the cursor update finishes. Releasing the authority removes the pointer with it.
 
 | Item | Content |
 |---|---|
@@ -900,7 +901,7 @@ the first handler completes and the cursor update finishes.
 | .NET notation | No public type. Included in authority's opaque framework payload. |
 | Public composition | Points jointly at an immutable activation recovery root reference and the current replay cursor. |
 | Creation/management | Recorded into the authority payload by the Ready commit, and removed by an expected-version `Preserve` CAS. |
-| Lifetime | Exists only for a Ready Instance's cold activation. Can't exist on Creating/Closing/Relocating authority or on Actor/Entry/User Spot. |
+| Lifetime | Exists only for a Ready Instance's cold activation. It also ends when the authority is released because its owner lease is invalid. Can't exist on Creating/Closing/Relocating authority or on Actor/Entry/User Spot. |
 
 <a id="recovery-receipt"></a>
 ### Recovery Receipt
@@ -1198,7 +1199,9 @@ each node decides which local Spots actually receive it.
 
 Registration information indicating a Spot will receive messages matching a specific
 ChannelName, topic, and packet name. The receiving node puts a message into the
-queue of a Spot whose registration matches.
+queue of a Spot whose registration matches. While a User Spot moves to another node,
+[common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover) decides
+which node matches.
 
 | Item | Content |
 |---|---|

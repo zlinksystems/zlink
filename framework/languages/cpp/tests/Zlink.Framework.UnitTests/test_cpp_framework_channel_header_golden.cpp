@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/messaging/envelope_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -79,9 +80,9 @@ std::vector<bool> tracing_modes (const json &fixture)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
-    std::ifstream input (ZLINK_CHANNEL_HEADER_GOLDEN_PATH);
+    std::ifstream input (zlink::framework::test::wire_golden ("channel-header-v1.json"));
     assert (input.good ());
     const auto golden = json::parse (input);
     envelope_codec_t codec;
@@ -191,4 +192,5 @@ int main ()
         }
     }
     assert (all_passed);
+    return 0;
 }

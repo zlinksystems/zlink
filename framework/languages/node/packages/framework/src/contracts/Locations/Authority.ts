@@ -190,6 +190,8 @@ export interface ZLinkObjectReserveRequest {
   readonly target: ZLinkObjectCreationTarget;
   readonly creatingPayload: Uint8Array;
   readonly capacity: ZLinkCapacityVector;
+  /** Called just before a reservation write; a failure before it leaves no reservation. */
+  readonly onReserving?: () => void;
 }
 
 export type ZLinkObjectReserveResult =

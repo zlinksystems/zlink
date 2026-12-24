@@ -5,6 +5,7 @@
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "metric_test_reader.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -41,6 +42,7 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
         return std::vector<std::uint8_t> (value.begin (), value.end ());
     };
 
+    metric_test::provider_t metrics;
     const auto core_context = std::make_shared<zlink::context_t> ();
     auto state = zlink::framework::test::runtime_failure_fixture<
       zlink::framework::detail::mesh_node_builder_state_t> ("production-relocation-mesh");
@@ -57,7 +59,7 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
     auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     detail::mesh_node_runtime_t target (state);
-    target.configure_relocation_runtime (authority, roots);
+    target.configure_relocation_runtime (authority, roots, {}, {.cutover_wait_timeout = 100ms});
     target.configure_stateful_dispatch (
       [] (accepted_record_authority_query_t query)
         -> zlink::framework::task_t<std::optional<accepted_record_authority_t>> {
@@ -230,8 +232,11 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
 
     // FW19: without a verified cutover the wait is a Warning only.
     const auto [silent, silent_ready] = prepare ("cutover-silent", {0x71, 0x01});
-    (void) pump_until ([] { return false; }, 1500ms);
-    test.require (silent_ready && publishes () == 0 && staged ("cutover-silent"),
+    const auto warned = pump_until (
+      [&] { return !metrics.collect_fields ("zlink.relocation.cutover_timeout").empty (); }, 5s);
+    // A CAS started by the warning, or by a management pass after it, would publish here.
+    (void) pump_until ([] { return false; }, 500ms);
+    test.require (warned && silent_ready && publishes () == 0 && staged ("cutover-silent"),
                   "the cutover wait must never start the target CAS");
 
     // FW20: two accepted records with identical bytes are two records, and a

@@ -48,6 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
@@ -229,17 +230,23 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "Actor already has a pending membership transition");
         }
+        // Set when the barrier turn starts, before the Join that it owns.
+        var barrierTurn = new AtomicReference<ZLinkActorCallbackTurn>();
         try {
             ZLinkDeferredActorJoinScope.registerWithActorBarrier(
                     services.actors().deferredJoinRuntimeScope(),
                     services.actors().deferredJoinIncarnation(context),
                     context.actorRef().actorId(),
                     deadline,
-                    () -> executeDeferred(operationId, deadline),
+                    () -> executeDeferred(operationId, deadline, barrierTurn.get()),
                     operation ->
                             services.actors()
                                     .submitDeferredJoinBarrier(
-                                            context.actorRef().actorId(), operation),
+                                            context.actorRef().actorId(),
+                                            () -> {
+                                                barrierTurn.set(new ZLinkActorCallbackTurn());
+                                                return operation.get();
+                                            }),
                     () -> context.releaseDeferredJoin(deferred));
         } catch (RuntimeException error) {
             context.releaseDeferredJoin(deferred);
@@ -334,12 +341,15 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     }
 
     private CompletionStage<Void> executeDeferred(
-            ZLinkActorJoinOperationId operationId, long deadlineNanos) {
+            ZLinkActorJoinOperationId operationId,
+            long deadlineNanos,
+            ZLinkActorCallbackTurn barrierTurn) {
         Duration remaining = remainingTimeout(deadlineNanos);
         if (remaining == null) {
             return notifyCompletion(
                     new ZLinkActorJoinCompletion.Failed(
-                            operationId, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED));
+                            operationId, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED),
+                    barrierTurn);
         }
         ZLinkActorSpotJoinCall bounded = (ZLinkActorSpotJoinCall) timeout(remaining);
         //  This runs as the deferred-Join mailbox barrier's own turn. Bind
@@ -378,14 +388,18 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                     .thenCompose(
                             terminal ->
                                     terminal instanceof ZLinkActorJoinOutcome.Relayed relayed
-                                            ? finishRelayedCompletion(operationId, relayed)
+                                            ? finishRelayedCompletion(
+                                                    operationId, relayed, barrierTurn)
                                             : notifyCompletion(
-                                                    (ZLinkActorJoinCompletion) terminal));
+                                                    (ZLinkActorJoinCompletion) terminal,
+                                                    barrierTurn));
         }
     }
 
     private CompletionStage<Void> finishRelayedCompletion(
-            ZLinkActorJoinOperationId operationId, ZLinkActorJoinOutcome.Relayed relayed) {
+            ZLinkActorJoinOperationId operationId,
+            ZLinkActorJoinOutcome.Relayed relayed,
+            ZLinkActorCallbackTurn barrierTurn) {
         return ZLinkSerialExecutionQueue.yieldCurrent(relayed.sourceCleanup())
                 .exceptionallyCompose(
                         failure -> {
@@ -393,7 +407,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                     instanceof ZLinkAuthorityUnsettledAtStopException unsettled) {
                                 return notifyCompletion(
                                         new ZLinkActorJoinCompletion.Failed(
-                                                operationId, unsettled.kind()));
+                                                operationId, unsettled.kind()),
+                                        barrierTurn);
                             }
                             return CompletableFuture.failedFuture(failure);
                         });
@@ -416,8 +431,10 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                 : now + timeoutNanos;
     }
 
-    private CompletionStage<Void> notifyCompletion(ZLinkActorJoinCompletion completion) {
-        return services.actors().deliverActorJoinCompletion(context, completion);
+    private CompletionStage<Void> notifyCompletion(
+            ZLinkActorJoinCompletion completion, ZLinkActorCallbackTurn barrierTurn) {
+        return barrierTurn.run(
+                () -> services.actors().deliverActorJoinCompletion(context, completion));
     }
 
     static ZLinkActorJoinOperationId newOperationId() {

@@ -50,29 +50,11 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "../support/store_location_resolver_repository_fixture.hpp"
 #include "../support/store_location_resolver_user_spot_fixture.hpp"
-
-namespace zlink::framework::runtime
-{
-struct auto_connect_cache_test_access_t
-{
-    static std::chrono::steady_clock::time_point
-    cache_expiry (store_location_resolvers_t &resolver,
-                  std::string key,
-                  spot_address_t address,
-                  std::chrono::steady_clock::time_point owner_admission_deadline)
-    {
-        const auto route_key = key;
-        resolver
-          .cache_ready_route (resolver._spot_routes, std::move (key), std::move (address),
-                              owner_admission_deadline)
-          .result ();
-        return resolver._spot_routes.at (route_key).expires_at;
-    }
-};
-} // namespace zlink::framework::runtime
+#include "../support/auto_connect_cache_test_access.hpp"
 
 namespace
 {
@@ -495,10 +477,13 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
 
     store.owner_read_count = 0;
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-once").result ().value ());
+    const auto cached_by = std::chrono::steady_clock::now ();
     EXPECT_EQ (1u, store.owner_read_count.load ());
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-once").result ().value ());
     EXPECT_EQ (1u, store.owner_read_count.load ());
-    std::this_thread::sleep_for (std::chrono::milliseconds (1100));
+    EXPECT_LE (zlink::framework::runtime::auto_connect_cache_test_access_t::expire_spot_route (
+                 resolvers, "spot-once"),
+               cached_by + options.route_cache_max_age);
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-once").result ().value ());
     EXPECT_EQ (2u, store.owner_read_count.load ());
 

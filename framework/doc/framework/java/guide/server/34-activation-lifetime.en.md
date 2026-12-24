@@ -65,16 +65,23 @@ or fail instead of creating a duplicate.
 | --- | --- |
 | First messages for the same id arrive at different nodes together | Only the node that secures creation rights creates the Spot. A request at a losing node ends with `Unavailable`, or retains its timeout if the original deadline has passed. Failure of a one-way send whose outbound admission has completed is recorded in diagnostics. |
 | Activation is in progress at the same target | Later operations join that activation. After `Ready`, they enter the queue in arrival order; activation failure follows their original completion contracts. A call whose resolver finds creation in progress also waits for activation. |
-| A `Ready` owner is forcibly stopped or its owner lease is invalid | A call with new-creation intent encountering an invalid owner lease follows [Location runtime §6.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas). A Disabled type satisfying the reclamation conditions creates a new incarnation after committed release. Ordinary calls do not reclaim authority. The new incarnation does not inherit previous state or accepted operations. |
+| A `Ready` owner is forcibly stopped or its owner lease is invalid | A call with new-creation intent encountering an invalid owner lease follows [Location runtime §6.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas). When the reclamation conditions are met, the ordinary creation procedure creates a new incarnation after committed release, whatever the relocation policy. Ordinary calls do not reclaim authority. The new incarnation does not inherit previous state or accepted operations. |
 | Location Store connection or mutation response is lost | The Framework confirms the mutation result before assuming success; it does not create another node's instance to process the operation. `storeFailureGrace`, the grace period retaining the existing node list, does not extend owner eligibility. A valid owner can process work until its admission deadline; after that, new message and timer callbacks and state changes are blocked. Completion and cleanup of already accepted work can continue. A request waiting for confirmation retains its original timeout, cancellation, and failure completion conditions. |
 | Planned relocation is in progress | The source finishes the current callback and stops starting new callbacks. Pending work and new messages are transferred and held at the target, which starts execution after restore and owner change commit. Depending on the failure boundary, the source is preserved or the operation fails; both nodes do not execute handlers together. [Relocation](37-relocation.en.md) explains the failure results. |
 
 `Missing` means there is no location record; only this state permits an Instance intent message to
 create a new instance. An existing `Ready` instance becomes `Missing` after explicit close completes
-its location release.
+its location release, or after its owner lease becomes invalid and it is released under the conditions in
+the table above.
 Recovery before `Ready` can resume within the same target lifecycle and can invoke the factory again
 with the same input. A reservation whose target lifecycle ends during creation becomes `Missing`
 after release. External store changes in a factory therefore need to account for repeated calls.
+
+If the process ends while the first message's handler is running, that message isn't run again. After
+the owner lease becomes invalid and the location is released, the next Instance intent message creates
+a new instance. A sender that used request receives a failure or timeout; a sender that used send isn't
+told. The handler may have run partway, so the application is responsible for keeping a resend from
+taking effect twice.
 
 Single activation after manually clearing the location store or losing location and generation
 records is outside this guarantee. That condition cannot be treated as normal close or owner
@@ -159,6 +166,23 @@ destroys an Actor. An Actor in a User Spot first returns to the Entry Spot befor
 
 The destroy call takes the current instance and does not run membership callbacks again. It clears
 the Framework's registration record and the bound session route.
+
+**A destroy call returns once the Actor is recorded as being destroyed.** The Entry Spot context's call and the Actor
+manager's `destroy` are the same, wherever you call them. From then on the Actor takes no new messages. The call does not wait for the remaining cleanup: finishing
+the work in progress, detaching the session, and deleting the record. If you called it in a callback, handler, or timer,
+the cleanup continues after that ends.
+
+If what comes after the cleanup is creating the Actor with the same ID again, do not wait for the cleanup yourself. Call
+`getOrCreate` outside that callback, handler, or timer; `getOrCreate` waits for the cleanup.
+
+So keep to two rules.
+
+- **When a callback, handler, or timer destroyed an Actor, do not create the same ID again there.** It is still being destroyed, so `create`
+  fails at once with `AlreadyExists` and `getOrCreate` with `InvalidOperation`. Create it with `getOrCreate` after
+  that callback, handler, or timer ends, for example when the client enters again. If the cleanup is not done yet,
+  `create` fails with `AlreadyExists`.
+- **Do not read the return of the call as "the cleanup is done".** If the Actor cannot be recorded as being destroyed,
+  the call fails with that error, but a failure in the remaining cleanup is not visible there.
 
 ## 4. User Spot — Created by the Application
 

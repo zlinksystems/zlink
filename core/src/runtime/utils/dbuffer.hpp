@@ -140,6 +140,18 @@ template <> class dbuffer_t<msg_t>
         return published;
     }
 
+    //  Inspects the frames that remain of the record being read. That record
+    //  belongs to the reader, so the writer can no longer replace it.
+    bool visit_started (bool (*fn_) (const msg_t &, void *), void *userdata_)
+    {
+        if (!_started)
+            return false;
+        for (size_t i = _started->read_pos; i != _started->size; ++i)
+            if (!(*fn_) (_started->frames ()[i], userdata_))
+                return true;
+        return false;
+    }
+
     ypipe_read_result_t
     read_if (msg_t *value_, bool (*fn_) (const msg_t &, void *), void *userdata_,
              bool *batch_exhausted_ = NULL)

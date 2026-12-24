@@ -43,14 +43,6 @@ final class ZLinkActorFrozenFollowHopTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"0", "8"})
-    void doesNotExposeReceivedHopAsApplicationMetadata(String value) {
-        assertEquals(
-                Map.of(),
-                ZLinkServiceFrozenRecordCodec.decodeActor(receivedRecord(value)).metadata());
-    }
-
-    @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7, 8})
     void restoresReceivedHopWithoutExposingInternalMetadata(int hop) {
         var decoded =

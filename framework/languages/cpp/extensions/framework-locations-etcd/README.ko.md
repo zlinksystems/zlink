@@ -52,6 +52,7 @@ etcd v3.6.16을 별도 instance로 실행하며 `--client-cert-auth`, CA·server
 시험은 `cpp-capability` namespace의 고정 key 두 개를 생성·삭제하므로 전용 instance를 사용한다.
 
 ```sh
+export ZLINK_CPP_SOURCE_ROOT=<저장소>/framework/languages/cpp
 export ZLINK_ETCD_SECURE_ENDPOINT=https://localhost:2379
 export ZLINK_ETCD_ROOT_PASSWORD=your-test-root-password
 <build-dir>/test_cpp_framework_locations_etcd \

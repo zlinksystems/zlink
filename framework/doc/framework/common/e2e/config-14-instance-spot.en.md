@@ -127,33 +127,37 @@ another Spot's processing.
 Priority: `P0`
 
 If a Ready owner terminates, the Framework does not automatically pick another node as the new owner
-or create a new incarnation of the same ID. A new request cannot be used until the Application has
-explicitly completed Close and re-create.
+or create a new incarnation of the same ID. A new incarnation is created only when a
+message with Instance intent arrives.
 
-**Verification question:** After the previous owner terminates, do both single and concurrent
-requests each end in bounded `Unavailable` without running on another owner?
+**Verification question:** After the previous owner terminates, do single and concurrent requests
+without Instance intent each end in bounded `Unavailable` without running on another owner? Is a request with
+Instance intent processed in a new incarnation after the release?
 
 - Starting condition: The Spot is Ready on owner A, and domain state is stored in the external
-  store. Another node, B, provides the same type but is not this Spot's owner. The type's
-  relocation policy isn't `Disabled` (it isn't subject to the
-  [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release).
+  store. Another node, B, provides the same type but is not this Spot's owner.
 - Procedure: Crash A and wait until public liveness/owner-lease status becomes invalid. In fresh
-  fixtures, send one single-caller request and then two concurrent requests from separate callers.
+  fixtures, send one single-caller request and then two concurrent requests from separate callers, all without
+  Instance intent. Then send a request with Instance intent. The release wait starts when the releasing
+  node first reads the lease as invalid, so while the result is `Unavailable`, send a new request until that time
+  has passed.
   Whether the Location Store authority record is automatically deleted is not judged in this
   scenario.
-- Verification: The single request and both concurrent requests each end exactly once in
-  `Unavailable`. Neither A nor B has handler/factory evidence for any operation ID, and the Framework
-  does not automatically create a new generation. Explicit recreate and rebind are confirmed
+- Verification: The single request and both concurrent requests without Instance intent each end exactly once in
+  `Unavailable`. Neither A nor B has handler/factory evidence for those operation IDs, and the Framework does not
+  automatically create a new generation. The successful request with Instance intent is processed once in a new
+  `ObjectGeneration` after the [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release,
+  without the previous incarnation's state. The result is the same for every relocation policy. Explicit recreate and rebind are confirmed
   separately in `IS-E2E-08` and application recovery scenarios.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 
-#### IS-E2E-06 A Creating-Owner Crash Respects The Same Generation's Recovery Boundary
+#### IS-E2E-06 A New Activation Starts After A Creating-Owner Crash
 
 Priority: `P0`
 
-If the owner terminates before the Spot that will process the first request has become `Ready`, the
-Framework can either keep using the same generation's creation record or cancel it exactly. This
-recovery differs from Ready-owner failover.
+If the owner terminates before the Spot that will process the first request has become `Ready`, the restarted
+process is a different execution and doesn't take over that creation. The Framework releases the reservation,
+and the next request starts a new activation.
 
 **Verification question:** Does an owner crash mid-factory end the existing request exactly once,
 with follow-up requests not mixing with a different generation or a stale owner?
@@ -161,9 +165,8 @@ with follow-up requests not mixing with a different generation or a stale owner?
 - Starting condition: The factory waits on an application gate.
 - Procedure: The first request is started, factory entry is confirmed, and the owner is crashed.
   After the previous call's terminal, a new request is sent.
-- Verification: The previous request ends exactly once, in either success or a formal failure. If
-  the same generation's recovery continues, the follow-up request joins that activation; if the
-  creation is canceled and becomes `Missing`, a new activation starts then. There must be no stale
+- Verification: The previous request ends exactly once, in a failure or timeout, and its handler does not run. After the
+  reservation is released and becomes `Missing`, the follow-up request starts a new activation. There must be no stale
   owner's handler evidence or generation mixing.
 - Contract basis: [Location Runtime](../spec/server/05-location-relocation/01-location-runtime.en.md) and
   [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
@@ -216,10 +219,9 @@ has not recreated it. This scenario has no automatically created current owner.
 without the stale owner processing it?
 
 - Starting condition: The Spot is Ready on A; A is paused, and public owner lease is invalidated. B
-  provides the same type but does not automatically own this Spot. The type's relocation policy
-  isn't `Disabled`.
-- Procedure: A is resumed, and a request with a unique operation ID and a timer-observation request
-  are sent.
+  provides the same type but does not automatically own this Spot.
+- Procedure: A is resumed, and a request with a unique operation ID and a timer-observation request, both
+  without Instance intent, are sent.
 - Verification: The request ends in `Unavailable`, with no new handler/timer evidence on either A or
   B.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
@@ -320,7 +322,7 @@ failure that lets it tell the cause apart.
 terminal?
 
 - Starting condition: A no-type topology and a zero-capacity topology are each prepared as separate
-  runs.
+  runs. The Spot ID is Missing in the public lookup.
 - Procedure: The same shape of cold request and send are called in each topology.
 - Verification: The request and send each return the terminal matching their condition, with no
   factory/handler evidence.
@@ -602,19 +604,21 @@ final owner?
 Priority: `P0`
 
 Even if the process terminates during a cold activation, the next request must not wait forever or
-duplicate-process the same first operation. Before creation becomes `Ready`, the same generation's
-recovery can either continue or be canceled exactly.
+duplicate-process the same first operation. If only the source terminates before creation becomes
+`Ready`, the target continues the creation; if the target terminates, the reservation is released.
 
 **Verification question:** After a source or target crash, does the existing call end in exactly one
 terminal, with a follow-up call handled within the same-generation-recovery or explicit-new-activation
 boundary?
 
-- Starting condition: The pre-source-call and target-factory-entry points can be crashed separately.
-- Procedure: The two boundaries are crashed in separate runs, and after the existing call's terminal,
-  a follow-up request is sent.
-- Verification: Each existing call ends in exactly one reply or failure. If the same generation's
-  recovery continues, the follow-up request joins that activation; if the creation is canceled and
-  becomes `Missing`, the next call starts a new activation. A Ready-owner crash is not interpreted as
+- Starting condition: The target's factory waits on an application gate. A node that isn't crashed sends the
+  follow-up request.
+- Procedure: After factory entry is confirmed, only the source or only the target is crashed, in separate runs. In
+  the source run, the follow-up request is sent while the gate is still closed, and the gate is opened after that.
+  In the target run, it is sent after the existing call's terminal.
+- Verification: In the run where only the source terminates, the follow-up request joins the target's activation in
+  progress and is processed once. In the run where the target terminates, the existing call ends in one failure or
+  timeout, and the next call starts a new activation after the reservation is released and becomes `Missing`. A Ready-owner crash is not interpreted as
   automatic handling by another owner, and every operation ID's processed count is at most one.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 
@@ -651,9 +655,8 @@ payload, respecting the recovery boundary?
   confirmed. The target role is restarted, and a public Instance-intent request with payload B is
   sent to the same Spot ID. Public resolve and factory/handler application evidence are collected
   together.
-- Verification: If the same generation's recovery continues, A is processed exactly once at the
-  recovery root, followed by B; if the first activation is canceled and public resolve does not
-  return a Ready object, only B is processed in a new activation. A and B payloads must not merge,
+- Verification: The restarted target is a different execution, so it does not take over A's activation. After
+  the reservation is released, only B is processed in a new activation, and A's handler does not run. A and B payloads must not merge,
   and stale A must not be used in the new operation's reply instead of B.
 - Contract basis: [Location Runtime](../spec/server/05-location-relocation/01-location-runtime.en.md)
 
@@ -671,18 +674,19 @@ another owner's handler running?
   handler starting is widened with an application gate. The owner is already Ready.
 - Procedure: First and follow-up requests are sent, then the owner is crashed and restarted within
   the gate window. No application recreate is run.
-- Verification: Each caller receives exactly one terminal, with no other owner's handler/factory
-  evidence after the crash. Subsequent messaging ends in `Unavailable` until an explicit Close and
-  recreate.
+- Verification: Each caller receives exactly one terminal, and no handler/factory evidence of the messages sent
+  before the crash appears on the restarted node or on another owner. Later messages without Instance
+  intent end in `Unavailable`. A new Instance-intent message
+  is processed in a new `ObjectGeneration` after lease expiry and the release wait.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 
 #### IS-E2E-36 First-Handler Terminal Recovery
 
 Priority: `P0`
 
-If the owner terminates while the first handler has started, it cannot be assumed the Framework will
-necessarily re-run the same operation. However, it must not duplicate-run it on another owner or
-leave the call hanging indefinitely.
+If the owner terminates while the first handler has started, the Framework does not run the same operation
+again, neither on the restarted node nor on another owner. It must not leave the call hanging indefinitely
+either.
 
 **Verification question:** Across a crash before and after the handler starts, does the caller get
 exactly one terminal with no automatic replay on another owner?
@@ -692,8 +696,8 @@ exactly one terminal with no automatic replay on another owner?
 - Procedure: Crashes are run in separate runs, right before and right after handler entry, and the
   caller's and follow-up request results are confirmed.
 - Verification: Each caller ends in exactly one reply or failure. Each operation ID's domain commit
-  happens at most once, and no other owner's handler has that ID. Follow-up requests end in
-  `Unavailable` until an explicit recreate/rebind.
+  happens at most once, and neither the restarted node's nor another owner's handler has that ID. Follow-up
+  requests have the same result as in IS-E2E-35.
 - Contract basis: [Framework Error Model](../spec/server/00-foundation/07-framework-error-model.en.md)
 
 ## 4. Reference Sample Verification

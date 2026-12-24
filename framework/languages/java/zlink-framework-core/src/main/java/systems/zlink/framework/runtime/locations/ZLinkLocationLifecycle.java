@@ -55,6 +55,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
         return executionAsync(
                 actorId,
                 steady,
+                () -> false,
                 apply,
                 parent,
                 () ->
@@ -65,12 +66,14 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
     public ZLinkLocationRuntime.Execution executionAsync(
             String actorId,
             java.util.function.BooleanSupplier steady,
+            java.util.function.BooleanSupplier relocating,
             java.util.function.Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
             java.util.function.Supplier<String> parent,
             java.util.function.Supplier<CompletionStage<Void>> cleanup) {
         return runtime.executionAsync(
                 () -> actors.containsKey(actorId) ? ZLinkAuthorityKeyCodec.actor(actorId) : null,
                 steady,
+                relocating,
                 apply,
                 parent,
                 cleanup);
@@ -363,7 +366,8 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                 .thenCompose(
                         written -> {
                             if (written instanceof ZLinkAuthorityStored stored)
-                                return runtime.confirmAuthority(actorKey, stored);
+                                return runtime.recordAuthorityWrite(
+                                        actorKey, () -> stored.snapshot(actorKey));
                             String message =
                                     "Actor Spot join authority CAS conflicted: " + actor.actorId();
                             if (written instanceof ZLinkAuthorityConflict conflict) {
@@ -430,6 +434,10 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
         return store.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation);
     }
 
+    public CompletionStage<Boolean> hasLiveOwner(ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.hasLiveOwner(store);
+    }
+
     public CompletionStage<Boolean> releaseEndedActorClosing(
             String actorId, ZLinkAuthoritySnapshot expected, ZLinkStoreCancellation cancellation) {
         return store.releaseEndedReservation(
@@ -482,11 +490,14 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                             new ZLinkAuthorityExpectFound(snapshot.storeVersion()),
                                             new ZLinkAuthorityPut(closing),
                                             NEVER_CANCEL)
-                                    .thenAccept(
+                                    .thenCompose(
                                             result -> {
-                                                if (!(result instanceof ZLinkAuthorityStored)) {
+                                                if (!(result
+                                                        instanceof ZLinkAuthorityStored stored)) {
                                                     throw actorAuthorityChanged(expected);
                                                 }
+                                                return runtime.recordAuthorityWrite(
+                                                        key, () -> stored.snapshot(key));
                                             });
                         });
     }

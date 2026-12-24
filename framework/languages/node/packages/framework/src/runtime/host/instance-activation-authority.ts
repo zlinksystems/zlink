@@ -39,6 +39,7 @@ import type {
 } from '../foundation/service-stateful-wire-codec';
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
 
 import {
@@ -67,8 +68,39 @@ export interface ZLinkInstanceActivationAuthorityOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
     target: ServiceInstanceActivationTarget,
-    route: ServiceInstanceRouteFence
+    route: ServiceInstanceRouteFence,
+    authority: ZLinkAuthoritySnapshot
   ) => void;
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
+}
+
+/**
+ * Location runtime §6.1: deletes the first message that a released Instance Spot record kept, once
+ * the Store says that this incarnation is gone. Nobody waits for it, because a request and the
+ * lease renewal start it: a message that stays ends with its retention.
+ */
+export function deleteReleasedMessage(
+  store: Pick<ZLinkAuthorityStore, 'readAuthority'>,
+  relocationStore: ZLinkRelocationStore | undefined,
+  key: ZLinkAuthorityKey,
+  released: ZLinkAuthoritySnapshot
+): void {
+  const reference = storedMessageReference(released);
+  if (reference === undefined || relocationStore === undefined) return;
+  void (async () => {
+    const current = await store.readAuthority(key);
+    if (current.kind === 'snapshot' && current.objectGeneration === released.objectGeneration)
+      return;
+    await relocationStore.delete(relocationBlobReference(reference));
+  })().catch(() => undefined);
+}
+
+function storedMessageReference(authority: ZLinkAuthoritySnapshot): string | undefined {
+  if (authority.allocation.objectKind !== 'instance_spot') return undefined;
+  return (
+    authority.pendingCreation?.requestContentReference ??
+    decodeServiceInstanceAuthorityPayload(authority.payload)?.activationRecovery?.reference
+  );
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
@@ -87,7 +119,15 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (current.kind !== 'snapshot') return { kind: 'missing' };
     const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
+    const owner = this.options.owner();
+    // §6.1: a record of an ended token is released. No message joins its activation, and nobody
+    // handles the message that it stored.
+    const ownsRecord =
+      owner !== undefined &&
+      current.ownerId === owner.ownerId &&
+      current.ownerLeaseGeneration === owner.leaseGeneration;
     if (
+      ownsRecord &&
       ready?.state === 'ready' &&
       resolved.kind === 'ready' &&
       acceptsLocal?.(resolved.route) === true
@@ -95,13 +135,13 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       return resolved;
     }
     if (
+      ownsRecord &&
       activation !== undefined &&
       current.allocation.objectKind === 'instance_spot' &&
       routingIdsEqual(current.allocation.descriptor.rid, target.targetNodeRid) &&
       current.allocation.descriptorLifecycleGeneration === target.targetNodeGeneration
     ) {
-      const reference =
-        current.pendingCreation?.requestContentReference ?? ready?.activationRecovery?.reference;
+      const reference = storedMessageReference(current);
       if (reference !== undefined) {
         const root = await this.options.relocationStore?.read(relocationBlobReference(reference));
         if (root?.kind !== 'found') {
@@ -130,8 +170,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
 
     if (
       instanceIntent === true &&
-      current.allocation.state === 'active' &&
-      ready?.state === 'ready'
+      (current.allocation.state === 'reserved' || ready?.state === 'ready')
     ) {
       if (
         current.allocation.objectKind !== 'instance_spot' ||
@@ -148,15 +187,13 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         undefined,
         {
           key: { kind: 'instance_spot', globalId: target.targetSpotId },
-          intent: { stableType: target.stableType },
-          target: {
-            meshName: this.options.meshName,
-            nodeRid: target.targetNodeRid,
-            nodeLifecycleGeneration: target.targetNodeGeneration
-          }
+          intent: { stableType: target.stableType }
         }
       );
-      if (released === true) return { kind: 'missing' };
+      if (released === true) {
+        deleteReleasedMessage(this.options.store, this.options.relocationStore, key, current);
+        return { kind: 'missing' };
+      }
       const refreshed = await this.options.store.readAuthority(key);
       return refreshed.kind === 'snapshot'
         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
@@ -196,9 +233,11 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       storedRead.kind !== 'found' ||
       Buffer.compare(storedRead.bytes, requestBytes) !== 0
     ) {
-      await this.deleteOrphan(stored.reference);
+      this.deleteOrphan(stored.reference);
       throw new Error('Relocation Store returned an invalid creation request receipt.');
     }
+    // The callback changes it, which control flow analysis does not see.
+    let reserving = false as boolean;
     let reserved: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>>;
     try {
       reserved = await this.options.store.reserve(
@@ -234,14 +273,34 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
               stableType: target.stableType,
               count: 1
             }
+          },
+          onReserving: () => {
+            reserving = true;
           }
         },
         undefined,
         activation.deadlineUnixMs
       );
     } catch (error) {
-      await this.deleteOrphan(stored.reference);
-      throw error;
+      // §10: once the write was sent, the Store is read again instead of guessing. The reference is
+      // this call's own, so a record that carries it is the reservation of this call. While no
+      // record is there, the write may still arrive: retention owns the message then.
+      const current = reserving
+        ? await this.options.store
+            .readAuthority(authorityKey(target.targetSpotId))
+            .catch(() => undefined)
+        : undefined;
+      const made = current?.kind === 'snapshot' ? current : undefined;
+      const named = made !== undefined && storedMessageReference(made) === stored.reference.value;
+      if (!named || made.pendingCreation === undefined) {
+        if (!reserving || (made !== undefined && !named)) this.deleteOrphan(stored.reference);
+        throw error;
+      }
+      reserved = {
+        kind: 'reserved',
+        reservationId: made.pendingCreation.reservationId,
+        creating: made
+      };
     }
     if (reserved.kind !== 'reserved') {
       const conflictReason =
@@ -259,7 +318,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         target.stableType,
         conflictReason
       );
-      await this.deleteOrphan(stored.reference);
+      this.deleteOrphan(stored.reference);
       if (reserved.kind === 'typeMismatch') {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
@@ -392,7 +451,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
       this.pending.delete(reservation.token);
       const route = routeFromSnapshot(result.ready);
-      this.options.onReady?.(target, route);
+      this.options.onReady?.(target, route, result.ready);
       return { kind: 'committed', route };
     }
     const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
@@ -434,28 +493,24 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
     let completed = current;
     if (recovery.replayCursor < recovery.inboxSequence) {
-      const cursorStored = await this.options.store.compareExchangeAuthority(
-        key,
-        current.storeVersion,
-        {
-          kind: 'put',
-          generationTransition: 'preserve',
-          payload: encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
-            stableType: decoded.stableType,
-            spotId: decoded.spotId,
-            ownerId: decoded.ownerId,
-            ownerLeaseGeneration: decoded.ownerLeaseGeneration,
-            ownerMeshName: decoded.ownerMeshName,
-            ownerNodeRid: decoded.ownerNodeRid,
-            ownerNodeGeneration: decoded.ownerNodeGeneration,
-            activationRecovery: {
-              ...recovery,
-              replayCursor: recovery.inboxSequence
-            }
-          })
-        }
-      );
+      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: encodeServiceInstanceAuthorityPayload({
+          state: 'ready',
+          stableType: decoded.stableType,
+          spotId: decoded.spotId,
+          ownerId: decoded.ownerId,
+          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
+          ownerMeshName: decoded.ownerMeshName,
+          ownerNodeRid: decoded.ownerNodeRid,
+          ownerNodeGeneration: decoded.ownerNodeGeneration,
+          activationRecovery: {
+            ...recovery,
+            replayCursor: recovery.inboxSequence
+          }
+        })
+      });
       if (cursorStored.kind !== 'stored') {
         throw new Error(
           `Instance activation terminal completion record failed: ${cursorStored.kind}.`
@@ -473,7 +528,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     ) {
       throw new Error('Instance activation terminal completion was not durably recorded.');
     }
-    const stored = await this.options.store.compareExchangeAuthority(key, completed.storeVersion, {
+    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
       payload: encodeServiceInstanceAuthorityPayload({
@@ -490,9 +545,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (stored.kind !== 'stored') {
       throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
     }
-    await this.deleteOrphan(relocationBlobReference(recovery.reference));
-    const { kind: _, ...snapshot } = stored;
-    return routeFromSnapshot({ kind: 'snapshot', ...snapshot });
+    this.deleteOrphan(relocationBlobReference(recovery.reference));
+    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
   }
 
   async abort(
@@ -514,10 +568,19 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     });
     if (result.kind === 'aborted' || result.kind === 'alreadyAborted') {
       this.pending.delete(reservation.token);
-      await this.deleteOrphan(pending.requestReference);
+      this.deleteOrphan(pending.requestReference);
     } else {
       throw new Error(`Instance activation abort failed: ${result.kind}.`);
     }
+  }
+
+  private writeOwnedAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+    return (
+      this.options.writeAuthority?.(...write) ??
+      this.options.store.compareExchangeAuthority(...write)
+    );
   }
 
   private requireOwner(): ZLinkLocationOwnerToken {
@@ -526,13 +589,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     return owner;
   }
 
-  private async deleteOrphan(reference: ZLinkBlobReference): Promise<void> {
-    try {
-      await this.options.relocationStore?.delete(reference);
-    } catch {
-      // No authority publishes this root. Retention owns cleanup when
-      // best-effort deletion fails.
-    }
+  /** No authority names this message. Nobody waits for its deletion: what stays ends with retention. */
+  private deleteOrphan(reference: ZLinkBlobReference): void {
+    void (async () => this.options.relocationStore?.delete(reference))().catch(() => undefined);
   }
 
   private requirePending(reservation: ServiceInstanceActivationReservation): PendingReservation {

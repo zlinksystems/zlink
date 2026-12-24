@@ -79,11 +79,15 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
+        <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
+        <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
         <Compile Include="Support/FailureTimeline.cs"/>
         <Compile Include="Support/MessageTestAssertions.cs"/>
+        <Compile Include="Support/StopDeadlineExpiry.cs"/>
         <Compile Include="Support/TestClock.cs"/>
         <Compile Include="Support/TestTimeouts.cs"/>
         <Compile Include="Runtime/MessageWrapperLifetimeTests.cs"/>
@@ -109,6 +113,7 @@
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
+        <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
         <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
@@ -118,6 +123,8 @@
         <Compile Include="Runtime/SpotWideTargetAdmissionTests.cs"/>
         <Compile Include="Runtime/SpotWideTargetSpotAdmissionTests.cs"/>
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
+        <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
+        <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
@@ -212,6 +219,7 @@
         <Compile Include="Runtime/ClientServerLateServerStartTests.cs"/>
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
+        <Compile Include="Runtime/ClientServerSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
@@ -221,6 +229,7 @@
         <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
+        <Compile Include="Runtime/MessagePackCodecReentrancyTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/DrainCoordinatorTests.cs"/>
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
@@ -280,6 +289,7 @@
         <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
         <Compile Include="Runtime/InMemoryLocationCreationContentionTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.cs"/>
+        <Compile Include="Runtime/LocationLifecycleTests.ActorIncarnation.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
@@ -346,6 +356,7 @@
         <Compile Include="Runtime/SerialExecutionQueueBenchmarkTests.cs"/>
         <Compile Include="Runtime/SerialExecutorLayerContractTests.cs"/>
         <Compile Include="Runtime/SerialExecutorTests.cs"/>
+        <Compile Include="Runtime/HeldWorkResumeTests.cs"/>
         <Compile Include="Runtime/PausedSerialExecutionTests.cs"/>
         <Compile Include="Runtime/ServiceRuntimeFoundationTests.cs"/>
         <Compile Include="Runtime/ZLinkObservationQueueTests.cs"/>
@@ -374,6 +385,7 @@
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.cs"/>
         <Compile Include="Runtime/StreamByteStreamUnreliableTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.PacketOrder.cs"/>
         <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueWireTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueFixtureTests.cs"/>
@@ -468,6 +480,7 @@
         <Compile Include="Runtime/WeightContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Runtime/PublicContractSnapshot.cs"/>
     </ItemGroup>
 </Project>

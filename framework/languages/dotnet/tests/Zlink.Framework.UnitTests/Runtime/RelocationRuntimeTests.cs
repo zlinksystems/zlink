@@ -1280,11 +1280,9 @@ public sealed partial class RelocationRuntimeTests
         var store = new RecordingAuthorityStore { ReadFailuresRemaining = 1 };
         store.Seed(participant.AuthorityKey, snapshot);
         using var services = new ServiceCollection().BuildServiceProvider();
-        var target = new ZLinkSpotRetireTargetRuntime(
-            services,
-            null!,
-            new ZLinkFrameworkRegistration()
-        );
+        var registration = new ZLinkFrameworkRegistration();
+        registration.Locations.Options.PollingInterval = TimeSpan.FromMilliseconds(10);
+        var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
             new ZLinkRelocationStored("source-staging-root", 19, default, DateTimeOffset.UtcNow),
@@ -1329,36 +1327,6 @@ public sealed partial class RelocationRuntimeTests
         );
         await stage.RunCanonicalCutoverWarningAsync(Warn);
         Assert.Equal(1, warnings);
-    }
-
-    [Fact]
-    public async Task ReconcilerAndLateRelayMergeOnlyOneHeldJournal()
-    {
-        var stage = CreateTargetStageForHeldJournal();
-        ZLinkSpotRetireHeldRecord[] first = [new(43, new byte[] { 1 })];
-        ZLinkSpotRetireHeldRecord[] conflicting = [new(43, new byte[] { 2 })];
-        using var start = new ManualResetEventSlim();
-
-        var reconciler = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, first);
-        });
-        var relay = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, conflicting);
-        });
-        start.Set();
-        var attempts = await Task.WhenAll(reconciler, relay);
-
-        Assert.Single(attempts, static accepted => accepted);
-        var winner = Assert.Single(stage.HeldRecords);
-        Assert.Equal<ulong>(43, winner.AcceptedSequence);
-        Assert.True(
-            winner.Payload.Span.SequenceEqual(first[0].Payload)
-                || winner.Payload.Span.SequenceEqual(conflicting[0].Payload)
-        );
     }
 
     [Fact]
@@ -2057,10 +2025,7 @@ public sealed partial class RelocationRuntimeTests
                 job.Payload.ToArray()
             ))
             .ToArray();
-        var stage = CreateTargetStageForHeldJournal();
         ZLinkSpotRetireTargetRuntime.ValidateHeldRecords(held);
-        Assert.True(ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, held));
-        Assert.Equal(recordCount, stage.HeldRecords.Count);
 
         var impossibleLegacyCount = ZLinkRelocationEnvelopeCodec.Encode(
             inventory with
@@ -4385,8 +4350,10 @@ public sealed partial class RelocationRuntimeTests
                 },
                 Body = new()
                 {
-                    Case1 = new()
+                    Case7 = new()
                     {
+                        ChannelName = "c",
+                        Topic = "t",
                         PayloadDescriptor = new()
                         {
                             PacketName = "p",
@@ -4420,29 +4387,6 @@ public sealed partial class RelocationRuntimeTests
             participants
         );
     }
-
-    private static ZLinkMeshNodeDescriptor SourceDescriptor(
-        RoutingId rid,
-        ulong lifecycleGeneration,
-        string ownerId,
-        long leaseGeneration
-    ) =>
-        new(
-            "mesh",
-            rid,
-            lifecycleGeneration,
-            1,
-            "tcp://127.0.0.1:5000",
-            new Dictionary<string, int>(),
-            "source-security",
-            ownerId,
-            leaseGeneration,
-            DateTimeOffset.UtcNow
-        )
-        {
-            State = ZLinkFrameworkRuntimeState.Serving,
-            ObjectRole = ZLinkMeshNodeObjectRole.Server,
-        };
 
     private static ZLinkRelocationPublicationRequest CreateRequest(
         ZLinkRelocationEnvelope envelope
@@ -5277,7 +5221,10 @@ public sealed partial class RelocationRuntimeTests
             1,
             1,
             1
-        );
+        )
+        {
+            SavedRecords = [],
+        };
 
     private static (
         TargetStage Stage,

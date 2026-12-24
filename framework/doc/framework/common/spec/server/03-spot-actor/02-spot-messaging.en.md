@@ -590,7 +590,8 @@ message.
 If a matching Spot isn't [Ready](../00-foundation/02-glossary.en.md#ready) yet, the framework keeps the
 message in that Spot's application queue and runs the handler after the Spot becomes Ready.
 If creation is rejected or fails, or that incarnation is discarded before Ready, the framework
-releases the message without running a handler.
+releases the message without running a handler. A Spot that is moving to another node follows
+[common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
 
 When delivering to multiple Spots on the same node, the payload isn't re-encoded or
 copied per Spot. Message data can't be changed while processing, and each queue
@@ -937,8 +938,8 @@ return values/errnos).
 - The source submits the activation envelope, including the first message, to the
   selected target without first recording itself as owner.
 
-The verification requirements for a Reserved authority's restoration after a
-process restart, durable inbox confirmation, and the Serving gate opening order are
+The verification requirements for cleaning up a Reserved authority after its process
+ends, restoration within the same execution, durable inbox confirmation, and the Serving gate opening order are
 owned by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 ### 8.3 Channel Calls Started from a Spot

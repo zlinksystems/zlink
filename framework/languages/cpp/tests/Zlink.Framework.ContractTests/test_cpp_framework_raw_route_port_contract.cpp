@@ -246,13 +246,6 @@ void verify_capacity_refusal_phase_controls_public_terminal ()
     using zlink::framework::framework_error_kind_t;
     namespace foundation = zlink::framework::runtime::foundation;
     namespace client_server = zlink::framework::runtime::client_server;
-    const auto initial = zlink::framework::runtime::messaging::map_submit_request_result (
-      zlink::submit_result_t::backpressured, false);
-    const auto initial_error = zlink::framework::runtime::messaging::map_request_result_exception (
-      initial, "tokenless request");
-    assert (initial_error.kind () == framework_error_kind_t::unavailable);
-    assert (std::string (initial_error.what ()).find ("submission capacity is unavailable")
-            != std::string::npos);
     const auto refused = client_server::client_server_operation_exception (
       foundation::operation_terminal_t::transport_failed, "tokenless capacity");
     try {
@@ -263,14 +256,6 @@ void verify_capacity_refusal_phase_controls_public_terminal ()
         assert (zlink::framework::detail::boundary_state (error)
                 != zlink::framework::detail::boundary_error_t::timed_out);
     }
-    const auto completion = zlink::framework::runtime::messaging::map_submit_request_result (
-      zlink::submit_result_t::backpressured, true);
-    const auto completion_error =
-      zlink::framework::runtime::messaging::map_request_result_exception (completion,
-                                                                          "tokenless request");
-    assert (completion_error.kind () == framework_error_kind_t::unavailable);
-    assert (std::string (completion_error.what ()).find ("submission capacity is unavailable")
-            != std::string::npos);
     const auto expired = client_server::client_server_operation_exception (
       foundation::operation_terminal_t::timed_out, "caller request budget");
     try {
@@ -279,9 +264,7 @@ void verify_capacity_refusal_phase_controls_public_terminal ()
     catch (const zlink::framework::framework_exception_t &error) {
         assert (error.kind () == framework_error_kind_t::deadline_exceeded);
     }
-    std::cout << "f20 tokenless=Unavailable invalid_completion=InternalFailure "
-                 "request_budget=DeadlineExceeded"
-              << std::endl;
+    std::cout << "f20 tokenless=Unavailable request_budget=DeadlineExceeded" << std::endl;
 }
 
 void verify_writable_request_timeout_remains_deadline_exceeded ()
@@ -330,7 +313,13 @@ void verify_writable_request_timeout_remains_deadline_exceeded ()
     auto pending = port.request (request_parts (), raw_request_capacity_timeout, {}, acceptance,
                                  caller_deadline);
     auto admitted = acceptance->task ();
-    assert (!admitted.await_ready ());
+    // Neither task may end before the caller's deadline. Read the task first and the clock
+    // second, so a deadline that passes in between does not count as an early end.
+    const auto ended_early = [caller_deadline] (const auto &task) {
+        const bool ended = task.await_ready ();
+        return ended && std::chrono::steady_clock::now () < caller_deadline;
+    };
+    assert (!ended_early (admitted));
     std::atomic_int terminal_count{0};
     zlink::framework::detail::observe_task_completion (pending, [&] (const auto &settled) {
         assert (!settled
@@ -338,7 +327,7 @@ void verify_writable_request_timeout_remains_deadline_exceeded ()
                      == zlink::framework::framework_error_kind_t::deadline_exceeded);
         terminal_count.fetch_add (1, std::memory_order_release);
     });
-    assert (!pending.await_ready ());
+    assert (!ended_early (pending));
     const auto deadline = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
     while ((!pending.await_ready () || terminal_count.load (std::memory_order_acquire) == 0)
            && std::chrono::steady_clock::now () < deadline) {

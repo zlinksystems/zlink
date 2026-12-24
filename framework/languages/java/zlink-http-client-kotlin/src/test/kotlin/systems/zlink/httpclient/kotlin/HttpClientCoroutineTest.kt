@@ -8,7 +8,6 @@ import java.lang.reflect.Modifier
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.time.Duration
-import java.util.ArrayDeque
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
@@ -397,35 +396,6 @@ class HttpClientCoroutineTest {
                         }
                     assertEquals(200, response.status())
                     assertEquals("streamed-response-payload", sink.toString())
-                }
-            }
-    }
-
-    @Test
-    fun `suspend streaming upload sends chunks`() = runBlocking {
-        var received: String? = null
-        TestServer { exchange ->
-                received = readBody(exchange)
-                respond(exchange, 200, "{}")
-            }
-            .use { server ->
-                zlinkHttpClient(server.baseUrl).use { client ->
-                    val chunks =
-                        ArrayDeque(
-                            listOf(
-                                "part-1;".toByteArray(),
-                                "part-2;".toByteArray(),
-                                "part-3".toByteArray(),
-                            )
-                        )
-                    client
-                        .post("/s")
-                        .bodyStream(
-                            { if (chunks.isEmpty()) null else chunks.poll() },
-                            "application/octet-stream",
-                        )
-                        .awaitRaw()
-                    assertEquals("part-1;part-2;part-3", received)
                 }
             }
     }

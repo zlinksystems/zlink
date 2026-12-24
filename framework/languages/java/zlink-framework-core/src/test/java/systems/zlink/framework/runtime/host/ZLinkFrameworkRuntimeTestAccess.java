@@ -27,6 +27,8 @@ import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -299,7 +301,7 @@ public final class ZLinkFrameworkRuntimeTestAccess {
     }
 
     public static long stopDeadlineNanos(ZLinkFrameworkRuntime runtime) {
-        return runtime.terminationDeadline.get().monotonicTime();
+        return runtime.hostStop.deadline().monotonicTime();
     }
 
     public static ZLinkStoreLocationResolvers discovery(ZLinkFrameworkRuntime runtime) {
@@ -405,6 +407,31 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime.renewOwnerLeaseOnce();
     }
 
+    /**
+     * Brings a started fixed RID host to Serving. Startup completes with the first claim recorded
+     * inside its MeshNode §3.3 release wait, so with a fencing margin of nanoseconds one renewal
+     * finishes the claim without waiting for the renew interval. Returns the host, or closes it
+     * when it does not get to Serving.
+     */
+    public static ZLinkFrameworkRuntime awaitServingByRenewal(ZLinkFrameworkRuntime runtime) {
+        try {
+            joinWithin(startupCompletion(runtime));
+            if (!runtime.isReady()) {
+                assertTrue(
+                        joinWithin(renewOwnerLeaseOnce(runtime)), "Owner lease renewal must apply");
+            }
+            assertTrue(runtime.isReady(), "Fixed RID host must be Serving after one renewal");
+            return runtime;
+        } catch (RuntimeException | Error failure) {
+            runtime.close();
+            throw failure;
+        }
+    }
+
+    private static <T> T joinWithin(CompletionStage<T> stage) {
+        return stage.toCompletableFuture().copy().orTimeout(30, TimeUnit.SECONDS).join();
+    }
+
     public static ZLinkFrameworkRuntime start(
             DefaultZLinkFrameworkOptions options,
             ZLinkBackendAdapterProvider backendProvider,
@@ -460,9 +487,13 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime;
     }
 
+    /** The Java STREAM backend needs its own MeshNode type, so it receives the undecorated node. */
     public static ZLinkBackendAdapterProvider withMeshNodeDecorator(
             ZLinkBackendAdapterProvider delegate,
             java.util.function.UnaryOperator<ZLinkInternalMeshNode> decorator) {
+        var undecorated =
+                Collections.synchronizedMap(
+                        new IdentityHashMap<ZLinkInternalMeshNode, ZLinkInternalMeshNode>());
         return new ZLinkBackendAdapterProvider() {
             @Override
             public ZLinkChannelBackendAdapter createChannelAdapter(
@@ -478,14 +509,21 @@ public final class ZLinkFrameworkRuntimeTestAccess {
             @Override
             public ZLinkMeshBackendAdapter createMeshAdapter(ZLinkBackendAdapterOptions options) {
                 ZLinkMeshBackendAdapter adapter = delegate.createMeshAdapter(options);
-                return (context, meshName) ->
-                        decorator.apply(adapter.createMeshNode(context, meshName));
+                return (context, meshName) -> {
+                    var node = adapter.createMeshNode(context, meshName);
+                    var decorated = decorator.apply(node);
+                    undecorated.put(decorated, node);
+                    return decorated;
+                };
             }
 
             @Override
             public ZLinkStreamBackendAdapter createStreamAdapter(
                     ZLinkBackendAdapterOptions options) {
-                return delegate.createStreamAdapter(options);
+                ZLinkStreamBackendAdapter adapter = delegate.createStreamAdapter(options);
+                return (context, meshNode) ->
+                        adapter.createStreamSocket(
+                                context, undecorated.getOrDefault(meshNode, meshNode));
             }
 
             @Override

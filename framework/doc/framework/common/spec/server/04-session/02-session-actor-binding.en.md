@@ -176,8 +176,8 @@ smaller than the previous value.
 **Lease replacement and fence copies within the same lifecycle.** During retained execution
 under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)
 in a Store communication outage, keep both existing binding-fence copies and exact-match checks.
-Recovery with a still-valid token resumes with the same fence after Location runtime §5.1's
-validation and renewal. Even after normal expiry, a new claim, and successful per-object
+Recovery with a still-valid token keeps the same fence, and a closed gate reopens after Location
+runtime §5.1's validation and renewal. Even after normal expiry, a new claim, and successful per-object
 token-replacement CAS, do not recreate bindings. When reopening its existing gate, the Actor
 owner updates its binding route's Actor lease token to the new token.
 
@@ -535,7 +535,7 @@ Whether the Actor gate is used is decided by one question: whether the callback 
 **If the Actor defines a bind notification callback, the Actor owner calls it once within the same Actor handler
 order that confirms the bind.** Its argument is the confirmed binding identity. The callback does not change the bind
 result. Because this bind calls a callback, it uses the Actor gate; without the callback it does not wait for the gate,
-as before. A bind that arrives after the Actor started its destroy in its own turn ends with the §12 result. The default
+as before. A bind that arrives after the Actor's destroy was accepted ends with the §12 result. The default
 implementation does nothing.
 
 The callback runs after the bind is confirmed, so its failure changes neither the bind result nor the incoming bind

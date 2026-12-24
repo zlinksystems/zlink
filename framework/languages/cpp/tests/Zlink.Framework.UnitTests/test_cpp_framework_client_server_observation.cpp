@@ -303,7 +303,7 @@ void verify_fanout_first_observation_is_complete ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     verify_zero_weight_target_stays_ready ();

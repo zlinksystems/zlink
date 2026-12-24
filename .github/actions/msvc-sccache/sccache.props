@@ -7,6 +7,7 @@
     <MultiProcCL>true</MultiProcCL>
     <EnforceProcessCountAcrossBuilds>true</EnforceProcessCountAcrossBuilds>
     <MultiProcMaxCount>2</MultiProcMaxCount>
+    <MultiProcMaxCount Condition="'$(BUILD_PARALLEL)' != ''">$(BUILD_PARALLEL)</MultiProcMaxCount>
     <TrackFileAccess>false</TrackFileAccess>
   </PropertyGroup>
   <!-- sccache cannot cache /Zi (shared PDB), so debug information stays in

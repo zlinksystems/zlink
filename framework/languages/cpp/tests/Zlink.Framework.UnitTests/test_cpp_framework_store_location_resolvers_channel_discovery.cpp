@@ -52,26 +52,7 @@
 #include <vector>
 #include "../support/store_location_resolver_repository_fixture.hpp"
 #include "../support/store_location_resolver_channel_fixture.hpp"
-
-namespace zlink::framework::runtime
-{
-struct location_auto_connect_test_access_t
-{
-    static std::vector<std::string>
-    desired_rids (std::shared_ptr<const live_location_reader_t::mesh_sources_t> sources)
-    {
-        location_auto_connect_host_service_t::loop_t local;
-        local.mesh_name = "mesh";
-        local.local_rid = zlink::routing_id_t::from ("local");
-        local.local_endpoint = "tcp://shared:1";
-        std::vector<std::string> rids;
-        for (const auto &[key, target] :
-             location_auto_connect_host_service_t::compute_desired (local, std::move (sources)))
-            rids.push_back (target.node_rid.to_string ());
-        return rids;
-    }
-};
-} // namespace zlink::framework::runtime
+#include "../support/location_auto_connect_test_access.hpp"
 
 namespace
 {

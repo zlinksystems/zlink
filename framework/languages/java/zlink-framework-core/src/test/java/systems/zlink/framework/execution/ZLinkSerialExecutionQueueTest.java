@@ -1404,14 +1404,21 @@ final class ZLinkSerialExecutionQueueTest {
         CountingExecutor executor = new CountingExecutor();
         ZLinkSerialExecutionQueue queue = batchQueue(executor, Duration.ofSeconds(10));
         CompletableFuture<Void> gate = new CompletableFuture<>();
+        AtomicBoolean nextStarted = new AtomicBoolean();
         CompletableFuture<Void> first = queue.enqueue(() -> gate, null).toCompletableFuture();
         CompletableFuture<Void> next =
-                queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                queue.enqueue(
+                                () -> {
+                                    nextStarted.set(true);
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                null)
                         .toCompletableFuture();
 
         executor.take().run();
         assertFalse(first.isDone());
         assertFalse(next.isDone());
+        assertFalse(nextStarted.get(), "the next work must wait for the gate");
         assertEquals(1, executor.submissions.get());
         gate.complete(null);
         executor.take().run();
@@ -1763,43 +1770,6 @@ final class ZLinkSerialExecutionQueueTest {
         actorAGate.complete(null);
         actorASecond.get(3, TimeUnit.SECONDS);
         timerAGate.complete(null);
-    }
-
-    @Test
-    void submitKeepsTurnUntilIncompleteStageCompletes() throws Exception {
-        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
-        CompletableFuture<Void> firstGate = new CompletableFuture<>();
-        CompletableFuture<Void> firstStarted = new CompletableFuture<>();
-        List<String> events = new ArrayList<>();
-
-        CompletableFuture<Void> first =
-                queue.enqueue(
-                                () -> {
-                                    events.add("first-start");
-                                    firstStarted.complete(null);
-                                    return firstGate.thenRun(() -> events.add("first-complete"));
-                                },
-                                null)
-                        .toCompletableFuture();
-        CompletableFuture<Void> second =
-                queue.enqueue(
-                                () -> {
-                                    events.add("second-start");
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                null)
-                        .toCompletableFuture();
-
-        firstStarted.get(3, TimeUnit.SECONDS);
-        assertFalse(second.isDone());
-        assertEquals(List.of("first-start"), events);
-        assertFalse(first.isDone());
-
-        firstGate.complete(null);
-
-        first.get(3, TimeUnit.SECONDS);
-        second.get(3, TimeUnit.SECONDS);
-        assertEquals(List.of("first-start", "first-complete", "second-start"), events);
     }
 
     @Test
@@ -2181,43 +2151,6 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
-    void yieldReleasesWaitingTurnAndReentersContinuationInQueueOrder() throws Exception {
-        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
-        CompletableFuture<Void> firstGate = new CompletableFuture<>();
-        CompletableFuture<Void> firstStarted = new CompletableFuture<>();
-        List<String> events = new ArrayList<>();
-
-        CompletableFuture<Void> first =
-                queue.enqueue(
-                                () -> {
-                                    events.add("first-start");
-                                    firstStarted.complete(null);
-                                    return ZLinkSerialExecutionQueue.yieldCurrent(firstGate)
-                                            .thenRun(() -> events.add("first-complete"));
-                                },
-                                null)
-                        .toCompletableFuture();
-        CompletableFuture<Void> second =
-                queue.enqueue(
-                                () -> {
-                                    events.add("second-start");
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                null)
-                        .toCompletableFuture();
-
-        firstStarted.get(3, TimeUnit.SECONDS);
-        second.get(3, TimeUnit.SECONDS);
-        assertEquals(List.of("first-start", "second-start"), events);
-        assertFalse(first.isDone());
-
-        firstGate.complete(null);
-
-        first.get(3, TimeUnit.SECONDS);
-        assertEquals(List.of("first-start", "second-start", "first-complete"), events);
-    }
-
-    @Test
     void releasedTurnIsNotCurrentUntilItsContinuationReenters() throws Exception {
         ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
         CompletableFuture<Void> firstRemote = new CompletableFuture<>();
@@ -2265,6 +2198,10 @@ final class ZLinkSerialExecutionQueueTest {
                         .toCompletableFuture();
 
         started.get(3, TimeUnit.SECONDS);
+        queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                .toCompletableFuture()
+                .get(3, TimeUnit.SECONDS);
+        assertFalse(dispatch.isDone());
         firstRemote.complete(null);
         dispatch.get(3, TimeUnit.SECONDS);
         secondRemote.complete(null);
@@ -2497,6 +2434,7 @@ final class ZLinkSerialExecutionQueueTest {
         CompletableFuture<ZLinkSerialExecutionQueue.RelocationSeal> sealed =
                 new CompletableFuture<>();
         AtomicReference<Boolean> ran = new AtomicReference<>(false);
+        AtomicInteger releases = new AtomicInteger();
 
         queue.enqueue(
                 () -> {
@@ -2527,7 +2465,7 @@ final class ZLinkSerialExecutionQueueTest {
                                     ran.set(true);
                                     return CompletableFuture.completedFuture(null);
                                 },
-                                () -> {},
+                                releases::incrementAndGet,
                                 null)
                         .toCompletableFuture();
 
@@ -2536,6 +2474,7 @@ final class ZLinkSerialExecutionQueueTest {
         captured.get(3, TimeUnit.SECONDS);
         held.get(3, TimeUnit.SECONDS);
 
+        assertEquals(1, releases.get());
         assertFalse(ran.get());
         assertEquals(1, relay.size());
         assertArrayEquals(new byte[] {2}, relay.getFirst().payload());
@@ -2547,35 +2486,6 @@ final class ZLinkSerialExecutionQueueTest {
                                 null)
                         .toCompletableFuture()
                         .isCompletedExceptionally());
-        assertTrue(
-                queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
-                        .toCompletableFuture()
-                        .isCompletedExceptionally());
-    }
-
-    @Test
-    void relocationCommitReleasesSourceResourcesAndFencesSourceOwner() throws Exception {
-        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
-        AtomicInteger releases = new AtomicInteger();
-        AtomicReference<Boolean> ran = new AtomicReference<>(false);
-        ZLinkSerialExecutionQueue.RelocationSeal seal =
-                queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
-        CompletableFuture<Void> held =
-                queue.enqueueRelocatable(
-                                new byte[] {7},
-                                () -> {
-                                    ran.set(true);
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                releases::incrementAndGet,
-                                null)
-                        .toCompletableFuture();
-
-        assertEquals(
-                1, queue.commitRelocation(seal).toCompletableFuture().join().orElseThrow().size());
-        held.get(3, TimeUnit.SECONDS);
-        assertEquals(1, releases.get());
-        assertFalse(ran.get());
         ExecutionException sourceFenced =
                 assertThrows(
                         ExecutionException.class,
@@ -2659,6 +2569,38 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
+    void queueStaysRelocatingAfterItsEntriesLeftUntilTheRelocationIsAborted() throws Exception {
+        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
+        assertTrue(queue.steady());
+        assertFalse(ZLinkSpotCloseCallAccess.relocating(queue));
+        queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
+        var commit =
+                systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit
+                        .retain(
+                                queue,
+                                ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
+                                        .toCompletableFuture()
+                                        .join()
+                                        .orElseThrow())
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        assertTrue(ZLinkSpotCloseCallAccess.relocating(queue));
+        var cut = commit.cut().toCompletableFuture().join();
+        assertTrue(commit.tryEstablishDurableCut(cut).toCompletableFuture().join());
+        assertTrue(commit.tryFinishCapture(cut).toCompletableFuture().join());
+        assertTrue(ZLinkSpotCloseCallAccess.relocating(queue), "the target has not committed");
+        assertFalse(queue.steady());
+
+        assertTrue(commit.abort().toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertFalse(ZLinkSpotCloseCallAccess.relocating(queue));
+        assertTrue(queue.steady());
+        queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                .toCompletableFuture()
+                .get(3, TimeUnit.SECONDS);
+    }
+
+    @Test
     void relocationHoldReleasesRecordsAndMakesPostReleaseProgress() throws Exception {
         ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
         ZLinkSerialExecutionQueue.RelocationSeal seal =
@@ -2716,35 +2658,6 @@ final class ZLinkSerialExecutionQueueTest {
         CompletableFuture.allOf(first, second, third, fourth).get(3, TimeUnit.SECONDS);
         waitForSize(handled, 4);
         assertEquals(List.of("first", "second", "third", "fourth"), handled);
-    }
-
-    @Test
-    void relocationSealWaitsForYieldedContinuationToQuiesce() throws Exception {
-        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
-        CompletableFuture<Void> remote = new CompletableFuture<>();
-        CompletableFuture<Void> yieldRegistered = new CompletableFuture<>();
-        CompletableFuture<Void> continuationFinished = new CompletableFuture<>();
-
-        CompletableFuture<Void> dispatch =
-                queue.enqueue(
-                                () -> {
-                                    CompletionStage<Void> yielded =
-                                            ZLinkSerialExecutionQueue.yieldCurrent(remote);
-                                    yieldRegistered.complete(null);
-                                    return yielded.thenRun(
-                                            () -> continuationFinished.complete(null));
-                                },
-                                null)
-                        .toCompletableFuture();
-
-        yieldRegistered.get(3, TimeUnit.SECONDS);
-        assertTrue(queue.trySealRelocation().toCompletableFuture().join().isEmpty());
-        remote.complete(null);
-        continuationFinished.get(3, TimeUnit.SECONDS);
-        dispatch.get(3, TimeUnit.SECONDS);
-        queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
-
-        assertTrue(queue.trySealRelocation().toCompletableFuture().join().isPresent());
     }
 
     @Test

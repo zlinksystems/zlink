@@ -119,8 +119,8 @@ await spotClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.Metadata(...)` | none | key-value passed to the handler |
-| `.InstanceSpot()` | none (resolves User Spot only) | cold-activates if Missing. The type may be omitted only when exactly one Instance Spot type is registered |
-| `.InstanceSpot(instanceSpotType)` | — | must specify the type when multiple types are registered |
+| `.InstanceSpot()` | none (resolves User Spot only) | cold-activates if Missing. If an existing authority already exists, it uses the stored type regardless of the number of registered types |
+| `.InstanceSpot(instanceSpotType)` | — | if Missing and multiple types are registered, must specify the type |
 | `.InMesh(meshName)` | may be omitted if the Object Client·Server role has exactly one Mesh | the Mesh to first create a Missing Instance Spot in. Using it without the Instance marker completes with `InvalidOperation` |
 | `.Async(ct)` | required terminal | waits only until source-local admission |
 
@@ -331,6 +331,12 @@ returns the same close result as manager `CloseAsync(spotRef)` after the outcome
 The handler turn returns without waiting for this completion.
 `DestroyActorAsync` (`IZLinkEntrySpotContext` only) destroys the Actor entirely —
 unlike `LeaveActorAsync`, it does not just release membership, it removes the Actor itself.
+
+**When `DestroyActorAsync` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
+not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or
+timer, the cleanup continues after that ends. Do not create an Actor with the same ID again there: the Actor manager's
+`Create` fails at once with `AlreadyExists`, and `GetOrCreate` with `InvalidOperation`
+([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 **When to use it.** Use `LeaveActorAsync` to remove a member Actor from this Spot without
 moving it elsewhere, `CloseAsync` to close the Spot itself, and `DestroyActorAsync` to

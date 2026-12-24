@@ -11,11 +11,13 @@ const {
   M6bServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const deferred = require('./helpers/deferred.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { decodeHeader } = require('./helpers/route-mesh-wire');
 const {
-  decodeActorAuthorityPayload
+  decodeActorAuthorityPayload,
+  encodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 const {
   encodeAuthorityKey
@@ -39,6 +41,7 @@ async function startActors(t, beforeCreate) {
       return { context };
     }
   }
+  const hostClock = fixedRidHostClock(t);
   async function start(rid, owner, endpoint) {
     const builder = nest.zlinkFramework().addLocationStore(store);
     builder.configureDispatch().messageFlow('normal');
@@ -70,6 +73,7 @@ async function startActors(t, beforeCreate) {
       abortOnError: false
     });
     t.after(() => app.close());
+    hostClock.passRidRelease(500);
     return app;
   }
   await telemetry.observed();
@@ -168,10 +172,7 @@ test(
     const destroy = actors.destroy(ref, AbortSignal.timeout(5000));
     let exclusive;
     try {
-      await Promise.race([
-        deletion.promise,
-        destroy.then(() => assert.fail('Destroy completed before the authority delete gate'))
-      ]);
+      await deletion.promise;
       const authority = await store.read(authorityKey);
       assert.equal(authority.kind, 'found');
       const record = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
@@ -270,101 +271,231 @@ test('remote destroy without admitted owner is Unavailable', { timeout: 15000 },
   assert.equal(result.kind, ZLinkFrameworkErrorKind.Unavailable, JSON.stringify(result));
 });
 
-test(
-  'remote destroy sends one command without a reply and observes authority removal',
-  { timeout: 15000 },
-  async (t) => {
-    const { actors, ref, ownerStateful, ownerHost, store } = await startActors(t);
-    const received = [];
-    const failures = [];
-    t.after(ownerHost.errorSink.onRuntimeTaskException(({ error }) => failures.push(error)));
-    const ingress = ownerStateful.handleIngress.bind(ownerStateful);
-    t.mock.method(ownerStateful, 'handleIngress', (record, ...args) => {
-      if (record.command === M6bServiceWireCommand.actorDestroy)
-        received.push(record.requestSequence);
-      return ingress(record, ...args);
-    });
-    const deletion = deferred();
-    const release = deferred();
-    const write = store.write.bind(store);
-    t.mock.method(store, 'write', async (request, signal) => {
-      if (
-        request.mutations.some(
-          ({ kind, key }) => kind === 'delete' && key.value === authorityKey.value
-        )
-      ) {
-        deletion.resolve();
-        await release.promise;
-      }
-      return write(request, signal);
-    });
-    const destroy = actors.destroy(ref, AbortSignal.timeout(5000));
-    try {
-      await Promise.race([
-        deletion.promise,
-        destroy.then((result) =>
-          assert.fail(`Destroy returned ${result} before authority removal.`)
-        )
-      ]);
-      assert.equal((await store.read(authorityKey)).kind, 'found');
-    } finally {
-      release.resolve();
-    }
-    assert.equal(await destroy, true);
-    assert.deepEqual(received, [undefined]);
-    assert.deepEqual(failures, []);
-    assert.equal((await store.read(authorityKey)).kind, 'missing');
-  }
-);
+/** Counts the actorDestroy commands the caller submits and the ones the owner receives. */
+function observeCommands(t, { raw, ownerStateful }) {
+  const commands = { submitted: 0, received: [] };
+  const router = raw.requireStarted();
+  const submit = router.submitSend.bind(router);
+  t.mock.method(router, 'submitSend', (target, parts, ...args) => {
+    if (decodeHeader(serviceHead(parts)).command === M6bServiceWireCommand.actorDestroy)
+      commands.submitted++;
+    return submit(target, parts, ...args);
+  });
+  const ingress = ownerStateful.handleIngress.bind(ownerStateful);
+  t.mock.method(ownerStateful, 'handleIngress', (record, ...args) => {
+    if (record.command === M6bServiceWireCommand.actorDestroy)
+      commands.received.push(record.requestSequence);
+    return ingress(record, ...args);
+  });
+  return commands;
+}
 
-test('remoteDestroyReleasesClosingAfterOwnerLeaseEnds', { timeout: 15000 }, async (t) => {
-  const { actors, ref, store } = await startActors(t);
-  const deletion = deferred();
+/** Loses the command on the owner node, so that it never starts the destroy. */
+function dropDestroyCommand(t, ownerStateful) {
+  const ingress = ownerStateful.handleIngress.bind(ownerStateful);
+  t.mock.method(ownerStateful, 'handleIngress', (record, ...args) =>
+    record.command === M6bServiceWireCommand.actorDestroy
+      ? Promise.resolve('infrastructure')
+      : ingress(record, ...args)
+  );
+}
+
+/** Holds the owner's authority delete, so that the authority stays Closing. */
+function holdDelete(t, store) {
+  const observed = deferred();
   const release = deferred();
   const write = store.write.bind(store);
-  let ownerDeletePending = false;
   t.mock.method(store, 'write', async (request, signal) => {
     if (
-      !ownerDeletePending &&
       request.mutations.some(
         ({ kind, key }) => kind === 'delete' && key.value === authorityKey.value
       )
     ) {
-      ownerDeletePending = true;
-      deletion.resolve();
+      observed.resolve();
       await release.promise;
     }
     return write(request, signal);
   });
-  const destroy = actors.destroy(ref, AbortSignal.timeout(3000));
-  const result = destroy.then(
-    (value) => ({ value }),
-    (error) => ({ error })
+  return { observed: observed.promise, release: release.resolve, write };
+}
+
+/** Replaces what the caller reads for the Actor's authority; the Store keeps its record. */
+function observeAuthority(t, callerStore, project) {
+  const read = callerStore.readAuthority.bind(callerStore);
+  let reads = 0;
+  t.mock.method(callerStore, 'readAuthority', async (key, signal) => {
+    const authority = await read(key, signal);
+    return key.value === encodeAuthorityKey('actor', actorId).value
+      ? project(authority, ++reads)
+      : authority;
+  });
+}
+
+async function authorityState(store) {
+  const authority = await store.read(authorityKey);
+  if (authority.kind !== 'found') return authority.kind;
+  const { payload } = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
+  return decodeActorAuthorityPayload(Buffer.from(payload, 'base64')).state;
+}
+
+const missing = { kind: 'missing', storeNow: new Date(0) };
+const rowsWithoutCommand = {
+  'no authority': { project: () => missing, value: false },
+  'another generation': {
+    project: (authority) => ({ ...authority, objectGeneration: authority.objectGeneration + 1n }),
+    kind: ZLinkFrameworkErrorKind.InvalidOperation
+  },
+  'a sealed authority': {
+    project: (authority) => ({ ...authority, relocation: {} }),
+    kind: ZLinkFrameworkErrorKind.Unavailable
+  },
+  'a Ready authority whose owner lease ended': {
+    project: (authority) => ({
+      ...authority,
+      ownerLeaseGeneration: authority.ownerLeaseGeneration + 1n
+    }),
+    kind: ZLinkFrameworkErrorKind.Unavailable
+  }
+};
+for (const [name, { project, value, kind }] of Object.entries(rowsWithoutCommand)) {
+  test(`remote destroy sends no command for ${name}`, { timeout: 15000 }, async (t) => {
+    const actors = await startActors(t);
+    const commands = observeCommands(t, actors);
+    observeAuthority(t, actors.callerStore, project);
+    const signal = AbortSignal.timeout(3000);
+    const destroy = actors.actors.destroy(actors.ref, signal);
+    if (kind === undefined) assert.equal(await destroy, value);
+    else await assert.rejects(destroy, { kind });
+    assert.equal(signal.aborted, false);
+    assert.equal(commands.submitted, 0);
+    assert.equal(await authorityState(actors.store), 'ready');
+  });
+}
+
+test(
+  'remote destroy sends one command without a reply and returns once Closing is stored',
+  { timeout: 15000 },
+  async (t) => {
+    const host = await startActors(t);
+    const { actors, ref, ownerHost, store } = host;
+    const commands = observeCommands(t, host);
+    const failures = [];
+    t.after(ownerHost.errorSink.onRuntimeTaskException(({ error }) => failures.push(error)));
+    const deletion = holdDelete(t, store);
+    try {
+      assert.equal(await actors.destroy(ref, AbortSignal.timeout(5000)), true);
+      assert.equal(await authorityState(store), 'closing');
+      await deletion.observed;
+      assert.deepEqual(commands, { submitted: 1, received: [undefined] });
+
+      // A later destroy observes Closing before it sends anything.
+      assert.equal(await actors.destroy(ref, AbortSignal.timeout(5000)), true);
+      assert.equal(await authorityState(store), 'closing', 'a live owner keeps its record');
+      assert.deepEqual(commands, { submitted: 1, received: [undefined] });
+    } finally {
+      deletion.release();
+    }
+    const next = await actors.getOrCreate(actorId, 'player').inMesh(mesh).submit();
+    assert.equal(next.status, 'created');
+    assert.ok(next.actor.objectGeneration > ref.objectGeneration);
+    assert.deepEqual(failures, []);
+  }
+);
+
+for (const [name, project] of Object.entries({
+  'no authority': () => missing,
+  'a greater generation': (authority) => ({
+    ...authority,
+    objectGeneration: authority.objectGeneration + 1n
+  })
+})) {
+  test(
+    `remote destroy returns true for ${name} after its command`,
+    { timeout: 15000 },
+    async (t) => {
+      const host = await startActors(t);
+      const commands = observeCommands(t, host);
+      // The owner never stores Closing, so only the projected observation decides.
+      dropDestroyCommand(t, host.ownerStateful);
+      observeAuthority(t, host.callerStore, (authority, reads) =>
+        reads === 1 ? authority : project(authority)
+      );
+      assert.equal(await host.actors.destroy(host.ref, AbortSignal.timeout(5000)), true);
+      assert.equal(commands.submitted, 1);
+    }
   );
-  try {
-    await Promise.race([deletion.promise, destroy]);
-    const authority = await store.read(authorityKey);
-    assert.equal(authority.kind, 'found');
-    const record = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
-    assert.equal(record.objectGeneration, String(ref.objectGeneration));
-    assert.equal(
-      decodeActorAuthorityPayload(Buffer.from(record.payload, 'base64')).state,
-      'closing'
-    );
-    const leaseKey = { value: 'owner-lease\0' + record.ownerId };
-    const lease = await store.read(leaseKey);
-    assert.equal(lease.kind, 'found');
-    const removed = await write({
-      conditions: [{ kind: 'version', key: leaseKey, expected: lease.value.version }],
-      mutations: [{ kind: 'delete', key: leaseKey }]
+}
+
+const undecided = {
+  'the authority stays Ready': (authority) => authority,
+  // Only the Closing of the destroyed generation counts.
+  'an older generation is Closing': (authority) => ({
+    ...authority,
+    objectGeneration: authority.objectGeneration - 1n,
+    payload: encodeActorAuthorityPayload({
+      ...decodeActorAuthorityPayload(authority.payload),
+      state: 'closing'
+    })
+  })
+};
+for (const [name, project] of Object.entries(undecided)) {
+  test(`remote destroy ends with its deadline while ${name}`, { timeout: 15000 }, async (t) => {
+    const host = await startActors(t);
+    const commands = observeCommands(t, host);
+    dropDestroyCommand(t, host.ownerStateful);
+    const observedAgain = deferred();
+    observeAuthority(t, host.callerStore, (authority, reads) => {
+      if (reads === 3) observedAgain.resolve();
+      return reads === 1 ? authority : project(authority);
     });
-    assert.equal(removed.kind, 'applied');
-    assert.equal((await store.read(leaseKey)).kind, 'missing');
-    const outcome = await result;
-    if ('error' in outcome) throw outcome.error;
-    assert.equal(outcome.value, true);
-    assert.equal((await store.read(authorityKey)).kind, 'missing');
+    const caller = new AbortController();
+    const expired = new Error('caller deadline');
+    const destroy = assert.rejects(
+      host.actors.destroy(host.ref, caller.signal),
+      (error) => error === expired
+    );
+    await Promise.race([observedAgain.promise, destroy]);
+    caller.abort(expired);
+    await destroy;
+    assert.equal(commands.submitted, 1);
+    assert.equal(await authorityState(host.store), 'ready');
+  });
+}
+
+test('remoteDestroyReleasesClosingAfterOwnerLeaseEnds', { timeout: 15000 }, async (t) => {
+  const host = await startActors(t);
+  const { actors, ref, store, callerStore } = host;
+  const commands = observeCommands(t, host);
+  const deletion = holdDelete(t, store);
+  try {
+    assert.equal(await actors.destroy(ref, AbortSignal.timeout(3000)), true);
+    await deletion.observed;
+    const authority = await store.read(authorityKey);
+    const record = JSON.parse(Buffer.from(authority.value.bytes).toString('utf8'));
+    const leaseKey = { value: 'owner-lease\0' + record.ownerId };
+    // Only the owner's delete stays held; the release of the ended record goes through.
+    store.write.mock.mockImplementation(deletion.write);
+    let removed;
+    do {
+      // The owner renews its lease meanwhile, which changes the version.
+      const lease = await store.read(leaseKey);
+      assert.equal(lease.kind, 'found');
+      removed = await store.write({
+        conditions: [{ kind: 'version', key: leaseKey, expected: lease.value.version }],
+        mutations: [{ kind: 'delete', key: leaseKey }]
+      });
+    } while (removed.kind !== 'applied');
+    const release = t.mock.method(callerStore, 'releaseEndedReservation', () =>
+      Promise.reject(new Error('Store is unavailable.'))
+    );
+    assert.equal(await actors.destroy(ref, AbortSignal.timeout(3000)), true);
+    assert.equal(release.mock.callCount(), 1);
+    assert.equal(await authorityState(store), 'closing');
+    release.mock.restore();
+    assert.equal(await actors.destroy(ref, AbortSignal.timeout(3000)), true);
+    assert.equal(await authorityState(store), 'missing');
+    assert.equal(commands.submitted, 1);
   } finally {
-    release.resolve();
+    deletion.release();
   }
 });

@@ -10,8 +10,11 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -49,9 +52,44 @@ public record ZLinkAuthoritySnapshot(
                         == other.allocation.descriptorLifecycleGeneration();
     }
 
+    /**
+     * Location runtime §5.1: the same authority content. The StoreVersion is not compared because
+     * the Store also changes it without changing the content (§3.4 visibleStoreVersion).
+     */
+    public boolean sameContent(ZLinkAuthoritySnapshot other) {
+        return sameIncarnation(other)
+                && ownerLeaseGeneration == other.ownerLeaseGeneration
+                && allocation.equals(other.allocation)
+                && Arrays.equals(payload, other.payload);
+    }
+
     public boolean isMarkerlessActor() {
         return aggregateGeneration == 0
                 && allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR;
+    }
+
+    /**
+     * A relocation that is still running (§8.2). A read reports an aggregate generation only while
+     * that aggregate is preparing or prepared. Members of an aborted aggregate keep {@code
+     * prepared}, so without an open aggregate that phase counts only while {@code ownRelocation}
+     * reports that this host still relocates the object.
+     */
+    public boolean relocationUndecided(BooleanSupplier ownRelocation) {
+        if (aggregateGeneration != 0) return true;
+        if (relocation == null) return false;
+        return relocation.prepared()
+                ? ownRelocation.getAsBoolean()
+                : relocation.phase().equals("preparing") || relocation.captured();
+    }
+
+    /** Whether the owner lease that this record names is valid now (Location runtime §6.1). */
+    public CompletionStage<Boolean> hasLiveOwner(ZLinkLocationRepository locations) {
+        return locations
+                .readOwnerLease(ownerId)
+                .thenApply(
+                        owner ->
+                                owner instanceof ZLinkOwnerLeaseFound found
+                                        && found.isLiveFor(ownerId, ownerLeaseGeneration));
     }
 
     public boolean relocationInProgress() {

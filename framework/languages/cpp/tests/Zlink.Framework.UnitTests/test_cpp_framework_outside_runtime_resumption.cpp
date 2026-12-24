@@ -258,7 +258,7 @@ int expect_existing_completion_turn ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     int failures = 0;

@@ -54,6 +54,11 @@ public final class ZLinkSpotRuntimeTestAccess {
         ((DefaultSpotContext) spot.context()).execution.discard();
     }
 
+    public static boolean hasLocalSpot(ZLinkSpotRuntime runtime, String spotId) {
+        return runtime.activeUserSpotIds().contains(spotId)
+                || runtime.instanceSpotActivations.containsKey(spotId);
+    }
+
     public static ThreadPoolExecutor multicastExecutor(ZLinkSpotRuntime runtime) {
         return runtime.publishers.multicastExecutor;
     }
@@ -96,6 +101,14 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static ZLinkDispatchErrorReporter dispatchErrors(ZLinkSpotRuntime runtime) {
         return runtime.dispatchErrors;
+    }
+
+    /** Runs the operation in a turn of the Entry Spot, like an Entry Spot handler. */
+    public static CompletionStage<Void> dispatchEntrySpot(
+            ZLinkSpotRuntime runtime, Supplier<CompletionStage<Void>> operation) {
+        return runtime.entrySpotActivationFor(runtime.primaryNode().entrySpot().spotId())
+                .context
+                .enqueueDispatch(operation);
     }
 
     public static boolean hasActorTimerOwner(ZLinkSpot<?> spot, String actorId) {

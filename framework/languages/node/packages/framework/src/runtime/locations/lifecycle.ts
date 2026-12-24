@@ -2,7 +2,7 @@ import type { ActorRef, RoutingId } from '../../contracts/Common';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { decodeActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import { ZLinkSpotKind } from '../../contracts/Spots';
-import { sameAuthorityIncarnation } from './lifecycle-runtime';
+import { sameAuthorityContent, sameAuthorityIncarnation } from './lifecycle-runtime';
 import { rewriteActorAuthorityOwner } from '../actors/actor-authority-publication';
 import { rewriteServiceAuthorityOwner } from '../foundation/service-authority-payload-codec';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
@@ -26,6 +26,7 @@ import type {
 import type {
   ZLinkDiscardedAuthorityFence,
   ZLinkExecutionRecovery,
+  ZLinkRecoveryOutcome,
   IZLinkLocationLifecycleRuntime,
   ZLinkOwnershipLostEvent
 } from './lifecycle-runtime';
@@ -60,7 +61,12 @@ export class ZLinkLocationLifecycle {
     _spotStore?: ZLinkSpotLocationStore,
     invalidateSpotRoute?: (spotId: RoutingId) => void,
     observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void,
-    observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void
+    observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void,
+    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void,
+    private readonly deleteReleasedMessage?: (
+      key: ZLinkAuthorityKey,
+      released: ZLinkAuthoritySnapshot
+    ) => void
   ) {
     this.actorClaims = new ZLinkActorLocationClaims(
       runtime,
@@ -73,7 +79,8 @@ export class ZLinkLocationLifecycle {
       runtime,
       authorityStore,
       invalidateSpotRoute,
-      observeSpotAuthorityVersion
+      observeSpotAuthorityVersion,
+      publishSpotRoute
     );
     this.actorSessionRoutes = new ZLinkActorSessionRouteClaims(runtime);
     this.runtime.addOwnershipLostHandler(this.ownershipLostHandler);
@@ -257,32 +264,107 @@ export class ZLinkLocationLifecycle {
     this.spotClaims.trackInstanceAuthority(input);
   }
 
+  forgetSpotAuthority(meshName: string, spotId: RoutingId): void {
+    this.spotClaims.forgetAuthority(meshName, spotId);
+  }
+
   async reclaimOwnerRows(publication?: Promise<void>, signal?: AbortSignal): Promise<void> {
     await this.runtime.reclaimOwnerAuthorities?.(publication, signal);
   }
 
-  confirmAuthority(
-    key: ZLinkAuthorityKey,
-    authority: ZLinkAuthoritySnapshot,
-    expected?: ZLinkRecoveryAuthorityFence
-  ): void {
-    if (expected !== undefined && !sameAuthorityIncarnation(authority, expected)) return;
-    const kind = authority.allocation.objectKind;
-    if (kind === 'actor') {
-      const identity = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);
-      this.actorClaims.confirmAuthority(
-        identity.actor.actorId,
-        authority,
-        expected?.storeVersion.value
-      );
-    } else {
-      const identity = decodeAuthorityKey(key);
+  /** Starts tracking the authority of an object this host created or received. */
+  confirmAuthority(key: ZLinkAuthorityKey, authority: ZLinkAuthoritySnapshot): void {
+    const { kind, globalId } = decodeAuthorityKey(key);
+    if (kind === 'actor') this.actorClaims.confirmAuthority(globalId, authority);
+    else
       this.spotClaims.confirmAuthority(
         authority.allocation.descriptor.meshName,
-        identity.globalId as unknown as RoutingId,
-        authority,
-        expected?.storeVersion.value
+        globalId as unknown as RoutingId,
+        authority
       );
+  }
+
+  /**
+   * Writes an authority this host owns and records the stored result. Recovery compares its
+   * content, and its exact version when it replaces an expired token (location runtime §5.1), so
+   * every write to a tracked object goes through here.
+   */
+  writeAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> | undefined {
+    return this.ownWrites(write[0])?.write(...write);
+  }
+
+  /** Reads and records what an own write left in the Store when its reply was lost. */
+  readBackAuthority(
+    ...read: Parameters<ZLinkAuthorityStore['readAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['readAuthority']> | undefined {
+    return this.ownWrites(read[0])?.readBack(...read);
+  }
+
+  private ownWrites(key: ZLinkAuthorityKey) {
+    return decodeAuthorityKey(key).kind === 'actor'
+      ? this.actorClaims.writes
+      : this.spotClaims.writes;
+  }
+
+  /** Records what the Store holds for a tracked object of the same owner and generations. */
+  recordAuthorityWrite(key: ZLinkAuthorityKey, stored: ZLinkAuthoritySnapshot): void {
+    const { kind, globalId } = decodeAuthorityKey(key);
+    if (kind === 'actor') this.actorClaims.recordAuthorityWrite(globalId, stored);
+    else
+      this.spotClaims.recordAuthorityWrite(
+        stored.allocation.descriptor.meshName,
+        globalId as unknown as RoutingId,
+        stored
+      );
+  }
+
+  private trackedAuthority(reference: WeakRef<object>) {
+    const execution = reference.deref();
+    if (execution === undefined) return undefined;
+    return (
+      this.actorClaims.recoveryAuthority(execution) ?? this.spotClaims.recoveryAuthority(execution)
+    );
+  }
+
+  /**
+   * Confirms an object kept under its unexpired owner token: the Store must still hold the
+   * authority content this host recorded. The version alone may differ, because the reply of an
+   * own write was lost or the Store released an aborted aggregate marker. An own write can also
+   * land between the two reads, so a difference is final only when neither side moved and no own
+   * write still waits for its reply.
+   */
+  private async confirmRetainedAuthority(
+    reference: WeakRef<object>,
+    key: ZLinkAuthorityKey,
+    fence: ZLinkDiscardedAuthorityFence,
+    store: ZLinkAuthorityStore,
+    canContinue: () => boolean,
+    signal?: AbortSignal
+  ): Promise<ZLinkRecoveryOutcome> {
+    let recorded = this.trackedAuthority(reference)?.fence;
+    let observedVersion: string | undefined;
+    for (let first = true; ; first = false) {
+      const current = await store.readAuthority(key, signal);
+      const previous = recorded;
+      recorded = this.trackedAuthority(reference)?.fence;
+      if (recorded === undefined) return 'lost';
+      if (current.kind === 'snapshot' && sameAuthorityIncarnation(current, fence)) {
+        if (isUnsettledRelocation(current, recorded)) return 'relocating';
+        if (sameAuthorityContent(current, recorded)) {
+          // An own write that replaced the record during this read left its own version. One that
+          // still waits for its reply will replace the version recorded here.
+          if (recorded === previous && current.storeVersion.value !== recorded.storeVersion.value)
+            this.recordAuthorityWrite(key, current);
+          return 'recovered';
+        }
+      }
+      const version = current.kind === 'snapshot' ? current.storeVersion.value : undefined;
+      if (!first && recorded === previous && version === observedVersion)
+        return this.ownWrites(key)?.isPending(key) === true ? 'unconfirmed' : 'lost';
+      if (!canContinue()) return 'unconfirmed';
+      observedVersion = version;
     }
   }
 
@@ -291,27 +373,24 @@ export class ZLinkLocationLifecycle {
     if (execution === undefined) return undefined;
     const actor = this.actorClaims.recoveryAuthority(execution);
     const tracked = actor ?? this.spotClaims.recoveryAuthority(execution);
+    const store = this.authorityStore;
+    if (tracked === undefined || store === undefined) return undefined;
     const identity =
       actor === undefined
         ? undefined
         : decodeActorAuthorityIdentity(actor.fence.payload, actor.fence.objectGeneration);
-    const key = tracked?.key;
-    const snapshot = tracked?.fence;
-    const fence =
-      snapshot === undefined
-        ? undefined
-        : {
-            storeVersion: snapshot.storeVersion,
-            ownerId: snapshot.ownerId,
-            ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
-            objectGeneration: snapshot.objectGeneration,
-            authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
-            allocation: snapshot.allocation
-          };
-    const store = this.authorityStore;
-    if (key === undefined || fence === undefined || store === undefined) return undefined;
+    const { key, fence: snapshot } = tracked;
+    // Payload and StoreVersion stay with the tracked record, which own writes keep current.
+    const fence: ZLinkDiscardedAuthorityFence = {
+      ownerId: snapshot.ownerId,
+      ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+      objectGeneration: snapshot.objectGeneration,
+      authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
+      allocation: snapshot.allocation
+    };
     let submission:
       | {
+          readonly storeVersion: ZLinkAuthoritySnapshot['storeVersion'];
           readonly owner: Parameters<ZLinkExecutionRecovery['run']>[0];
           readonly operation: ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']>;
         }
@@ -324,28 +403,41 @@ export class ZLinkLocationLifecycle {
           ? { spotId: identity.spotId, objectGeneration: identity.spotGeneration }
           : undefined,
       incarnation: fence,
-      cleanup: async (owner, signal) =>
-        (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false,
+      cleanup: async (owner, signal) => {
+        const cleaned =
+          (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false;
+        if (cleaned) this.deleteReleasedMessage?.(key, snapshot);
+        return cleaned;
+      },
       run: async (owner, canSubmit, signal) => {
+        if (submission === undefined) {
+          if (owner.ownerId !== fence.ownerId) return 'lost';
+          if (owner.leaseGeneration === fence.ownerLeaseGeneration)
+            return this.confirmRetainedAuthority(reference, key, fence, store, canSubmit, signal);
+        }
         const current = await store.readAuthority(key, signal);
+        // Own writes are recorded when their reply arrives. One whose reply is still in flight or
+        // was lost has another version here, and token replacement requires the exact one.
+        const recorded =
+          submission?.storeVersion ?? this.trackedAuthority(reference)?.fence.storeVersion;
         const original =
           current.kind === 'snapshot' &&
           sameAuthorityIncarnation(current, fence) &&
-          current.storeVersion.value === fence.storeVersion.value &&
+          current.storeVersion.value === recorded?.value &&
           current.ownerLeaseGeneration === fence.ownerLeaseGeneration;
         if (submission === undefined) {
-          if (!original || owner.ownerId !== fence.ownerId) return false;
-          if (owner.leaseGeneration === fence.ownerLeaseGeneration) return true;
+          if (!original) return 'lost';
           const payload =
             current.allocation.objectKind === 'actor'
               ? rewriteActorAuthorityOwner(current.payload, owner)
               : rewriteServiceAuthorityOwner(current.payload, owner);
-          if (payload === undefined || !canSubmit()) return false;
+          if (payload === undefined || !canSubmit()) return 'lost';
           submission = {
+            storeVersion: current.storeVersion,
             owner,
             operation: store.compareExchangeAuthority(
               key,
-              fence.storeVersion,
+              current.storeVersion,
               {
                 kind: 'rebindOwnerLease',
                 expectedOwner: {
@@ -364,13 +456,13 @@ export class ZLinkLocationLifecycle {
           owner.ownerId !== submitted.owner.ownerId ||
           owner.leaseGeneration !== submitted.owner.leaseGeneration
         )
-          return false;
+          return 'lost';
         let confirmed: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>>;
         let failure: unknown;
         try {
           if (original) {
             const result = await submitted.operation;
-            if (result.kind !== 'stored') return false;
+            if (result.kind !== 'stored') return 'lost';
             confirmed = { ...result, kind: 'snapshot' };
           } else confirmed = current;
         } catch (error) {
@@ -384,25 +476,20 @@ export class ZLinkLocationLifecycle {
           confirmed.ownerLeaseGeneration !== submitted.owner.leaseGeneration
         ) {
           if (failure !== undefined) throw failure;
-          return false;
+          return 'lost';
         }
-        const currentExecution = reference.deref();
-        const currentTracked =
-          currentExecution === undefined
-            ? undefined
-            : (this.actorClaims.recoveryAuthority(currentExecution) ??
-              this.spotClaims.recoveryAuthority(currentExecution));
+        const currentTracked = this.trackedAuthority(reference);
         if (
           currentTracked === undefined ||
           currentTracked.key.value !== key.value ||
           !sameAuthorityIncarnation(confirmed, currentTracked.fence)
         )
-          return false;
+          return 'lost';
         if (currentTracked.fence.ownerLeaseGeneration === submitted.owner.leaseGeneration)
-          return true;
-        if (currentTracked.fence.storeVersion.value !== fence.storeVersion.value) return false;
-        this.confirmAuthority(key, confirmed, fence);
-        return true;
+          return 'recovered';
+        if (currentTracked.fence.storeVersion.value !== submitted.storeVersion.value) return 'lost';
+        this.recordAuthorityWrite(key, confirmed);
+        return 'recovered';
       }
     };
   }
@@ -426,5 +513,20 @@ export class ZLinkLocationLifecycle {
   }
 }
 
-export type ZLinkRecoveryAuthorityFence = ZLinkDiscardedAuthorityFence &
-  Pick<ZLinkAuthoritySnapshot, 'storeVersion'>;
+/** A relocation this source has not settled still owns the record (relocation flow §9). */
+function isUnsettledRelocation(
+  current: ZLinkAuthoritySnapshot,
+  recorded: ZLinkAuthoritySnapshot
+): boolean {
+  if (current.aggregateMarker !== undefined) return true;
+  const beforeTarget = (relocation: ZLinkAuthoritySnapshot['relocation']) =>
+    relocation?.phase === 'preparing' || relocation?.phase === 'captured';
+  if (beforeTarget(current.relocation)) return true;
+  // Prepared follows this source's own progress on the representative. An aborted aggregate also
+  // leaves it on the other members, whose record the source never advanced.
+  return (
+    current.relocation?.phase === 'prepared' &&
+    recorded.relocation?.relocationId === current.relocation.relocationId &&
+    beforeTarget(recorded.relocation)
+  );
+}

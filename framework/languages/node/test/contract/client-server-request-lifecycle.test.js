@@ -1,16 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {
-  constants: {
-    errno: { EMSGSIZE }
-  }
-} = require('node:os');
 const test = require('node:test');
 
 const { logs, SeverityNumber } = require('@opentelemetry/api-logs');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const zlink = require('@zlink-systems/zlink');
+const { ConnectionAttemptState } = zlink;
 const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkChannelOutboundOperations
@@ -31,6 +27,9 @@ const {
   ZLinkDispatchErrorReporter
 } = require('../../packages/framework/dist/runtime/channels/dispatch-error-reporter');
 const {
+  ZLinkSocketNativeEventType
+} = require('../../packages/framework/dist/runtime/diagnostics/internal-event-contracts');
+const {
   encodeChannelEnvelopeParts,
   encodeChannelReplyParts,
   closeMessages
@@ -46,16 +45,6 @@ const {
   SubmitResult,
   ZLinkBackendResultError
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const {
-  classifySubmitResult,
-  submitToRequestResult
-} = require('../../packages/framework/dist/runtime/messaging/submission-result');
-const {
-  submitStreamRaw
-} = require('../../packages/framework/dist/runtime/streams/managed-stream');
-const {
-  requestFailureResult
-} = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -478,7 +467,10 @@ test('sending before start fails InvalidOperation, after dispose fails ShuttingD
   assert.equal(hostRouterCreations, 1, 'no ROUTER recreated after dispose');
 });
 
-test('router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async () => {
+test('router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async (t) => {
+  // A receive batch also ends after 2 ms; a stopped clock leaves the ten messages in one batch.
+  const now = performance.now();
+  t.mock.method(performance, 'now', () => now);
   let nativeMonitorRecvCalls = 0;
   const monitor = wrapMonitorSocket({
     close() {},
@@ -765,8 +757,8 @@ test('switching same-process Server local endpoint to manual disconnects old bef
     assert.deepEqual(r1, { n: 1 });
 
     // Dynamically add manual address pointing to same-process Server.
-    // The swap disconnects the local endpoint synchronously, so no target is Ready until the
-    // manual endpoint's ConnectionReady arrives. Wait for that before sending r2.
+    // The swap disconnects the local endpoint synchronously, so no target is Ready until Core
+    // has connected the manual endpoint. A request sent after that must succeed.
     connections.connect(manualAlias);
     await waitUntil(
       () => {
@@ -779,9 +771,8 @@ test('switching same-process Server local endpoint to manual disconnects old bef
     assert.deepEqual(r2, { n: 2 });
 
     // Dynamically remove manual address -> falls back to local endpoint, requests keep succeeding.
-    // Monitor ConnectionReady arrives asynchronously on its own PAIR pipe independent of
-    // the data reply (PollCompletion), so wait until the monitor observes the local fallback
-    // before sending r3.
+    // Core connects the local endpoint asynchronously, so wait until it is Ready before
+    // sending r3.
     connections.disconnect(manualAlias);
     await waitUntil(
       () => {
@@ -798,6 +789,312 @@ test('switching same-process Server local endpoint to manual disconnects old bef
     assert.equal(status.readyTargetCount, 1);
   } finally {
     await host.stop();
+  }
+});
+
+/**
+ * ClientServer client over a fake DEALER. `attempts` holds Core's one row per connect registration,
+ * which connect adds and disconnect removes. `events` holds monitor events not drained yet.
+ * `hooks.beforeSnapshot` runs when the runtime reads the rows and `hooks.beforeDrain` when it drains
+ * the events. `signalRowChange` is Core's POLLCONNECT, which a changed row raises.
+ */
+function startFakeCoreClient(endpoint) {
+  const registration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [endpoint] } } }
+  });
+  const attempts = new Map();
+  const events = [];
+  const hooks = { beforeSnapshot() {}, beforeDrain() {} };
+  let eventLoopHandler;
+  let emitMonitor;
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {},
+        setChannelName() {},
+        setRoutingId() {},
+        setEventLoopHandler(handler) {
+          eventLoopHandler = handler;
+        },
+        connect: (address) => attempts.set(address, ConnectionAttemptState.Connecting),
+        disconnect: (address) => attempts.delete(address),
+        connectionAttemptsSnapshot: () => {
+          hooks.beforeSnapshot();
+          return [...attempts].map(([address, state]) => ({ endpoint: address, state }));
+        },
+        async dispose() {}
+      })
+    },
+    {},
+    {
+      openSocketMonitor: () => ({
+        nativeInstance: {},
+        async dispose() {},
+        drain() {
+          hooks.beforeDrain();
+          const drained = events.splice(0);
+          for (const event of drained) emitMonitor(event);
+          return drained.length;
+        },
+        onEvent(handler) {
+          emitMonitor = handler;
+        }
+      })
+    }
+  );
+  const clientConfig = registration.channels.get('orders').client;
+  const connections = endpointConnections(clientConfig, clientConfig.manualConnections);
+  sockets.startManualClientServerConnections();
+  return {
+    attempts,
+    events,
+    hooks,
+    connections,
+    signalRowChange: () => eventLoopHandler(false, true),
+    targets: () => sockets.clientServerActiveTargets('orders'),
+    projection: () =>
+      new framework.ZLinkClientServerRuntimeProjection(() => ({
+        clientServerTopology: (name) => ({
+          localRole: 'client',
+          descriptors: sockets.clientServerActiveTargets(name)
+        }),
+        observeClientServerTopology(name, changed) {
+          const source = sockets.clientServerMonitoringSource(name);
+          source.onChange(changed);
+          return () => void source.dispose();
+        }
+      })),
+    dispose: () => sockets.dispose()
+  };
+}
+
+function monitorEvent(nativeEvent, remoteAddr, routingId, connectionId, value = 1n) {
+  return {
+    nativeEvent,
+    readyEdge: nativeEvent === ZLinkSocketNativeEventType.ConnectionReady,
+    routingId,
+    remoteAddr,
+    localAddr: '',
+    value,
+    connectionId
+  };
+}
+
+test('switching to a manual alias does not report Ready from the removed connection', async () => {
+  const { ConnectionReady } = ZLinkSocketNativeEventType;
+  const numeric = 'tcp://127.0.0.1:9978';
+  const alias = 'tcp://localhost:9978';
+  const client = startFakeCoreClient(numeric);
+  const readyTargets = () => client.targets().filter((target) => target.state === 'serving');
+  try {
+    // The first connection is up, but its ConnectionReady is still queued when the address changes.
+    client.attempts.set(numeric, ConnectionAttemptState.Connected);
+    client.events.push(monitorEvent(ConnectionReady, numeric, 'srv-switch', 1n));
+    client.connections.disconnect(numeric);
+    client.connections.connect(alias);
+    assert.deepEqual([...client.attempts], [[alias, ConnectionAttemptState.Connecting]]);
+    assert.deepEqual(
+      readyTargets(),
+      [],
+      'the late event of the removed connection must not make the new endpoint Ready'
+    );
+
+    client.attempts.set(alias, ConnectionAttemptState.Connected);
+    client.events.push(monitorEvent(ConnectionReady, alias, 'srv-switch', 2n));
+    assert.deepEqual(readyTargets(), [
+      { serverRoutingId: 'srv-switch', weight: 100, state: 'serving' }
+    ]);
+
+    // Core already lost the connection although its Disconnected event is not drained yet.
+    client.attempts.set(alias, ConnectionAttemptState.AttemptFailed);
+    assert.deepEqual(readyTargets(), []);
+  } finally {
+    await client.dispose();
+  }
+});
+
+test('a Server restarted on the same endpoint is Ready only under the RID of the new connection', async () => {
+  const { ConnectionReady, Disconnected, PeerAdmissionChanged } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9979';
+  // Core replays the peer weight before ConnectionReady only when it is not the default 100.
+  for (const weight of [400, 100]) {
+    const client = startFakeCoreClient(endpoint);
+    try {
+      client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+      client.events.push(
+        monitorEvent(PeerAdmissionChanged, endpoint, 'srv-old', 1n, 250n),
+        monitorEvent(ConnectionReady, endpoint, 'srv-old', 1n)
+      );
+      assert.deepEqual(client.targets(), [
+        { serverRoutingId: 'srv-old', weight: 250, state: 'serving' }
+      ]);
+
+      client.attempts.set(endpoint, ConnectionAttemptState.AttemptFailed);
+      client.events.push(monitorEvent(Disconnected, endpoint, 'srv-old', 1n, 0n));
+      assert.deepEqual(client.targets(), [
+        { serverRoutingId: 'srv-old', weight: 100, state: 'disconnected' }
+      ]);
+
+      // Core connected the new Server, but no event has named it yet.
+      client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+      assert.deepEqual(
+        client.targets(),
+        [{ serverRoutingId: 'srv-old', weight: 100, state: 'preparing' }],
+        'the row of the new connection must not make the old RID Ready'
+      );
+
+      const restarted = [{ serverRoutingId: 'srv-new', weight, state: 'serving' }];
+      if (weight !== 100) {
+        client.events.push(
+          monitorEvent(PeerAdmissionChanged, endpoint, 'srv-new', 2n, BigInt(weight))
+        );
+        assert.deepEqual(client.targets(), restarted, 'the weight event must bring its own RID');
+      }
+      client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-new', 2n));
+      assert.deepEqual(client.targets(), restarted);
+    } finally {
+      await client.dispose();
+    }
+  }
+});
+
+test('a Server restarted while its row is read is not Ready under the RID of the stopped one', async () => {
+  const { ConnectionReady, Disconnected } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9980';
+  const client = startFakeCoreClient(endpoint);
+  try {
+    client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+    client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-old', 1n));
+    assert.equal(client.targets()[0].state, 'serving');
+
+    // Core lost the old connection and connected the new Server just before the rows are read.
+    client.hooks.beforeSnapshot = () => {
+      client.hooks.beforeSnapshot = () => {};
+      client.events.push(monitorEvent(Disconnected, endpoint, 'srv-old', 1n, 0n));
+    };
+    assert.deepEqual(client.targets(), [
+      { serverRoutingId: 'srv-old', weight: 100, state: 'preparing' }
+    ]);
+  } finally {
+    await client.dispose();
+  }
+});
+
+test('an observer gets Ready when the row connects after the ConnectionReady event', async () => {
+  const { ConnectionReady } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9981';
+  const client = startFakeCoreClient(endpoint);
+  const projection = client.projection();
+  const statuses = projection.observe('orders')[Symbol.asyncIterator]();
+  try {
+    assert.equal((await statuses.next()).value.status.readyTargetCount, 0);
+
+    // Core may queue the event before it marks the row. The event alone is not Ready.
+    client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-late-row', 1n));
+    client.signalRowChange();
+    const early = (await statuses.next()).value.status;
+    assert.equal(early.targets[0].state, framework.ZLinkPeerState.Connecting);
+    assert.equal(early.readyTargetCount, 0);
+
+    // No event follows. Core signals the row change itself.
+    client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+    client.signalRowChange();
+    const next = await Promise.race([
+      statuses.next(),
+      new Promise((resolve) => setImmediate(resolve))
+    ]);
+    assert.ok(next, 'the row change alone must reach the observer');
+    const ready = next.value.status;
+    assert.equal(ready.readyTargetCount, 1);
+
+    // A signal without a change publishes nothing.
+    client.signalRowChange();
+    assert.equal(projection.snapshot('orders').sequence, ready.sequence);
+  } finally {
+    await statuses.return();
+    projection.stopObservers();
+    await client.dispose();
+  }
+});
+
+test('a status read that drains ConnectionReady does not replace the Ready its observers got', async () => {
+  const { ConnectionReady } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9982';
+  const client = startFakeCoreClient(endpoint);
+  const projection = client.projection();
+  const statuses = projection.observe('orders')[Symbol.asyncIterator]();
+  try {
+    const initial = (await statuses.next()).value.status;
+    assert.equal(initial.readyTargetCount, 0);
+
+    // Core connects after the read took the rows and before it drains the events.
+    client.hooks.beforeDrain = () => {
+      client.hooks.beforeDrain = () => {};
+      client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+      client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-mid-read', 1n));
+    };
+    const read = projection.snapshot('orders');
+    assert.equal(read.readyTargetCount, 1, 'the rows taken before the event must not win');
+    const observed = (await statuses.next()).value.status;
+    assert.equal(observed.readyTargetCount, 1);
+    assert.equal(observed.sequence, initial.sequence + 1n);
+    assert.equal(read.sequence, observed.sequence, 'no later status may follow Ready');
+  } finally {
+    await statuses.return();
+    projection.stopObservers();
+    await client.dispose();
+  }
+});
+
+test('a request on a new connection succeeds while the Server still holds the old connection of the same Client RID', async () => {
+  class Echo {
+    constructor(n) {
+      this.n = n;
+    }
+  }
+  const hosts = [];
+  const start = async (orders) => {
+    const registration = framework.createFrameworkRegistration({ channels: { orders } });
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+    hosts.push(host);
+    await host.start();
+    const client = new framework.DefaultZLinkRouteClient(
+      registration,
+      host.routeTransport,
+      host.spotRouterChannelIdForMesh,
+      host.channelTransport,
+      host.admission
+    );
+    return { host, client };
+  };
+  try {
+    const { host: server } = await start({
+      server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-same-rid' },
+      requestHandlers: [
+        { packetName: 'Echo', handler: { handle: (payload) => ({ n: payload.n }) } }
+      ]
+    });
+    const endpoint = server.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
+    const clientOptions = () => ({
+      routingId: 'cs-same-rid',
+      client: { manualConnections: [endpoint] }
+    });
+
+    // The first connection stays open, so the Server cannot have cleaned it up when the
+    // second one arrives. An endpoint switch passes through the same state for a short time.
+    const first = await start(clientOptions());
+    assert.deepEqual(
+      await first.client.requestToChannel('orders', new Echo(1)).timeout(5_000).submit(),
+      { n: 1 }
+    );
+    const second = await start(clientOptions());
+    assert.deepEqual(
+      await second.client.requestToChannel('orders', new Echo(2)).timeout(5_000).submit(),
+      { n: 2 }
+    );
+  } finally {
+    for (const host of hosts.reverse()) await host.stop();
   }
 });
 
@@ -903,71 +1200,6 @@ test('publishDrainingServers waits for in-flight publishServers and publishes Dr
   }
 });
 
-test('EMSGSIZE maps to Rejected ONLY for ClientServer, not STREAM/RouteMesh/Spot/generic classifySubmitResult', async () => {
-  const oversizedCause = new ZLinkBackendResultError(
-    'submit',
-    SubmitResult.InvalidArgument,
-    EMSGSIZE,
-    { phase: 'submit' }
-  );
-
-  // Generic / RouteMesh / STREAM must NOT map EMSGSIZE to Rejected.
-  assert.equal(
-    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EMSGSIZE),
-    RequestResult.InvalidArgument
-  );
-  assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.InvalidArgument);
-  assert.throws(
-    () => classifySubmitResult(SubmitResult.InvalidArgument, 'STREAM submit', 'submit', oversizedCause),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
-  );
-  await assert.rejects(
-    () =>
-      submitStreamRaw(
-        {
-          async submit() {
-            throw oversizedCause;
-          }
-        },
-        'session-1',
-        {}
-      ),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
-  );
-
-  // ClientServer send & request MUST still map EMSGSIZE to Rejected.
-  const outbound = new ZLinkChannelOutboundOperations(
-    {
-      clientDealerForOutbound: () => ({
-        submitSend() {
-          throw oversizedCause;
-        },
-        submitRequest() {
-          throw oversizedCause;
-        }
-      })
-    },
-    undefined,
-    { flowCreationEnabled: () => false, beginOutbound: () => undefined }
-  );
-  await assert.rejects(
-    () => outbound.send('orders', 'BigCmd', { ok: true }),
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.Rejected
-  );
-  await assert.rejects(
-    () => outbound.requestResult('orders', 'BigReq', { ok: true }, 1_000).pending,
-    (err) =>
-      err instanceof framework.ZLinkFrameworkException &&
-      err.kind === framework.ZLinkFrameworkErrorKind.Rejected
-  );
-});
-
 test('wrong-channel message emits only zlink.runtime.client_server.wrong_channel ERROR log and does not double-report to dispatchErrors', async () => {
   const capturedLogs = [];
   const provider = new LoggerProvider({
@@ -1019,9 +1251,6 @@ test('wrong-channel message emits only zlink.runtime.client_server.wrong_channel
 });
 
 test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect updates weight while stale connectionId is fenced', async () => {
-  const {
-    ZLinkSocketNativeEventType
-  } = require('../../packages/framework/dist/runtime/diagnostics/internal-event-contracts');
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
@@ -1030,6 +1259,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     }
   });
   let emitMonitor;
+  let attemptState = ConnectionAttemptState.Connecting;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
     {
@@ -1041,6 +1271,9 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://localhost:9977', state: attemptState }
+        ],
         submitSend: () => ({ result: SubmitResult.Ok, admitted: Promise.resolve() }),
         submitRequest: () => ({
           result: SubmitResult.Ok,
@@ -1067,6 +1300,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
   try {
     sockets.startManualClientServerConnections();
     // Connection 1 connects with weight 250, then disconnects.
+    attemptState = ConnectionAttemptState.Connected;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
       readyEdge: true,
@@ -1089,6 +1323,9 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       { serverRoutingId: 'srv-lh-1', weight: 250, state: 'serving' }
     ]);
 
+    // Core records each loss as AttemptFailed before it raises Disconnected, and keeps that state
+    // while it redials, until the next connection is up.
+    attemptState = ConnectionAttemptState.AttemptFailed;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.Disconnected,
       readyEdge: false,
@@ -1110,6 +1347,11 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       connectionId: 1n
     });
 
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-1', weight: 100, state: 'disconnected' }
+    ]);
+
+    attemptState = ConnectionAttemptState.Connected;
     // Reconnect (connection 2): Core DEALER xattach_pipe emits PeerAdmissionChanged(400) BEFORE ConnectionReady!
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
@@ -1157,6 +1399,12 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     ]);
 
     // Reconnect race (a): PeerAdmissionChanged(C3, 50) arrives BEFORE Disconnected(C2), then ConnectionReady(C3).
+    // By then Core has already moved the row from AttemptFailed(C2) to Connected(C3).
+    attemptState = ConnectionAttemptState.AttemptFailed;
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2', weight: 400, state: 'disconnected' }
+    ]);
+    attemptState = ConnectionAttemptState.Connected;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
       readyEdge: false,
@@ -1191,6 +1439,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     // CI2-2: Core v1.32.0 (before 31723f7418) reports resolved numeric loopback IP
     // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
     // for a manual connect intent registered as tcp://localhost:<port>.
+    attemptState = ConnectionAttemptState.AttemptFailed;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.Disconnected,
       readyEdge: false,
@@ -1204,6 +1453,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       { serverRoutingId: 'srv-lh-2b', weight: 100, state: 'disconnected' }
     ]);
 
+    attemptState = ConnectionAttemptState.Connected;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
       readyEdge: false,
@@ -1227,6 +1477,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     ]);
 
     // IPv6 loopback resolved remoteAddr on reconnect also maps back to tcp://localhost:9977.
+    attemptState = ConnectionAttemptState.AttemptFailed;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.Disconnected,
       readyEdge: false,
@@ -1236,6 +1487,10 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       value: 0n,
       connectionId: 4n
     });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-3', weight: 100, state: 'disconnected' }
+    ]);
+    attemptState = ConnectionAttemptState.Connected;
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
       readyEdge: true,

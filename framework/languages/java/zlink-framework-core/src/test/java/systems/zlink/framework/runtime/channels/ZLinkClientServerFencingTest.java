@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.channels;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -60,6 +61,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -192,23 +194,19 @@ class ZLinkClientServerFencingTest {
 
             // In-transit request arriving during fencing receives REJECTED without invoking
             // handler.
+            long reportedBefore = channelRuntime.reportedDispatchErrorCount();
             ZLinkChannelEnvelope.Header fencedReply =
                     dispatchInTransitRequest(channelRuntime, "orders");
             ZLinkFrameworkException fencedError = ZLinkFrameworkErrorReply.failure(fencedReply);
             assertNotNull(fencedError);
             assertEquals(ZLinkFrameworkErrorKind.REJECTED, fencedError.kind());
             assertEquals(1, requestCount.get());
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 1);
 
             // In-transit one-way send during fencing is dropped and reported once without invoking
             // handler.
-            long errorsBeforeSend = channelRuntime.reportedDispatchErrorCount();
             dispatchInTransitSend(channelRuntime, "orders");
-            long errorDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (channelRuntime.reportedDispatchErrorCount() < errorsBeforeSend + 1
-                    && System.nanoTime() < errorDeadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(errorsBeforeSend + 1, channelRuntime.reportedDispatchErrorCount());
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 2);
             assertEquals(0, sendCount.get());
 
             // Changing weight while fenced preserves new weight but keeps Core peerWeight at 0.
@@ -242,6 +240,207 @@ class ZLinkClientServerFencingTest {
             assertNotNull(closingError);
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, closingError.kind());
         }
+    }
+
+    /**
+     * Client/server channel §8 closes the server at the fencing deadline, and Location runtime §5
+     * closes it earlier only when the Store value is confirmed to differ from this host. One failed
+     * renewal is neither.
+     */
+    @Test
+    void oneFailedRenewalKeepsServerOpenUntilFencingDeadlineAndStaleRenewalClosesIt()
+            throws Exception {
+        AtomicLong now = new AtomicLong(1_000L);
+        ZLinkInMemoryLocationStore backing =
+                new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        AtomicBoolean failRenew = new AtomicBoolean();
+        CompletableFuture<Void> claimEntered = new CompletableFuture<>();
+        AtomicReference<CompletableFuture<Void>> claimGate =
+                new AtomicReference<>(CompletableFuture.completedFuture(null));
+        ZLinkLocationRepository store =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                            String owner, Duration ttl) {
+                        CompletableFuture<Void> gate = claimGate.get();
+                        if (!gate.isDone()) claimEntered.complete(null);
+                        return gate.thenCompose(ignored -> backing.claimOwnerLease(owner, ttl));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String owner) {
+                        return backing.readOwnerLease(owner);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return failRenew.get()
+                                ? CompletableFuture.failedFuture(
+                                        new TimeoutException("injected renewal timeout"))
+                                : backing.renewOwnerLease(token, ttl);
+                    }
+
+                    @Override
+                    public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken token) {
+                        return backing.removeAllByOwner(token);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
+                            ZLinkLocationOwnerToken token) {
+                        return backing.releaseOwnerLease(token);
+                    }
+                };
+        ZLinkLocationRuntime locationRuntime =
+                ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        Duration.ofSeconds(30),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(60),
+                        Duration.ofSeconds(5),
+                        now);
+        AtomicInteger requestCount = new AtomicInteger();
+        AtomicInteger sendCount = new AtomicInteger();
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("orders")
+                .server()
+                .setBindHost("127.0.0.1")
+                .setWeight(150)
+                .addRequestHandler(PingHandler.class, Ping.class, Pong.class)
+                .addSendHandler(NoticeHandler.class, Notice.class)
+                .listen();
+        try (locationRuntime;
+                ZLinkChannelRuntime channelRuntime =
+                        new ZLinkChannelRuntime(
+                                new ZLinkJavaBackendAdapterFactory()
+                                        .createChannelAdapter(
+                                                new ZLinkBackendAdapterOptions(
+                                                        Duration.ofSeconds(5))),
+                                options.registration(),
+                                new ZLinkJsonMessageSerializer(),
+                                type -> {
+                                    if (type == PingHandler.class) {
+                                        return new PingHandler(requestCount);
+                                    }
+                                    if (type == NoticeHandler.class) {
+                                        return new NoticeHandler(sendCount);
+                                    }
+                                    return null;
+                                })) {
+            locationRuntime.start(RoutingId.from("lease-gate-node")).toCompletableFuture().join();
+            channelRuntime.bindOwnerAdmission(locationRuntime);
+            ServerAdmission open = new ServerAdmission(null, true, 150);
+            ServerAdmission closed =
+                    new ServerAdmission(ZLinkFrameworkErrorKind.REJECTED, false, 0);
+            ServerAdmission started = observeAdmission(locationRuntime, channelRuntime, sendCount);
+
+            // One renewal fails 20 seconds before the fencing deadline, then the next succeeds.
+            now.addAndGet(Duration.ofSeconds(5).toNanos());
+            failRenew.set(true);
+            assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            assertTrue(locationRuntime.isOwnerAdmissionOpen());
+            ServerAdmission afterOneFailure =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+            failRenew.set(false);
+            assertTrue(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            ServerAdmission afterSuccess =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+
+            // The Store no longer has this lease. The server closes before the deadline, and opens
+            // again only after the new claim that this test holds.
+            CompletableFuture<Void> heldClaim = new CompletableFuture<>();
+            claimGate.set(heldClaim);
+            backing.releaseOwnerLease(locationRuntime.currentOwnerToken())
+                    .toCompletableFuture()
+                    .join();
+            CompletableFuture<Boolean> staleRenew =
+                    locationRuntime.renewOwnerLeaseOnce().toCompletableFuture();
+            claimEntered.join();
+            ServerAdmission afterStale =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+            heldClaim.complete(null);
+            assertTrue(staleRenew.join());
+            ServerAdmission afterNewClaim =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+
+            // Renewal keeps failing until the fencing deadline, then succeeds.
+            failRenew.set(true);
+            assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            now.addAndGet(Duration.ofSeconds(25).toNanos());
+            ZLinkTimerAdmissionTestRuntime.latch(locationRuntime);
+            ServerAdmission afterDeadline =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+            failRenew.set(false);
+            assertTrue(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            ServerAdmission afterLateSuccess =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+
+            // The same confirmation that arrives after a failed renewal, still before the deadline.
+            failRenew.set(true);
+            assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            failRenew.set(false);
+            backing.releaseOwnerLease(locationRuntime.currentOwnerToken())
+                    .toCompletableFuture()
+                    .join();
+            assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            ServerAdmission afterFailureThenStale =
+                    observeAdmission(locationRuntime, channelRuntime, sendCount);
+
+            // Every phase is reported, so a wrong early phase does not hide the later ones.
+            assertAll(
+                    () -> assertEquals(open, started, "started"),
+                    () -> assertEquals(open, afterOneFailure, "one failure before the deadline"),
+                    () -> assertEquals(open, afterSuccess, "next renewal succeeded"),
+                    () -> assertEquals(closed, afterStale, "stale before the deadline"),
+                    () -> assertEquals(open, afterNewClaim, "new claim"),
+                    () -> assertEquals(closed, afterDeadline, "deadline passed"),
+                    () -> assertEquals(open, afterLateSuccess, "renewed after the deadline"),
+                    () ->
+                            assertEquals(
+                                    closed,
+                                    afterFailureThenStale,
+                                    "failure, then stale before the deadline"));
+        }
+    }
+
+    /** What one request, one send and Core selection see at the same moment. */
+    private record ServerAdmission(
+            ZLinkFrameworkErrorKind requestError, boolean sendHandled, int peerWeight) {}
+
+    private static ServerAdmission observeAdmission(
+            ZLinkLocationRuntime locationRuntime,
+            ZLinkChannelRuntime channelRuntime,
+            AtomicInteger sendCount)
+            throws Exception {
+        // Notifications are FIFO, so the initial one of a new listener follows every earlier one.
+        CompletableFuture<Boolean> delivered = new CompletableFuture<>();
+        try (AutoCloseable ignored =
+                locationRuntime.addOwnerAdmissionListener(delivered::complete)) {
+            delivered.join();
+        }
+        // This read runs on the lane that applies the notification.
+        channelRuntime.clientServerServerState("orders").isFenced();
+        long reportedBefore = channelRuntime.reportedDispatchErrorCount();
+        ZLinkFrameworkException error =
+                ZLinkFrameworkErrorReply.failure(
+                        dispatchInTransitRequest(channelRuntime, "orders"));
+        if (error != null) {
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 1);
+        }
+        int handledBefore = sendCount.get();
+        long droppedBefore = channelRuntime.reportedDispatchErrorCount();
+        dispatchInTransitSend(channelRuntime, "orders");
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (sendCount.get() == handledBefore
+                && channelRuntime.reportedDispatchErrorCount() == droppedBefore) {
+            assertTrue(System.nanoTime() < limit, "the send was neither handled nor dropped");
+            Thread.onSpinWait();
+        }
+        return new ServerAdmission(
+                error == null ? null : error.kind(),
+                sendCount.get() == handledBefore + 1,
+                channelRuntime.serverSocket("orders").peerWeight());
     }
 
     private static ZLinkChannelEnvelope.Header dispatchInTransitRequest(

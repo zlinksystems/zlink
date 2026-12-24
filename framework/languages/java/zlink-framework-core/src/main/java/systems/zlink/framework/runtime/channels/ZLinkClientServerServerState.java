@@ -21,7 +21,8 @@ final class ZLinkClientServerServerState {
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final ConcurrentHashMap<RoutingId, PeerAddressEntry> peerAddresses =
             new ConcurrentHashMap<>();
-    private ZLinkBackendRouterSocket router;
+    // Written on the lane.
+    private volatile ZLinkBackendRouterSocket router;
     private int configuredWeight;
     private boolean draining;
     private boolean fenced;
@@ -105,9 +106,9 @@ final class ZLinkClientServerServerState {
         }
         RoutingId rid = event.routingId().orElseThrow();
         switch (event.eventType()) {
-            case CONNECTION_READY, ACCEPTED -> {
+            case CONNECTION_READY -> {
                 String remote = event.remoteAddress();
-                if (remote != null && !remote.isBlank()) {
+                if (event.isReadyEdge() && remote != null && !remote.isBlank()) {
                     peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
                 }
             }
@@ -130,6 +131,11 @@ final class ZLinkClientServerServerState {
         }
         PeerAddressEntry entry = peerAddresses.get(routingId);
         return entry == null ? UNKNOWN_ADDRESS : entry.address();
+    }
+
+    /** Read without the lane; null once the host is closing the socket. */
+    ZLinkBackendRouterSocket router() {
+        return router;
     }
 
     ZLinkBackendRouterSocket detachRouter() {

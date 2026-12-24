@@ -92,11 +92,15 @@ public final class ZLinkSpotCloseCallAccess {
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
 
+        boolean relocating(ZLinkSerialExecutionQueue queue);
+
         boolean sealActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
 
         void reopenActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
 
         void acceptActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
+
+        ZLinkHandlerTurn currentHandlerTurn();
 
         CompletionStage<Void> enqueueApplication(
                 ZLinkSerialExecutionQueue queue,
@@ -141,6 +145,11 @@ public final class ZLinkSpotCloseCallAccess {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
     }
 
+    /** Whether a relocation holds the queue or took its entries; an abort returns both. */
+    public static boolean relocating(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().relocating(Objects.requireNonNull(queue, "queue"));
+    }
+
     public static boolean sealActorDestroyAdmission(
             ZLinkSerialExecutionQueue queue, Object attempt) {
         return selectedAccess()
@@ -164,6 +173,16 @@ public final class ZLinkSpotCloseCallAccess {
                 .acceptActorDestroyAdmission(
                         Objects.requireNonNull(queue, "queue"),
                         Objects.requireNonNull(attempt, "attempt"));
+    }
+
+    /**
+     * Returns the handler turn that the calling code runs in, or null when it runs in no turn. Code
+     * that outlives its turn runs in no turn.
+     */
+    public static ZLinkHandlerTurn currentHandlerTurn() {
+        // No turn can run before the queue class registers this bridge.
+        SpotCloseCallAccess selected = access;
+        return selected == null ? null : selected.currentHandlerTurn();
     }
 
     public static CompletionStage<Void> enqueueApplication(

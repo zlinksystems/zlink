@@ -108,37 +108,39 @@ One-way send의 성공은 Framework가 message를 전송 경로에 수락했다�
 우선순위: `P0`
 
 Ready owner가 종료되면 Framework는 다른 node를 새 owner로 선택하거나 같은 ID의 새 incarnation을 자동으로
-만들지 않는다. 새 request는 Application이 명시적으로 Close와 recreate를 완료하기 전까지 사용할 수 없다.
+만들지 않는다. 새 incarnation은 Instance intent가 있는 message가 왔을 때만 만든다.
 
-**검증 질문:** 이전 owner 종료 뒤 single·concurrent request가 각각 bounded `Unavailable`로 끝나고 다른
-owner에서 실행되지 않는가.
+**검증 질문:** 이전 owner 종료 뒤 Instance intent가 없는 single·concurrent request가 각각 bounded `Unavailable`로 끝나고
+다른 owner에서 실행되지 않는가. Instance intent가 있는 request는 해제 뒤 새 incarnation에서 처리되는가.
 
 - 시작 조건: Spot이 owner A에서 Ready이고 domain state는 external store에 저장되어 있다. 다른 node B는
-  같은 type을 제공하지만 이 Spot의 owner가 아니다. 이 type의 relocation 정책은 `Disabled`가 아니다
-  ([Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 대상이 아니다).
-- 절차: A를 crash하고 public liveness·owner lease 상태가 invalid가 된 뒤 fresh fixture에서 single caller
-  request와 두 caller의 concurrent requests를 각각 보낸다. Location Store authority record가 자동으로
+  같은 type을 제공하지만 이 Spot의 owner가 아니다.
+- 절차: A를 crash하고 public liveness·owner lease 상태가 invalid가 된 뒤 fresh fixture에서 Instance intent가 없는
+  single caller request와 두 caller의 concurrent requests를 각각 보낸다. 그다음 Instance intent가 있는 request를
+  보낸다. 해제 대기는 해제하는 node가 무효를 처음 읽은 때부터 세므로, 그 시간이 지날 때까지 `Unavailable`이면 새
+  request로 다시 보낸다. Location Store authority record가 자동으로
   삭제되는지는 이 scenario의 판정 대상이 아니다.
-- 검증: Single request와 두 concurrent requests는 각각 `Unavailable`로 한 번 끝난다. A와 B 어느 쪽에도
-  해당 operation ID의 handler·factory evidence가 없고 Framework가 자동으로 새 generation을 만들지
-  않는다. 명시적 recreate와 rebind는 `IS-E2E-08`과 Application 복구 시나리오에서 별도로 확인한다.
+- 검증: Instance intent가 없는 single request와 두 concurrent requests는 각각 `Unavailable`로 한 번 끝난다. A와 B 어느 쪽에도
+  그 operation ID의 handler·factory evidence가 없고 Framework가 자동으로 새 generation을 만들지
+  않는다. Instance intent가 있는 request 가운데 성공한 것은
+  [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 뒤 새 `ObjectGeneration`에서 한 번 처리되고, 이전 incarnation의 state는 이어받지 않는다. Type의 relocation
+  정책이 달라도 결과가 같다. 명시적 recreate와 rebind는 `IS-E2E-08`과 Application 복구 시나리오에서 별도로 확인한다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
-#### IS-E2E-06 Creating owner crash는 같은 generation의 recovery 경계를 지킨다
+#### IS-E2E-06 Creating owner crash 뒤에는 새 activation으로 시작한다
 
 우선순위: `P0`
 
-첫 request를 처리할 Spot이 아직 `Ready`가 되지 않은 상태에서 owner가 종료되면 Framework는 같은 generation의
-생성 record를 계속 사용하거나 정확히 취소할 수 있다. 이 recovery는 Ready owner failover와 다르다.
+첫 request를 처리할 Spot이 아직 `Ready`가 되지 않은 상태에서 owner가 종료되면 다시 시작한 process는
+다른 실행이므로 그 생성을 이어받지 않는다. Framework는 reservation을 해제하고 다음 request가 새 activation을 시작한다.
 
 **검증 질문:** Factory 진행 중 owner crash가 기존 request를 한 번 끝내고 후속 request가 다른 generation이나
 stale owner와 섞이지 않는가.
 
 - 시작 조건: Factory가 Application gate에서 대기한다.
 - 절차: 첫 request를 시작해 factory 진입을 확인하고 owner를 crash한다. 이전 call의 terminal을 받은 뒤 새 request를 보낸다.
-- 검증: 이전 request는 success 또는 정식 failure 중 하나로 한 번 끝난다. 같은 generation의 recovery가
-  계속되면 후속 request는 그 activation에 합류하고, 생성이 취소되어 `Missing`이 되면 그때 새 activation을
-  시작한다. Stale owner의 handler evidence와 generation 혼합은 없어야 한다.
+- 검증: 이전 request는 failure 또는 timeout으로 한 번 끝나고 그 handler는 실행되지 않는다. Reservation이 해제되어
+  `Missing`이 된 뒤 후속 request가 새 activation을 시작한다. Stale owner의 handler evidence와 generation 혼합은 없어야 한다.
 - 계약 근거: [Location runtime](../spec/server/05-location-relocation/01-location-runtime.ko.md)과
   [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
@@ -181,8 +183,8 @@ instance를 준비해야 한다.
 **검증 질문:** 이전 owner 재개 뒤 request가 `Unavailable`로 끝나고 stale owner가 처리하지 않는가.
 
 - 시작 조건: Spot은 A에서 Ready이고 A를 pause한 뒤 public owner lease가 무효화된다. B는 같은 type을 제공하지만
-  이 Spot을 자동으로 소유하지 않는다. 이 type의 relocation 정책은 `Disabled`가 아니다.
-- 절차: A를 resume하고 고유 operation ID request와 timer 관찰 request를 보낸다.
+  이 Spot을 자동으로 소유하지 않는다.
+- 절차: A를 resume하고 Instance intent가 없는 고유 operation ID request와 timer 관찰 request를 보낸다.
 - 검증: Request는 `Unavailable`로 끝나고 A와 B 어느 쪽에도 신규 handler·timer evidence가 없다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
@@ -263,7 +265,7 @@ Stable type을 제공하는 node가 없거나 모든 capacity가 소진되면 ca
 
 **검증 질문:** Type 미제공과 capacity 소진이 각각 계약된 terminal로 끝나는가.
 
-- 시작 조건: Type 미제공 topology와 capacity 0 topology를 별도 실행으로 준비한다.
+- 시작 조건: Type 미제공 topology와 capacity 0 topology를 별도 실행으로 준비한다. Spot ID는 public 조회에서 Missing이다.
 - 절차: 각 topology에서 같은 형태의 cold request와 send를 호출한다.
 - 검증: Request와 send가 각 조건에 맞는 terminal을 반환하고 factory·handler evidence는 없다.
 - 계약 근거: [Framework error model](../spec/server/00-foundation/07-framework-error-model.ko.md)
@@ -500,15 +502,18 @@ Cold activation target 경합에서 선택되지 않은 target은 별도 Applica
 우선순위: `P0`
 
 Cold activation 중 process가 종료되어도 다음 request가 영구 대기하거나 같은 first operation을 중복 처리하면
-안 된다. 생성이 `Ready`가 되기 전에는 같은 generation의 recovery가 계속되거나 정확히 취소될 수 있다.
+안 된다. 생성이 `Ready`가 되기 전에 source만 종료되면 target이 생성을 계속하고, target이 종료되면
+reservation이 해제된다.
 
 **검증 질문:** Source 또는 target crash 뒤 기존 call이 terminal 하나로 끝나고 후속 call이 같은 generation
 recovery 또는 명시적 새 activation 경계 안에서 처리되는가.
 
-- 시작 조건: Source call 전과 target factory 진입을 구분해 crash할 수 있다.
-- 절차: 두 경계를 별도 실행으로 crash하고 기존 call terminal 뒤 후속 request를 보낸다.
-- 검증: 각 기존 call은 reply 또는 failure 하나로 끝난다. 같은 generation recovery가 계속되면 후속 request가
-  그 activation에 합류하고, 생성이 취소되어 `Missing`이 되면 다음 call이 새 activation을 시작한다. Ready
+- 시작 조건: Target의 factory가 Application gate에서 대기한다. 후속 request는 crash하지 않는 다른 node가 보낸다.
+- 절차: Factory 진입을 확인한 뒤 source만, 또는 target만 crash하는 두 실행을 따로 한다. Source 실행에서는
+  gate가 닫힌 동안 후속 request를 보낸 뒤 gate를 연다. Target 실행에서는 기존 call의 terminal 뒤에 보낸다.
+- 검증: Source만 종료된 실행에서는 후속 request가 target의 진행 중인 activation에 합류해 한 번 처리된다. Target이
+  종료된 실행에서는 기존 call이 failure 또는 timeout 하나로 끝나고, reservation이 해제되어 `Missing`이 된 뒤 다음
+  call이 새 activation을 시작한다. Ready
   owner crash를 다른 owner의 자동 처리로 해석하지 않으며 모든 operation ID의 처리 수는 최대 한 번이다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
@@ -537,9 +542,8 @@ Owner가 factory를 완료하기 전에 종료된 activation은 다음 call의 p
 - 절차: Factory 진입을 확인한 뒤 target을 crash하고 request terminal을 확인한다. Target role을 다시
   시작한 뒤 같은 Spot ID에 payload B를 포함한 public Instance intent request를 보낸다. Public resolve와
   factory·handler application evidence를 함께 수집한다.
-- 검증: 같은 generation recovery가 계속되면 A가 recovery root에서 한 번 처리된 뒤 B가 이어지고, 첫
-  activation이 취소되어 public resolve가 Ready object를 반환하지 않으면 B만 새 activation에서 처리된다.
-  A와 B payload가 합쳐지거나 B 대신 오래된 A가 새 operation의 reply에 사용되지 않는다.
+- 검증: 다시 시작한 target은 다른 실행이므로 A의 activation을 이어받지 않는다. Reservation이 해제된 뒤 B만
+  새 activation에서 처리되고 A의 handler는 실행되지 않는다. A와 B payload가 합쳐지거나 B 대신 오래된 A가 새 operation의 reply에 사용되지 않는다.
 - 계약 근거: [Location runtime](../spec/server/05-location-relocation/01-location-runtime.ko.md)
 
 #### IS-E2E-35 Ready owner crash 뒤 queue를 자동 복구하지 않는다
@@ -555,24 +559,23 @@ Spot이 이미 `Ready`가 된 뒤 owner가 종료되면 Framework는 first reque
   넓힌다. Owner는 이미 Ready다.
 - 절차: First와 follow-up requests를 보낸 뒤 gate 구간에서 owner를 crash하고 restart한다. Application
   recreate는 실행하지 않는다.
-- 검증: 각 caller는 terminal 하나를 받으며, crash 뒤 다른 owner의 handler·factory evidence는 없다. 이후
-  messaging은 명시적 Close와 recreate 전까지 `Unavailable`로 끝난다.
+- 검증: 각 caller는 terminal 하나를 받으며, crash 전에 보낸 message의 handler·factory evidence는 다시 시작한
+  node와 다른 owner 어디에도 없다. Instance intent가 없는 이후 message는 `Unavailable`로 끝난다. 새 Instance intent message는 lease 만료와 해제 대기 뒤 새 `ObjectGeneration`에서 처리된다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
 #### IS-E2E-36 First handler terminal recovery
 
 우선순위: `P0`
 
-First handler가 시작된 상태에서 owner가 종료되면 Framework가 같은 operation을 반드시 재실행한다고 가정할 수
-없다. 다만 다른 owner에서 중복 실행하거나 call을 무기한 유지해서는 안 된다.
+First handler가 시작된 상태에서 owner가 종료되면 Framework는 같은 operation을 다시 실행하지 않는다. 다시 시작한
+같은 node와 다른 owner 모두 그렇다. Call을 무기한 유지해서도 안 된다.
 
 **검증 질문:** Handler 시작 전·후 crash에서 caller terminal이 하나이고 다른 owner의 자동 replay가 없는가.
 
 - 시작 조건: Handler 진입과 domain commit을 별도 Application evidence로 기록한다.
 - 절차: Handler 진입 직전과 진입 뒤를 별도 실행으로 crash하고 caller와 후속 request 결과를 확인한다.
 - 검증: 각 caller는 reply 또는 failure 하나로 끝난다. 각 operation ID의 domain commit은 최대 한 번이고
-  다른 owner의 handler에는 해당 ID가 없다. 후속 request는 명시적 recreate·rebind 전까지 `Unavailable`로
-  끝난다.
+  다시 시작한 node와 다른 owner의 handler에는 해당 ID가 없다. 후속 request의 결과는 IS-E2E-35와 같다.
 - 계약 근거: [Framework error model](../spec/server/00-foundation/07-framework-error-model.ko.md)
 
 ## 4. Reference sample 확인

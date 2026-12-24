@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.eventing.MonitorEventFlags;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
@@ -97,7 +98,7 @@ class ZLinkClientServerProtocolTest {
                             Optional.of(syntheticRid),
                             "tcp://127.0.0.1:9000",
                             "tcp://127.0.0.1:50001",
-                            0,
+                            MonitorEventFlags.CONNECTION_READY_EDGE.mask(),
                             0L,
                             10L));
             assertEquals("tcp://127.0.0.1:50001", serverState.senderAddress(syntheticRid));
@@ -107,7 +108,7 @@ class ZLinkClientServerProtocolTest {
                             Optional.of(syntheticRid),
                             "tcp://127.0.0.1:9000",
                             "tcp://127.0.0.1:50002",
-                            0,
+                            MonitorEventFlags.CONNECTION_READY_EDGE.mask(),
                             0L,
                             11L));
             assertEquals("tcp://127.0.0.1:50002", serverState.senderAddress(syntheticRid));
@@ -326,20 +327,16 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(respErr);
             assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, respErr.kind());
 
+            awaitReportedErrors(runtime, 2);
+
             // One-way send (without ReplyToken) carrying KIND_REQUEST -> drop + 1 report, no
             // handler.
-            long errorsBefore = runtime.reportedDispatchErrorCount();
             sendOneWay(
                     dealer,
                     "orders",
                     ZLinkChannelEnvelope.KIND_REQUEST,
                     Notice.class.getSimpleName());
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (runtime.reportedDispatchErrorCount() < errorsBefore + 1
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(errorsBefore + 1, runtime.reportedDispatchErrorCount());
+            awaitReportedErrors(runtime, 3);
             assertEquals(0, sendHits.get());
         }
     }
@@ -386,6 +383,16 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(err, "expected REJECTED error reply instead of normal response");
             assertEquals(ZLinkFrameworkErrorKind.REJECTED, err.kind());
         }
+    }
+
+    /** Waits for the count: an error is counted only after its reply was sent. */
+    static void awaitReportedErrors(ZLinkChannelRuntime runtime, long count)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (runtime.reportedDispatchErrorCount() < count && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(count, runtime.reportedDispatchErrorCount());
     }
 
     static void sendOneWay(DealerSocket dealer, String channelName, int kind, String messageName) {

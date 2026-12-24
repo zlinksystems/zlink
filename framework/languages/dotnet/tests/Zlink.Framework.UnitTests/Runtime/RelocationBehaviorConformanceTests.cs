@@ -172,6 +172,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         };
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
+        var shortDeadline = scenario == "deadline";
+        var nextJoinTimeout = TimeSpan.FromSeconds(shortDeadline ? 2 : 15);
+        var targetTime = shortDeadline ? new ControllableTimeProvider() : null;
         var roots = new SynchronizedRelocationStore();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
@@ -197,7 +200,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             store,
             roots,
             registerTargetSpot: true,
-            relocateSpots: true
+            relocateSpots: true,
+            timeProvider: targetTime,
+            locationTimeProvider: TimeProvider.System
         );
         trace.TargetNodeRid = target.LocalNodeRid;
         const string finalSpotType = "subsequent-behavior-spot";
@@ -277,7 +282,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 return;
             }
 
-            var shortDeadline = scenario == "deadline";
             Assert.Equal("saved", (await capturedRequest!).Marker);
             await store.TargetCleaningStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -308,16 +312,17 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, hostRelocation.Outcome);
             Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, hostRelocation.Reason);
 
+            var waiting = targetTime?.WaitForNextTimerAsync(nextJoinTimeout);
             await client
-                .RequestToActor(
-                    actorId,
-                    new NextBehaviorJoin(
-                        second.Spot.SpotId,
-                        shortDeadline ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(15)
-                    )
-                )
+                .RequestToActor(actorId, new NextBehaviorJoin(second.Spot.SpotId, nextJoinTimeout))
                 .Async<BehaviorAck>();
-            if (!shortDeadline)
+            if (targetTime is not null)
+            {
+                await waiting!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Single(trace.JoinCompletions);
+                targetTime.Advance(nextJoinTimeout);
+            }
+            else
             {
                 Assert.Single(trace.JoinCompletions);
                 Assert.True(store.TargetCleaningStarted.Task.IsCompletedSuccessfully);
@@ -1523,6 +1528,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
         }
+        // A target stopped before its commit leaves the source settling until the Join deadline.
+        await trace.WaitAsync("publicJoinCompleted");
     }
 
     [Theory]
@@ -3417,6 +3424,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
             Assert.Equal(Pb.RelocationPhase.Activated, callback.Snapshot.Relocation?.Phase);
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+            await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
             Assert.Single(trace.JoinCompletions);
             return;
         }
@@ -3433,6 +3441,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
         await saved.WaitAsync(TimeSpan.FromSeconds(15));
         await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+        await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
         Assert.Single(trace.JoinCompletions);
         Assert.Equal(["saved"], trace.DeliveredMarkers);
     }
@@ -4179,6 +4188,7 @@ internal sealed class RelocationBehaviorTrace
     internal ulong TargetObjectGeneration { get; private set; }
     internal ulong SourceOwnerGeneration { get; private set; }
     internal ulong TargetOwnerGeneration { get; private set; }
+    internal int ActorCreateCount;
     internal int TargetLifecycleAttemptCount;
     internal int TargetAuthorityMutationCount;
     internal long TargetAuthorityMutationTimestamp;
@@ -4742,7 +4752,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             null,
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
-        bool registerCaptureInstanceSpot = false
+        bool registerCaptureInstanceSpot = false,
+        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null
     )
     {
         var services = new ServiceCollection();
@@ -4805,6 +4816,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     CaptureInstanceSpot.StableType,
                     static factory => factory.RecreateOnRelocation()
                 );
+            configureObjects?.Invoke(mesh, objects);
             if (registerTargetSpot)
                 objects.AddSpotFactory<BehaviorTargetSpot>(
                     spotType ?? SpotType,
@@ -5069,6 +5081,7 @@ internal sealed class BehaviorEntrySpot(
         CancellationToken cancellationToken
     )
     {
+        _ = Interlocked.Increment(ref trace.ActorCreateCount);
         actor.State = request.Decode<BehaviorCreate>().State;
         return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
     }
@@ -5091,7 +5104,7 @@ internal sealed class BehaviorEntrySpot(
         CancellationToken cancellationToken
     )
     {
-        Assert.Equal("source", node.Name);
+        Assert.Contains(node.Name, trace.CaptureNodes);
         if (trace.ObserveSourceLeave is { } observe)
             await observe(actor, cancellationToken);
         trace.Record("sourceMembershipLeaveStarted");
@@ -5312,6 +5325,12 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource<Exception> PrepareFailure { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<ulong>? Command40DeadlineOverride { get; set; }
+
+    // Saved work that the source of this test cannot capture itself.
+    internal Func<
+        ZLinkServiceWireCodec.RelocationPrepareRecord,
+        IReadOnlyList<(ulong Participant, ZLinkServiceWireCodec.FrozenRecord Record)>
+    >? AdditionalSavedWork { get; init; }
     internal TaskCompletionSource CutoverSendStarted { get; } = Signal();
     internal TaskCompletionSource ReleaseCutoverSend { get; } = Signal();
     internal TaskCompletionSource CutoverSendSubmitted { get; } = Signal();
@@ -5505,6 +5524,18 @@ internal sealed class CanonicalRelocationTransportProbe
         await ReleasePrepareCall.Task.WaitAsync(cancellationToken);
         if (PrepareRejection is { } rejection)
             throw rejection;
+        if (AdditionalSavedWork is { } additional)
+        {
+            payload = AppendSavedWork(payload, additional(prepare));
+            prepare = prepare with
+            {
+                PayloadTotalLength = checked((ulong)payload.TotalLength),
+                PayloadChunkCount = checked((uint)payload.ChunkCount),
+                PayloadChecksumCrc32c = payload.ChecksumCrc32c,
+            };
+            _prepare = prepare;
+            _preparePayload = payload;
+        }
         ZLinkServiceWireCodec.RelocationReadyRecord ready;
         try
         {
@@ -5526,6 +5557,48 @@ internal sealed class CanonicalRelocationTransportProbe
         Volatile.Write(ref ReadyReplyTimestamp, Stopwatch.GetTimestamp());
         ReadyReplyReceived.TrySetResult();
         return ready;
+    }
+
+    // The logical stream keeps the saved work after the root and the application states.
+    private static ZLinkRelocationTransferPayload AppendSavedWork(
+        ZLinkRelocationTransferPayload payload,
+        IReadOnlyList<(ulong Participant, ZLinkServiceWireCodec.FrozenRecord Record)> records
+    )
+    {
+        using var source = new MemoryStream(payload.Encoded.ToArray(), writable: false);
+        using var output = new MemoryStream();
+        var written = false;
+        while (source.Position < source.Length)
+        {
+            var header = Pb.RelocationRecordHeader.Parser.ParseDelimitedFrom(source);
+            var bytes = new byte[checked((int)header.PayloadLength)];
+            source.ReadExactly(bytes);
+            if (header.Root is null && header.ApplicationState is null)
+                WriteSavedWork();
+            Assert.Null(header.SavedWork);
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(output, header, bytes);
+        }
+        WriteSavedWork();
+        return ZLinkRelocationTransferPayload.Create(
+            new ZLinkRelocationEnvelope(Guid.NewGuid(), 1, default, [])
+            {
+                CanonicalLogicalStream = new(output.ToArray()),
+            },
+            payload.ChunkBytes
+        );
+
+        void WriteSavedWork()
+        {
+            if (written)
+                return;
+            written = true;
+            for (var index = 0; index < records.Count; index++)
+                ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                    output,
+                    records[index].Participant,
+                    new(checked((ulong)index + 1), records[index].Record)
+                );
+        }
     }
 
     internal ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> RetryPrepareAsync(
@@ -5595,7 +5668,7 @@ internal sealed class CanonicalRelocationTransportProbe
     }
 
     internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(
-        ZLinkServiceWireCodec.FrozenRecord frozen
+        params ZLinkServiceWireCodec.FrozenRecord[] frozen
     )
     {
         var transport =
@@ -5603,20 +5676,24 @@ internal sealed class CanonicalRelocationTransportProbe
         var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
         Assert.False(ReleaseCutoverSend.Task.IsCompleted);
         Assert.Equal(0UL, cutover.BoundaryRecordCount);
-        ZLinkServiceWireCodec.RelocationDataRecord[] records =
-        [
-            new(
+        var records = frozen
+            .Select(record => new ZLinkServiceWireCodec.RelocationDataRecord(
                 cutover.RelocationId,
                 cutover.TargetAttemptGeneration,
                 cutover.Coordinator,
                 cutover.SenderRole,
                 cutover.Object,
-                frozen
-            ),
-        ];
+                record
+            ))
+            .ToArray();
         var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(records);
-        await SendDataAsync(transport, _targetNodeRid, records[0], CancellationToken.None);
-        _cutover = cutover with { BoundaryRecordCount = 1, BoundaryChecksumCrc32c = checksum };
+        foreach (var record in records)
+            await SendDataAsync(transport, _targetNodeRid, record, CancellationToken.None);
+        _cutover = cutover with
+        {
+            BoundaryRecordCount = checked((ulong)records.Length),
+            BoundaryChecksumCrc32c = checksum,
+        };
     }
 
     internal ValueTask ReplayCutoverAsync(CancellationToken cancellationToken) =>

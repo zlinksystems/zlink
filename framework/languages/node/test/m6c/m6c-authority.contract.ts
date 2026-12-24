@@ -392,7 +392,12 @@ for (const backend of ['provider', 'memory'] as const) {
         if (
           [
             'expired',
+            'recreate',
+            'unregistered',
+            'closing',
             'race',
+            'snapshot',
+            'recovery',
             'member',
             'lateJoin',
             'factory',
@@ -408,8 +413,22 @@ for (const backend of ['provider', 'memory'] as const) {
               error instanceof ZLinkFrameworkException &&
               error.kind === ZLinkFrameworkErrorKind.Unavailable
           );
+          assert.deepEqual(
+            await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId)),
+            beforeAttempt
+          );
           monotonicMs = 14_999;
-          if (['member', 'laterPageMember', 'scanExpired'].includes(scenario)) {
+          if (
+            [
+              'recreate',
+              'unregistered',
+              'snapshot',
+              'recovery',
+              'member',
+              'laterPageMember',
+              'scanExpired'
+            ].includes(scenario)
+          ) {
             await assert.rejects(
               store.reserve(next),
               (error: unknown) =>
@@ -487,9 +506,7 @@ for (const backend of ['provider', 'memory'] as const) {
               error instanceof ZLinkFrameworkException &&
               error.kind === ZLinkFrameworkErrorKind.Unavailable
           );
-        } else if (
-          ['recreate', 'unregistered', 'closing', 'snapshot', 'recovery'].includes(scenario)
-        ) {
+        } else if (scenario === 'closing') {
           await assert.rejects(
             store.reserve(next),
             (error: unknown) =>
@@ -610,8 +627,8 @@ for (const backend of ['provider', 'memory'] as const) {
           : new ZLinkInMemoryLocationStore(() => now);
       // The Spot and member-a share one owner lease and the source descriptor.
       // Provider uses three active counters plus one isolation revision for all members.
-      // The fixed keys include member-a. At 2,040 members the provider batch has 2,048 keys.
-      const fixedBatchKeys = backend === 'provider' ? 9 : 6;
+      // The fixed keys include member-a. At 2,041 members the provider batch has 2,048 keys.
+      const fixedBatchKeys = backend === 'provider' ? 8 : 5;
       const batchFits = 2048 - fixedBatchKeys;
       const bulk =
         scenario === 'batchFits' ? batchFits : scenario === 'batchBound' ? batchFits + 1 : 0;
@@ -1019,7 +1036,7 @@ for (const backend of ['provider', 'memory'] as const) {
               (m) => m.kind === 'delete' && m.key.value === 'authority\0actor\0member-a'
             )
           ) {
-            assert.equal(members.length, 2040);
+            assert.equal(members.length, 2041);
             const keys = new Set(batch.mutations.map((m) => m.key.value));
             for (const condition of batch.conditions) {
               if (condition.kind === 'sumAtMost')
@@ -1080,6 +1097,7 @@ for (const backend of ['provider', 'memory'] as const) {
     'live',
     'liveDescriptorGone',
     'recreate',
+    'snapshot',
     'typeMismatch',
     'race',
     'relocation',
@@ -1192,8 +1210,12 @@ for (const backend of ['provider', 'memory'] as const) {
               objectKind: 'actor',
               stableType: 'player',
               policy:
-                scenario === 'recreate' || scenario === 'relocationRecreate' ? 'recreate' : policy,
-              hasSnapshotAdapter: false,
+                scenario === 'recreate' || scenario === 'relocationRecreate'
+                  ? 'recreate'
+                  : scenario === 'snapshot'
+                    ? 'snapshot'
+                    : policy,
+              hasSnapshotAdapter: scenario === 'snapshot',
               entryAccepted: false,
               limit: 0
             }
@@ -1213,7 +1235,11 @@ for (const backend of ['provider', 'memory'] as const) {
           stableType: scenario === 'typeMismatch' ? 'different' : 'player'
         }
       };
-      if (['expired', 'race', 'capacityRace', 'capacityCorrupt'].includes(scenario)) {
+      if (
+        ['expired', 'recreate', 'snapshot', 'race', 'capacityRace', 'capacityCorrupt'].includes(
+          scenario
+        )
+      ) {
         await assert.rejects(
           store.reserve(next),
           (error: unknown) =>
@@ -1222,14 +1248,7 @@ for (const backend of ['provider', 'memory'] as const) {
         );
         monotonicMs = 15_000;
       }
-      if (scenario === 'recreate') {
-        await assert.rejects(
-          store.reserve(next),
-          (error: unknown) =>
-            error instanceof ZLinkFrameworkException &&
-            error.kind === ZLinkFrameworkErrorKind.Unavailable
-        );
-      } else if (scenario === 'relocation' || scenario === 'relocationRecreate') {
+      if (scenario === 'relocation' || scenario === 'relocationRecreate') {
         // Location runtime §6.1: an invalid lease with excluded relocation authority is Unavailable.
         await assert.rejects(
           store.reserve(next),
@@ -2300,15 +2319,6 @@ test('User Spot target selection excludes an expired descriptor owner and contin
   await writeTargetDescriptor(store, 'owner-live', 'node-live', 50);
 
   const result = await createThroughLiveDescriptor(store, 'expired-owner-room');
-
-  assert.equal(String(result.spot.nodeRid), 'node-live');
-});
-
-test('User Spot target selection preserves a live descriptor owner', async () => {
-  const store = new ZLinkInMemoryLocationStore(() => new Date(100));
-  await writeTargetDescriptor(store, 'owner-live', 'node-live', 50);
-
-  const result = await createThroughLiveDescriptor(store, 'live-owner-room');
 
   assert.equal(String(result.spot.nodeRid), 'node-live');
 });

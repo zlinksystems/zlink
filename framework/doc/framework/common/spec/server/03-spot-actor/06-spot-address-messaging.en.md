@@ -362,7 +362,7 @@ performs resolve and activation in the following order.
 
 1. Queries the global Spot ID's current authority.
 2. If Ready authority with a valid owner lease exists, sends to the current owner using the stored
-   kind and stable type.
+   kind and stable type. A caller-specified type that differs from the stored type is `TypeMismatch`.
 3. If authority is Missing and there is no Instance intent, ends with the
    result in the §9 table.
 4. If authority is Missing, or Ready with an invalid owner lease, and there is Instance intent,
@@ -375,16 +375,17 @@ performs resolve and activation in the following order.
    source doesn't decide release eligibility. Starting at this step, only descriptors with a valid owner lease
    are used to compute candidates —
    [Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)
-   defines the criteria. If `InMesh` is omitted and there are 0 candidates,
+   defines the criteria. If authority is Missing, `InMesh` is omitted, and there are 0 candidates,
    `NotConfigured`; with two or more, `InvalidOperation`.
-5. If stable type is specified, only uses serving nodes with that
+5. If authority is Missing and stable type is specified, only uses serving nodes with that
    capability as candidates. If no node provides that type, `NotFound`.
-6. If stable type is omitted, computes the distinct Instance types
+6. If authority is Missing and stable type is omitted, computes the distinct Instance types
    registered in the selected Mesh's serving descriptor. If exactly one,
    auto-selects it; with 0, `NotFound`; with two or more, `InvalidOperation`
    for omitting the required type.
 7. If no node providing the selected stable type can take any more,
-   `Unavailable`.
+   `Unavailable`. For Ready with an invalid owner lease, the stored stable type is the selected
+   type. Even when no node provides that type, the result is `Unavailable`, not `NotFound`.
 8. The source puts the following values into one activation envelope and
    sends it to the target — the global Spot ID, the selected Mesh/stable
    type and target descriptor fence, source node RID/lifecycle
@@ -479,12 +480,17 @@ After the release is confirmed, the activation recovery work deletes that
 reservation's recovery root. The scope in which stored creation intent resumes
 follows [Object lifecycle §3](09-object-lifecycle.en.md#3-when-to-build-a-missing-object).
 
-**If the process terminates after the `Ready` commit but before restoring
-the queue head, the recovery root and cursor are used to restore the first
-record first.** The Serving gate that lets that owner receive application
-messages isn't opened until this restoration finishes — meaning the
-barrier defined by §4.1 step 11 above applies again in the same order after
-a restart.
+**If the process terminates after the `Ready` commit but before completion
+of the first message is recorded, the restarted host doesn't take over that
+message.** The authority is released under the conditions of
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas),
+and the next Instance-intent message creates a new incarnation. If the
+restoration is interrupted within the same execution lifecycle while that
+authority's owner lease is valid, the
+recovery root and cursor are used to restore the first record first, and
+that owner's Serving gate isn't opened until this finishes (§4.1 step 11).
+A new message doesn't join the activation of an authority whose owner
+lease became invalid, even if that activation's handler is still running.
 
 ### 4.2 When Several Nodes Receive the First Message at Once
 
@@ -494,8 +500,10 @@ placement candidate nodes. Even if concurrently sent first messages arrive
 at different targets, only the target that obtains creation authority in
 the Store runs the factory. The other targets don't create a local Spot.
 
-**A target keeps only one local activation per Spot ID.** An Instance-intent operation that arrives
-at that target while an activation of the same Spot is in progress joins that activation instead of
+**A target keeps only one local activation with a valid owner lease per Spot ID.** An activation of an
+authority whose owner lease became invalid isn't counted here, and its handler finishing late doesn't change
+the new activation. An Instance-intent operation that arrives
+at that target while a valid activation of the same Spot is in progress joins that activation instead of
 trying `Reserve` again. Joined operations enter the queue in their arrival order at the target after
 the activation becomes `Ready`. An activation failure is handled by the existing completion contract
 of each joined operation, preserving its original identity, deadline, reply correlation, and reply

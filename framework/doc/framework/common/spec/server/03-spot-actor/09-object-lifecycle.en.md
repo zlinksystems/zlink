@@ -96,7 +96,7 @@ or another formal lifecycle operation completes authority release can the resolv
 new `Missing` input.
 
 Stored creation intent resumes only an incomplete first cold-activation operation on the
-same target node and lifecycle. It isn't used for takeover or queue recovery after a
+same target node and lifecycle, while that authority's owner lease is valid. It isn't used for takeover or queue recovery after a
 steady `Ready` owner failure.
 
 Without this distinction, one typo builds an object. A message sent with a wrong ID would

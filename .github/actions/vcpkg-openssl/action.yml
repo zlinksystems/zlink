@@ -1,0 +1,54 @@
+name: vcpkg OpenSSL
+description: Install OpenSSL with the runner's vcpkg, taking the built package from the main cache.
+inputs:
+  triplet:
+    description: vcpkg triplet to install
+    required: true
+outputs:
+  path:
+    description: Folder with the package archives
+    value: ${{ steps.key.outputs.path }}
+  key:
+    description: Cache key of this triplet and runner image
+    value: ${{ steps.key.outputs.key }}
+  cache-hit:
+    description: Whether the cache had an entry for exactly this key
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Name the OpenSSL cache entry
+      id: key
+      shell: bash
+      env:
+        TRIPLET: ${{ inputs.triplet }}
+      run: |
+        prefix="vcpkg-openssl-${TRIPLET}-${ImageOS}-"
+        echo "prefix=${prefix}" >> "${GITHUB_OUTPUT}"
+        echo "key=${prefix}${ImageVersion}" >> "${GITHUB_OUTPUT}"
+        echo "path=${RUNNER_TEMP//\\//}/vcpkg-openssl-${TRIPLET}" >> "${GITHUB_OUTPUT}"
+
+    # The runner image pins the vcpkg checkout and the compiler. An entry of an older image
+    # is still worth restoring: vcpkg names each archive after the ABI hash (compiler, port
+    # files, tools), takes only what matches and builds the rest. Main starts empty instead,
+    # so that the entry vcpkg-openssl-main-cache.yml saves holds the packages of one image.
+    - name: Restore the OpenSSL package
+      id: cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ github.ref != 'refs/heads/main' && steps.key.outputs.prefix || '' }}
+
+    - name: Install OpenSSL
+      shell: bash
+      env:
+        TRIPLET: ${{ inputs.triplet }}
+        VCPKG_DEFAULT_BINARY_CACHE: ${{ steps.key.outputs.path }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
+        "${VCPKG_INSTALLATION_ROOT}/vcpkg" install "openssl:${TRIPLET}"
+        if [ "${CACHE_HIT}" != true ]; then
+          echo "::notice::No OpenSSL cache for image ${ImageVersion}. Run vcpkg-openssl-main-cache.yml on main to save one."
+        fi

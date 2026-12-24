@@ -55,6 +55,7 @@ The test creates and removes two fixed keys in namespace `cpp-capability`, so us
 separate test instance.
 
 ```sh
+export ZLINK_CPP_SOURCE_ROOT=<repository>/framework/languages/cpp
 export ZLINK_ETCD_SECURE_ENDPOINT=https://localhost:2379
 export ZLINK_ETCD_ROOT_PASSWORD=your-test-root-password
 <build-dir>/test_cpp_framework_locations_etcd \

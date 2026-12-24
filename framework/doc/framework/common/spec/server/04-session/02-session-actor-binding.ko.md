@@ -158,7 +158,7 @@ session owner lifecycle 안에서만 유효하다. 다른 MeshNode가 bind하거
 **같은 lifecycle의 lease 교체와 fence 사본.** Store 통신 실패 중
 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의
 보존 실행에서는 기존 binding의 양쪽 fence 사본과 정확 일치 검사를 그대로 사용한다.
-기존 token이 유효한 복구는 Location runtime §5.1의 확인·renew 뒤 같은 fence로 재개한다.
+기존 token이 유효한 복구에서는 같은 fence를 유지하고, 닫은 gate는 Location runtime §5.1의 확인·renew 뒤 다시 연다.
 정상 만료 뒤 새 claim과 객체별 token 교체 CAS가 성공한 경우에도 binding을 재생성하지 않는다.
 Actor owner는 기존 gate를 다시 열 때 자기 binding route의 Actor lease token을 새 token으로 갱신한다.
 
@@ -446,7 +446,7 @@ Actor gate를 쓰는지는 callback을 호출하는지 하나로 정한다.
 
 **Actor가 bind 통지 callback을 정의했으면 Actor owner는 bind를 확정하는 같은 Actor handler 순서 안에서 그 callback을 한 번
 호출한다.** 인자는 확정한 binding identity다. Callback은 bind 결과를 바꾸지 않는다. 이 bind는 callback을 호출하므로 Actor gate를
-사용하고, callback이 없으면 지금처럼 gate를 기다리지 않는다. Actor가 자기 차례에서 destroy를 시작한 뒤 도착한 bind는 §12의
+사용하고, callback이 없으면 지금처럼 gate를 기다리지 않는다. Actor의 destroy가 수락된 뒤 도착한 bind는 §12의
 결과로 끝난다. 기본 구현은 아무것도 하지 않는다.
 
 Callback은 bind를 확정한 뒤 실행되므로 그 실패는 bind 결과와 incoming bind reply를 바꾸지 않는다. Callback이 예외로 끝나면

@@ -13,6 +13,7 @@
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "../support/actor_authority_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -40,22 +41,7 @@
 
 #include "../support/opaque_store_record_fixture.hpp"
 #include "../support/opaque_store_reclaim_fixture.hpp"
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static auto save_owner (in_memory_location_repository_t &repository,
-                            const location_owner_token_t &owner)
-    {
-        const auto row = repository._leases.at (owner.owner_id);
-        return [&repository, owner, row] {
-            repository._leases[owner.owner_id] = row;
-            repository._active_lease_generations[owner.owner_id] = owner.lease_generation;
-        };
-    }
-};
-} // namespace zlink::framework::runtime
+#include "../support/in_memory_location_repository_test_access.hpp"
 
 namespace
 {
@@ -178,7 +164,8 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
           .mesh_name = "reclaim-mesh",
           .node_rid = request.target.node_rid,
           .node_generation = 1});
-        std::ifstream fixture (ZLINK_AUTHORITY_RELOCATION_STATE_GOLDEN_PATH);
+        std::ifstream fixture (
+          zlink::framework::test::wire_golden ("authority-relocation-state-v1.json"));
         const auto golden = nlohmann::json::parse (fixture);
         const auto slot =
           tests::from_hex (golden.at ("valid").at (0).at ("hex").get<std::string> ());
@@ -1065,7 +1052,8 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
             return;
         auto ready = member_payload (actor_id, placement, actor_authority_state_t::ready);
         if (relocating) {
-            std::ifstream fixture (ZLINK_AUTHORITY_RELOCATION_STATE_GOLDEN_PATH);
+            std::ifstream fixture (
+              zlink::framework::test::wire_golden ("authority-relocation-state-v1.json"));
             const auto golden = nlohmann::json::parse (fixture);
             const auto slot =
               tests::from_hex (golden.at ("valid").at (0).at ("hex").get<std::string> ());

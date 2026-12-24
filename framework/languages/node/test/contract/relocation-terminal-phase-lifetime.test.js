@@ -193,6 +193,7 @@ for (const phase of ['preparing', 'captured', 'prepared']) {
         ],
         memberships: []
       },
+      current,
       async () => {
         phases.push('source restored');
       }

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { setImmediate: boundary } = require('node:timers/promises');
 const framework = require('../../packages/framework/dist/internal');
 const { createMeshHost } = require('./fixtures/mesh-host');
@@ -103,7 +104,26 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   };
 }
 
-for (let iteration = 1; iteration <= 40; iteration++) {
+for (const kind of ['actor', 'user_spot']) {
+  test(`${kind} creation keeps its timeout when the wall clock steps back`, async (t) => {
+    const f = await fixture(t, kind, [descriptor(kind)]);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // Each later read of the wall clock is 1 ms earlier.
+    let wall = Date.now();
+    t.mock.method(Date, 'now', () => wall--);
+    let error;
+    f.create().catch((failure) => {
+      error = failure;
+    });
+    await boundary();
+    assert.equal(error, undefined);
+    t.mock.timers.tick(1000);
+    await boundary();
+    assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+  });
+}
+
+for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
   for (const kind of ['actor', 'user_spot']) {
     for (const change of ['serving', 'removed', 'weight', 'capacity', 'lease', 'deadline']) {
       test(`${iteration}: ${kind} Preparing discovery -> ${change}`, async (t) => {
@@ -178,7 +198,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
   }
 }
 
-for (let iteration = 1; iteration <= 40; iteration++) {
+for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
   for (const kind of ['actor', 'user_spot']) {
     test(`${iteration}: ${kind} concurrent creates share discovery; publication crosses subscription`, async (t) => {
       const f = await fixture(t, kind, [descriptor(kind)]);
@@ -216,7 +236,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
   }
 }
 
-for (let iteration = 1; iteration <= 40; iteration++) {
+for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
   for (const kind of ['actor', 'user_spot']) {
     for (const removed of [false, true]) {
       test(`${iteration}: ${kind} remote Serving route readiness observes ${removed ? 'removal' : 'current descriptor'}`, async (t) => {

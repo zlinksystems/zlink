@@ -106,6 +106,11 @@ internal sealed record ZLinkAuthoritySnapshot(
 )
 {
     internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+
+    internal bool HasSameOwnership(ZLinkAuthoritySnapshot other) =>
+        ObjectGeneration == other.ObjectGeneration
+        && AuthorityOwnerGeneration == other.AuthorityOwnerGeneration
+        && string.Equals(OwnerId, other.OwnerId, StringComparison.Ordinal);
 }
 
 internal abstract record ZLinkAuthorityReadResult
@@ -275,6 +280,12 @@ internal sealed record ZLinkObjectReservationRequest(
 {
     internal ZLinkInstanceSpotReservationRecovery? ActivationRecovery { get; init; }
 
+    /// <summary>
+    /// Runs before the reservation is written to a Store whose answer can be lost. A failure without
+    /// this call, such as a refused release, has reserved nothing.
+    /// </summary>
+    internal Action? OnReserving { get; init; }
+
     internal void ValidateCreationContent()
     {
         if (ObjectKind == ZLinkPlacementObjectKind.InstanceSpot)
@@ -363,7 +374,87 @@ internal sealed record ZLinkObjectReservation(
             throw;
         }
     }
+
+    /// <summary>
+    /// Finds out what became of a Ready commit that did not report its result (Location runtime
+    /// §7) and asks until the Store answers. A reservation that is still open is aborted: commit
+    /// and abort both require it, so the Store lets only one of them take effect.
+    /// </summary>
+    internal ValueTask<ZLinkCreationSettlement> SettleCommitAsync(
+        IZLinkLocationRepository repository,
+        ZLinkCreationOperationId operation,
+        CancellationToken hostStopping
+    )
+    {
+        return ZLinkReconciliationRunner.RunAsync(
+            SettleOnceAsync,
+            failure =>
+                ZLinkFrameworkDebugLog.SpotDiscovery(
+                    $"creation settlement retry for '{Key.Value}': {failure.Message}"
+                ),
+            hostStopping,
+            static failure =>
+                !ZLinkLocationStoreFailure.IsIndeterminate(failure, CancellationToken.None)
+        );
+
+        async ValueTask<ZLinkCreationSettlement> SettleOnceAsync(CancellationToken token)
+        {
+            var settled = await ReadAsync(token).ConfigureAwait(false);
+            if (!settled.ReservationStands)
+                return settled;
+            if (
+                await repository.AbortAsync(this, token).ConfigureAwait(false)
+                is ZLinkObjectAbortResult.Aborted
+                    or ZLinkObjectAbortResult.AlreadyAborted
+            )
+                return default;
+            // The commit took effect first. If the reservation is open even now, the Store refuses
+            // to end it because its owner lease or descriptor ended, and a commit needs both too.
+            return await ReadAsync(token).ConfigureAwait(false);
+        }
+
+        async ValueTask<ZLinkCreationSettlement> ReadAsync(CancellationToken token)
+        {
+            var terminal = await ReadTerminalAsync(token).ConfigureAwait(false);
+            var authority = (
+                await repository.ReadAuthorityAsync(Key, token).ConfigureAwait(false)
+                as ZLinkAuthorityReadResult.Found
+            )?.Snapshot;
+            var committed = authority is not null && IsCommitted(authority) ? authority : null;
+            var pending = authority?.ReservedCreation?.ReservationId == ReservationVersion;
+            // Ready may have been committed and have ended again since the first read. A result
+            // that is missing after the authority was read says that it was not.
+            if (terminal is null && committed is null && !pending)
+                terminal = await ReadTerminalAsync(token).ConfigureAwait(false);
+            return new ZLinkCreationSettlement(terminal, committed, terminal is null && pending);
+        }
+
+        async ValueTask<ZLinkCreationTerminalRecord?> ReadTerminalAsync(CancellationToken token) =>
+            (
+                await repository.ReadCreationTerminalAsync(operation, token).ConfigureAwait(false)
+                as ZLinkCreationTerminalReadResult.Found
+            )?.Record;
+    }
+
+    // A User Spot keeps no terminal for Ready, so its authority is the record of the commit.
+    private bool IsCommitted(ZLinkAuthoritySnapshot authority) =>
+        authority.ObjectGeneration == ObjectGeneration
+        && authority.AuthorityOwnerGeneration == AuthorityOwnerGeneration
+        && authority.Allocation.State == ZLinkPlacementAllocationState.Active
+        && authority.Allocation.Descriptor == TargetDescriptor
+        && authority.Allocation.DescriptorLifecycleGeneration == TargetNodeLifecycleGeneration;
 }
+
+/// <summary>
+/// The known outcome of a Ready commit: the result the Store retains for the operation, if any,
+/// and the authority of the created object while it still exists on the reserved node. A
+/// reservation whose owner ended stands until the Store releases it (§6.1).
+/// </summary>
+internal readonly record struct ZLinkCreationSettlement(
+    ZLinkCreationTerminalRecord? Terminal,
+    ZLinkAuthoritySnapshot? Committed,
+    bool ReservationStands
+);
 
 internal readonly record struct ZLinkCreationOperationId(
     RoutingId SourceNodeRid,

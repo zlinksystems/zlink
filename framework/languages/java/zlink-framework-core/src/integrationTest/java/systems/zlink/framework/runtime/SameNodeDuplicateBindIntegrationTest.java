@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -17,6 +18,7 @@ import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -194,9 +196,8 @@ final class SameNodeDuplicateBindIntegrationTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void duplicateBindCallbackCanQueryRuntimeActors(boolean remote) throws Exception {
+    @Test
+    void duplicateBindCallbackCanQueryRuntimeActors() throws Exception {
         sessions.clear();
         var locations = new ZLinkInMemoryLocationStore();
         var options = new DefaultZLinkFrameworkOptions();
@@ -219,27 +220,21 @@ final class SameNodeDuplicateBindIntegrationTest {
                             ZLinkActorCreateResult.Created.class,
                             await(owner.actorManager().create("query-player", "player").submit()));
             player.runtime = ZLinkFrameworkRuntimeTestAccess.actors(owner);
-            ZLinkFrameworkRuntime incomingOwner = owner;
-            if (remote) {
-                var gatewayOptions = new DefaultZLinkFrameworkOptions();
-                gatewayOptions.addLocationStore(locations);
-                gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-                var gateway = gatewayOptions.addRouteMesh("game").listen("tcp://127.0.0.1:0");
-                gateway.objects().client();
-                gateway.peerConnections()
-                        .connect(
-                                owner.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game")
-                                        .endpoint());
-                gatewayOptions
-                        .addStreamNode("clients")
-                        .bind("tcp://127.0.0.1:0")
-                        .enableActorDispatch()
-                        .registerSession(TestSession.class);
-                incomingOwner =
-                        RuntimeTestSupport.startFramework(
-                                gatewayOptions, new ZLinkJavaBackendAdapterFactory());
-            }
-            try {
+            var gatewayOptions = new DefaultZLinkFrameworkOptions();
+            gatewayOptions.addLocationStore(locations);
+            gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            var gateway = gatewayOptions.addRouteMesh("game").listen("tcp://127.0.0.1:0");
+            gateway.objects().client();
+            gateway.peerConnections()
+                    .connect(owner.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint());
+            gatewayOptions
+                    .addStreamNode("clients")
+                    .bind("tcp://127.0.0.1:0")
+                    .enableActorDispatch()
+                    .registerSession(TestSession.class);
+            try (var incomingOwner =
+                    RuntimeTestSupport.startFramework(
+                            gatewayOptions, new ZLinkJavaBackendAdapterFactory())) {
                 try (var first = connect(owner)) {
                     var current = sessions.poll(3, TimeUnit.SECONDS);
                     assertNotNull(current);
@@ -263,8 +258,6 @@ final class SameNodeDuplicateBindIntegrationTest {
                                         .isPresent());
                     }
                 }
-            } finally {
-                if (remote) incomingOwner.close();
             }
         }
     }
@@ -324,7 +317,16 @@ final class SameNodeDuplicateBindIntegrationTest {
                 if (outcome.equals("destroyed") || outcome.equals("recreated")) {
                     assertTrue(await(runtime.actorManager().destroy(created.actor())));
                     if (outcome.equals("recreated")) {
-                        await(runtime.actorManager().create("bound-player", "player").submit());
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Created.class,
+                                await(
+                                        runtime.actorManager()
+                                                .getOrCreate("bound-player", "player")
+                                                .submit()));
+                    } else {
+                        await(
+                                ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                        player.runtime, "bound-player"));
                     }
                     var failure =
                             assertThrows(

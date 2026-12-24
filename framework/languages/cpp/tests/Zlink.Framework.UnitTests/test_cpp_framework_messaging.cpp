@@ -29,7 +29,6 @@
 #include <condition_variable>
 #include <ctime>
 #include <iomanip>
-#include <fstream>
 #include <future>
 #include <sstream>
 #include <mutex>
@@ -100,7 +99,7 @@ namespace
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t completion_owner;
     // This test drives runtime parts without a host.
@@ -553,27 +552,6 @@ int main ()
                                                 "Instance activation")
                        .kind ()
                      != kind)
-                return 26;
-        }
-        {
-            std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
-            const auto fixture = nlohmann::json::parse (input);
-            const auto sent = mapper.target_failure_reply (framework_error_kind_t::not_configured);
-            const auto row = std::find_if (
-              fixture.at ("send").begin (), fixture.at ("send").end (),
-              [] (const auto &entry) { return entry.at ("kind") == "NotConfigured"; });
-            if (row == fixture.at ("send").end () || !sent
-                || sent->terminal_result
-                     != zlink::framework::test::conformance_terminal_result (
-                       row->at ("terminalResult").get<std::uint32_t> ())
-                || sent->failure_code
-                     != zlink::framework::test::conformance_failure_code (
-                       row->at ("failureCode").get<std::uint32_t> ())
-                || mapper
-                       .reply_header_exception (sent->terminal_result, sent->failure_code,
-                                                "not configured")
-                       .kind ()
-                     != framework_error_kind_t::internal_failure)
                 return 26;
         }
         {

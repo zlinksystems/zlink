@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "actor_maintenance_join_actors.hpp"
+#include "actor_maintenance_join_host_fixture.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework/contracts/codecs/serializer.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace zlink::framework::test::actor_maintenance_join
@@ -297,6 +300,17 @@ void room_t::move (actor_t &actor, fw::message_context_t &, const move_t &reques
 fw::task_t<void> room_t::push (actor_t &actor, fw::message_context_t &, const probe_t &message)
 {
     if (!observations->joined_payloads.empty ()) {
+        // Suspend the first replayed handler instead of blocking its thread: a blocked thread
+        // keeps the Spot gate, and the previous message's ready notification may still need it.
+        bool hold = false;
+        if (observations->hold_replay_prefix && _context.spot_id () == local_spot) {
+            std::lock_guard lock (observations->mutex);
+            hold = !std::exchange (observations->replay_prefix_entered, true);
+        }
+        if (hold) {
+            observations->changed.notify_all ();
+            co_await observations->release_replay_prefix.task ();
+        }
         {
             std::lock_guard lock (observations->mutex);
             observations->handled_payloads.push_back (message.value);
@@ -379,13 +393,11 @@ fw::task_t<void> room_t::on_actor_joined (actor_t &actor)
     if (observations->joined_view)
         co_await observations->joined_view (actor.context ().actor_id ());
     if (observations->joined_sender && _context.spot_id () == local_spot) {
-        {
-            std::lock_guard lock (observations->mutex);
-            auto *source = &observations->joined_send_captured;
-            observations->joined_admission_completion = observations_t::joined_admission_batch_t{
-              std::max<std::size_t> (1, observations->joined_payloads.size ()),
-              [source] { source->complete (fw::result_t<void>::success ()); }};
-        }
+        const auto node = co_await fw::detail::spot_node_runtime_t (
+                            fw::detail::spot_context_access_t::state (_context)->node)
+                            .native_node_async ();
+        const auto accepted = co_await kernel_accepted (*node)
+                              + std::max<std::size_t> (1, observations->joined_payloads.size ());
         if (observations->joined_payloads.empty ()) {
             co_await observations->joined_sender.load ()
               ->send (actor.context ().actor_id (), move_t{current_spot})
@@ -411,7 +423,22 @@ fw::task_t<void> room_t::on_actor_joined (actor_t &actor)
                 }
             }
         }
-        co_await observations->joined_send_captured.task ();
+        // A send completes when the local queue takes it (Submit and completion §4), which is
+        // before the kernel accepts it.
+        const auto sends_accepted = std::make_shared<fw::task_completion_source_t<void>> ();
+        observations->joined_sends_watch =
+          std::jthread ([node = node, accepted, sends_accepted,
+                         released = observations->callbacks_released.get_token ()] () mutable {
+              const bool reached = wait_kernel_accepted (*node, accepted, released);
+              // The node's observer owns the observations, which own this thread: were this the
+              // last reference, the thread would join itself.
+              node.reset ();
+              sends_accepted->complete (reached ? fw::result_t<void>::success ()
+                                                : fw::result_t<void>::failure (
+                                                    fw::framework_error_kind_t::deadline_exceeded,
+                                                    "the kernel did not accept the joined sends"));
+          });
+        co_await sends_accepted->task ();
     }
     if (observations->joined_sender && _context.spot_id () == current_spot)
         co_await observations->joined_sender.load ()

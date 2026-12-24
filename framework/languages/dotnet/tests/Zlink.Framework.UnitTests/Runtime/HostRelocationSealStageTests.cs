@@ -712,6 +712,7 @@ public sealed partial class HostRelocationSealStageTests
         IServiceProvider SessionServices,
         IZlinkStreamConnector Connector,
         SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider Backlog,
+        SessionOwnerLog SessionLog,
         string ActorId
     )
     {
@@ -735,11 +736,13 @@ public sealed partial class HostRelocationSealStageTests
     }
 
     // Source, target and a Session node with one Session-bound member Actor of
-    // the SpotWide Spot "zone-2" on the source.
+    // the SpotWide Spot "zone-2" on the source. With a seal timeout the Session
+    // node runs on the real clock and the scenario ends the first connection.
     private static async Task RunBoundMemberRelocationAsync(
         RelocationBehaviorTrace trace,
         Func<BoundMemberRelocationContext, Task> scenario,
-        Func<IZLinkLocationStore, string, RoutingId, IZLinkLocationStore>? targetStore = null
+        Func<IZLinkLocationStore, string, RoutingId, IZLinkLocationStore>? targetStore = null,
+        TimeSpan? sealTimeout = null
     )
     {
         using var debug = new SealStageDebugCapture();
@@ -788,11 +791,17 @@ public sealed partial class HostRelocationSealStageTests
         var builder = Host.CreateApplicationBuilder();
         var handler = new SealStageHandler();
         var sessionTime = new ControllableTimeProvider();
+        var sessionLog = new SessionOwnerLog();
+        builder.Logging.AddProvider(sessionLog);
         builder.Services.AddSingleton(handler);
         builder.Services.AddZLinkFramework(options =>
         {
-            // This scenario checks replay and continuity before the Session seal expires.
-            options.UseTestTimeProvider(sessionTime);
+            // Without a seal timeout the scenario checks replay and continuity
+            // before the Session seal expires.
+            if (sealTimeout is { } timeout)
+                options.ConfigureLocations().SessionRelocationSealTimeout = timeout;
+            else
+                options.UseTestTimeProvider(sessionTime);
             options.AddLocationStore(store);
             options.AddRelocationStore(roots);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
@@ -810,6 +819,8 @@ public sealed partial class HostRelocationSealStageTests
             options
                 .AddStreamNode("bound-member-stream")
                 .Bind("tcp://127.0.0.1:0")
+                // Longer than any wait here, so only the seal can end a silent client.
+                .SetHeartbeat(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60))
                 .EnableActorDispatch()
                 .AddSession<SealStageSession>();
         });
@@ -824,20 +835,7 @@ public sealed partial class HostRelocationSealStageTests
                     WaitForReadyPeersAsync(session.Services, 2, readyDeadline.Token)
                 );
             sessionTime.Advance(TimeSpan.FromMilliseconds(1));
-            await using var connector = ZlinkStreamConnectorFactory.Create(
-                new ZlinkStreamConnectorOptions
-                {
-                    Endpoint = new Uri(
-                        session
-                            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                            .GetListenerStatus(ZLinkListenerKind.Stream, "bound-member-stream")
-                            .Endpoint!
-                    ),
-                    DispatchMode = ZlinkStreamDispatchMode.Immediate,
-                    Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
-                    Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
-                }
-            );
+            await using var connector = CreateBoundMemberConnector(session.Services);
             await connector.Connect.Async();
             await connector.Send(new SealStageBind(actorId)).Async();
             await handler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -850,10 +848,12 @@ public sealed partial class HostRelocationSealStageTests
                     session.Services,
                     connector,
                     backlog,
+                    sessionLog,
                     actorId
                 )
             );
-            Assert.False(handler.Disconnected.Task.IsCompleted);
+            if (sealTimeout is null)
+                Assert.False(handler.Disconnected.Task.IsCompleted);
             await connector.Close.Async();
         }
         finally
@@ -862,6 +862,22 @@ public sealed partial class HostRelocationSealStageTests
             await session.StopAsync();
         }
     }
+
+    private static IZlinkStreamConnector CreateBoundMemberConnector(IServiceProvider session) =>
+        ZlinkStreamConnectorFactory.Create(
+            new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri(
+                    session
+                        .GetRequiredService<IZLinkFrameworkRuntime>()
+                        .GetListenerStatus(ZLinkListenerKind.Stream, "bound-member-stream")
+                        .Endpoint!
+                ),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            }
+        );
 
     // Keep the committed Store state visible to the source while the target
     // has not received the commit response or refreshed its local authority.

@@ -356,6 +356,9 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
                 )
             );
             Assert.Equal(source.LocalNodeRid, retained.Snapshot.Allocation.Descriptor.Rid);
+            // A remote source keeps settling a refused Join until its deadline. End it here.
+            if (crossNode)
+                await source.Runtime.ForceStopAsync(CancellationToken.None);
         }
         else
         {

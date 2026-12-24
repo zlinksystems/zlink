@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
@@ -120,7 +121,7 @@ public final class ZLinkChannelRuntime
     private final ZLinkMonitoringBackendAdapter fanoutMonitoringBackend;
     private final LongSupplier nanoTime;
     private final ZLinkDispatchErrorReporter dispatchErrors;
-    private final ZLinkChannelDispatchReporter dispatchReporter;
+    final ZLinkChannelDispatchReporter dispatchReporter;
     final ZLinkChannelMessageDispatcher messageDispatcher;
     private final ZLinkChannelRouteDispatcher routeDispatcher;
     private final Map<String, List<String>> fanoutApplicationTopics;
@@ -1359,17 +1360,15 @@ public final class ZLinkChannelRuntime
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
-        Thread.ofVirtual()
-                .name("zlink-java-channel-close")
-                .start(
-                        () -> {
-                            try {
-                                closeCore(deadline);
-                                completion.complete(null);
-                            } catch (Throwable failure) {
-                                completion.completeExceptionally(failure);
-                            }
-                        });
+        ZLinkTeardownExecutor.execute(
+                () -> {
+                    try {
+                        closeCore(deadline);
+                        completion.complete(null);
+                    } catch (Throwable failure) {
+                        completion.completeExceptionally(failure);
+                    }
+                });
         return completion;
     }
 
@@ -1459,6 +1458,8 @@ public final class ZLinkChannelRuntime
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
+            // The deadline ends the wait for handlers, not a reply submit already in the binding.
+            dispatchReporter.closeReplies().toCompletableFuture().join();
             closeSpotRouteBridges();
             sockets.closeAll(deadline);
             if (ownsContext) {

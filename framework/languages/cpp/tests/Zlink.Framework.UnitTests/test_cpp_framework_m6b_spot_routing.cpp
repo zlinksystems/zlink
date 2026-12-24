@@ -5,7 +5,8 @@
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/m6b_cases.hpp"
-#include "../support/m6b_host_access.hpp"
+#include "../support/m6b_counting_location_repository.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"
@@ -130,10 +131,9 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
 {
     using namespace zlink::framework;
     constexpr auto fencing_margin = 3s;
-    auto store = std::make_shared<runtime::in_memory_location_repository_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    auto store = std::make_shared<counting_location_repository_t> ();
     const auto lease = std::get<owner_lease_claimed_t> (
-      store->claim_owner_lease ("route-cache-owner", 5s).result ().value ());
+      store->claim_owner_lease ("route-cache-owner", 15s).result ().value ());
     const auto &owner = lease.token;
     mesh_node_descriptor_t location{
       .mesh_name = "m6b-mesh",
@@ -222,7 +222,9 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
           store->release_owner_lease (owner).result ().value ()));
     } else {
         // The fence closes one margin before the lease expires, on the Store's clock.
-        std::this_thread::sleep_until (lease.lease_expires_at - fencing_margin);
+        const auto store_now = std::chrono::system_clock::now ();
+        store->owner_lease_override =
+          owner_lease_found_t{owner, store_now + fencing_margin, store_now};
     }
     assert (send () == zlink::submit_result_t::not_found);
 

@@ -660,6 +660,17 @@ int zlink::socket_base_t::xrecv_pipe (msg_t *msg_, pipe_t **pipe_out_)
     return xrecv (msg_);
 }
 
+zlink::pipe_t *zlink::socket_base_t::xopen_record_source ()
+{
+    zlink_assert (false);
+    return NULL;
+}
+
+void zlink::socket_base_t::xend_record ()
+{
+    zlink_assert (false);
+}
+
 int zlink::socket_base_t::xrecv_routed (msg_t *msg_,
                                        zlink_routing_id_t *source_rid_out_,
                                        uint64_t *connection_id_out_,

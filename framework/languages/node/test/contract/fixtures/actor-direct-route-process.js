@@ -4,6 +4,8 @@
 const { inspect } = require('node:util');
 const flow = require('../helpers/telemetry-log-capture');
 const { testRedisUrl } = require('../helpers/test-redis');
+const { fixedRidHostClock } = require('../../helpers/fixed-rid-host-clock');
+const { destroyTerminal } = require('../../helpers/actor-destroy-terminal');
 const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
 const {
   internalFrameworkErrorKind
@@ -135,6 +137,7 @@ n.zlinkSpotActorSendHandler({ actor: () => Player, spot: () => Room, packetName:
 );
 let app, spots, actors, actorClient, routeMesh, current;
 async function start() {
+  const hostClock = fixedRidHostClock();
   const b = n.zlinkFramework();
   b.configureDispatch().messageFlow('detailed');
   // These scenarios exercise membership and route caching with a live owner.
@@ -189,6 +192,7 @@ async function start() {
     ]
   })(App);
   app = await NestFactory.createApplicationContext(App, { logger: false, abortOnError: false });
+  hostClock.passRidRelease(500);
   const delivery =
     require('../../../packages/framework/dist/runtime/diagnostics/message-flow-delivery').messageFlowDelivery();
   await delivery.ready;
@@ -260,7 +264,9 @@ async function execute(action) {
     case 'findActor':
       return await actors.find('alice');
     case 'destroyActor':
-      return await actors.destroy(await actors.find('alice'));
+      return await actors.destroy(await actors.find('alice')).finally(() =>
+        destroyTerminal(actors, 'alice')
+      );
     case 'relocate':
       return await app
         .get(n.ZLINK_FRAMEWORK_RUNTIME)

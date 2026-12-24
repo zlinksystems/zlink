@@ -3,7 +3,7 @@
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/scope_exit.hpp"
-#include "../support/stateful_object_lane_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/exception_payload.hpp"
@@ -29,7 +29,6 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <tuple>
 #include <string>
@@ -38,22 +37,11 @@
 #include <variant>
 #include <vector>
 #include "../support/relocation_seal_execution_fixture.hpp"
+#include "../support/raw_stateful_dispatch_test_access.hpp"
 
 using namespace framework_relocation_seal_fixture;
 
 using zlink::framework::test::begin_reserved_object;
-
-namespace zlink::framework::runtime::stateful
-{
-struct raw_stateful_dispatch_test_access_t
-{
-    static bool mutex_available (raw_stateful_dispatch_t &dispatch)
-    {
-        const std::unique_lock lock (dispatch._mutex, std::try_to_lock);
-        return lock.owns_lock ();
-    }
-};
-} // namespace zlink::framework::runtime::stateful
 
 using namespace zlink::framework;
 
@@ -165,7 +153,7 @@ TEST (FrameworkRelocationSealContract, raw_dispatch_waits_for_state_lane_outside
             return dispatch.try_claim (object).first;
         });
         zlink::framework::test::scope_exit_t release_lane ([&] { release.set_value (); });
-        while (!access_t::pending_work (objects))
+        while (!access_t::has_pending_work (objects))
             ASSERT_EQ (waiting.wait_for (1ms), std::future_status::timeout);
 
         ASSERT_TRUE (stateful::raw_stateful_dispatch_test_access_t::mutex_available (dispatch));

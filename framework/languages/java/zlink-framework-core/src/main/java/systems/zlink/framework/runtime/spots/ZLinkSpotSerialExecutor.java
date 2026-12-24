@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -39,6 +40,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     private final ZLinkSerialExecutionQueue infrastructureQueue;
     private final Executor serialExecutor;
     private final boolean sharedSpotGate;
+    private final boolean entrySpot;
     private final ZLinkSerialExecutionQueue.SharedSpotGate sharedExecution;
     private final AtomicReference<CompletableFuture<Void>> closeStage = new AtomicReference<>();
     // Named child queues are C2 state: clearing this map and completing its
@@ -86,12 +88,38 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             ZLinkUserSpotExecutionMode executionMode,
             boolean instanceSpot,
             ZLinkStateLane stateLane) {
+        this(
+                spotQueue,
+                infrastructureQueue,
+                serialExecutor,
+                instanceSpot || executionMode == ZLinkUserSpotExecutionMode.SPOT_WIDE,
+                false,
+                stateLane);
+    }
+
+    /** The queues of an Entry Spot, whose Actors each own their gate. */
+    static ZLinkSpotSerialExecutor forEntrySpot(
+            ZLinkSerialExecutionQueue spotQueue,
+            ZLinkSerialExecutionQueue infrastructureQueue,
+            Executor serialExecutor) {
+        return new ZLinkSpotSerialExecutor(
+                spotQueue, infrastructureQueue, serialExecutor, false, true, new ZLinkStateLane());
+    }
+
+    private ZLinkSpotSerialExecutor(
+            ZLinkSerialExecutionQueue spotQueue,
+            ZLinkSerialExecutionQueue infrastructureQueue,
+            Executor serialExecutor,
+            boolean sharedSpotGate,
+            boolean entrySpot,
+            ZLinkStateLane stateLane) {
         this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
         this.spotQueue = Objects.requireNonNull(spotQueue, "spotQueue");
         this.infrastructureQueue =
                 Objects.requireNonNull(infrastructureQueue, "infrastructureQueue");
         this.serialExecutor = Objects.requireNonNull(serialExecutor, "serialExecutor");
-        this.sharedSpotGate = instanceSpot || executionMode == ZLinkUserSpotExecutionMode.SPOT_WIDE;
+        this.sharedSpotGate = sharedSpotGate;
+        this.entrySpot = entrySpot;
         this.sharedExecution =
                 sharedSpotGate ? new ZLinkSerialExecutionQueue.SharedSpotGate(spotQueue) : null;
     }
@@ -298,8 +326,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     @Override
-    public boolean isActorQueueCurrent(String actorId) {
-        return actorQueueIfPresent(actorId).map(ZLinkActorSerialExecutor::isCurrent).orElse(false);
+    public boolean isEntrySpotTurn(ZLinkHandlerTurn turn) {
+        return entrySpot && turn.belongsTo(spotQueue);
     }
 
     @Override
@@ -520,6 +548,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.discardActivationPreparation();
     }
 
+    /** Lease recovery can finish after Close did; a closed executor has no queue to resume. */
     void resumeExecution() {
         spotQueue.resumePending();
         resumeTimerQueues();
@@ -527,10 +556,13 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     private CompletionStage<Void> resumeTimerQueues() {
         return stateLane
-                .runNowOrQueue(() -> List.copyOf(timerQueues.values()))
+                .submitTurn(
+                        () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
+                        true)
                 .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
     }
 
+    /** For a caller that waits: inside a turn of this Spot the operation joins that turn. */
     CompletionStage<Void> executeLifecycle(Supplier<CompletionStage<Void>> operation) {
         if (spotQueue.isCurrent()) {
             return ZLinkHandlerStages.fromStageSupplier(operation);
@@ -541,6 +573,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return ownsDependencyTurn ? ZLinkSerialExecutionQueue.yieldCurrent(lifecycle) : lifecycle;
     }
 
+    /** Always gives the operation a turn of its own; a caller that does not wait uses this. */
     CompletionStage<Void> requestLifecycle(Supplier<CompletionStage<Void>> operation) {
         CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
                 sharedSpotGate
@@ -689,10 +722,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                                 .toArray(CompletableFuture[]::new)));
     }
 
-    boolean isCurrentSpotTurn() {
-        return spotQueue.isCurrent();
-    }
-
     void close() {
         CompletableFuture<Void> closing = closeAsync().toCompletableFuture();
         assert closing.isDone() || ZLinkStateLane.assertMayBlock();
@@ -825,11 +854,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                         sharedSpotGate
                                 ? new ZLinkActorSerialExecutor(serialExecutor, sharedExecution)
                                 : new ZLinkActorSerialExecutor(serialExecutor));
-    }
-
-    private Optional<ZLinkActorSerialExecutor> actorQueueIfPresent(String actorId) {
-        Objects.requireNonNull(actorId, "actorId");
-        return inStateLane(() -> Optional.ofNullable(actorQueues.get(actorId)));
     }
 
     private <T> T inStateLane(Supplier<T> operation) {

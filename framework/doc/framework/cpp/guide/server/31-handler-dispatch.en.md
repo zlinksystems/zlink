@@ -156,7 +156,7 @@ object with a lifetime of its own, such as a Spot or an Actor.
 | Logical Multicast subscription registered by a Spot | Does not run |
 | STREAM session handler | Does not run |
 
-To treat paths differently, read `context.DispatchKind`. `ChannelSend` and `ChannelRequest`
+To treat paths differently, read `context.DispatchKind`. `channel_send` and `channel_request`
 cover RouteMesh and ClientServer together, so when you need to tell those two apart, read
 `context.MeshName` alongside it — RouteMesh and Node direct provide a MeshName; ClientServer and
 Fanout do not.
@@ -210,6 +210,10 @@ A payload type with no matching serializer uses JSON.
 ### 3.3 Using Generated Protobuf Types
 
 Generate DTOs from `.proto` and use the generated types in typed messaging APIs.
+
+**Send a Protobuf message as the message itself.** Putting it in a field of an ordinary record or class fails at once on
+the sending side, because JSON could drop Protobuf fields. When other values must travel with it, define them in the same
+`.proto` message.
 
 ## 4. The Handler Kinds of Spots and Actors
 

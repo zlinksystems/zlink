@@ -177,7 +177,7 @@ bool verify_spot_startup_metadata (bool supply_dependency)
 }
 
 }
-int main ()
+int main (int, char **)
 {
     return verify_spot_startup_metadata (false) && verify_spot_startup_metadata (true)
                && verify_handler_owner<owner_entry_t<false>, owner_entry_t<false>> (true)

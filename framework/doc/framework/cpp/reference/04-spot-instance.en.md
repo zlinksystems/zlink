@@ -117,8 +117,8 @@ co_await route_client
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Key-value to pass to the handler |
-| `.instance_spot()` | None (resolves User Spot only) | Performs cold activation if missing. The stable type can be omitted only if exactly one Instance Spot type is registered |
-| `.instance_spot(stable_type)` | — | The stable type must be specified when several types are registered |
+| `.instance_spot()` | None (resolves User Spot only) | Performs cold activation if missing. If an existing authority already exists, it uses the stored type regardless of the number of registered types |
+| `.instance_spot(stable_type)` | — | If missing and several types are registered, the stable type must be specified |
 | `.in_mesh(mesh_name)` | Optional if exactly one Mesh has Object Client/Server role | The Mesh to first create a missing Instance Spot in. Using it without an instance marker completes with `invalid_operation` |
 | `.submit()` | Required terminal | Waits only until source-local admission |
 
@@ -335,6 +335,12 @@ membership and does not destroy the Actor itself. `close` (`spot_context_t`/
 (the earlier entry in the spot-instance category), but targets this Spot itself.
 `destroy_actor` (`entry_spot_context_t` only) destroys the Actor entirely — unlike `leave_actor`,
 it removes the Actor itself rather than releasing membership.
+
+**When `destroy_actor` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
+not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or
+timer, the cleanup continues after that ends. Do not create an Actor with the same ID again there: the Actor manager's
+`create` fails at once with `already_exists`, and `get_or_create` with `invalid_operation`
+([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 **When to use.** Use `leave_actor` to remove a member Actor from this Spot without moving it
 elsewhere, `close` to terminate the Spot itself, and `destroy_actor` to entirely remove an Actor

@@ -417,15 +417,15 @@ Start small, but split roles so the game can scale out from the beginning. ZLink
 #### Placing the `api` Role on a Single Server — Same-Process ClientServer Channel
 
 Even an app that starts on one server should not call external resources such as a database directly from inside a Spot handler.
-Register both `Client` and `Server` roles on a separate `clientServer` channel (for example, `api`) in the same process.
+Register both `Client` and `Server` roles on a separate `ClientServer` channel (for example, `api`) in the same process.
 This separates source structure and lifecycle by role, and lets you move the `api` role to another process or server later without changing caller code.
 
-- One process can register both `Client` and `Server` roles on the same `clientServer` channel ([ClientServer Channel Spec §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md#2-client-and-server-role-registration)).
+- One process can register both `Client` and `Server` roles on the same `ClientServer` channel ([ClientServer Channel Spec §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md#2-client-and-server-role-registration)).
 - The same-process `Server` is eligible with the same qualification as other candidates. By contrast, `routeMesh` excludes the calling node itself, so a single node cannot serve its own channel ([Channel Messaging Spec §3](../../../common/spec/server/02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin)).
 - Spots call it with `RequestToChannel("api", …)`. `requestToNode` is a `routeMesh` node-direct call and is not used in this layout.
 - While the game is running, do not hold the Spot's execution turn while awaiting a reply inside a handler. Use the turn-releasing terminator (`Yield` / `yield`), or use a one-way send when no reply is needed ([The Execution Model §5](32-execution-model.en.md#5-serial-execution-and-thread-occupancy), [Timers and Workers §3](36-timer-worker.en.md#3-the-terminator-that-gives-the-turn-back)). Synchronous blocking terminators (see per-language names in the tabs below and [Submit and Completion §2](../../../common/spec/server/01-execution/01-submit-and-completion.en.md#2-completion-meaning-per-terminator-and-per-language-names)) fail with `InvalidOperation` inside a handler or Spot turn.
 - When binding an ephemeral port (`0`), registering a Location Store is the default way for `Client` to discover the same-process `Server` endpoint automatically. Without a Location Store, bind a fixed port and configure manual `connect("tcp://127.0.0.1:<port>")` on `Client`. Currently, .NET also connects directly to the same-process `Server` bound endpoint when no Location Store is configured.
-- Currently, same-process `clientServer` calls still traverse loopback TCP. `inproc` support is tracked in issue #507.
+- Currently, same-process `ClientServer` calls still traverse loopback TCP. `inproc` support is tracked in issue #507.
 
 ```ts
 const api = builder.addClientServerChannel('api');
@@ -448,7 +448,8 @@ api.client();
 ### 10.9 Handlers and Execution Order
 
 - Do not block in handlers or HTTP threads. Do not do other work while holding a transaction open (blocking bridge calls, idle in transaction).
-- Do not await your own Spot's or Actor's lifecycle operations (close, destroy) inside a handler. They wait on the same execution order and stall.
+- Do not wait inside a handler for your own Spot's close to finish. It waits on the same execution order and stalls.
+- After an Entry Spot callback, handler, or timer destroys an Actor, or an Actor destroys itself in its own handler, do not create the same ID again there. The Actor is still being destroyed, so it fails at once. The cleanup continues after that work ends ([Activation and Lifetime §3.2](34-activation-lifetime.en.md#32-actor-creation-and-destruction-happen-in-the-entry-spot)).
 - Do not send a request to another Actor or Spot and await its reply inside a turn. If the other side sends a request back, both wait until timeout, and other players' requests to the same Spot are blocked meanwhile. Send state notifications with send (no reply awaited) and let the state owner decide.
 - Do not rebuild request on top of send. A home-made correlation ID and reply table that holds back the next step brings the same wait back, and a waiter whose only exits are the reply or a disconnect never ends when the reply is lost. Only replies that must hold the game back (settlement, admission) are awaited; everything else is send only. A wait you keep needs its own end condition.
 - Propagating a versioned value such as a balance needs only send. If the other Actor does not exist, do not create it; it reads the database when it is next created.

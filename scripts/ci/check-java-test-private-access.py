@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -14,10 +15,14 @@ import sys
 REPOSITORY = Path(__file__).resolve().parents[2]
 JAVA_ROOT = REPOSITORY / "framework/languages/java"
 ALLOWLIST = JAVA_ROOT / "gradle/test-private-access-allowlist.json"
-LEXEMES = re.compile(
+COMMENT_OR_LITERAL = (
     r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"'
-    r"|'(?:\\.|[^'\\])*'|[A-Za-z_$][\w$]*|\d+|[^\s]"
+    r"|'(?:\\.|[^'\\])*'"
 )
+# A quote without its pair is hidden too.
+MASKED = re.compile(COMMENT_OR_LITERAL + r"""|["']""")
+NOT_NEWLINE = re.compile(r"[^\n]")
+LEXEMES = re.compile(COMMENT_OR_LITERAL + r"|[A-Za-z_$][\w$]*|\d+|[^\s]")
 ACCESS = re.compile(r"\b(setAccessible|trySetAccessible)\s*\(")
 ACCESS_METHOD_REFERENCE = re.compile(r"::\s*(setAccessible|trySetAccessible)\b")
 ACCESS_FLAG_ASSIGNMENT = re.compile(r"\bisAccessible\s*=")
@@ -70,12 +75,7 @@ def tokens(source):
 
 def code_mask(source):
     """Keep offsets while hiding comments and string/character literals."""
-    return LEXEMES.sub(
-        lambda m: "".join("\n" if character == "\n" else " " for character in m.group())
-        if m.group().startswith(("//", "/*", '"', "'"))
-        else m.group(),
-        source,
-    )
+    return MASKED.sub(lambda m: NOT_NEWLINE.sub(" ", m.group()), source)
 
 
 def first_argument_end(masked, opening):
@@ -171,8 +171,16 @@ def scan(java_root):
     )
     if not files:
         raise ValueError(f"No Java test sources found: {java_root}")
-    private_index = private_members(java_root)
-    private_member_names = set().union(*private_index.values()) if private_index else set()
+
+    # Reads every source, so only when a test looks up a declared member.
+    @cache
+    def private_index():
+        return private_members(java_root)
+
+    @cache
+    def private_member_names():
+        return set().union(*private_index().values())
+
     sites = {}
     private_accesses = []
     for path in files:
@@ -225,7 +233,11 @@ def scan(java_root):
             private_accesses.append(
                 f"{path.relative_to(java_root).as_posix()}:{line} private-access bypass"
             )
-        for enumeration in ENUMERATED_FIELD_LOOP.finditer(masked):
+        # Without the call the pattern reads to the end of the file from every loop.
+        enumerations = (
+            ENUMERATED_FIELD_LOOP.finditer(masked) if "getDeclaredFields" in masked else ()
+        )
+        for enumeration in enumerations:
             variable = re.escape(enumeration.group("variable"))
             member_access = re.compile(
                 r"\b" + variable + r"\s*\.\s*(?:get|set)"
@@ -250,7 +262,7 @@ def scan(java_root):
             argument_end = first_argument_end(masked, opening)
             expression = source[opening + 1 : argument_end]
             private_members_found = sorted(
-                set(string_literals(expression)) & private_index.get(type_name, set())
+                set(string_literals(expression)) & private_index().get(type_name, set())
             )
             if private_members_found:
                 line = masked.count("\n", 0, lookup.start()) + 1
@@ -318,7 +330,7 @@ def scan(java_root):
             argument_end = first_argument_end(masked, opening)
             argument = source[opening + 1 : argument_end].strip()
             members = string_literals(argument)
-            if len(members) == 1 and members[0] in private_member_names:
+            if len(members) == 1 and members[0] in private_member_names():
                 line = masked.count("\n", 0, lookup.start()) + 1
                 private_accesses.append(
                     f"{path.relative_to(java_root).as_posix()}:{line} "
@@ -329,7 +341,7 @@ def scan(java_root):
             argument_end = first_argument_end(masked, opening)
             argument = source[opening + 1 : argument_end].strip()
             members = string_literals(argument)
-            if len(members) == 1 and members[0] in private_member_names:
+            if len(members) == 1 and members[0] in private_member_names():
                 line = masked.count("\n", 0, lookup.start()) + 1
                 private_accesses.append(
                     f"{path.relative_to(java_root).as_posix()}:{line} "

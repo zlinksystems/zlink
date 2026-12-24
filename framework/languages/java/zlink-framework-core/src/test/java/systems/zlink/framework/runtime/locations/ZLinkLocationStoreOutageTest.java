@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.*;
 import java.util.concurrent.*;
@@ -107,8 +108,9 @@ public final class ZLinkLocationStoreOutageTest {
             long cutoff = basis + Duration.ofSeconds(retention ? 40 : 25).toNanos();
             assertEquals(f.now.get(), opened.outageObservedAtNanos());
             assertEquals(cutoff, opened.outageCutoffNanos());
+            // One task serves both deadlines, and the admission deadline never follows T.
             assertEquals(
-                    cutoff - f.now.get(),
+                    basis + Duration.ofSeconds(25).toNanos() - f.now.get(),
                     f.scheduler.tasks.getLast().getDelay(TimeUnit.NANOSECONDS));
             f.now.addAndGet(1);
             f.failRenewal();
@@ -126,6 +128,9 @@ public final class ZLinkLocationStoreOutageTest {
             assertFalse(f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
             assertEquals(1, f.runtime.ownerLeaseSnapshot().token().leaseGeneration());
             assertEquals(cutoff, f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+            assertFalse(
+                    f.runtime.isOwnerAdmissionOpen(),
+                    "a refused token closes the host before its deadline");
             late.complete(new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(TTL), Instant.EPOCH));
             assertFalse(pending.toCompletableFuture().join());
             assertEquals(cutoff, f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
@@ -142,14 +147,14 @@ public final class ZLinkLocationStoreOutageTest {
                     assertThrows(
                             ZLinkFrameworkException.class, f.runtime::ensureOwnerAdmissionOpen);
             assertEquals("The owner lease admission deadline has expired.", closed.getMessage());
-            // No mesh or application turn exists. A later success cannot clear the latch.
+            // No mesh or application turn exists. The objects stay discarded (retainedGate), and
+            // the next successful renewal ends the outage itself.
             f.store.response =
                     CompletableFuture.completedFuture(
                             new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(TTL), Instant.EPOCH));
             f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join();
             assertTrue(f.runtime.isOwnerAdmissionOpen(), "existing renewal admission is unchanged");
-            assertTrue(f.runtime.ownerLeaseSnapshot().outageDiscarded());
-            assertEquals(cutoff, f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+            assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
         }
     }
 
@@ -258,6 +263,9 @@ public final class ZLinkLocationStoreOutageTest {
 
     private void successAtCutoffCannotCloseEpisode(boolean provider, boolean retention) {
         try (var f = new Fixture(provider, retention)) {
+            var disposed = new java.util.concurrent.atomic.AtomicInteger();
+            var execution = f.runtime.execution(() -> true, disposed::incrementAndGet);
+            execution.ready().toCompletableFuture().join();
             f.failRenewal();
             long cutoff = f.runtime.ownerLeaseSnapshot().outageCutoffNanos();
             f.now.set(cutoff - 1);
@@ -267,8 +275,8 @@ public final class ZLinkLocationStoreOutageTest {
             f.now.set(cutoff);
             response.complete(new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(TTL), Instant.EPOCH));
             renewal.toCompletableFuture().join();
-            assertTrue(f.runtime.ownerLeaseSnapshot().outageDiscarded());
-            assertEquals(cutoff, f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+            assertEquals(1, disposed.get(), "a success at T ends the outage, not the discard");
+            assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
         }
     }
 
@@ -291,7 +299,7 @@ public final class ZLinkLocationStoreOutageTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void ordinaryTurnsDoNotReadClockAndExpiredAdmissionStillBlocksNewTurns() {
         for (boolean provider : new boolean[] {false, true}) {
             for (boolean retention : new boolean[] {false, true}) {
@@ -355,7 +363,7 @@ public final class ZLinkLocationStoreOutageTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void executionGateContract() {
         for (boolean provider : new boolean[] {false, true}) {
             for (boolean retention : new boolean[] {false, true}) {
@@ -467,7 +475,9 @@ public final class ZLinkLocationStoreOutageTest {
                                     new ZLinkLocationOwnerToken("outage-owner", 2),
                                     Instant.EPOCH.plus(TTL),
                                     Instant.EPOCH));
-            assertFalse(f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            assertTrue(
+                    f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join(),
+                    "the renewal ended the outage, so a refused token is claimed again at once");
             assertThrows(
                     RuntimeException.class,
                     () ->

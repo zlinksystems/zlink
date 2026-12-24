@@ -2140,6 +2140,14 @@ public sealed partial class StreamSessionForcedCleanupTests
             .BuildServiceProvider();
         runtime = CreateRuntime(provider, registration);
         var socket = new TestStreamSocket { BlockSendAsync = state == "closing" };
+        var packetRoundCompleted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        socket.PollWaitStarted = () =>
+        {
+            if (socket.DequeuedPacketCount == 1)
+                packetRoundCompleted.TrySetResult();
+        };
         var routingId = RoutingId.From("state-control");
         var decoded = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Control,
@@ -2183,9 +2191,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     ZLinkStreamProtocolDefaults.EncodeHeader(decoded).Span,
                     []
                 );
-                await WaitUntilAsync(() =>
-                    socket.DequeuedPacketCount == 1 && jobs.GetStatus().ReservedSupplyPermits == 0
-                );
+                await packetRoundCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
                 Assert.Equal(0, node.SessionCount);
             }
             else
@@ -2241,7 +2247,6 @@ public sealed partial class StreamSessionForcedCleanupTests
                             )
                 );
             }
-            Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
             Assert.DoesNotContain("connected", lifetime.Events(routingId));
         }
         finally
@@ -2254,6 +2259,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             await node.DisposeAsync();
             await runner.StopAsync();
         }
+        // The receive loop reserves a permit before each pull, so count leaks after it ends.
+        Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
     }
 
     [Theory]
@@ -2656,60 +2663,6 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Stream_receive_dispatches_a_complete_native_packet()
-    {
-        var registration = new ZLinkFrameworkRegistration();
-        var lifetime = new SessionOrderingLifetime();
-        ZLinkFrameworkRuntime runtime = null!;
-        var services = new ServiceCollection()
-            .AddSingleton(registration)
-            .AddSingleton(lifetime)
-            .AddSingleton(_ => runtime);
-        await using var provider = services.BuildServiceProvider();
-        runtime = CreateRuntime(provider, registration);
-        var socket = new TestStreamSocket();
-        var monitor = new TestSocketMonitor();
-        var runner = new ZLinkRuntimeTaskRunner(
-            new ZLinkRuntimeErrorSink(),
-            CancellationToken.None,
-            runtime.ExecutionOwner
-        );
-        var node = new ZLinkStreamNodeRuntime(
-            "multipart-stream",
-            provider,
-            socket,
-            monitor,
-            typeof(SessionOrderingSession),
-            runner,
-            "test"
-        );
-        var routingId = RoutingId.From("multipart-peer");
-        try
-        {
-            node.Start();
-            monitor.Emit(
-                new ZLinkBackendSocketMonitorEvent(
-                    ZLinkSocketNativeEventType.ConnectionReady,
-                    routingId,
-                    "tcp://local",
-                    "remote",
-                    0,
-                    MonitorEventFlags.ConnectionReadyEdge
-                )
-            );
-            EmitJson(socket, routingId, new SessionOrderingMessage());
-
-            await lifetime.WaitDispatchCompletedAsync(routingId);
-            Assert.Equal(0, socket.DisconnectCount);
-        }
-        finally
-        {
-            await node.DisposeAsync();
-            await runner.StopAsync();
-        }
-    }
-
-    [Fact]
     public async Task Later_packet_parse_failure_does_not_abort_an_admitted_handler()
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -2831,6 +2784,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             await WaitUntilAsync(() =>
                 lifetime.Events(routingId).Count(static value => value == "dispatch-end") >= 2
             );
+            Assert.Equal(0, socket.DisconnectCount);
         }
         finally
         {
@@ -2873,17 +2827,38 @@ public sealed partial class StreamSessionForcedCleanupTests
         var firstPoll = new TaskCompletionSource<(int ThreadId, bool Pool)>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var permitWaitStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var resumedReceive = new TaskCompletionSource<(int ThreadId, bool Pool)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var resumedWaitStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var resumedPoll = new TaskCompletionSource<(int ThreadId, bool Pool)>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         (int ThreadId, bool Pool) CurrentThread() =>
             (Environment.CurrentManagedThreadId, Thread.CurrentThread.IsThreadPoolThread);
-        socket.PollReceiveTurn = () => firstPoll.TrySetResult(CurrentThread());
+        // The capacity wait ends on the thread pool, as it can after liveness work.
+        socket.PollWakeWait = async wake =>
+        {
+            permitWaitStarted.TrySetResult();
+            await wake.ConfigureAwait(false);
+            await Task.Yield();
+        };
+        socket.BeforeRecvPacket = () => resumedReceive.TrySetResult(CurrentThread()) || true;
+        // Any thread may start a poll. The thread that polls is the one that completes it.
         socket.PollWaitStarted = () =>
         {
             if (socket.DequeuedPacketCount > 0)
-                resumedPoll.TrySetResult(CurrentThread());
+                resumedWaitStarted.TrySetResult();
         };
+        socket.PollReceiveTurn = () =>
+            (socket.DequeuedPacketCount > 0 ? resumedPoll : firstPoll).TrySetResult(
+                CurrentThread()
+            );
         var node = new ZLinkStreamNodeRuntime(
             "stream-receive-thread",
             provider,
@@ -2901,7 +2876,13 @@ public sealed partial class StreamSessionForcedCleanupTests
             var initial = await firstPoll.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.False(initial.Pool);
             await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 1);
+            await permitWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             heldPermit.Dispose();
+            var received = await resumedReceive.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(received.Pool);
+            Assert.Equal(initial.ThreadId, received.ThreadId);
+            await resumedWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            socket.EnqueueUnidentifiedPacket([], []);
             var resumed = await resumedPoll.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.False(resumed.Pool);
             Assert.Equal(initial.ThreadId, resumed.ThreadId);
@@ -4709,7 +4690,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public Exception? SendAsyncFailure { get; init; }
 
-        public Exception? DisconnectFailure { get; init; }
+        public Exception? DisconnectFailure { get; set; }
 
         public TaskCompletionSource SendAsyncStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -4727,6 +4708,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         public Func<bool>? BeforeRecvPacket { get; set; }
         public Action? PollWaitStarted { get; set; }
         public Action? PollReceiveTurn { get; set; }
+        public Func<ValueTask, ValueTask>? PollWakeWait { get; set; }
         public Action<RoutingId, byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
@@ -4760,7 +4742,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
                     () => PollWaitStarted?.Invoke(),
-                    () => PollReceiveTurn?.Invoke()
+                    () => PollReceiveTurn?.Invoke(),
+                    wake => PollWakeWait?.Invoke(wake) ?? wake
                 )
             );
 
@@ -4913,7 +4896,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     private sealed class TestStreamSocketPoller(
         Func<bool> isReadable,
         Action? onWaitStarted = null,
-        Action? onReceiveTurn = null
+        Action? onReceiveTurn = null,
+        Func<ValueTask, ValueTask>? onWakeWait = null
     ) : IZLinkBackendSocketPoller
     {
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
@@ -4925,10 +4909,10 @@ public sealed partial class StreamSessionForcedCleanupTests
         )
         {
             _source.SetCancellationToken(cancellationToken);
+            // A packet sent on this signal wakes the registered wait; it cannot shorten its timeout.
+            var wait = _source.WaitAsync([], isReadable() ? TimeSpan.Zero : timeout);
             onWaitStarted?.Invoke();
-            await _source
-                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
-                .ConfigureAwait(false);
+            await wait.ConfigureAwait(false);
             onReceiveTurn?.Invoke();
             return isReadable()
                 ? ZLinkBackendSocketReadiness.Readable
@@ -4939,8 +4923,11 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void Wake() => _source.Wake();
 
-        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-            _source.WaitForWakeAsync(cancellationToken);
+        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken)
+        {
+            var wake = _source.WaitForWakeAsync(cancellationToken);
+            return onWakeWait?.Invoke(wake) ?? wake;
+        }
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }

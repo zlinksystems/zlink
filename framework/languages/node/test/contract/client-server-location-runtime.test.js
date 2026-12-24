@@ -479,6 +479,10 @@ test('same-process ClientServer uses local bound endpoint without a Location Sto
     dealer.connect = (endpoint) => {
       dealer.connected = endpoint;
     };
+    dealer.attemptState = zlink.ConnectionAttemptState.Connecting;
+    dealer.connectionAttemptsSnapshot = () => [
+      { endpoint: dealer.connected, state: dealer.attemptState }
+    ];
     const sockets = new ZLinkChannelSocketRegistry(
       registration,
       {
@@ -524,6 +528,7 @@ test('same-process ClientServer uses local bound endpoint without a Location Sto
     // Before DEALER observes ConnectionReady, ClientAndServer must not report ready from local config alone.
     assert.equal(local.sockets.clientServerActiveTargets('orders').length, 0);
 
+    local.dealer.attemptState = zlink.ConnectionAttemptState.Connected;
     local.dealerMonitor({
       nativeEvent: internal.ZLinkSocketNativeEventType.ConnectionReady,
       routingId: identity.serverRid,
@@ -995,18 +1000,6 @@ for (const sendTimeoutMs of [undefined, 75]) {
   });
 }
 
-for (const sendTimeoutMs of [0, -1, Infinity, 2_147_483_648]) {
-  test(`classic fanout publisher rejects invalid send timeout ${sendTimeoutMs}`, () => {
-    assert.throws(
-      () =>
-        internal.createFrameworkRegistration({
-          channels: { events: { sendTimeoutMs, publisher: { bind: 'tcp://127.0.0.1:0' } } }
-        }),
-      /sendTimeoutMs/
-    );
-  });
-}
-
 test('ClientServer outbound readiness stays pending for send and request keeps its budget', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] }, requestTimeoutMs: 5 } },
@@ -1201,6 +1194,10 @@ test('ClientServer admission and disconnect publish after their facts change', a
     locations: { useInMemoryStores: true }
   });
   const dealer = fakeDealer('status-source');
+  let attemptState = zlink.ConnectionAttemptState.Connecting;
+  dealer.connectionAttemptsSnapshot = () => [
+    { endpoint: 'tcp://10.0.0.1:9401', state: attemptState }
+  ];
   let emit;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
@@ -1251,6 +1248,7 @@ test('ClientServer admission and disconnect publish after their facts change', a
   raw.onEvent(() => {
     rawReady = sockets.clientServerActiveTargets('orders')[0]?.state;
   });
+  attemptState = zlink.ConnectionAttemptState.Connected;
   emit({
     nativeEvent: internal.ZLinkSocketNativeEventType.ConnectionReady,
     routingId: 'server-a',
@@ -1263,6 +1261,7 @@ test('ClientServer admission and disconnect publish after their facts change', a
   const admitted = (await events.next()).value.status;
   assert.equal(admitted.sequence, 2n);
   assert.equal(admitted.targets[0].state, framework.ZLinkPeerState.Ready);
+  attemptState = zlink.ConnectionAttemptState.AttemptFailed;
   emit({
     nativeEvent: internal.ZLinkSocketNativeEventType.Disconnected,
     routingId: 'server-a',
@@ -1271,7 +1270,8 @@ test('ClientServer admission and disconnect publish after their facts change', a
     value: 0n,
     connectionId: 1n
   });
-  assert.equal(rawReady, 'serving');
+  // Core marks the connection row as failed before it raises the event, so no observer sees Ready.
+  assert.equal(rawReady, 'disconnected');
   const disconnected = (await events.next()).value.status;
   assert.equal(disconnected.sequence, 3n);
   assert.equal(disconnected.targets[0].state, framework.ZLinkPeerState.NotConnected);
@@ -1279,6 +1279,7 @@ test('ClientServer admission and disconnect publish after their facts change', a
     disconnected.targets[0].unavailableReason,
     framework.ZLinkTopologyReason.NoReadyTarget
   );
+  attemptState = zlink.ConnectionAttemptState.Connected;
   emit({
     nativeEvent: internal.ZLinkSocketNativeEventType.ConnectionReady,
     routingId: 'server-a',

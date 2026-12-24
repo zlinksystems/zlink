@@ -940,7 +940,8 @@ check and create, and doesn't expose the target node to the application.
 
 The recovery pointer is only removed via a Preserve CAS after durably recording the first
 handler's terminal completion and updating the cursor to the inbox sequence — it isn't
-removed by queue admission alone.
+removed by queue admission alone. It also disappears when the authority is released under
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) because its owner lease is invalid.
 
 The following diagram shows a race in which two targets receive the same Missing Instance
 Spot message at the same time — only one secures the reservation and proceeds with
@@ -1032,7 +1033,7 @@ runtime resource or local object. A bound-session accessor returns a new immutab
 snapshot, holding the same ActorId/ObjectGeneration and the target MeshName/NodeRid, after a
 relocation route switch, without changing a previously returned ref value. A regular message
 resolves current authority by global ID and doesn't pin the ref's location as the target.
-Destroy and Close take a ref pinned to a specific incarnation. If that incarnation doesn't exist, it's `false`; if its destroy is in progress, it joins that terminal; if the
+Destroy and Close take a ref pinned to a specific incarnation. If that incarnation doesn't exist, it's `false`; if its destroy is in progress, it joins that destroy as [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) defines; if the
 generation differs, `InvalidOperation`; during a relocation seal, `Unavailable` — and it
 doesn't re-look-up the current ref to end a different incarnation.
 
@@ -1137,6 +1138,7 @@ The failure conditions of Create/GetOrCreate map to error kinds as follows.
 | A Spot `Configure()` registration fails its checks (§23) | `InvalidOperation` |
 | An object kind/stable-type conflict | `TypeMismatch` |
 | A stale authority fence | `Unavailable` |
+| One of the two turns in [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) destroyed an Actor and `GetOrCreate` for the same ActorId is called in that turn (except where the runtime can't know the current turn) | `InvalidOperation` ([Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate)) |
 
 If the
 application creation callback normally declines, it completes as a typed `Rejected` result,

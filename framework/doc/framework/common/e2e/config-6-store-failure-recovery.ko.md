@@ -132,8 +132,8 @@ Discovery connection을 유지하는 grace와 Actor·Spot owner가 신규 업무
   있다. Failure grace는 owner lease TTL보다 길다.
 - 절차: Store를 중지한 채 owner lease deadline을 넘긴다. 같은 Instance Spot에 request를 보내고 timer
   application evidence를 읽는다.
-- 검증: RouteMesh peer는 transport liveness가 정상일 수 있지만 신규 stateful request는 정식 unavailable
-  result로 끝난다. Lease deadline 뒤 timer callback evidence도 증가하지 않는다.
+- 검증: RouteMesh peer는 transport liveness가 정상일 수 있지만 신규 stateful request는 `ShuttingDown`으로
+  끝난다. Lease deadline 뒤 timer callback evidence도 증가하지 않는다.
 - 세부 동작: [Object routing과 생성 recovery](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md#4-object-routing과-생성-recovery)와
   [Store 장애](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md#7-store-장애)를 검증한다.
 
@@ -374,8 +374,8 @@ Relocation은 같은 logical incarnation을 유지하고 explicit close 뒤 recr
 **검증 질문:** Relocation은 ObjectGeneration을 유지하고 close·recreate는 더 높은 새 값을 반환하는가.
 
 - 시작 조건: Actor와 Instance Spot의 initial public refs를 저장한다.
-- 절차: 각 object를 다른 node로 relocate하여 ref를 다시 조회한다. 이후 public close·destroy하고 같은 ID로
-  recreate한다.
+- 절차: 각 object를 다른 node로 relocate하여 ref를 다시 조회한다. 이후 public close·destroy하고 같은 ID를
+  Actor는 `GetOrCreate`, Instance Spot은 새 Instance intent message로 recreate한다.
 - 검증: Relocation 뒤 generation은 initial과 같고 location만 target으로 바뀐다. Recreate ref는 다른
   nonzero generation이며 이전 exact ref lifecycle call은 current object를 바꾸지 않는다.
 - 세부 동작: [Failover policy §4.1](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)을

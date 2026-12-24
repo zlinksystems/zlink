@@ -642,27 +642,210 @@ public sealed partial class EntrySpotActorDispatchTests
         await taskRunner.StopAsync();
     }
 
-    [Fact]
-    public async Task MeshNode_Channel_Request_Emits_Receiver_Phases_With_Wire_Identity()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MeshNode_Rid_Request_Malformed_Payload_Replies_Protocol_Error(bool view)
     {
-        var membership = new ZLinkMeshChannelMembership { ChannelName = "play" };
-        membership.RequestHandlers.Add(
-            new ZLinkChannelHandlerRegistration(
-                typeof(MeshChannelRequestHandler),
-                typeof(MeshRequest),
-                typeof(MeshReply),
-                "ExactRequest"
+        var capture = new MeshRouteContextCapture();
+
+        var (reply, logs) = await DispatchNodeRouteRequestAsync(
+            typeof(MeshRouteRequestHandler),
+            typeof(MeshRequest),
+            typeof(MeshReply),
+            "{",
+            view,
+            services => services.AddSingleton(capture)
+        );
+
+        Assert.Equal(ZLinkMessageKind.Error, reply.Kind);
+        Assert.Equal("protocol_error", reply.ErrorCode);
+        Assert.StartsWith("PayloadDecodeFailed: ", reply.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(MeshCorrelationId, reply.CorrelationId);
+        Assert.Equal("framework", reply.Metadata!["zlink.origin"]);
+        Assert.Null(capture.MeshName);
+        var error = Assert.Single(
+            logs,
+            line => line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+        );
+        Assert.Contains("reason=decode_error", error, StringComparison.Ordinal);
+        Assert.Contains("action=reply_error", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MeshNode_Rid_Request_Decodes_With_The_Registered_Codec(bool view)
+    {
+        var capture = new MeshRouteContextCapture();
+
+        var (reply, _) = await DispatchNodeRouteRequestAsync(
+            typeof(MeshRouteRequestHandler),
+            typeof(MeshRequest),
+            typeof(MeshReply),
+            "MESH:hello",
+            view,
+            services => services.AddSingleton(capture),
+            registration =>
+                registration.Codecs.AddSerializer(
+                    "application/x-mesh-test",
+                    new MeshRequestSerializer()
+                ),
+            contentType: "application/x-mesh-test"
+        );
+
+        Assert.Equal("hello", capture.Value);
+        Assert.Equal(ZLinkMessageKind.Response, reply.Kind);
+    }
+
+    [Fact]
+    public async Task MeshNode_Rid_Request_Filter_Rejection_Is_Framework_Marked()
+    {
+        var capture = new MeshRouteContextCapture();
+
+        var (reply, _) = await DispatchNodeRouteRequestAsync(
+            typeof(MeshRouteRequestHandler),
+            typeof(MeshRequest),
+            typeof(MeshReply),
+            "{\"value\":\"route\"}",
+            view: false,
+            services => services.AddSingleton(capture),
+            registration => registration.Filters.Add(typeof(RejectingMeshFilter))
+        );
+
+        Assert.Equal("rejected", reply.ErrorCode);
+        Assert.Equal("framework", reply.Metadata!["zlink.origin"]);
+        Assert.Null(capture.MeshName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MeshNode_Rid_View_Request_Releases_The_Decoded_Message_After_The_Terminal(
+        bool fail
+    )
+    {
+        var probe = new DecodedMessageProbe { Fail = fail };
+
+        var (reply, _) = await DispatchNodeRouteRequestAsync(
+            typeof(DecodedMessageRequestHandler),
+            typeof(Message),
+            typeof(Message),
+            "raw-body",
+            view: true,
+            services => services.AddSingleton(probe)
+        );
+
+        Assert.Equal(fail ? ZLinkMessageKind.Error : ZLinkMessageKind.Response, reply.Kind);
+        Assert.Equal("raw-body", probe.Seen);
+        // A released message reads as empty.
+        Assert.True(probe.Request!.IsEmpty);
+    }
+
+    private static async Task<(
+        ZLinkEnvelopeHeader Reply,
+        IReadOnlyCollection<string> Logs
+    )> DispatchNodeRouteRequestAsync(
+        Type handlerType,
+        Type messageType,
+        Type replyType,
+        string body,
+        bool view,
+        Action<IServiceCollection> configureServices,
+        Action<ZLinkFrameworkRegistration>? configure = null,
+        string contentType = "application/json"
+    )
+    {
+        var loggerFactory = new MeshFlowLoggerFactory();
+        var collection = new ServiceCollection()
+            .AddSingleton<ILoggerFactory>(loggerFactory)
+            .AddTransient(handlerType);
+        configureServices(collection);
+        await using var services = collection.BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration
+        {
+            ImplicitHandlerAutoRegistrationEnabled = false,
+        };
+        registration.FreezeScannedHandlerCatalog();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        configure?.Invoke(registration);
+        var spotNode = new ZLinkSpotNodeRegistration
+        {
+            SpotNodeName = "mesh",
+            RoutingId = RoutingId.From("mesh-node"),
+        };
+        spotNode.RouteRequestHandlers.Add(
+            new ZLinkRouteHandlerRegistration(handlerType, messageType, replyType, "ExactRequest")
+        );
+        var taskRunner = new ZLinkRuntimeTaskRunner(
+            new ThrowingRuntimeErrorSink(),
+            CancellationToken.None
+        );
+        var dispatcher = Assert.IsType<ZLinkMeshNodeRouteDispatcher>(
+            ZLinkMeshNodeRouteDispatcher.Create(
+                services,
+                registration,
+                spotNode,
+                new ZLinkFrameworkRuntime(
+                    services,
+                    null!,
+                    registration,
+                    new ZLinkHandlerRegistry([]),
+                    new ZLinkHandlerDispatcher(
+                        services.GetRequiredService<IServiceScopeFactory>(),
+                        registration
+                    )
+                ),
+                taskRunner
             )
         );
-
-        var result = await DispatchMeshRequestAsync(
-            membership,
-            routeHandler: null,
-            channelName: "play",
-            expectedSurface: ZLinkDispatchErrorSurface.Channel
+        var headerPart = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "mesh",
+                "ExactRequest",
+                contentType,
+                MeshCorrelationId,
+                null,
+                null,
+                null,
+                null
+            )
         );
-
-        Assert.Equal("CHANNEL", result);
+        var parts = new[] { headerPart, Message.From(body) };
+        Message? owner = null;
+        ZLinkMultipartPayloadView? payloadView = null;
+        if (view)
+        {
+            owner = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(parts);
+            ZLinkMessageParts.DisposeAll(parts);
+            parts = [];
+            Assert.True(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(owner, out var decoded)
+            );
+            payloadView = decoded;
+        }
+        ZLinkEnvelopeHeader? reply = null;
+        dispatcher.Dispatch(
+            new ZLinkBackendRouteReceived(
+                parts,
+                sourceNodeRid: RoutingId.From("source-node"),
+                spotId: null,
+                requestSeq: 41,
+                reply: replyParts =>
+                {
+                    Assert.Null(reply);
+                    reply = ZLinkEnvelopeCodec.DecodeHeader(replyParts);
+                    return SubmitResult.Ok;
+                },
+                payloadOwner: owner,
+                applicationPayloadView: payloadView
+            )
+        );
+        await taskRunner.StopAsync();
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.NotNull(reply);
+        return (reply, loggerFactory.Messages);
     }
 
     [Fact]
@@ -704,26 +887,6 @@ public sealed partial class EntrySpotActorDispatchTests
         );
 
         Assert.Equal("CHANNEL", result);
-    }
-
-    [Fact]
-    public async Task MeshNode_Rid_Request_Emits_Received_Then_Replied_With_Wire_Identity()
-    {
-        var routeHandler = new ZLinkRouteHandlerRegistration(
-            typeof(MeshRouteRequestHandler),
-            typeof(MeshRequest),
-            typeof(MeshReply),
-            "ExactRequest"
-        );
-
-        var result = await DispatchMeshRequestAsync(
-            membership: null,
-            routeHandler,
-            channelName: null,
-            expectedSurface: ZLinkDispatchErrorSurface.RouteMeshChannel
-        );
-
-        Assert.Equal("ROUTE", result);
     }
 
     [Fact]
@@ -769,7 +932,27 @@ public sealed partial class EntrySpotActorDispatchTests
             expectHandlerError: true
         );
 
-        Assert.Equal(nameof(ZLinkMessageKind.Error), result);
+        Assert.Equal("internal_failure", result);
+    }
+
+    [Fact]
+    public async Task MeshNode_Rid_Request_Handler_Failure_Replies_Internal_Failure()
+    {
+        var result = await DispatchMeshRequestAsync(
+            membership: null,
+            new ZLinkRouteHandlerRegistration(
+                typeof(FailingMeshRouteRequestHandler),
+                typeof(MeshRequest),
+                typeof(MeshReply),
+                "FailingExactRequest"
+            ),
+            channelName: null,
+            expectedSurface: ZLinkDispatchErrorSurface.RouteMeshChannel,
+            packetName: "FailingExactRequest",
+            expectHandlerError: true
+        );
+
+        Assert.Equal("internal_failure", result);
     }
 
     //  Spec 06 §13.1 splits the two refusals: `Rejected` is an application
@@ -821,6 +1004,7 @@ public sealed partial class EntrySpotActorDispatchTests
             .AddTransient<MeshAutoRequestHandler>()
             .AddTransient<FailingMeshChannelRequestHandler>()
             .AddTransient<MeshRouteRequestHandler>()
+            .AddTransient<FailingMeshRouteRequestHandler>()
             .BuildServiceProvider();
         var registration = new ZLinkFrameworkRegistration
         {
@@ -899,11 +1083,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 {
                     var replyHeader = ZLinkEnvelopeCodec.DecodeHeader(replyParts);
                     if (replyHeader.Kind == ZLinkMessageKind.Error)
-                        reply.TrySetResult(
-                            sealAdmission
-                                ? replyHeader.ErrorCode ?? nameof(ZLinkMessageKind.Error)
-                                : nameof(ZLinkMessageKind.Error)
-                        );
+                        reply.TrySetResult(replyHeader.ErrorCode ?? nameof(ZLinkMessageKind.Error));
                     else
                     {
                         var decoded = ZLinkEnvelopeCodec.DecodeBody(replyParts, typeof(MeshReply));
@@ -957,7 +1137,11 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             Assert.Equal(2, matching.Length);
             Assert.Contains("phase=received", matching[0], StringComparison.Ordinal);
-            Assert.Contains("phase=replied", matching[1], StringComparison.Ordinal);
+            Assert.Contains(
+                expectHandlerError ? "event=zlink.dispatch_error" : "phase=replied",
+                matching[1],
+                StringComparison.Ordinal
+            );
         }
         Assert.All(
             matching,
@@ -1031,14 +1215,77 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             _capture.MeshName = context.MeshName;
+            _capture.Value = request.Value;
             cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(new MeshReply(request.Value.ToUpperInvariant()));
+        }
+    }
+
+    private sealed class FailingMeshRouteRequestHandler
+        : IZLinkRouteRequestHandler<MeshRequest, MeshReply>
+    {
+        public ValueTask<MeshReply> HandleAsync(
+            MeshRequest request,
+            ZLinkRouteMessageContext context,
+            CancellationToken cancellationToken
+        ) => throw new InvalidOperationException("expected node route handler failure");
+    }
+
+    private sealed class MeshRequestSerializer : IZLinkMessageSerializer
+    {
+        public ZLinkEncodedPayload Serialize(object value, Type type) =>
+            ZLinkEncodedPayload.From(
+                System.Text.Encoding.UTF8.GetBytes("MESH:" + ((MeshReply)value).Value)
+            );
+
+        public object Deserialize(ZLinkEncodedPayload payload, Type type)
+        {
+            var text = System.Text.Encoding.UTF8.GetString(payload.Bytes.Span);
+            Assert.StartsWith("MESH:", text, StringComparison.Ordinal);
+            return new MeshRequest(text["MESH:".Length..]);
+        }
+    }
+
+    private sealed class RejectingMeshFilter : IZLinkHandlerFilter
+    {
+        public ValueTask InvokeAsync(
+            IZLinkHandlerFilterContext context,
+            ZLinkHandlerFilterNext next,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    private sealed class DecodedMessageProbe
+    {
+        public bool Fail { get; init; }
+
+        public Message? Request { get; set; }
+
+        public string? Seen { get; set; }
+    }
+
+    private sealed class DecodedMessageRequestHandler(DecodedMessageProbe probe)
+        : IZLinkRouteRequestHandler<Message, Message>
+    {
+        public ValueTask<Message> HandleAsync(
+            Message request,
+            ZLinkRouteMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            probe.Request = request;
+            probe.Seen = System.Text.Encoding.UTF8.GetString(request.ToArray());
+            return probe.Fail
+                ? throw new InvalidOperationException("expected raw handler failure")
+                : ValueTask.FromResult(request);
         }
     }
 
     private sealed class MeshRouteContextCapture
     {
         public string? MeshName { get; set; }
+
+        public string? Value { get; set; }
 
         public RoutingId? SourceNodeRid { get; set; }
     }

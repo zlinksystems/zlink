@@ -110,6 +110,10 @@ export interface ZLinkBackendMeshNode {
   setSessionOwnerDescriptors?(
     source: import('../../foundation/service-stateful-runtime').ServiceSessionOwnerDescriptors
   ): void;
+  /** Takes the current lease of each Session owner from the polled live descriptors. */
+  refreshSessionOwnerLeases?(
+    descriptors: readonly import('../../../contracts/Locations/Rows').ZLinkMeshNodeDescriptor[]
+  ): void;
   setRoutingId(routingId: unknown): void;
   setBind(endpoint: string): void;
   setAdvertiseHost(host: string): void;
@@ -632,7 +636,7 @@ export interface ZLinkBackendConnectionAttempt {
 export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
   connect(endpoint: string): void;
   disconnect(endpoint: string): void;
-  connectionAttemptsSnapshot?(): readonly ZLinkBackendConnectionAttempt[];
+  connectionAttemptsSnapshot(): readonly ZLinkBackendConnectionAttempt[];
 }
 
 export interface ZLinkBackendRequestSubmission {
@@ -700,6 +704,8 @@ export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket 
   setReceiveFlowState(state: ReceiveFlowState): void;
   /** Enables the native probe handshake for manually configured routes. */
   setProbe(enabled: boolean): void;
+  /** A reconnect with the same peer RID replaces the pipe it left behind. */
+  handover: boolean;
   peerWeight: number;
   sendHighWaterMark: number;
   receiveHighWaterMark: number;

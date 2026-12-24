@@ -11,7 +11,7 @@ on:
 #     types: [opened, reopened, synchronize]
 #   merge_group:
 #     types: [checks_requested]
-  # Daily main verification (Z:/tools/ci/main-verify-dispatch.sh) runs every binding check.
+  # The daily main verification dispatches this and runs every binding check.
   workflow_dispatch:
 
 permissions:

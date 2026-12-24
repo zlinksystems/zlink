@@ -1,10 +1,82 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.spots.ZLinkSpotKind;
+
+import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
 
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
+
+    /** The product resolver on a clock that decides when its caches expire. */
+    public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
+            ZLinkLocationRepository store, Duration pollingInterval, LongSupplier nanoTime) {
+        return new ZLinkMeshPeerAuthorityResolver(store, pollingInterval, nanoTime);
+    }
+
+    /** The authority that {@code owner} would have committed for a Ready Actor or User Spot. */
+    public static ZLinkAuthoritySnapshot committed(String key, ZLinkLocationOwnerToken owner) {
+        String id = ZLinkAuthorityKeyCodec.decode(key).id();
+        boolean actor = key.equals(ZLinkAuthorityKeyCodec.actor(id));
+        var node = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from("node"));
+        byte[] payload =
+                actor
+                        ? new ZLinkActorAuthorityPayloadCodec()
+                                .encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                                        "player",
+                                        id,
+                                        "entry",
+                                        1,
+                                        ZLinkSpotKind.ENTRY.value(),
+                                        owner.ownerId(),
+                                        owner.leaseGeneration(),
+                                        node.meshName(),
+                                        node.rid(),
+                                        1)
+                        : new ZLinkServiceAuthorityPayloadCodec()
+                                .encodeUser(
+                                        ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                        "room",
+                                        id,
+                                        owner.ownerId(),
+                                        owner.leaseGeneration(),
+                                        node.meshName(),
+                                        node.rid(),
+                                        1);
+        var kind = actor ? ZLinkPlacementObjectKind.ACTOR : ZLinkPlacementObjectKind.USER_SPOT;
+        return new ZLinkAuthorityStored(
+                        "1",
+                        payload,
+                        1,
+                        1,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        new ZLinkPlacementAllocation(
+                                ZLinkPlacementAllocationState.ACTIVE,
+                                kind,
+                                actor ? "player" : "room",
+                                node,
+                                1,
+                                actor
+                                        ? ZLinkPlacementCapacityBundle.actor(1)
+                                        : ZLinkPlacementCapacityBundle.spot(kind, "room", 1)),
+                        Instant.EPOCH)
+                .snapshot(key);
+    }
 
     public static CompletionStage<CompletionStage<Void>> ownerLeaseRecoveryCompletion(
             ZLinkLocationRuntime runtime) {

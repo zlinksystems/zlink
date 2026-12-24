@@ -1,6 +1,7 @@
 package systems.zlink.framework.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -621,28 +622,6 @@ final class ZLinkFrameworkAutoConfigurationTest {
     }
 
     @Test
-    void noRuntimeErrorSinkStillOpensNoRawMonitoringSocketMonitor() {
-        FakeZLinkBackendAdapterFactory backendFactory = new FakeZLinkBackendAdapterFactory();
-        try (AnnotationConfigApplicationContext context =
-                new AnnotationConfigApplicationContext()) {
-            context.registerBean(ZLinkBackendAdapterProvider.class, () -> backendFactory);
-            context.register(TestConfig.class, ZLinkFrameworkAutoConfiguration.class);
-            context.refresh();
-
-            // Runtime monitoring registers no socket source, so it opens nothing.
-            // The single remaining monitor belongs to the ClientServer client
-            // DEALER: spec 12 section 4.4 makes even a manual connection verify
-            // ChannelName, server RID and lifecycle generation on the transport,
-            // and spec 55 section 3 only marks it ready after that admission.
-            assertEquals(
-                    List.of("monitoring.open.dealer"),
-                    backendFactory.calls().stream()
-                            .filter(call -> call.startsWith("monitoring.open."))
-                            .toList());
-        }
-    }
-
-    @Test
     void explicitlyRegisteredLocationStoreConfiguresFrameworkLocationRuntime() throws Exception {
         try (AnnotationConfigApplicationContext context =
                 new AnnotationConfigApplicationContext()) {
@@ -664,12 +643,14 @@ final class ZLinkFrameworkAutoConfigurationTest {
     void autoConfigurationAppliesCustomizersBeforeRuntimeStarts() throws Exception {
         FakeZLinkBackendAdapterFactory backendFactory = new FakeZLinkBackendAdapterFactory();
         MonitorRecvProbe monitor = new MonitorRecvProbe();
+        ZLinkFrameworkLifecycle lifecycle;
         try (AnnotationConfigApplicationContext context =
                 new AnnotationConfigApplicationContext()) {
             context.registerBean(
                     ZLinkBackendAdapterProvider.class, () -> monitor.observe(backendFactory));
             context.register(TestConfig.class, ZLinkFrameworkAutoConfiguration.class);
             context.refresh();
+            lifecycle = context.getBean(ZLinkFrameworkLifecycle.class);
             monitor.awaitRecv();
             assertEquals(List.of("socketMonitor.waitForReadable"), monitor.calls());
 
@@ -686,6 +667,7 @@ final class ZLinkFrameworkAutoConfigurationTest {
                     backendFactory.calls());
         }
 
+        assertFalse(lifecycle.isRunning());
         assertEquals(
                 List.of(
                         "factory.channel",

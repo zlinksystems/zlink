@@ -293,7 +293,11 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
             // Routed entry-spot join: the target runtime creates the actor
             // through its own claim (Takeover); this owner releases.
             await actorSessionManager
-                .ReleaseActorLocationAfterMoveAsync(actorState, cancellationToken)
+                .ReleaseActorLocationAfterMoveAsync(
+                    actorState,
+                    sourceActorRef.Generation,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 

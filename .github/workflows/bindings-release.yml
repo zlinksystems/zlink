@@ -30,7 +30,7 @@ on:
         default: false
         type: boolean
       publish_registry:
-        description: 'Publish to external registry (npm/PyPI/NuGet/Maven)'
+        description: 'Publish to external registry (npm/Maven)'
         required: true
         default: false
         type: boolean
@@ -113,9 +113,10 @@ jobs:
             exit 1
           fi
 
-          if [ "${TARGET}" = "go" ]; then
-            PUBLISH_REGISTRY="false"
-          fi
+          # These bindings are not published to a registry (doc/building/release-pipeline.ko.md).
+          case "${TARGET}" in
+            go|python|rust) PUBLISH_REGISTRY="false" ;;
+          esac
 
           REPOSITORY_CORE_VERSION=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
           if ! [[ "${REPOSITORY_CORE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -443,27 +444,11 @@ jobs:
           ZLINK_CORE_VERSION: ${{ needs.resolve.outputs.core_version }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install build pytest twine
+          python -m pip install build pytest
           cd bindings/python
           pip install -e .
           python -m pytest -q tests/test_version.py tests/test_enums.py tests/test_perf_source_compile.py
           python -m build
-
-      - name: Publish to PyPI
-        if: needs.resolve.outputs.publish_registry == 'true'
-        env:
-          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "${PYPI_API_TOKEN}" ]; then
-            echo "Skipping PyPI publish because PYPI_API_TOKEN is not configured."
-            exit 0
-          fi
-          cd bindings/python
-          python -m twine upload \
-            --non-interactive \
-            -u __token__ \
-            -p "${PYPI_API_TOKEN}" \
-            dist/*
 
       - uses: actions/upload-artifact@v6
         with:
@@ -678,7 +663,7 @@ jobs:
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
           cmake --build build_cpp_release --parallel 2
-          ctest --test-dir build_cpp_release --output-on-failure -R test_cpp_
+          ctest --test-dir build_cpp_release --output-on-failure --no-tests=error -R test_cpp_
 
       - name: Run C++ perf regressions
         run: bash bindings/cpp/tests/run_perf_tests.sh build_cpp_release
@@ -770,18 +755,6 @@ jobs:
             --prefix=zlink-rust-${{ needs.resolve.outputs.rust_version }}/ \
             -o dist/rust/zlink-rust-${{ needs.resolve.outputs.rust_version }}.tar.gz \
             HEAD:bindings/rust
-
-      - name: Publish to crates.io
-        if: needs.resolve.outputs.publish_registry == 'true'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
-        run: |
-          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
-            echo "Skipping crates.io publish because CRATES_IO_TOKEN is not configured."
-            exit 0
-          fi
-          cd bindings/rust
-          cargo publish -p zlink --token "${CARGO_REGISTRY_TOKEN}"
 
       - uses: actions/upload-artifact@v6
         with:

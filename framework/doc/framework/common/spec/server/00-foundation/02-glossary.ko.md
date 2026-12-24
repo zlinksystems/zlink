@@ -599,7 +599,7 @@ Spot queue에 한 번 넣는다.
 | 형태 | Framework 내부 복합 envelope |
 | .NET 표기 | public type 없음. 아래 구성 표는 contract pseudocode다. |
 | 생성·관리 | Source Framework가 Missing Instance Spot call을 시작할 때 한 번 만들고 target runtime과 Relocation Store가 보존한다. |
-| 수명 | First handler terminal completion과 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 유지한다. |
+| 수명 | First handler terminal completion과 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 유지한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. |
 
 | 공개 구성 | 의미 |
 |---|---|
@@ -809,8 +809,9 @@ root와 replay cursor를 유지한 `Ready` authority를 확정하고 첫 record�
 <a id="durable-activation-inbox"></a>
 ### Durable activation inbox
 
-Instance Spot cold activation의 최초 application message를 process restart 뒤에도
-복원할 수 있도록 저장하는 기록이다. Framework는 이 message를 첫 record로 확정한
+Instance Spot cold activation의 최초 application message를, 같은 실행 세대 안에서 activation이
+끊겨도 복원할 수 있도록 저장하는 기록이다. 복원하는 조건은
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation-recovery)이 정한다. Framework는 이 message를 첫 record로 확정한
 뒤에만 Spot의 `Ready` authority를 게시한다.
 
 | 항목 | 내용 |
@@ -819,7 +820,7 @@ Instance Spot cold activation의 최초 application message를 process restart �
 | .NET 표기 | Public type 없음 |
 | 공개 구성 | Inbox sequence, complete activation envelope와 처리 완료 상태를 보존한다. Provider는 envelope payload를 해석하지 않는다. |
 | 생성·관리 | Target runtime이 Relocation Store에 first record를 확정하고 handler 완료를 durable하게 기록한다. |
-| 수명 | Ready 전에 생성하며 first handler 완료와 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 복구 근거로 유지한다. |
+| 수명 | Ready 전에 생성하며 first handler 완료와 replay cursor 갱신 뒤 recovery pointer가 해제될 때까지 복구 근거로 유지한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. |
 
 <a id="replay-cursor"></a>
 ### Replay cursor
@@ -841,7 +842,7 @@ Framework는 최초 handler 완료를 기록한 뒤 cursor를 해당 inbox seque
 
 Cold activation을 복구할 때 읽을 recovery root와 replay cursor를 `Ready` authority가
 계속 가리키게 하는 정보다. 최초 handler 완료와 cursor 갱신이 끝나기 전에는 이
-pointer를 제거하지 않는다.
+pointer만 따로 제거하지 않는다. Authority를 해제하면 pointer도 함께 없어진다.
 
 | 항목 | 내용 |
 |---|---|
@@ -849,7 +850,7 @@ pointer를 제거하지 않는다.
 | .NET 표기 | Public type 없음. Authority의 opaque Framework payload에 포함한다. |
 | 공개 구성 | Immutable activation recovery root reference와 현재 replay cursor를 함께 가리킨다. |
 | 생성·관리 | Ready commit이 authority payload에 기록하고 expected-version `Preserve` CAS로 제거한다. |
-| 수명 | Ready Instance cold activation에만 존재한다. Creating·Closing·Relocating authority와 Actor·Entry·User Spot에는 둘 수 없다. |
+| 수명 | Ready Instance cold activation에만 존재한다. Owner lease가 무효가 되어 authority를 해제하면 함께 끝난다. Creating·Closing·Relocating authority와 Actor·Entry·User Spot에는 둘 수 없다. |
 
 <a id="recovery-receipt"></a>
 ### Recovery receipt
@@ -1133,7 +1134,9 @@ ChannelName과 topic으로 같은 Channel의 여러 Spot에 message 하나를 �
 ### Subscription
 
 Spot이 특정 ChannelName, topic과 packet name에 해당하는 message를 받겠다고 등록한
-정보다. 수신 node는 이 등록 정보가 일치하는 Spot queue에 message를 넣는다.
+정보다. 수신 node는 이 등록 정보가 일치하는 Spot queue에 message를 넣는다. User Spot이 다른 node로 이동하는 동안 어느
+node가 일치시키는지는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)가
+정한다.
 
 | 항목 | 내용 |
 |---|---|

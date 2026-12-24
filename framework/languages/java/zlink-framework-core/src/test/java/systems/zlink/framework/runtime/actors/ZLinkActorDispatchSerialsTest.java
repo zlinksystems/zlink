@@ -12,30 +12,42 @@ import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAcc
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutorTesting;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 
 final class ZLinkActorDispatchSerialsTest {
     private enum ForwardResult {
@@ -1234,6 +1246,210 @@ final class ZLinkActorDispatchSerialsTest {
     }
 
     @Test
+    void destroyInTheActorTurnDoesNotWaitForARunningTeardownWithoutAClosingCas() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        var proceed = new CompletableFuture<Void>();
+        CompletionStage<Void> active =
+                dispatches.enqueue(
+                        dispatches.prepareAsync("actor-1").toCompletableFuture().join(),
+                        () ->
+                                ZLinkSerialExecutionQueue.manageCurrent(proceed)
+                                        .thenCompose(
+                                                ignored ->
+                                                        dispatches.destroy(
+                                                                "actor-1",
+                                                                "actor-1",
+                                                                null,
+                                                                ZLinkActorDispatchSerials.Caller
+                                                                        .current(),
+                                                                () -> {
+                                                                    throw new AssertionError(
+                                                                            "joined teardown");
+                                                                },
+                                                                seal -> {},
+                                                                () ->
+                                                                        CompletableFuture
+                                                                                .completedFuture(
+                                                                                        null),
+                                                                () ->
+                                                                        CompletableFuture
+                                                                                .completedFuture(
+                                                                                        null),
+                                                                failure -> {})));
+        var teardown =
+                dispatches.beginTeardown("actor-1", () -> CompletableFuture.completedFuture(null));
+        assertFalse(teardown.toCompletableFuture().isDone());
+
+        proceed.complete(null);
+
+        CompletableFuture.allOf(active.toCompletableFuture(), teardown.toCompletableFuture())
+                .get(3, TimeUnit.SECONDS);
+    }
+
+    /** Actor model §6.8: only the destroy call returns on the Closing CAS. */
+    @Test
+    void stopThatJoinsADestroyWaitsForItsTerminal() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var cleanup = new CompletableFuture<Void>();
+        var destroy =
+                dispatches.destroy(
+                        "actor-1",
+                        "actor-1",
+                        null,
+                        ZLinkActorDispatchSerials.Caller.current(),
+                        () -> CompletableFuture.completedFuture(null),
+                        java.util.function.BooleanSupplier::getAsBoolean,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> cleanup,
+                        failure -> {});
+        var stop =
+                dispatches.beginTeardown(
+                        "actor-1",
+                        "actor-1",
+                        () -> {
+                            throw new AssertionError("joined teardown");
+                        });
+        try {
+            destroy.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertFalse(stop.toCompletableFuture().isDone(), "the destroy has not ended");
+        } finally {
+            cleanup.complete(null);
+        }
+        stop.toCompletableFuture().get(3, TimeUnit.SECONDS);
+    }
+
+    /** Actor model §6.8: a refused Closing CAS leaves the Actor as it was; the stop ends it. */
+    @Test
+    void stopThatJoinedADestroyRunsItsOwnCleanupWhenTheClosingCasFails() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var closing = new CompletableFuture<Void>();
+        var failure = new IllegalStateException("injected Actor Closing CAS failure");
+        var cleanups = new AtomicInteger();
+        var destroyCleanups = new AtomicInteger();
+        var reports = new AtomicInteger();
+        var destroy = destroy(dispatches, closing, destroyCleanups, reports);
+        var stop =
+                dispatches.beginTeardown(
+                        "actor-1",
+                        "actor-1",
+                        () -> {
+                            cleanups.incrementAndGet();
+                            return CompletableFuture.completedFuture(null);
+                        });
+        assertFalse(stop.toCompletableFuture().isDone(), "the Closing CAS has not completed");
+
+        closing.completeExceptionally(failure);
+
+        stop.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(1, cleanups.get());
+        assertRefused(failure, destroy);
+        assertEquals(0, destroyCleanups.get(), "a refused destroy cleans nothing up");
+        assertEquals(0, reports.get(), "the caller received this failure");
+    }
+
+    @Test
+    void stopRunsItsOwnCleanupAfterEachDestroyThatItJoinedIsRefused() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var firstClosing = new AwaitedClosing();
+        var secondClosing = new CompletableFuture<Void>();
+        var firstFailure = new IllegalStateException("first Actor Closing CAS failure");
+        var secondFailure = new IllegalStateException("second Actor Closing CAS failure");
+        var cleanups = new AtomicInteger();
+        var destroyCleanups = new AtomicInteger();
+        var reports = new AtomicInteger();
+        var first = destroy(dispatches, firstClosing, destroyCleanups, reports);
+        firstClosing.awaited.get(3, TimeUnit.SECONDS);
+        var stop =
+                dispatches
+                        .beginTeardown(
+                                "actor-1",
+                                "actor-1",
+                                () -> {
+                                    cleanups.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture();
+        var firstEnded = dispatches.awaitTeardown("actor-1").toCompletableFuture();
+
+        // The registry lane runs the rollback of the first destroy and then the registration of the
+        // second one. The stop learns of the refusal after the rollback, so it comes third.
+        var laneHeld = new CompletableFuture<Void>();
+        var releaseLane = new CompletableFuture<Void>();
+        CompletionStage<Void> second;
+        assertTrue(
+                dispatches.stateLane.tryPost(
+                        () -> {
+                            laneHeld.complete(null);
+                            return releaseLane;
+                        }));
+        try {
+            laneHeld.get(3, TimeUnit.SECONDS);
+            firstClosing.completeExceptionally(firstFailure);
+            second = destroy(dispatches, secondClosing, destroyCleanups, reports);
+        } finally {
+            releaseLane.complete(null);
+        }
+        // The refusal reaches the stop before the terminal, and the lane then runs its call.
+        assertThrows(ExecutionException.class, () -> firstEnded.get(3, TimeUnit.SECONDS));
+        dispatches.stateLane.runAsync(() -> null).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertFalse(stop.isDone(), "the stop joined the second destroy");
+        assertEquals(0, cleanups.get(), "the stop joined the second destroy");
+
+        secondClosing.completeExceptionally(secondFailure);
+
+        stop.get(3, TimeUnit.SECONDS);
+        assertEquals(1, cleanups.get());
+        assertRefused(firstFailure, first);
+        assertRefused(secondFailure, second);
+        assertEquals(0, destroyCleanups.get(), "a refused destroy cleans nothing up");
+        assertEquals(0, reports.get(), "the caller received this failure");
+    }
+
+    /** A Closing CAS that tells when the destroy waits for its result. */
+    private static final class AwaitedClosing extends CompletableFuture<Void> {
+        private final CompletableFuture<Void> awaited = new CompletableFuture<>();
+
+        @Override
+        public <U> CompletableFuture<U> handle(
+                BiFunction<? super Void, Throwable, ? extends U> result) {
+            CompletableFuture<U> handled = super.handle(result);
+            awaited.complete(null);
+            return handled;
+        }
+    }
+
+    private static CompletionStage<Void> destroy(
+            ZLinkActorDispatchSerials dispatches,
+            CompletionStage<Void> closing,
+            AtomicInteger cleanups,
+            AtomicInteger reports) {
+        return dispatches.destroy(
+                "actor-1",
+                "actor-1",
+                null,
+                ZLinkActorDispatchSerials.Caller.current(),
+                () -> closing,
+                java.util.function.BooleanSupplier::getAsBoolean,
+                () -> CompletableFuture.completedFuture(null),
+                () -> {
+                    cleanups.incrementAndGet();
+                    return CompletableFuture.completedFuture(null);
+                },
+                failure -> reports.incrementAndGet());
+    }
+
+    private static void assertRefused(Throwable failure, CompletionStage<Void> destroy) {
+        var refused =
+                assertThrows(
+                        ExecutionException.class,
+                        () -> destroy.toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertSame(failure, refused.getCause());
+    }
+
+    @Test
     void consecutiveAcceptedPacketTurnsReleaseTheActorLane() {
         ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
         List<String> order = new ArrayList<>();
@@ -1377,6 +1593,329 @@ final class ZLinkActorDispatchSerialsTest {
         assertEquals(List.of("after-remove"), order);
     }
 
+    /** Same-Actor order holds in both modes (spec 01-execution/07-serial-executor-layers §10). */
+    @ParameterizedTest
+    @EnumSource(ZLinkUserSpotExecutionMode.class)
+    void messageWhoseLookupWaitsStaysAheadOfTheNextMessage(ZLinkUserSpotExecutionMode mode)
+            throws Exception {
+        try (var ingress = new Ingress(actorTarget(mode))) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.send("actor-1", "first");
+            var second = ingress.send("actor-1", "second");
+            lookup.complete(ingress.snapshot("actor-1"));
+            await(first);
+            await(second);
+            assertEquals(List.of("first", "second"), ingress.started);
+        }
+    }
+
+    /**
+     * No lookup is replaced here. Other work owns a lane that every Actor shares, so the first
+     * message resumes on the thread that publishes the lane result. That thread is held where it
+     * reaches the Spot executor, in place of a scheduler that has not run it yet.
+     */
+    @ParameterizedTest
+    @EnumSource(SharedLane.class)
+    void messageResumedAfterABusyLaneStaysAheadOfTheNextMessage(SharedLane shared)
+            throws Exception {
+        var sender = Thread.currentThread();
+        var resumed = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var laneTaken = new CompletableFuture<Void>();
+        var laneRelease = new CompletableFuture<Void>();
+        var target =
+                beforeActorAdmission(
+                        actorTarget(),
+                        () -> {
+                            if (Thread.currentThread() == sender) return;
+                            resumed.complete(null);
+                            resume.join();
+                        });
+        try (var ingress = new Ingress(target)) {
+            try {
+                var otherWork =
+                        shared.of(ingress.runtime)
+                                .runAsync(
+                                        () -> {
+                                            laneTaken.complete(null);
+                                            laneRelease.join();
+                                            return null;
+                                        });
+                await(laneTaken);
+                var first = ingress.send("actor-1", "first");
+                assertEquals(List.of(), ingress.started);
+                laneRelease.complete(null);
+                await(otherWork);
+                await(CompletableFuture.anyOf(resumed, first.toCompletableFuture()));
+                for (var lane : SharedLane.values()) awaitFree(lane.of(ingress.runtime));
+                var second = ingress.send("actor-1", "second");
+                resume.complete(null);
+                await(first);
+                await(second);
+                assertEquals(List.of("first", "second"), ingress.started);
+            } finally {
+                laneRelease.complete(null);
+                resume.complete(null);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(LookupEnd.class)
+    void messageThatLosesItsLookupDoesNotHoldTheNextMessage(LookupEnd end) throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.send("actor-1", "first").toCompletableFuture();
+            var second = ingress.send("actor-1", "second");
+            switch (end) {
+                case FAILED -> lookup.completeExceptionally(new IllegalStateException("lookup"));
+                case CANCELLED -> lookup.cancel(false);
+                case CALLER_CANCELLED -> first.cancel(false);
+            }
+            await(second);
+            assertTrue(first.isCompletedExceptionally());
+            lookup.complete(ingress.snapshot("actor-1"));
+            assertEquals(List.of("second"), ingress.started);
+        }
+    }
+
+    @Test
+    void messageThatCannotEnterTheQueueDoesNotHoldTheNextMessage() throws Exception {
+        var refused = new AtomicBoolean();
+        var target =
+                beforeActorAdmission(
+                        actorTarget(),
+                        () -> {
+                            if (refused.compareAndSet(false, true)) {
+                                throw new IllegalStateException("the first entry is refused");
+                            }
+                        });
+        try (var ingress = new Ingress(target)) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.send("actor-1", "first");
+            var second = ingress.send("actor-1", "second");
+            lookup.complete(ingress.snapshot("actor-1"));
+            assertThrows(ExecutionException.class, () -> await(first));
+            await(second);
+            assertEquals(List.of("second"), ingress.started);
+        }
+    }
+
+    @Test
+    void messageCancelledWhileItWaitsIsLeftOut() throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.send("actor-1", "first");
+            var second = ingress.send("actor-1", "second");
+            var third = ingress.send("actor-1", "third");
+            assertTrue(second.toCompletableFuture().cancel(false));
+            lookup.complete(ingress.snapshot("actor-1"));
+            await(first);
+            await(third);
+            assertEquals(List.of("first", "third"), ingress.started);
+        }
+    }
+
+    @Test
+    void waitingLookupDoesNotHoldAnotherActor() throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var waiting = ingress.send("actor-1", "waiting");
+            await(ingress.send("actor-2", "other"));
+            assertEquals(List.of("other"), ingress.started);
+            lookup.complete(ingress.snapshot("actor-1"));
+            await(waiting);
+            assertEquals(List.of("other", "waiting"), ingress.started);
+        }
+    }
+
+    /**
+     * STREAM relays name no Spot, so each one goes to the Spot that its lookup finds. The relays
+     * were submitted one after another and run in that order although the Actor moved to another
+     * Spot while the first one waited (spec 01-execution/07-serial-executor-layers §10).
+     */
+    @Test
+    void waitingMessagesStayAheadOfOneSentAfterTheActorMoved() throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.relay("actor-1", "first");
+            var second = ingress.relay("actor-1", "second");
+            ingress.target = actorTarget();
+            var third = ingress.relay("actor-1", "third");
+            lookup.complete(ingress.snapshot("actor-1"));
+            await(first);
+            await(second);
+            await(third);
+            assertEquals(List.of("first", "second", "third"), ingress.started);
+        }
+    }
+
+    /**
+     * Destroy closes payload admission before it removes the Actor (spec
+     * 03-spot-actor/04-actor-model §6.8). A message that still waits then ends without running, on
+     * neither the removed Actor nor the next one with its id, and does not hold that next one.
+     */
+    @Test
+    void waitingMessagesEndWithTheRemovedActorAndDoNotHoldTheNextOne() throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var lookup = ingress.holdFirstLookup("actor-1");
+            var first = ingress.send("actor-1", "first");
+            var second = ingress.send("actor-1", "second");
+            ingress.destroy("actor-1");
+            assertEquals(List.of(), ingress.started);
+            ingress.register("actor-1", 2);
+            await(ingress.send("actor-1", "next"));
+            lookup.complete(new ZLinkActorDispatchTarget.ActivationSnapshot(null, null));
+            assertThrows(ExecutionException.class, () -> await(first));
+            assertThrows(ExecutionException.class, () -> await(second));
+            assertEquals(List.of("next"), ingress.started);
+        }
+    }
+
+    private enum LookupEnd {
+        FAILED,
+        CANCELLED,
+        CALLER_CANCELLED
+    }
+
+    /** The lanes that the lookups of every Actor on a host go through. */
+    private enum SharedLane {
+        ACTOR_REGISTRY {
+            @Override
+            ZLinkStateLane of(ZLinkActorRuntime runtime) {
+                return runtime.actorRegistry.stateLane;
+            }
+        },
+        DISPATCH {
+            @Override
+            ZLinkStateLane of(ZLinkActorRuntime runtime) {
+                return ZLinkActorRuntimeTestAccess.dispatchLane(runtime);
+            }
+        };
+
+        abstract ZLinkStateLane of(ZLinkActorRuntime runtime);
+    }
+
+    /** Two managed Actors whose messages enter the way a Spot submits a push. */
+    static final class Ingress implements AutoCloseable {
+        private ZLinkActorDispatchTarget target;
+        final ZLinkActorRuntime runtime;
+        private final Map<String, ZLinkActorContext> contexts = new ConcurrentHashMap<>();
+        private final List<String> started = new CopyOnWriteArrayList<>();
+
+        Ingress(ZLinkActorDispatchTarget target) {
+            this.target = target;
+            var node =
+                    (ZLinkInternalSpotNode)
+                            Proxy.newProxyInstance(
+                                    ZLinkInternalSpotNode.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkInternalSpotNode.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("routingId"))
+                                            return RoutingId.from("node");
+                                        throw new AssertionError(method);
+                                    });
+            runtime =
+                    new ZLinkActorRuntime(
+                            node,
+                            Map.of(),
+                            Duration.ofSeconds(5),
+                            new ZLinkJsonMessageSerializer());
+            runtime.setMeshName("mesh");
+            register("actor-1", 1);
+            register("actor-2", 1);
+        }
+
+        private void register(String actorId, long generation) {
+            var context =
+                    runtime
+                    .new DefaultActorContext(
+                            new ZLinkBackendActorRef(RoutingId.from("node"), actorId, generation));
+            contexts.put(actorId, context);
+            runtime.actorRegistry.register(actorId, "player", () -> context, context);
+        }
+
+        /** Seals and drains the Actor queue before the Actor leaves the registry. */
+        private void destroy(String actorId) throws Exception {
+            await(
+                    runtime.dispatches.beginTeardown(
+                            actorId,
+                            contexts.get(actorId),
+                            () -> {
+                                contexts.remove(actorId);
+                                runtime.actorRegistry.remove(actorId);
+                                return CompletableFuture.completedFuture(null);
+                            }));
+        }
+
+        private CompletionStage<Void> send(String actorId, String message) {
+            return runtime.submitActorDispatch(target, actorId, () -> start(message));
+        }
+
+        /** Enters the way a Session submits a relay, without naming the Spot. */
+        private CompletionStage<Void> relay(String actorId, String message) {
+            return runtime.submitActorDispatch(actorId, () -> start(message));
+        }
+
+        private CompletionStage<Void> start(String message) {
+            started.add(message);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        ZLinkActorDispatchTarget.ActivationSnapshot snapshot(String actorId) {
+            return new ZLinkActorDispatchTarget.ActivationSnapshot(target, contexts.get(actorId));
+        }
+
+        /** The first lookup of this Actor ends when the returned future does. */
+        private CompletableFuture<ZLinkActorDispatchTarget.ActivationSnapshot> holdFirstLookup(
+                String heldActorId) {
+            var lookup = new CompletableFuture<ZLinkActorDispatchTarget.ActivationSnapshot>();
+            var held = new AtomicBoolean();
+            runtime.setActorDispatchTargetResolver(
+                    actorId ->
+                            actorId.equals(heldActorId) && held.compareAndSet(false, true)
+                                    ? lookup
+                                    : CompletableFuture.completedFuture(snapshot(actorId)));
+            return lookup;
+        }
+
+        @Override
+        public void close() throws Exception {
+            contexts.keySet().forEach(runtime.actorRegistry::remove);
+            await(runtime.closeAsync());
+        }
+    }
+
+    /** Runs the action on the thread that is about to put a message in the Actor queue. */
+    private static ZLinkActorDispatchTarget beforeActorAdmission(
+            ZLinkActorDispatchTarget target, Runnable action) {
+        return (ZLinkActorDispatchTarget)
+                Proxy.newProxyInstance(
+                        ZLinkActorDispatchTarget.class.getClassLoader(),
+                        new Class<?>[] {ZLinkActorDispatchTarget.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("executeActor")) action.run();
+                            try {
+                                return method.invoke(target, args);
+                            } catch (InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+    }
+
+    /** One message on its way to an Actor must not keep a lane that the other Actors need. */
+    private static void awaitFree(ZLinkStateLane lane) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lane.tryRunNow(() -> null) == null) {
+            assertTrue(System.nanoTime() < deadline, "a waiting message keeps the shared lane");
+            Thread.onSpinWait();
+        }
+    }
+
+    private static <T> T await(CompletionStage<T> stage) throws Exception {
+        return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
     private static ZLinkActorDispatchSerials dispatches(
             AtomicReference<ZLinkActorDispatchTarget> owner) {
         return new ZLinkActorDispatchSerials(
@@ -1388,12 +1927,16 @@ final class ZLinkActorDispatchSerialsTest {
                                         owner.get(), actorId)));
     }
 
-    private static ZLinkActorDispatchTarget actorTarget() {
+    static ZLinkActorDispatchTarget actorTarget() {
+        return actorTarget(ZLinkUserSpotExecutionMode.PER_ACTOR);
+    }
+
+    private static ZLinkActorDispatchTarget actorTarget(ZLinkUserSpotExecutionMode mode) {
         return new ZLinkSpotSerialExecutor(
                 new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot()),
                 Runnable::run,
                 Runnable::run,
-                ZLinkUserSpotExecutionMode.PER_ACTOR,
+                mode,
                 false);
     }
 

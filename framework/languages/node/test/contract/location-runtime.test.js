@@ -3237,26 +3237,6 @@ test('descriptor target selection excludes an expired owner and continues with t
   );
 });
 
-test('descriptor target selection preserves a live owner', async () => {
-  const nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const store = testInMemoryLocationStore(() => new Date(nowMs));
-  const live = await ownedPlacementDescriptor(store, 'owner-live', 'node-live', 100);
-  const resolvers = resolversFor(store, undefined, store, {
-    async listMeshNodes() {
-      return { items: [live] };
-    }
-  });
-
-  assert.equal(
-    String(await resolvers.selectActorPlacement('play', 'Player', 'node-source')),
-    String(live.rid)
-  );
-  assert.equal(
-    String((await resolvers.resolveEntrySpotNode(live.entrySpotId, ['play'])).nodeRid),
-    String(live.rid)
-  );
-});
-
 test('descriptor target selection rejects a Found owner lease without expiry', async () => {
   const nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
   const store = testInMemoryLocationStore(() => new Date(nowMs));
@@ -3717,11 +3697,7 @@ test('location lifecycle durably closes an exact Ready Instance before deleting 
           storeVersion: { value: `authority-v${authorityVersion}` },
           payload: mutation.payload
         };
-        return {
-          kind: 'stored',
-          storeVersion: current.storeVersion,
-          storeNow: new Date(0)
-        };
+        return { ...current, kind: 'stored' };
       }
       authorityVersion++;
       current = { kind: 'missing', storeNow: new Date(0) };

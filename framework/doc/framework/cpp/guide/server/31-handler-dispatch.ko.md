@@ -146,7 +146,7 @@ handler에는 적용되지 않는다.
 | Spot이 등록하는 Logical Multicast 구독 | 실행되지 않는다 |
 | STREAM session handler | 실행되지 않는다 |
 
-경로별로 다르게 처리하려면 `context.DispatchKind`를 본다. `ChannelSend`·`ChannelRequest`는
+경로별로 다르게 처리하려면 `context.DispatchKind`를 본다. `channel_send`·`channel_request`는
 RouteMesh와 ClientServer를 함께 가리키므로, 둘을 구분해야 하면 `context.MeshName`을 함께
 본다 — RouteMesh와 Node direct는 MeshName을 제공하고 ClientServer와 Fanout은 제공하지 않는다.
 
@@ -196,6 +196,9 @@ payload 타입 하나의 serializer만 바꾸려면 다른 content type으로 �
 ### 3.3 Protobuf 생성 타입 사용
 
 `.proto`로 DTO를 생성하고 typed messaging API에 생성 타입을 사용한다.
+
+**Protobuf 메시지는 메시지 자체로 보낸다.** 일반 record나 class의 필드에 넣어 보내면 보내는 쪽에서 바로 실패한다. JSON에
+담으면 Protobuf의 필드가 사라질 수 있기 때문이다. 다른 값과 함께 보내야 하면 그 값을 `.proto`의 메시지에 함께 정의한다.
 
 ## 4. Spot과 Actor의 handler 종류
 

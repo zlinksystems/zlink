@@ -542,7 +542,8 @@ subscription을 따로 검사한다.
 
 일치한 Spot이 아직 [Ready](../00-foundation/02-glossary.ko.md#ready)가 아니면 Framework는 message를 그
 Spot의 application queue에 보관하고, Spot이 Ready가 된 뒤 handler를 실행한다. Ready 전에 생성이
-거부·실패하거나 해당 incarnation이 폐기되면 handler를 실행하지 않고 message를 정리한다.
+거부·실패하거나 해당 incarnation이 폐기되면 handler를 실행하지 않고 message를 정리한다. 다른 node로 이동하는 Spot은
+[공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따른다.
 
 같은 node의 여러 Spot에 전달할 때 Spot 수만큼 payload를 다시 encode하거나
 복사하지 않는다. Message data는 처리 중에 변경할 수 없으며, 각 queue는 같은
@@ -862,7 +863,7 @@ Logical Multicast의 remote·local target 수와 target별 결과는 publish 전
 - Source는 자신을 owner로 먼저 기록하지 않고 최초 message가 포함된 activation
   envelope를 선택한 target에 제출한다.
 
-Reserved authority의 process 재시작 후 복원, durable inbox 확정과 Serving gate 개방
+Process 종료 뒤 Reserved authority의 정리, 같은 실행에서의 복원, durable inbox 확정과 Serving gate 개방
 순서의 검증 요구는 [Spot 주소 메시징](06-spot-address-messaging.ko.md)이 소유한다.
 
 ### 8.3 Spot에서 시작한 Channel 호출

@@ -4,6 +4,7 @@ import {
   type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
+import { zlinkRuntimeDefaultLocationOptions } from '../../packages/framework/src/contracts/Locations/Options';
 import {
   ZLinkInMemoryProviderLocationStore,
   storeKey
@@ -640,7 +641,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
   }
 });
 
-test('exact duplicate Prepare shares restore while Data and Cutover stay one-way', async () => {
+test('exact duplicate Prepare shares restore while Data and Cutover stay one-way', async (t) => {
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('source-owner', 3n);
   let preparations = 0;
@@ -709,7 +710,7 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
       'one-way DATA/CUTOVER have no reply callback'
     );
     assert.equal(harness.prepareFingerprints.length, 1);
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(relocation, /Preserve fence/);
     assert.equal(harness.location.preserves, 1);
   } finally {
@@ -2857,7 +2858,7 @@ test('standalone Actor Join rejects a changed source inventory digest as DataLos
   }
 });
 
-test('the 1000ms cutover wait records a Warning only; the source Preserve fence settles an unverified target', async () => {
+test('the 1000ms cutover wait records a Warning only; the source Preserve fence settles an unverified target', async (t) => {
   const originalSetTimeout = globalThis.setTimeout;
   const observedFallbacks: number[] = [];
   globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) => {
@@ -2892,7 +2893,7 @@ test('the 1000ms cutover wait records a Warning only; the source Preserve fence 
 
     // Restore deadline: the source settles with its Preserve fence and keeps
     // the authority; the target observes the fence and discards its staging.
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(relocation, /Preserve fence/);
     assert.equal(
       harness.events.includes('source:rolled-back'),
@@ -3122,14 +3123,14 @@ test('target commit then Missing authority ends source through the expired-owner
   }
 });
 
-test('an expired source owner lease at the Restore deadline ends the unit as an authority error', async () => {
+test('an expired source owner lease at the Restore deadline ends the unit as an authority error', async (t) => {
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('target-owner', 14n);
   try {
     const relocation = harness.relocate();
     relocation.catch(() => undefined);
     await waitUntil(() => harness.controlKinds.includes('cutover'));
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(
       relocation,
       (error: unknown) => error instanceof Error && error.name === 'ServiceRelocationAuthorityError'
@@ -3143,7 +3144,7 @@ test('an expired source owner lease at the Restore deadline ends the unit as an 
   }
 });
 
-test('ActorJoin READY submit failure retains staging without automatic PREPARE resend', async () => {
+test('ActorJoin READY submit failure retains staging without automatic PREPARE resend', async (t) => {
   const harness = createActorJoinHostHarness({ readyResults: [SubmitResult.NotConnected] });
   harness.location.liveLeases.set('source-owner', 3n);
   const relocation = harness.relocate();
@@ -3159,7 +3160,7 @@ test('ActorJoin READY submit failure retains staging without automatic PREPARE r
     assert.equal(harness.location.aborts, 0);
     assert.equal(harness.targetActorManager.aborted, 0);
     assert(!harness.events.includes('source:rolled-back'));
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(
       relocation,
       (error) =>
@@ -3172,7 +3173,7 @@ test('ActorJoin READY submit failure retains staging without automatic PREPARE r
   }
 });
 
-test('exact ActorJoin Prepare via public ingress reuses staging after an undelivered READY', async () => {
+test('exact ActorJoin Prepare via public ingress reuses staging after an undelivered READY', async (t) => {
   const harness = createActorJoinHostHarness({ readyResults: [SubmitResult.NotConnected] });
   harness.location.liveLeases.set('source-owner', 3n);
   const relocation = harness.relocate();
@@ -3189,7 +3190,7 @@ test('exact ActorJoin Prepare via public ingress reuses staging after an undeliv
     assert.equal(harness.targetStageCount(), 1);
     assert.equal(harness.targetActorManager.aborted, 0);
     assert.equal(harness.location.commits, 0);
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(
       relocation,
       (error) =>
@@ -3488,6 +3489,10 @@ interface ActorJoinHarnessOptions {
   readonly metrics?: ZLinkRuntimeMetrics;
 }
 
+const { fixedRidHostClock } = require(process.cwd() + '/test/helpers/fixed-rid-host-clock') as {
+  fixedRidHostClock(t: TestContext): { advance(milliseconds: number): void };
+};
+
 function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   let sourceRouteGeneration = 1n;
   let sourceRouteReady = true;
@@ -3613,6 +3618,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   };
   const followed: string[] = [];
   const sourceHandoff = new ZLinkActorHandoffCoordinator({
+    requestTimeoutMs: 30_000,
     async relayMessageFollow(_actor, route, _parts, wire) {
       assert.equal(wire.kind, 'actorSend');
       followed.push(route.actor.nodeRid);
@@ -4455,6 +4461,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
+      requestTimeoutMs: 30_000,
       relayMessageFollow: async () => {
         throw new Error('Unexpected Message Follow relay.');
       },
@@ -4615,6 +4622,11 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       sourceState.spotId = 'entry-target';
     }
     return result;
+  };
+  // Work before this call runs under the real deadline; only the remaining wait is skipped.
+  const passRestoreDeadline = (t: TestContext) => {
+    assert.notEqual(sourceDeadlineAtMs, undefined);
+    fixedRidHostClock(t).advance(Math.max(0, Math.ceil(sourceDeadlineAtMs! - performance.now())));
   };
   return {
     async waitForReadyAttempt(count: number) {
@@ -4828,13 +4840,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       }
     },
     targetStageCount: () => targetRuntime[inspectRuntime]().targetStages,
-    reachRestoreDeadline: async () => {
-      assert.notEqual(sourceDeadlineAtMs, undefined);
-      while (performance.now() < sourceDeadlineAtMs!) {
-        await new Promise<void>((resolve) =>
-          setTimeout(resolve, Math.max(1, Math.ceil(sourceDeadlineAtMs! - performance.now())))
-        );
-      }
+    passRestoreDeadline,
+    reachRestoreDeadline: (t: TestContext) => {
+      passRestoreDeadline(t);
       sourceSignal.abort(new Error('Restore deadline reached.'));
     },
     clearDeliveryErrors: () => {
@@ -5279,7 +5287,7 @@ test('an exact failed Session relocation closes its physical Session context', a
 });
 
 for (const phase of ['Prepare', 'cutover'] as const) {
-  test(`native relocation retains its original terminal after ${phase} route replacement`, async () => {
+  test(`native relocation retains its original terminal after ${phase} route replacement`, async (t) => {
     const { routeChangePeers } = require(
       process.cwd() + '/test/contract/helpers/route-change-peer'
     ) as {
@@ -5333,8 +5341,16 @@ for (const phase of ['Prepare', 'cutover'] as const) {
       );
       await peers.switchRoute(true);
       peers.release();
-      if (phase === 'Prepare') await relocation;
-      else
+      if (phase === 'Prepare') {
+        const ended = () => outcome !== undefined || failure !== undefined;
+        await peers.until(
+          () => ended() || harness.location.settlingSource,
+          'original relocation settles or ends'
+        );
+        // Without a CUTOVER the source can only settle at its Restore deadline.
+        if (!ended() && !harness.controlKinds.includes('cutover')) harness.passRestoreDeadline(t);
+        await relocation;
+      } else
         await peers.until(
           () => outcome !== undefined || failure !== undefined,
           'original relocation terminal'
@@ -5452,7 +5468,7 @@ test('Session owner route deadline failure replies explicitly and restores the s
   }
 });
 
-test('processed PREPARE holds real source FIFO until Store Preserve response confirms storage', async () => {
+test('processed PREPARE holds real source FIFO until Store Preserve response confirms storage', async (t) => {
   const harness = createActorJoinHostHarness({
     realSourceCapture: true,
     readyResults: [SubmitResult.NotConnected]
@@ -5478,7 +5494,9 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   const relocation = harness.relocate();
   void relocation.catch(() => undefined);
   try {
-    await preserving; // Wait for the original operation's absolute deadline.
+    await waitUntil(() => harness.location.settlingSource);
+    harness.passRestoreDeadline(t); // Only the original operation's absolute deadline ends the hold.
+    await preserving;
     assert.equal(harness.location.preserves, 0);
     assert.equal(harness.sourceState.isMoving, true);
     assert.equal(harness.resumeObservations.length, 0);
@@ -5510,7 +5528,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   }
 });
 
-test('uncertain Preserve response retains real source FIFO until Store readback and a confirmed fence', async () => {
+test('uncertain Preserve response retains real source FIFO until Store readback and a confirmed fence', async (t) => {
   const harness = createActorJoinHostHarness({
     realSourceCapture: true,
     readyResults: [SubmitResult.NotConnected]
@@ -5540,7 +5558,7 @@ test('uncertain Preserve response retains real source FIFO until Store readback 
   void relocation.catch(() => undefined);
   try {
     await harness.waitForReadyAttempt(1);
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(
       relocation,
       (error) =>
@@ -5567,7 +5585,7 @@ for (const proof of [
   'replaced-lease',
   'foreign'
 ] as const) {
-  test(`started PREPARE failure with ${proof} source proof discards and never resumes`, async () => {
+  test(`started PREPARE failure with ${proof} source proof discards and never resumes`, async (t) => {
     const harness = createActorJoinHostHarness({ readyResults: [SubmitResult.NotConnected] });
     harness.location.liveLeases.set('source-owner', 3n);
     const originalRead = harness.location.readAuthority.bind(harness.location);
@@ -5594,7 +5612,7 @@ for (const proof of [
             ownerId: 'foreign-owner',
             ownerLeaseGeneration: 9n
           }) as never;
-      await harness.reachRestoreDeadline();
+      harness.reachRestoreDeadline(t);
       await assert.rejects(
         relocation,
         (error) => error instanceof Error && error.name === 'ServiceRelocationAuthorityError'
@@ -5621,6 +5639,10 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
       const followEnded = new Promise<void>((resolve) => {
         endFollow = resolve;
       });
+      let followArmed!: () => void;
+      const followWindow = new Promise<void>((resolve) => {
+        followArmed = resolve;
+      });
       const harness = createActorJoinHostHarness({
         metrics: new ZLinkRuntimeMetrics(collector.provider as never),
         ...(mode === 'explicit-failed' ? { explicitFailureCode: code.relocationDataLost } : {}),
@@ -5642,7 +5664,10 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
               }
             : mode === 'preserve'
               ? {
-                  beforeSourceSettlementRead: async () => followEnded,
+                  beforeSourceSettlementRead: async () => {
+                    followArmed();
+                    await followEnded;
+                  },
                   sourceQuiescenceChanged: (safe: boolean) => {
                     if (!safe) return;
                     harness.events.push('source:window-cleanup');
@@ -5687,14 +5712,17 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
         }
         return recordMetric(...records);
       };
-      const keepAlive = mode === 'preserve' && cleanupFails ? new MessageChannel() : undefined;
-      keepAlive?.port1.on('message', () => {});
+      const waitsForFollow = mode === 'preserve' && cleanupFails;
+      if (waitsForFollow) t.mock.timers.enable({ apis: ['setTimeout'] });
       try {
         const relocation = harness.relocate();
         void relocation.catch(() => undefined);
         if (mode === 'preserve') {
           await harness.waitForReadyAttempt(1);
-          await harness.reachRestoreDeadline();
+          if (waitsForFollow) await followWindow;
+          harness.reachRestoreDeadline(t);
+          if (waitsForFollow)
+            t.mock.timers.tick(zlinkRuntimeDefaultLocationOptions.messageFollowDurationMs);
         }
         if (diagnostics !== undefined) {
           const result = await relocation;
@@ -5779,8 +5807,6 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
         );
         assert.equal(harness.location.preserves, mode === 'preserve' || mode === 'target' ? 1 : 0);
       } finally {
-        keepAlive?.port1.close();
-        keepAlive?.port2.close();
         await harness.dispose();
       }
     });
@@ -5801,7 +5827,7 @@ test('source Preserve keeps membership rejection failed and preserves original r
   void relocation.catch(() => undefined);
   try {
     await harness.waitForReadyAttempt(1);
-    await harness.reachRestoreDeadline();
+    harness.reachRestoreDeadline(t);
     await assert.rejects(relocation, (error) => error === harness.prepareFailures[0]);
     await harness.sourceFifoIdle();
     assert.equal(harness.location.preserves, 1);

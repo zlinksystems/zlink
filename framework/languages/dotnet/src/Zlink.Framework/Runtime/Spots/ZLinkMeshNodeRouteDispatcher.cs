@@ -429,34 +429,56 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         }
 
+        object? message;
+        ZLinkFrameworkException? decodeError;
+        var decoded = payloadView is { } requestView
+            ? scope.TryDecode(
+                requestView,
+                descriptor.MessageType,
+                header.ContentType,
+                _codecs,
+                _dispatchErrors,
+                ZLinkDispatchErrorAction.ReplyError,
+                "node route request",
+                out message,
+                out decodeError
+            )
+            : scope.TryDecode(
+                parts,
+                descriptor.MessageType,
+                header.ContentType,
+                _codecs,
+                _dispatchErrors,
+                ZLinkDispatchErrorAction.ReplyError,
+                "node route request",
+                out message,
+                out decodeError
+            );
+        if (!decoded)
+        {
+            await ReplyErrorAsync(received, header, decodeError!, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Decoding a raw Message from the view copies it, so this turn owns the copy
+        // until the reply is written; from parts it is the received part itself.
+        using var ownedRequest = payloadView is not null ? message as Message : null;
         ZLinkRouteHandlerReply reply;
         try
         {
-            reply = payloadView is { } requestView
-                ? await _routeInvoker
-                    .InvokeRequestAsync(
-                        descriptor,
-                        _meshName.Value,
-                        sourceRid,
-                        header,
-                        requestView,
-                        cancellationToken,
-                        received.Metadata,
-                        received.ReceivedAt
-                    )
-                    .ConfigureAwait(false)
-                : await _routeInvoker
-                    .InvokeRequestAsync(
-                        descriptor,
-                        _meshName.Value,
-                        sourceRid,
-                        header,
-                        parts,
-                        cancellationToken,
-                        received.Metadata,
-                        received.ReceivedAt
-                    )
-                    .ConfigureAwait(false);
+            reply = await _routeInvoker
+                .InvokeRequestAsync(
+                    descriptor,
+                    _meshName.Value,
+                    sourceRid,
+                    header,
+                    message,
+                    cancellationToken,
+                    received.Metadata,
+                    received.ReceivedAt
+                )
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -465,22 +487,15 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         }
 
-        try
-        {
-            await ReplyResponseAsync(
-                    received,
-                    header,
-                    reply.Message,
-                    reply.MessageType,
-                    cancellationToken,
-                    descriptor.ReplyHeader
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            reply.OwnedRequest?.Dispose();
-        }
+        await ReplyResponseAsync(
+                received,
+                header,
+                reply.Message,
+                reply.MessageType,
+                cancellationToken,
+                descriptor.ReplyHeader
+            )
+            .ConfigureAwait(false);
         scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Replied);
     }
 

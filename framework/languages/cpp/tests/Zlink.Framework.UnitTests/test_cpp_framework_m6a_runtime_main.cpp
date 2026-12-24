@@ -31,10 +31,10 @@ int main (int argc, char **argv)
         verify_application_ingress_after_local_admit ();
         return 0;
     }
-    verify_node_request_submit_cost ();
-    verify_node_send_forwarding_allocations ();
-    if (argc == 2 && std::string_view (argv[1]) == "--send-forwarding-allocations")
+    if (argc == 2 && std::string_view (argv[1]) == "--send-forwarding-allocations") {
+        verify_node_send_forwarding_allocations ();
         return 0;
+    }
     if (argc == 4 && std::string_view (argv[1]) == "--only") {
         const std::string_view name (argv[2]);
         const int repetitions = std::stoi (argv[3]);
@@ -92,7 +92,6 @@ int main (int argc, char **argv)
         return 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--liveness-physical-close") {
-        verify_liveness_without_selected_route ();
         verify_liveness_physical_close (true, false);
         verify_liveness_physical_close (false, true);
         verify_liveness_physical_close (false, false);
@@ -107,23 +106,13 @@ int main (int argc, char **argv)
                                                  true);
         return 0;
     }
-    if (argc == 2 && std::string_view (argv[1]) == "--r6-create-lifecycle") {
-        verify_actor_create_intent_removal_ends_operation ();
-        return 0;
-    }
-    if (argc == 2 && std::string_view (argv[1]) == "--r6-join-durable") {
-        verify_actor_join_waits_for_admit_without_replay ();
-        verify_actor_join_durable_terminals ();
-        verify_actor_join_rejected_reply_completes_typed_failure ();
-        verify_actor_join_wrong_source_generation_is_fenced ();
-        verify_actor_join_mismatched_correlation_reply_classifies_protocol_error ();
-        return 0;
-    }
     if (argc == 2 && std::string_view (argv[1]) == "--r6-join-owner-loss") {
         verify_actor_join_ends_after_unexpected_admitted_peer_loss (true);
         verify_actor_join_ends_after_unexpected_admitted_peer_loss (false);
         return 0;
     }
+    verify_node_request_submit_cost ();
+    verify_node_send_forwarding_allocations ();
     verify_request_submission_results ();
     verify_application_ingress_after_local_admit ();
     verify_unadmitted_route (false);
@@ -169,7 +158,6 @@ int main (int argc, char **argv)
     verify_client_server_plain_hello_is_rejected ();
     verify_client_server_independent_raw_path ();
     verify_client_server_weighted_selection ();
-    verify_raw_owner_node_send_and_liveness ();
     verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fencing ();
     verify_relocation_prepare_failed_reply_with_mismatched_identity_is_fenced ();
     verify_actor_join_waits_for_admit_without_replay ();

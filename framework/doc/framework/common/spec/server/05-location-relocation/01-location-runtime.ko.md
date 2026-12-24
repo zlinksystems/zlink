@@ -843,12 +843,23 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
 
 - 장애 전은 그 host가 Store 통신 실패를 처음 관측한 시각을 기준으로 한다. 그 시각 전에
   Store CAS 성공을 확인하여 steady `Ready`로 확정된 객체만 보존 대상이다.
+  장애 전의 token이 만료되지 않은 채 갱신에 한 번 성공하면 그 뒤의 통신 실패는 새 장애이며, 이 시각을 그
+  실패부터 다시 정한다. 앞 장애에서 복구 확인을 끝내지 못한 객체는 확인된 것으로 보지 않고 다음 복구 때
+  확인하며, 앞 장애에서 닫은 그 객체의 gate는 그 확인 뒤에만 다시 연다. 새 claim으로 얻은 token의 갱신은
+  token 교체 CAS를 끝내지 못한 객체의 원래 `T`를 늘리지 않는다.
   Admission 기한 전에는 기존 실행권 규칙을 따른다. 기한 뒤 Store 통신 실패 상태에서는
   장애 전에 steady `Ready`였던 객체의 bound Actor·Spot 메시징과 Spot timer를 `T` 미만에서
   cache로 계속 처리한다. Mesh peer의 수·연결 여부는 실행권 조건이 아니다. 보존 객체끼리의
   같은 node 내 메시징도 포함한다. 새 route 조회, 객체 생성, factory·restore 확정, 새 relocation과
-  수용 공간 변경은 제외한다. 기존 queue·timer·binding·지연 completion을 그대로 유지한다.
-- `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
+  수용 공간 변경은 제외한다. 이 상태에서 application의 새 호출이 제외한 route 조회나 객체 생성을 필요로 하면, 호출을
+  받은 host가 제출 전에 `ShuttingDown`으로 끝낸다. 신규 admission을 멈춘 것이므로 §5의 잠시 닫힘과 결과가 같고, Store를
+  읽지 못한 `Unavailable`로 바꾸지 않는다. 운영 조회의 결과는 [§7.4](#74-운영-도구에서-현재-위치를-조회한다)를 따른다.
+  기존 queue·timer·binding·지연 completion을 그대로 유지한다.
+- `T`에 의한 폐기는 Store 통신 실패로 시작한 장애가 끝나기 전에만 적용한다. 장애는 lease를 다시 확보하고
+  (같은 token의 갱신이나 새 claim) 폐기하지 않은 보존 객체를 모두 확인하면 끝나고, 그 전에 위 규칙의 새 장애가
+  시작되면 새 장애로 바뀐다. 장애가 아니면 admission 기한이
+  지나도 §5의 잠시 닫힘이고, 같은 token의 갱신이 성공하면 다시 연다.
+  `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
   판정을 미루지 않는다. 기존 execution gate는 이 기록으로 이전 객체의 새 실행을 막는다.
   아직 시작하지 않은 queue 작업과 timer는 callback을 실행하지 않고 실행권 상실(`NotFound`)로 끝난다.
   정리 진행 순서는 이 결과를 바꾸지 않는다.
@@ -874,10 +885,12 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   다른 host의 member Actor는 이 묶음에 포함하지 않는다. 그 Actor의 authority와 실행권은 해당
   owner가 소유하므로 [Spot·Actor membership §1·§3](../03-spot-actor/05-spot-actor-membership.ko.md#1-identity와-authority)의
   기존 membership 계약과 §6.1의 해제 조건을 따른다.
-- Store 복구를 확인하면 객체의 기존 gate를 닫고, 연속성과 각 보존 객체의 authority·
+- Store 복구를 확인하면 연속성과 각 보존 객체의 authority·
   `ObjectGeneration`·`AuthorityOwnerGeneration`·owner token·node lifecycle 및 미폐기 상태를 확인한다.
-  기존 token이 아직 유효하면 같은 token의 renew로 admission 기한을 갱신하고 token 교체 CAS 없이
-  기존 gate를 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
+  장애 중 admission 기한이 지난 적이 없으면 gate를 닫지 않고 확인하며, 실행권 상실이 확정된 객체만
+  폐기한다. 확인 도중 기한이 지나면 그때 gate를 닫는다. 기한이 지난 적이 있으면 gate를 닫고 확인한다.
+  보존을 껐으면 그 기한이 `T`이므로 닫는 대신 폐기한다. 기존 token이 아직 유효하면 같은 token의 renew로
+  admission 기한을 갱신한다. 닫은 gate는 이 갱신과 객체 확인이 모두 끝난 뒤 token 교체 CAS 없이 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
   객체별 token 교체 CAS를 수행한다. 새 claim이 성공하면 §5의 첫 갱신과 같이 admission 기한을
   다시 계산하고, 객체별 교체 CAS 제출 전에 새 `LeaseGeneration`을 기록한 descriptor를 §4의
   Revision 증가와 §5의 게시 규칙(`Renew` intent)으로 다시 게시한다. 게시가 Store에 반영됐다는 확인은 기존 비동기
@@ -912,8 +925,7 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   - Authority가 같은 incarnation이지만 무효가 된 자기 옛 token을 가리키면, 애플리케이션의 생성
     호출 없이 이 정리가 §6.1의 해제를 시작한다. 그 token의 무효를 처음 관찰한 뒤 `3·margin`을
     기다리고, authority `StoreVersion`·owner lease 무효·descriptor·수용 공간을 한 batch의 조건으로
-    검사해 authority와 수용 공간을 해제한다. 새 incarnation을 만들지 않으므로 생성 경로의 type
-    relocation 정책 조건은 적용하지 않는다. 무효 token으로 `Delete`하지 않는다.
+    검사해 authority와 수용 공간을 해제한다. 새 incarnation을 만들지 않는다. 무효 token으로 `Delete`하지 않는다.
   - 다른 owner·incarnation으로 바뀌었거나 authority가 `Missing`이면 그 객체의 정리를 끝낸다.
 - 폐기한 User Spot은 폐기한 local member Actor의 정리 완료를 모두 확인한 뒤 정리한다. Spot 자신도 위
   세 경우를 따른다. Spot 정리는 그 Spot이 폐기 전에 수락한 membership 추가 operation(다른 node에서 오는
@@ -1065,21 +1077,16 @@ Target owner lease가 유효하고 descriptor가 같은 lifecycle이면 해제�
 **Owner가 끝난 object의 steady `Ready` record도 다시 만들 때 해제한다.** 같은 ID의 새 incarnation을
 만드는 operation은 Actor `Create`·`GetOrCreate`, User Spot `GetOrCreate`, [Instance intent](../00-foundation/02-glossary.ko.md#instance-intent)가 있는 새
 message다. 이 operation이 steady `Ready` record를 읽었고, 그 record의 owner lease가 없거나 다른
-`LeaseGeneration`이거나 만료됐으며, 새 incarnation의 factory를 실행할 node에 등록된 그 type의 relocation
-정책이 `Disabled`이면 Location repository가 그 record를 해제한다. User Spot의 `Closing`이나 미완료 최초
-activation은 allocation이 `Active`라는 이유로 이 대상이 되지 않으며 각자의 lifecycle·recovery 절차를 따른다.
+`LeaseGeneration`이거나 만료됐으면 Location repository가 그 record를 해제한다. **그 type의 relocation 정책은
+보지 않는다.** 정책은 계획된 이동의 설정이고, owner가 끝난 뒤 되살릴 상태는 어느 정책에도 없기 때문이다. User Spot의 `Closing`은
+allocation이 `Active`라는 이유로 이 대상이 되지 않으며 자기 lifecycle 절차를 따른다. **Activation recovery pointer가
+남은 `Ready` Instance Spot은 이 해제에서 steady `Ready`로 본다.** 이 해제를 가리키는 다른 문서의 steady `Ready`도 같다.
 Actor의 `Closing`은 destroy가 admission을 이미 닫은 상태이므로, owner lease가 없거나 다른
-`LeaseGeneration`이거나 만료됐으면 같은 조건부 batch로 해제한다. 이 경우 relocation 정책 조건은 적용하지
-않으며, 생성 operation과 같은 generation을 destroy하려는 호출이 이 해제를 시작한다. factory를 실행할 node는 Actor와 User Spot에서는 생성 operation이 이번 시도에 고른 target이고, Instance Spot에서는
-activation envelope를 받은 target이다. Actor와 User Spot의 생성 operation은 owner lease가 무효인 steady `Ready`를
-읽으면 해제를 판정하기 전에 기존 배치 규칙([Actor model §6.3](../03-spot-actor/04-actor-model.ko.md#63-mesh와-placement-target-선택),
-User Spot 생성의 target 선택)으로 이번 시도의 target을 먼저 고른다. 해제가 commit된 뒤 `Reserve`가 실패해 다른
-target을 고르면 이미 `Missing`이므로 일반 생성 절차를 따른다. 생성을 요청한 node가 그 type을 등록하지 않아도 된다 — 세션 node와
-play node를 나눈 배치에서 요청 node에는 factory가 없기 때문이다. 정책은 그 target이 게시한 MeshNode descriptor의
-`objectCapabilities`([§3.4](#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)) 중 같은 `objectKind`·`stableType` 원소의 `policy`로 판정하며, 요청 node가 target이면
-자기 등록과 같은 값이다. `policy`가 `disabled`일 때만 `Disabled`로 보고, 원소가 없거나 다른 값이면 `Disabled`로
-보지 않는다. 정책을 검사한 해제에서만, 아래 batch 조건에 더해 정책을 읽은 target descriptor record의 `StoreVersion`을 같은 batch의
-조건으로 검사한다. 정책을 검사하지 않는 Actor `Closing`과 §5.1 정리의 해제에는 이 조건이 없다. User Spot은 그 SpotId와 `ObjectGeneration`에 남은 Actor membership이
+`LeaseGeneration`이거나 만료됐으면 같은 조건부 batch로 해제한다. 이
+해제는 생성 operation과 같은 generation을 destroy하려는 호출이 시작한다. Instance Spot의 해제는 activation
+envelope를 받은 target이 요청한다. 해제가 commit된 뒤 배치할 target이 없거나 `Reserve`가 실패해도 record는 이미
+`Missing`이므로 일반 생성 절차를 따른다. 생성을 요청한 node가 그 type을 등록하지 않아도 된다 — 세션 node와 play
+node를 나눈 배치에서 요청 node에는 factory가 없기 때문이다. User Spot은 그 SpotId와 `ObjectGeneration`에 남은 Actor membership이
 모두 **owner가 끝난 member**일 때만 해제한다. Membership이 없으면 이 조건을 만족한다. Owner가 끝난
 member는 membership이 가리키는 Actor authority가 같은 SpotId·`ObjectGeneration`을 가리키는 steady
 `Ready`이고, 그 authority에 기록된 owner lease가 없거나 다른 `LeaseGeneration`이거나 만료된 Actor다.
@@ -1092,8 +1099,12 @@ transaction의 commit 조건은 [Spot·Actor membership §1](../03-spot-actor/05
 뒤에는 그 incarnation에 membership이 새로 commit되지 않는다. Snapshot이 만료되면 앞 page의 결과를 버리고
 다시 읽으며, Store failure나 끝까지 읽지 못한 scan을 빈 membership으로 보지 않는다. process 안의 목록으로도
 판정하지 않는다. Relocation 진행 정보나
-aggregate에 속한 record, activation recovery pointer가 남은 Instance Spot은 이 해제 대상이 아니며 각자의
-복구 절차를 따른다. 해제는 위 reservation 해제와 같은 조건(authority `StoreVersion`, owner lease 상태,
+aggregate에 속한 record는 이 해제 대상이 아니며 각자의 복구 절차를 따른다. Activation recovery pointer가 남은
+`Ready`를 해제할 수 있는 것은, owner lease가 무효이고 해제 대기가 지났으면 옛 실행은 더는 Store를 바꾸지
+못하고 최초 message를 이어받을 실행도 없기 때문이다. 해제가 commit되면 저장한 최초 message를 실행하지
+않는다. 해제한 쪽은 commit을 확인한 뒤 그 pointer가 가리키던
+payload를 지운다. 지우지 못하면 보관 기한이 끝날 때 지워진다. 해제가 commit되지 않았거나 결과를 모르는
+동안에는 payload를 지우지 않는다. 해제는 위 reservation 해제와 같은 조건(authority `StoreVersion`, owner lease 상태,
 descriptor 상태, 수용 공간 record)을 한 batch로 검사하고, authority와 그 incarnation의 membership을
 함께 지우며 active 수용 공간을 반납한다. Owner가 끝난 member가 있으면 같은 batch에서 각 member Actor
 authority의 `StoreVersion`과 owner lease 무효를 함께 조건으로 걸고, 그 Actor authority와 수용 공간도
@@ -1106,7 +1117,7 @@ operation에 따른 기존 결과를 반환한다. Owner lease가 무효이고 �
 `Unavailable`을 반환한다. 일반 message와 `Find`는 이 해제를 시작하지 않는다. 이 해제는 유효한 owner
 lease를 요구하는 `Delete`와 다른, repository의 조건부 batch다. 생성 operation과 Actor `Closing`을 destroy하려는 호출 외에는 §5.1의 폐기 후
 정리만 이 해제를 시작한다. Owner 자신의 같은 incarnation record가 자기 옛 무효 token을 가리킬 때다.
-조건은 같지만 새 incarnation을 만들지 않으므로 type의 relocation 정책 조건은 적용하지 않는다.
+조건은 같고 새 incarnation을 만들지 않는다.
 
 **`Conflict`를 받은 작업은 작업 자격을 다시 확인해 이어 간다.** Provider `Conflict`는 아무것도 변경하지
 않았지만 어느 조건이 맞지 않았는지는 알려 주지 않는다. Framework는 authority record를 다시 읽어, 처음
@@ -1223,7 +1234,7 @@ Application이 반환한 `Rejected`와 callback exception은 다른 결과다. P
 |---|---|---|
 | 같은 type의 `Ready` | `AlreadyExists` | 기존 ref |
 | 같은 type의 `Creating` | `AlreadyExists` | 진행 중인 생성 결과를 기다린다. |
-| 같은 type의 `Closing` | `AlreadyExists` | Actor와 User Spot은 [Spot 주소 메시징 §3.2](../03-spot-actor/06-spot-address-messaging.ko.md#32-동시-요청의-수렴)의 authority 변경 대기와 후속 절차를 따른다. |
+| 같은 type의 `Closing` | `AlreadyExists` | Actor와 User Spot은 [Spot 주소 메시징 §3.2](../03-spot-actor/06-spot-address-messaging.ko.md#32-동시-요청의-수렴)의 authority 변경 대기와 후속 절차를 따른다. 그 Actor를 destroy한 turn에서 호출하면 Store를 읽기 전에 [Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)의 오류로 끝난다. |
 | 다른 Actor type | `TypeMismatch` | `TypeMismatch` |
 | 다른 Spot 종류 또는 type | `TypeMismatch` | `TypeMismatch` |
 
@@ -1259,7 +1270,7 @@ Spot 주소로 보내는 일반 message는 이미 `Ready`인 Spot만 대상으�
 | `Ready` record가 있음 | 저장된 Spot 종류, type과 Mesh를 사용한다. Request option으로 현재 owner를 바꾸지 않는다. |
 | Record가 없고 `InMesh` 지정 | 해당 Mesh에서 target node를 고른다. |
 | Record가 없고 `InMesh` 생략 | Object role Mesh가 없으면 `NotConfigured`, 둘 이상이면 `InvalidOperation`이다. |
-| Type 생략 | 사용 가능한 Instance Spot type이 하나면 선택한다. 0개면 `NotFound`, 둘 이상이면 `InvalidOperation`이다. |
+| Record가 없고 type 생략 | 사용 가능한 Instance Spot type이 하나면 선택한다. 0개면 `NotFound`, 둘 이상이면 `InvalidOperation`이다. |
 
 같은 type을 여러 node가 등록해도 type 하나와 여러 target 후보로 처리한다.
 
@@ -1305,7 +1316,10 @@ Framework는 최초 message를 queue 선두에 복원한 뒤 새 message를 받�
 |---|---|
 | Payload 저장 뒤 `Creating` 기록 전 | 어느 위치 record도 가리키지 않는 데이터이므로 보관 기한이 끝나면 삭제한다. |
 | `Creating` 기록 뒤 `Ready` 전 | [§6.1](#61-read와-cas)의 reservation 해제 판정을 따른다. |
-| `Ready` 뒤 최초 message 복원 전 | 저장 데이터로 최초 message부터 복원한다. 그 전에는 새 message를 받지 않는다. |
+| `Ready` 뒤 activation recovery pointer를 지우기 전 | 다시 시작한 host는 다른 실행이므로 최초 message를 이어받지 않는다. [§6.1](#61-read와-cas)의 해제 뒤 `Missing`이 된다. 최초 message의 handler는 실행되지 않았거나, 도중에 끊겼거나, 이미 끝났을 수 있으며 어느 경우에도 다시 실행하지 않는다. |
+
+같은 실행 세대이고 그 authority의 owner lease가 유효한 동안 복원이 끊긴 경우의 재개는
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.ko.md#8-instance-spot-cold-activation-recovery)이 정한다.
 
 Owner lease가 무효인 steady `Ready` authority는 먼저 [§6.1](#61-read와-cas)의 해제를 요청하고, 해제가 commit되면
 `Missing`에서 `Reserve`한다. 이미 `Ready`인 authority가 유효한 다른 owner를 가리키거나 `Creating`이거나
@@ -1553,6 +1567,8 @@ Source와 Session owner는 target 선택 결과나 timeout을 근거로 Location
 
 Aggregate에 참여한 record는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))이 `committed`이면 `aggregate.relocation.phase`가 아직 `prepared`여도 `Committed` 행으로 읽는다. Authority read([§6.1](#61-read와-cas))가 이 record를 `Found(currentRecord)`로 반환할 때 `aggregate.relocation`은 phase만 `committed`로 바꾸고 기록된 나머지 값(`target` 포함)을 그대로 내놓는다. 이 field를 생략하지 않는다.
 
+Aggregate 기록이 `aborted`이면 그 aggregate의 `aggregate.relocation`(`relocationId`가 marker의 `aggregateId`와 같은 것)도 marker와 함께 없는 것으로 읽는다. 이 marker를 지우는 변경은 같은 쓰기에서 이 relocation도 지운다.
+
 User Spot membership을 바꾸지 않는 Actor 이동은 `NewOwner` CAS 한 번으로 owner를 바꾼다.
 같은 target process에서 준비를 다시 하면 target 시도 번호와 준비 정보만 교체한다. 다른
 target으로 교체하지 않는다. 이전 시도는 owner를 바꿀 수 없다.
@@ -1718,7 +1734,9 @@ Page 분할은 저장 bytes만으로 정해서, 같은 목록은 어느 언어�
 새 `aggregateGeneration`을 쓴다. Commit 또는 abort 뒤 이 record들의 정리는 §8.1의 진행 정보
 제거 변경이 맡는다.
 
-**정리는 page와 participant 변경 record를 먼저, 목록 root를 그다음, aggregate 기록을 마지막에 지운다.** Batch
+**이 aggregate를 가리키는 authority record의 marker를 모두 지운 뒤에만 목록과 aggregate 기록을 지운다.** Marker가
+가리키는 기록이 먼저 없어지면 살아 있는 record를 읽을 수 없게 되기 때문이다. **정리는 page와 participant 변경
+record를 먼저, 목록 root를 그다음, aggregate 기록을 마지막에 지운다.** Batch
 key 상한 때문에 여러 batch로 나눌 수 있다. 읽는 쪽은 aggregate 기록이 `committed`·`aborted`인데 목록 root가
 없으면 정리가 끝난 것으로 보고, aggregate 기록이 `preparing`·`prepared`인데 root나 page가 없으면 손상된
 record로 처리한다.
@@ -2073,7 +2091,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - `2^63-1` 다음 세대 발급은 항상 `GenerationExhausted`이며 Store를 변경하지 않는다.
 - 모든 Location host가 startup에서 §5의 시간 관계를 검사하며, 위반하면 startup error다.
 - Admission 기한 뒤 descriptor 게시·새 객체·relocation 변경은 막힌다. Store 통신 실패 중
-  보존 message·timer만 `T` 미만에서 허용한다. `T` 시각에 turn 없이도 폐기를 기록하며 peer만
+  보존 message·timer만 `T` 미만에서 허용한다. 장애가 끝나기 전에 `T`가 되면 turn 없이도 폐기를 기록하며 peer만
   복구되어도 다시 열지 않는다. 미지원 host가 있는 domain은 보존을 admission 기한으로 제한한다.
 - Domain은 같은 namespace의 전역 authority에 접근하는 모든 host를 포함한다. `StoreOutageRetention`은
   기본 `false`이며 `T`는 독립 설정이 아니다. Domain 전체의 동일 margin은 운영 요구로서
@@ -2083,8 +2101,16 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   거절되고, 만료 전의 객체는 다시 열리지 않고 정리된다.
 - 재claim 시점에 실행 중이던 callback이 끝난 뒤 옛 token으로 제출한 Store 변경은 거절되고, 재claim은 그
   callback의 종료를 기다리지 않고 진행한다.
-- 만료 전 복구는 검증·renew 뒤 같은 token으로 gate를 다시 열고, 정상 만료 뒤에만 교체 CAS를 한다.
-  교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 claim은 admission 기한을
+- Admission 기한이 지나지 않은 장애에서는 열려 있던 gate가 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
+  기한이 지나면 그때 닫는다. 보존을 껐으면 닫는 대신 폐기한다.
+- 장애가 아닐 때 갱신만 늦어 admission 기한이 지나면 객체를 폐기하지 않는다. 같은 token의 갱신이
+  성공하면 보류한 작업을 한 번 실행한다.
+- 같은 token의 갱신이 성공한 뒤 객체 확인이 끝나기 전에 Store가 다시 끊기면, gate가 열려 있는 객체는
+  확인 여부와 관계없이 새 장애의 `T`까지 실행을 잇는다. 확인하지 못한 객체는 다음 복구 때 확인하고, 앞 장애에서 닫은 gate는 그 전에 열지 않는다.
+- 만료 전 복구는 검증·renew 뒤 닫은 gate가 있으면 같은 token으로 다시 열고, 정상 만료 뒤에만 교체 CAS를
+  한다.
+  교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 token을 갱신한 뒤 다시 끊겨도 이 `T`는
+  늘어나지 않는다. 새 claim은 admission 기한을
   다시 계산하고, gate 재개는 교체 CAS 성공과 새 descriptor의 Store 반영을 원래 `T` 전에 모두
   확인해야 한다. 게시 지연·불확정·확정 거절에서도 기존 폐기·정리 규칙을 검사한다.
   `T` 이상 시각에 성공을 확인하면
@@ -2158,14 +2184,20 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 **생성**
 
 - 동시에 같은 ID를 요청해도 `Creating`이 하나만 생기고 하나의 target만 factory를 실행한다.
+- Instance Spot의 최초 message handler가 도는 도중에 process를 강제로 끝내고 다시 시작하면, lease 만료와 해제 대기 뒤에
+  같은 ID의 다음 Instance intent message가 새 `ObjectGeneration`으로 성공한다. 끊긴 최초 message는 다시 실행되지 않는다. 저장한
+  payload는 지워지며, 삭제가 실패하면 보관 기한 뒤에 지워진다. 같은 process가 owner lease를 잃었다가 새 lease를
+  얻은 경우에도 옛 authority를 이어 쓰지 않고 같은 결과가 된다. Owner lease가 유효한
+  동안에는 해제되지 않는다.
+- 옛 실행의 최초 handler가 아직 도는 동안 lease가 무효가 되고 해제 대기가 지나 같은 ID의 새 incarnation이 만들어진
+  뒤에 옛 handler가 끝나면, 옛 실행이 Location Store에 쓰는 완료 기록은 거절되고 새 incarnation의 authority와 저장한 최초 message는 그대로
+  남는다.
 - [§6.1](#61-read와-cas)의 owner가 끝난 record 해제는 provider와 in-memory repository, 네 구현에 같은 입력을
-  적용한다. 해제되는 입력(Disabled Actor, member가 없거나 owner가 끝난 member만 남은 User Spot, steady `Ready` Instance Spot의 새 Instance
-  intent)은 새 `ObjectGeneration`, 이전 allocation의 공간 반환과 factory 실행 한 번을 확인한다. 해제 조건을
-  하나씩 어긴 입력(유효한 lease, `Disabled`가 아니거나 등록되지 않은 type, owner lease가 유효하거나 이동 중인 member가 남은 User Spot, provider 한 batch 상한을 넘는 member, recovery
-  pointer, User Spot의 `Closing`, owner lease가 유효한 Actor `Closing`, aggregate·relocation 진행, 일반 message·`Find`)은 authority·membership·수용 공간과
-  factory 실행 수가 바뀌지 않음을 확인한다. 생성을 요청한 node와 factory target(Instance는 source와 수신
-  target)의 등록 정책이 다른 입력으로 정책의 출처가 factory target임을 확인하고, 요청 node에 type이 등록되지 않은
-  분리 배치에서 target의 `disabled` 정책으로 해제되는 입력을 넣는다. Owner가 끝난 member가 남은 User Spot의 해제는 그 member
+  적용한다. 해제되는 입력(Actor, member가 없거나 owner가 끝난 member만 남은 User Spot, steady `Ready` Instance Spot의 새 Instance
+  intent)은 relocation 정책마다(`PerActor` User Spot 포함) 새 `ObjectGeneration`, 이전 allocation의 공간 반환과 factory 실행 한 번을 확인한다. 해제 조건을
+  하나씩 어긴 입력(유효한 lease, owner lease가 유효하거나 이동 중인 member가 남은 User Spot, provider 한 batch 상한을 넘는 member, User Spot의 `Closing`, owner lease가 유효한 Actor `Closing`, aggregate·relocation 진행, 일반 message·`Find`)은 authority·membership·수용 공간과
+  factory 실행 수가 바뀌지 않음을 확인한다. 요청 node에 type이 등록되지 않은 분리 배치에서도 해제되는 입력을 넣는다. 해제 뒤 배치할
+  target이 없는 입력은 record가 `Missing`이 되고 공간을 반환하며 factory를 실행하지 않음을 확인한다. Owner가 끝난 member가 남은 User Spot의 해제는 그 member
   Actor authority와 수용 공간도 같은 batch에서 해제되고, 이후 같은 ActorId 생성이 새 incarnation으로 시작함을 확인한다.
 - 첫 page 뒤에 member가 있는 scan, snapshot 만료, Store failure를 빈 membership으로 처리하지 않는다. Old
   Spot의 lease 무효화와 늦은 Join commit을 경합시키고, 두 재생성 요청을 경합시켜 old version으로 새

@@ -24,7 +24,8 @@ TicTacToe만 MeshNode peer endpoint를 수동으로 설정한다. 다른 sample�
 
 ## 전제 조건
 
-bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+예제 스크립트는 macOS에서 확인하지 않았다.
 
 - **Node.js 22 이상.** `@zlink-systems/zlink`가 `"engines": { "node": ">=22" }`를 선언한다.
   `node --version`으로 확인한다. `@zlink-systems/framework` 0.18.1부터는 Windows용
@@ -46,25 +47,33 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 `@zlink-systems/*`를 그 샘플이 고정한 버전으로 npm registry에서 받는다. workspace가 아니므로
 샘플마다 따로 설치한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
-cd Bingo.Ts
-npm install
-npm run browser:install   # Chromium을 쓰는 샘플만(ShoppingMall.Ts 제외)
+(cd Bingo.Ts && npm install)
+(cd DeliveryDispatch.Ts && npm install)
+(cd GameQuest.Ts && npm install)
+(cd ShoppingMall.Ts && npm install)
+(cd SupportChat.Ts && npm install)
+(cd TicTacToe.Ts && npm install)
+(cd ZoneWorld && npm install)
+(cd Bingo.Ts && npm run browser:install)   # Chromium을 쓰는 샘플이 함께 쓴다(ShoppingMall.Ts 제외)
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Set-Location Bingo.Ts
-npm install
-npm run browser:install   # Chromium을 쓰는 샘플만(ShoppingMall.Ts 제외)
+Push-Location Bingo.Ts; npm install; Pop-Location
+Push-Location DeliveryDispatch.Ts; npm install; Pop-Location
+Push-Location GameQuest.Ts; npm install; Pop-Location
+Push-Location ShoppingMall.Ts; npm install; Pop-Location
+Push-Location SupportChat.Ts; npm install; Pop-Location
+Push-Location TicTacToe.Ts; npm install; Pop-Location
+Push-Location ZoneWorld; npm install; Pop-Location
+Push-Location Bingo.Ts; npm run browser:install; Pop-Location   # Chromium을 쓰는 샘플이 함께 쓴다(ShoppingMall.Ts 제외)
 ```
 
-경로의 `Bingo.Ts` 자리에 다른 sample 이름을 차례로 넣어 반복한다(`DeliveryDispatch.Ts`,
-`GameQuest.Ts`, `ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`). 확인할
-sample만 설치해도 된다.
+확인할 sample만 설치해도 된다.
 
 저장소 안에서 Node framework workspace를 함께 쓰는 경우에는 workspace root에서 한 번에
 준비할 수 있다. workspace가 `.artifacts/node-install/npm/`의 로컬 tarball을 참조하므로
@@ -114,23 +123,33 @@ Linux·WSL에는 별도 빌드 단계가 없다 — 아래 「실행」의 `run_
 ## 실행
 
 샘플마다 `run_sample.sh`(Linux·WSL)와 `run_sample.ps1`(Windows)이 있고, 한 번의 호출은 샘플
-하나를 실행한다. 이 디렉터리에서 그대로 호출한다.
+하나를 실행한다. 이 디렉터리에서 그대로 호출한다. 아래 블록은 각 sample을 차례로 실행한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./Bingo.Ts/run_sample.sh
+./DeliveryDispatch.Ts/run_sample.sh
+./GameQuest.Ts/run_sample.sh
+./ShoppingMall.Ts/run_sample.sh
+./SupportChat.Ts/run_sample.sh
+./TicTacToe.Ts/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
 ./Bingo.Ts/run_sample.ps1
+./DeliveryDispatch.Ts/run_sample.ps1
+./GameQuest.Ts/run_sample.ps1
+./ShoppingMall.Ts/run_sample.ps1
+./SupportChat.Ts/run_sample.ps1
+./TicTacToe.Ts/run_sample.ps1
+./ZoneWorld/run_sample.ps1
 ```
 
-모든 sample을 확인하려면 경로의 `Bingo.Ts` 자리에 `DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`를 차례로 넣어 각각 실행한다
-(`ZoneWorld`에만 `.Ts` 접미사가 없다). 실행 방법의 세부 기준은 저장소의
+실행 방법의 세부 기준은 저장소의
 [공통 sample 문서](../../../doc/framework/common/sample/README.ko.md) 「샘플 실행 스크립트와
 Redis 격리 기준」 절이 소유한다.
 
@@ -140,8 +159,6 @@ self-check와 정리를 모두 담당한다 — Redis를 미리 실행할 필요
 확인할 수 있다.
 
 ## 검증
-
-examples-smoke는 이 블록을 그대로 실행한다.
 
 각 runner는 성공하면 표준 출력 마지막 줄에 `PASS <Sample>`을 기록하고 종료 코드 `0`으로 끝난다.
 

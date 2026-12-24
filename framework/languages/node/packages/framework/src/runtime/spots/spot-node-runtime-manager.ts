@@ -226,7 +226,9 @@ export class ZLinkSpotNodeRuntimeManager {
       runtime,
       stores,
       options,
-      events
+      events,
+      (meshName, descriptors) =>
+        this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors)
     );
   }
 
@@ -331,7 +333,13 @@ export class ZLinkSpotNodeRuntimeManager {
       // host's own descriptor or from a peer descriptor that passed the
       // Location runtime §4.1 owner lease check.
       node.setSessionOwnerDescriptors?.({
-        local: () => this.locationAutoConnect?.runtime.currentOwnerToken,
+        local: () => {
+          const runtime = this.locationAutoConnect?.runtime;
+          const token = runtime?.currentOwnerToken;
+          return token === undefined
+            ? undefined
+            : { ...token, previousLeaseGeneration: runtime?.previousOwnerLeaseGeneration };
+        },
         peer: async (peerRid, peerGeneration) => {
           const location = this.locationAutoConnect;
           if (location === undefined) return undefined;
@@ -917,6 +925,10 @@ export class ZLinkSpotNodeRuntimeManager {
       return activation.terminateActor(actor.context.actorId, publishClosing, terminal);
     }
     return startActorTeardown(publishClosing, terminal);
+  }
+
+  currentEntrySpotTurn(actor: ZLinkActor): object | undefined {
+    return this.entryActivations.get(actor.context.meshName)?.spotSerialExecutor.currentSpotTurn;
   }
 
   notifyPrimaryEntrySpotActorLeft(

@@ -871,12 +871,16 @@ final class ZLinkCanonicalRelocationStateMachine
                         run.storeSignal)
                 .thenCompose(
                         written -> {
-                            if (written instanceof ZLinkAuthorityStored) {
+                            if (written instanceof ZLinkAuthorityStored stored) {
                                 // CAS proves same owner and relocation; no read or lease check.
-                                return CompletableFuture.completedFuture(
-                                        Optional.of(
-                                                new AuthoritySettlement(
-                                                        Settlement.SOURCE_PRESERVED, null)));
+                                return coordinator
+                                        .recordAuthorityWrite(key, () -> stored.snapshot(key))
+                                        .thenApply(
+                                                ignored ->
+                                                        Optional.of(
+                                                                new AuthoritySettlement(
+                                                                        Settlement.SOURCE_PRESERVED,
+                                                                        null)));
                             }
                             return written instanceof ZLinkAuthorityConflict conflict
                                     ? sourceSettlementOf(conflict.current(), attempt, run)
@@ -1681,7 +1685,11 @@ final class ZLinkCanonicalRelocationStateMachine
                     new IllegalArgumentException("canonical relocation cutover fence differs"));
         }
         CompletableFuture<Void> publication = new CompletableFuture<>();
-        PublicationClaim claim = attempt.claimPublication(publication, cutover);
+        PublicationClaim claim =
+                attempt.claimPublication(
+                        publication,
+                        cutover,
+                        record -> target.requireReplayable(attempt.prepare().object(), record));
         if (!claim.owner()) {
             ZLinkTelemetryOwner.log(
                     telemetryHost,
@@ -1747,7 +1755,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void discardTarget(Fence fence, TargetAttempt attempt, Throwable cause) {
         CompletableFuture<Void> created = new CompletableFuture<>();
-        if (!attempt.claimPublication(created, null).owner()) {
+        if (!attempt.claimPublication(created, null, null).owner()) {
             return;
         }
         settleTargetTerminal(fence, attempt, created, failed(cause));
@@ -3267,7 +3275,9 @@ final class ZLinkCanonicalRelocationStateMachine
         }
 
         PublicationClaim claimPublication(
-                CompletableFuture<Void> created, ZLinkCanonicalRelocationProtocol.Cutover cutover) {
+                CompletableFuture<Void> created,
+                ZLinkCanonicalRelocationProtocol.Cutover cutover,
+                Consumer<WireRecord> requireReplayable) {
             return inStateLane(
                     () -> {
                         if (publication != null) {
@@ -3294,6 +3304,22 @@ final class ZLinkCanonicalRelocationStateMachine
                                         "canonical relocation cutover boundary differs");
                             }
                             verifiedBatch = batch.get();
+                            try {
+                                verifiedBatch.forEach(requireReplayable);
+                            } catch (RuntimeException unsupported) {
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.SEVERE,
+                                        () ->
+                                                "Canonical CUTOVER boundary has a relay record this"
+                                                        + " target cannot run: "
+                                                        + prepare.id(),
+                                        unsupported);
+                                throw new IllegalStateException(
+                                        "canonical relocation cutover boundary cannot run",
+                                        unsupported);
+                            }
                             receivedCutover = cutover;
                         }
                         // Verification and staging termination share this attempt owner turn.

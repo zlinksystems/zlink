@@ -42,6 +42,7 @@ import {
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
@@ -97,6 +98,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   ) => void;
   /** Removes the committed Ready fence after the authority is deleted. */
   readonly forgetReadyRoute?: (meshName: string, route: ServiceDirectSpotRouteFence) => void;
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
   readonly joinPendingClose?: (
     record: ServiceUserSpotCloseRecord,
     signal?: AbortSignal
@@ -154,7 +156,7 @@ export class ZLinkUserSpotCreationCoordinator {
     discard?: (signal?: AbortSignal) => Promise<void>
   ): Promise<ZLinkUserSpotCreationResult> {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
-    const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
+    const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
     const deadline = createObjectOperationDeadline(
       remainingMs,
@@ -167,9 +169,13 @@ export class ZLinkUserSpotCreationCoordinator {
     let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
     let reserved: ZLinkObjectReserveResult;
     for (;;) {
-      let placement: ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']> | undefined;
-      const selectTarget = () =>
-        (placement ??= this.options.target(request, signal, excludedHostRuns).catch((error) => {
+      try {
+        const spot = await this.awaitReady(request, signal, excludedHostRuns);
+        if (spot !== undefined) {
+          deadline.close();
+          return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
+        }
+        target = await this.options.target(request, signal, excludedHostRuns).catch((error) => {
           if (error instanceof ZLinkFrameworkException) throw error;
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestFailed,
@@ -177,14 +183,7 @@ export class ZLinkUserSpotCreationCoordinator {
             false,
             error
           );
-        }));
-      try {
-        const spot = await this.awaitReady(request, signal, excludedHostRuns, selectTarget);
-        if (spot !== undefined) {
-          deadline.close();
-          return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
-        }
-        target = await selectTarget();
+        });
       } catch (error) {
         deadline.close();
         throw error;
@@ -787,13 +786,9 @@ export class ZLinkUserSpotCreationCoordinator {
       closingStoreVersion: closing.storeVersion.value,
       release: async () => {
         this.forgetReadyRoute(spotId as RoutingId, current);
-        const deleted = await this.options.store.compareExchangeAuthority(
-          key,
-          closing.storeVersion,
-          {
-            kind: 'delete'
-          }
-        );
+        const deleted = await this.writeOwnedAuthority(key, closing.storeVersion, {
+          kind: 'delete'
+        });
         if (deleted.kind !== 'deleted') {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -814,6 +809,15 @@ export class ZLinkUserSpotCreationCoordinator {
     );
   }
 
+  private writeOwnedAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+    return (
+      this.options.writeAuthority?.(...write) ??
+      this.options.store.compareExchangeAuthority(...write)
+    );
+  }
+
   private async beginClosing(
     key: ReturnType<typeof encodeAuthorityKey>,
     current: ZLinkAuthoritySnapshot,
@@ -831,19 +835,13 @@ export class ZLinkUserSpotCreationCoordinator {
         true
       );
     }
-    const closing = await this.options.store.compareExchangeAuthority(
-      key,
-      current.storeVersion,
-      {
-        kind: 'put',
-        payload: userSpotAuthorityPayload(current, spotId, 'closing'),
-        generationTransition: 'preserve'
-      },
-      undefined
-    );
+    const closing = await this.writeOwnedAuthority(key, current.storeVersion, {
+      kind: 'put',
+      payload: userSpotAuthorityPayload(current, spotId, 'closing'),
+      generationTransition: 'preserve'
+    });
     if (closing.kind === 'stored') {
-      const { kind: _kind, ...snapshot } = closing;
-      return { kind: 'snapshot', ...snapshot };
+      return { ...closing, kind: 'snapshot' };
     }
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -855,8 +853,7 @@ export class ZLinkUserSpotCreationCoordinator {
   private async awaitReady(
     request: ZLinkUserSpotCreationRequest,
     signal: AbortSignal,
-    excludedHostRuns: Map<string, bigint>,
-    selectTarget: () => ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>
+    excludedHostRuns: Map<string, bigint>
   ): Promise<SpotRef | undefined> {
     const key = encodeAuthorityKey('user_spot', String(request.spotId));
     for (;;) {
@@ -890,25 +887,11 @@ export class ZLinkUserSpotCreationCoordinator {
             'User Spot creation requires repository ended-owner release support.'
           );
         }
-        const target = current.allocation.state === 'active' ? await selectTarget() : undefined;
         if (
-          await release.call(
-            this.options.store,
-            key,
-            current.storeVersion.value,
-            signal,
-            target === undefined
-              ? undefined
-              : {
-                  key: { kind: 'user_spot', globalId: String(request.spotId) },
-                  intent: { stableType: request.stableType },
-                  target: {
-                    meshName: target.meshName,
-                    nodeRid: target.nodeRid,
-                    nodeLifecycleGeneration: target.nodeGeneration
-                  }
-                }
-          )
+          await release.call(this.options.store, key, current.storeVersion.value, signal, {
+            key: { kind: 'user_spot', globalId: String(request.spotId) },
+            intent: { stableType: request.stableType }
+          })
         )
           continue;
         const confirmed = await this.options.store.readAuthority(key, signal);

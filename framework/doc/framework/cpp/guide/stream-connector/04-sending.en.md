@@ -146,6 +146,7 @@ applies to the payload only, never to the header.
 The codec that turns a payload into bytes is chosen once, when the connector is created. There is
 no surface for choosing one per call, so sending code deals only with the payload type and the
 name. The default codec is JSON; MessagePack and Protobuf are provided by optional packages.
+With JSON, putting a Protobuf message in a field of a record or class fails before anything is sent.
 
 An integration that must forward already encoded bytes keeps the codec number recorded in the
 payload.

@@ -79,7 +79,6 @@ final class ZoneStatusReporterLifecycleTest {
                         false,
                         false,
                         "",
-                        "",
                         1,
                         null,
                         null),

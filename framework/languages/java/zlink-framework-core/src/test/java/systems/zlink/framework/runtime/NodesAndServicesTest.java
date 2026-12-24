@@ -24,6 +24,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -42,6 +43,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 
 import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -313,13 +315,16 @@ final class NodesAndServicesTest {
             ActorRef actor = ((ZLinkActorCreateResult.Created) result).actor();
 
             assertEquals("player-1", actor.actorId());
-            assertTrue(
+            ZLinkActorCreateResult reused =
                     runtime.actorManager()
-                                    .getOrCreate("player-1", "player")
-                                    .submit()
-                                    .toCompletableFuture()
-                                    .join()
-                            instanceof ZLinkActorCreateResult.Existing);
+                            .getOrCreate("player-1", "player")
+                            .submit()
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(new ZLinkActorCreateResult.Existing(actor), reused);
+            assertEquals(
+                    Optional.of(actor),
+                    runtime.actorManager().find("player-1").toCompletableFuture().join());
         }
     }
 
@@ -341,6 +346,10 @@ final class NodesAndServicesTest {
                             .actor();
 
             assertTrue(runtime.actorManager().destroy(first).toCompletableFuture().join());
+            ZLinkActorRuntimeTestAccess.awaitTeardown(
+                            ZLinkFrameworkRuntimeTestAccess.actors(runtime), "player-destroy")
+                    .toCompletableFuture()
+                    .join();
             assertFalse(runtime.actorManager().destroy(first).toCompletableFuture().join());
 
             ActorRef second =

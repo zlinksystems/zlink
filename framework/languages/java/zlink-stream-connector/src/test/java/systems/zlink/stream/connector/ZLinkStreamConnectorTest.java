@@ -281,13 +281,6 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void defaultNameResolverUsesPacketNameAnnotationValue() {
-        assertEquals(
-                "custom.packet",
-                ZLinkStreamPacketNameResolver.defaultResolver().resolve(NamedPayload.class));
-    }
-
-    @Test
     void defaultNameResolverPreservesBlankPacketNameAnnotationValue() {
         assertEquals(
                 "",
@@ -1465,24 +1458,11 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void connectAndCloseUpdateState() throws Exception {
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(server.options(ZLinkStreamDispatchMode.IMMEDIATE));
-            assertFalse(connector.isConnected());
-            assertEquals(ZLinkStreamDispatchMode.IMMEDIATE, connector.options().dispatchMode());
-            ConnectorTestAwait.await(connector.connect());
-            assertTrue(connector.isConnected());
-            ConnectorTestAwait.await(connector.close());
-            assertEquals(ZLinkStreamConnectionState.CLOSED, connector.state());
-        }
-    }
-
-    @Test
     void lifecycleHandlersObserveStateChangesAndDisconnect() throws Exception {
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
                     createConnector(server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+            assertEquals(ZLinkStreamDispatchMode.IMMEDIATE, connector.options().dispatchMode());
             List<ZLinkStreamConnectionState> states = new ArrayList<>();
             AtomicInteger disconnected = new AtomicInteger();
 

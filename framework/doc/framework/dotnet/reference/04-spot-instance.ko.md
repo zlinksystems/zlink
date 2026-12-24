@@ -115,8 +115,8 @@ await spotClient
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.Metadata(...)` | 없음 | handler에 전달할 key-value |
-| `.InstanceSpot()` | 없음(User Spot만 resolve) | Missing이면 cold activation한다. 등록된 Instance Spot 타입이 하나일 때만 타입 생략 가능 |
-| `.InstanceSpot(instanceSpotType)` | — | 등록 타입이 여럿이면 타입을 명시해야 한다 |
+| `.InstanceSpot()` | 없음(User Spot만 resolve) | Missing이면 cold activation한다. Existing authority가 있으면 등록 타입 수와 관계없이 저장된 타입을 사용한다 |
+| `.InstanceSpot(instanceSpotType)` | — | Missing인데 등록 타입이 여럿이면 타입을 명시해야 한다 |
 | `.InMesh(meshName)` | Object Client·Server role의 Mesh가 하나면 생략 가능 | Missing Instance Spot을 처음 만들 Mesh. Instance marker 없이 사용하면 `InvalidOperation` |
 | `.Async(ct)` | 필수 terminal | source-local admission까지만 기다린다 |
 
@@ -315,6 +315,12 @@ manager의 `CloseAsync(spotRef)`와 같은 종료 결과를 반환하며, 결과
 Handler turn에서는 이 완료를 기다리지 않고 반환한다.
 `DestroyActorAsync`(`IZLinkEntrySpotContext` 전용)는 Actor를 완전히
 파기한다 — `LeaveActorAsync`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
+
+**`DestroyActorAsync`의 반환 시점.** Actor가 "없애는 중"이라고 기록된 때에 돌아온다. 어디서 불러도 같다. 남은 정리는
+기다리지 않으며, 그 실패는 이 호출로 알 수 없다. 콜백·핸들러·타이머에서 불렀으면 정리는 그것이 끝난 뒤에 이어진다. 같은 자리에서
+같은 ID의 Actor를 다시 만들지 않는다 — Actor manager의 `Create`는 `AlreadyExists`로, `GetOrCreate`는
+`InvalidOperation`으로 바로 실패한다
+([Actor 모델 §6.8](../../common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
 
 **선택 기준.** Member Actor를 다른 곳으로 옮기지 않고 이 Spot에서만 빼려면 `LeaveActorAsync`를,
 Spot 자신을 스스로 종료하려면 `CloseAsync`를, Entry Spot에서 더 이상 필요 없는 Actor를 완전히
