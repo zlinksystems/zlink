@@ -54,19 +54,21 @@ public sealed class StreamListenOrderTests
             nodes.Select(node => $"{scheme}://127.0.0.1:{node.Port}").ToArray()
         );
         using var app = builder.Build();
+        using var stopClients = new CancellationTokenSource();
         var clients = nodes
             .Select(node =>
                 Task.Run(() =>
                     ConnectAndRequestAsync(
                         $"{scheme}://127.0.0.1:{node.Port}",
-                        () => node.Connected.TrySetResult()
+                        () => node.Connected.TrySetResult(),
+                        stopClients.Token
                     )
                 )
             )
             .ToArray();
-        await app.StartAsync();
         try
         {
+            await app.StartAsync();
             Assert.All(await Task.WhenAll(clients), static outcome => Assert.Equal("ok", outcome));
             Assert.Equal(2, opened);
             Assert.All(
@@ -77,6 +79,7 @@ public sealed class StreamListenOrderTests
         }
         finally
         {
+            await StopClientsAsync(stopClients, clients);
             await app.StopAsync();
         }
     }
@@ -128,6 +131,7 @@ public sealed class StreamListenOrderTests
         else
             AddPlainServer(builder, TimeSpan.FromSeconds(30), endpoint);
         using var app = builder.Build();
+        using var stopClients = new CancellationTokenSource();
         var clients = Enumerable
             .Range(0, 48)
             .Select(index =>
@@ -135,14 +139,15 @@ public sealed class StreamListenOrderTests
                     ConnectAndRequestAsync(
                         endpoint,
                         static () => { },
+                        stopClients.Token,
                         actor ? $"start-actor:{index}:{Guid.NewGuid():N}" : null
                     )
                 )
             )
             .ToArray();
-        await app.StartAsync();
         try
         {
+            await app.StartAsync();
             var outcomes = await Task.WhenAll(clients);
             Assert.Equal(
                 "48x ok",
@@ -156,18 +161,28 @@ public sealed class StreamListenOrderTests
         }
         finally
         {
+            await StopClientsAsync(stopClients, clients);
             await app.StopAsync();
         }
+    }
+
+    /// <summary>Ends the clients that still wait for an address, also when the start failed.</summary>
+    private static async Task StopClientsAsync(CancellationTokenSource stop, Task[] clients)
+    {
+        await stop.CancelAsync();
+        await Task.WhenAll(clients).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     /// <summary>Connects as soon as the address accepts, then sends the first request.</summary>
     private static async Task<string> ConnectAndRequestAsync(
         string endpoint,
         Action connected,
+        CancellationToken stop,
         string? actor = null
     )
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
         while (true)
         {
             await using var client = ZlinkStreamConnectorFactory.Create(
