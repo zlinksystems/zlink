@@ -909,39 +909,39 @@ void wait_accounted_bytes (void *ctx_, uint64_t expected_)
 void check_large_tail_behind_unread_message (record_kind_t kind_, bool manual_,
                                              const part_sizes_t &heads, size_t tail_bytes_)
 {
-    const part_sizes_t small (1, small_bytes);
+    const part_sizes_t small_parts (1, small_bytes);
     part_sizes_t record (heads);
     record.push_back (tail_bytes_);
-    const uint64_t bytes_before_tail = accounted_bytes (small) + accounted_bytes (heads);
+    const uint64_t bytes_before_tail = accounted_bytes (small_parts) + accounted_bytes (heads);
     const limited_pair_t pair = make_limited_pair (kind_ == reply_record, manual_);
 
     if (kind_ != reply_record) {
         zlink_completion_id_t request_id = 0;
         //  The neighbours are data: a large REQUEST is not admitted while
         //  another REQUEST waits for its reply.
-        send_from_dealer (pair.dealer, data_record, small, 'a');
+        send_from_dealer (pair.dealer, data_record, small_parts, 'a');
         send_from_dealer (pair.dealer, kind_, record, 'b', &request_id);
-        send_from_dealer (pair.dealer, data_record, small, 'c');
+        send_from_dealer (pair.dealer, data_record, small_parts, 'c');
         //  The first parts are in the queue, so the record started behind 'a'.
         wait_accounted_bytes (pair.limited_ctx, bytes_before_tail);
-        receive_at_router (pair.router, small, 'a');
+        receive_at_router (pair.router, small_parts, 'a');
         zlink_routing_id_t source;
         const zlink_reply_token_t token = receive_at_router (pair.router, record, 'b', &source);
-        receive_at_router (pair.router, small, 'c');
+        receive_at_router (pair.router, small_parts, 'c');
         if (kind_ == request_record) {
-            std::vector<zlink_msg_t> reply = make_parts (small, 'r');
+            std::vector<zlink_msg_t> reply = make_parts (small_parts, 'r');
             TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
                                    zlink_reply (pair.router, &source, token, &reply[0], 1));
-            receive_reply (pair.dealer, request_id, small, 'r');
+            receive_reply (pair.dealer, request_id, small_parts, 'r');
         }
     } else {
         zlink_completion_id_t request_id = 0;
-        send_from_dealer (pair.dealer, request_record, small, 'q', &request_id);
+        send_from_dealer (pair.dealer, request_record, small_parts, 'q', &request_id);
         zlink_routing_id_t source;
-        const zlink_reply_token_t token = receive_at_router (pair.router, small, 'q', &source);
-        std::vector<zlink_msg_t> first = make_parts (small, 'a');
+        const zlink_reply_token_t token = receive_at_router (pair.router, small_parts, 'q', &source);
+        std::vector<zlink_msg_t> first = make_parts (small_parts, 'a');
         std::vector<zlink_msg_t> reply = make_parts (record, 'b');
-        std::vector<zlink_msg_t> next = make_parts (small, 'c');
+        std::vector<zlink_msg_t> next = make_parts (small_parts, 'c');
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_send_rid (pair.router, &source, &first[0], 1,
                                                                 ZLINK_SEND_FLAGS_NONE, NULL, NULL));
         TEST_ASSERT_EQUAL_INT (
@@ -949,9 +949,9 @@ void check_large_tail_behind_unread_message (record_kind_t kind_, bool manual_,
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_send_rid (pair.router, &source, &next[0], 1,
                                                                 ZLINK_SEND_FLAGS_NONE, NULL, NULL));
         wait_accounted_bytes (pair.limited_ctx, bytes_before_tail);
-        receive_at_dealer (pair.dealer, small, 'a');
+        receive_at_dealer (pair.dealer, small_parts, 'a');
         receive_reply (pair.dealer, request_id, record, 'b');
-        receive_at_dealer (pair.dealer, small, 'c');
+        receive_at_dealer (pair.dealer, small_parts, 'c');
     }
     cleanup_tracked ();
 }
@@ -1014,7 +1014,7 @@ void receive_event (void *subscriber_, const part_sizes_t &sizes_, int fill_)
 //  record of two parts.
 void check_large_event_behind_unread_event (const part_sizes_t &event_)
 {
-    const part_sizes_t small (1, small_bytes);
+    const part_sizes_t small_parts (1, small_bytes);
     void *const publisher_ctx = track_ctx (zlink_ctx_new ());
     void *const subscriber_ctx = track_ctx (zlink_ctx_new ());
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
@@ -1049,18 +1049,18 @@ void check_large_event_behind_unread_event (const part_sizes_t &event_)
                                             &topic_length, ZLINK_RECV_FLAGS_NONE));
     TEST_ASSERT_EQUAL_INT (1, subscribed);
 
-    publish_event (publisher, small, 'a');
+    publish_event (publisher, small_parts, 'a');
     publish_event (publisher, event_, 'b');
-    publish_event (publisher, small, 'c');
+    publish_event (publisher, small_parts, 'c');
     //  The large event has started: its topic waits behind the unread event.
     const clock_type::time_point deadline = clock_type::now () + std::chrono::seconds (5);
     while (read_auto_hwm_budget_snapshot (subscriber_ctx).provisional_accounted_bytes == 0) {
         TEST_ASSERT_TRUE (clock_type::now () < deadline);
         msleep (1);
     }
-    receive_event (subscriber, small, 'a');
+    receive_event (subscriber, small_parts, 'a');
     receive_event (subscriber, event_, 'b');
-    receive_event (subscriber, small, 'c');
+    receive_event (subscriber, small_parts, 'c');
     cleanup_tracked ();
 }
 }
@@ -1078,17 +1078,17 @@ void test_tcp_inbound_large_event_behind_unread_event ()
 void test_tcp_inbound_large_tail_waits_while_earlier_message_is_unread ()
 {
     const uint64_t target = 64ull * kib;
-    const part_sizes_t small (1, small_bytes);
+    const part_sizes_t small_parts (1, small_bytes);
     const part_sizes_t head (1, 1);
     part_sizes_t record (head);
     record.push_back (large_tail_bytes);
     tcp_pair_t pair = make_tcp_pair (2 * target);
     wait_receiver_plan (pair.receiver_ctx, pair.receiver_monitor, 2, target);
 
-    send_from_dealer (pair.sender, data_record, small, 'a');
-    wait_accounted_bytes (pair.receiver_ctx, accounted_bytes (small));
+    send_from_dealer (pair.sender, data_record, small_parts, 'a');
+    wait_accounted_bytes (pair.receiver_ctx, accounted_bytes (small_parts));
     send_from_dealer (pair.sender, data_record, record, 'b');
-    const uint64_t bytes_before_tail = accounted_bytes (small) + accounted_bytes (head);
+    const uint64_t bytes_before_tail = accounted_bytes (small_parts) + accounted_bytes (head);
     const size_t followers =
       send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, NULL, pair.receiver_ctx,
                           pair.sender_monitor, bytes_before_tail);
@@ -1097,7 +1097,7 @@ void test_tcp_inbound_large_tail_waits_while_earlier_message_is_unread ()
     TEST_ASSERT_EQUAL_UINT64 (
       0, read_monitor_status (pair.receiver_monitor).oversize_message_admission_count);
 
-    receive_at_router (pair.receiver, small, 'a');
+    receive_at_router (pair.receiver, small_parts, 'a');
     receive_at_router (pair.receiver, record, 'b');
     for (size_t i = 0; i != followers; ++i)
         receive_at_router (pair.receiver, part_sizes_t (1, exact_payload_bytes), 'd');
