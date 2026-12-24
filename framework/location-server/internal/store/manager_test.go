@@ -163,8 +163,9 @@ func TestStoreTimeFollowsMeasuredTime(t *testing.T) {
 	namespace := newNamespace()
 	setClock(t, namespace, startMs)
 	manager := newManager(etcd, &testTime{wall: startMs}, namespace)
+	var seen *reading
 	for range 5 {
-		mustAdvance(t, manager, nil)
+		seen = mustAdvance(t, manager, seen)
 	}
 	if got := clockOf(t, namespace) - startMs; got != 5000 {
 		t.Errorf("5 seconds advanced the Store time by %d ms", got)
@@ -175,7 +176,7 @@ func TestStoreTimeFollowsMeasuredTime(t *testing.T) {
 func TestAnotherProcessAdvancedTheStoreTime(t *testing.T) {
 	namespace := newNamespace()
 	setClock(t, namespace, startMs)
-	clock := &testTime{wall: startMs - 60_000} // Behind, so nothing is caught up.
+	clock := &testTime{wall: startMs}
 	manager := newManager(etcd, clock, namespace)
 	seen, err := manager.readClock(t.Context())
 	if err != nil {
@@ -190,11 +191,30 @@ func TestAnotherProcessAdvancedTheStoreTime(t *testing.T) {
 	if next == nil || next.value != startMs+700 || next.at != 1300*time.Millisecond {
 		t.Fatalf("continues from %+v", next)
 	}
-	if next = mustAdvance(t, manager, next); next != nil {
-		t.Errorf("continues from %+v after its own write", next)
-	}
+	mustAdvance(t, manager, next)
 	if got := clockOf(t, namespace); got != startMs+1700 {
 		t.Errorf("the next round gave %d", got-startMs)
+	}
+}
+
+// 4.2: after its own write a process counts from the response and does not read the value again.
+func TestTheNextSecondCountsFromTheResponseOfTheWrite(t *testing.T) {
+	namespace := newNamespace()
+	setClock(t, namespace, startMs)
+	clock := &testTime{wall: startMs}
+	kv := &hookedKV{KV: etcd}
+	reads := 0
+	kv.afterGet = func() { reads++ }
+	kv.beforeTxn = func(context.Context) { clock.pass(300 * time.Millisecond) }
+	manager := newManager(kv, clock, namespace)
+	seen := mustAdvance(t, manager, nil)
+	if seen == nil || seen.value != startMs+1000 || seen.at != 1300*time.Millisecond {
+		t.Fatalf("continues from %+v", seen)
+	}
+	reads = 0
+	mustAdvance(t, manager, seen)
+	if got := clockOf(t, namespace) - startMs; got != 2000 || reads != 1 {
+		t.Errorf("the next round gave %d ms with %d reads", got, reads)
 	}
 }
 
@@ -226,7 +246,7 @@ func TestOneWriteIsLimitedHoweverLongTheProcessStopped(t *testing.T) {
 			setClock(t, namespace, startMs)
 			manager := newManager(etcd, &testTime{wall: startMs, stall: stopped}, namespace)
 			mustAdvance(t, manager, nil)
-			if got := clockOf(t, namespace) - startMs; got != maxStepMs+catchUpMs {
+			if got := clockOf(t, namespace) - startMs; got != maxStepMs {
 				t.Errorf("one write added %d ms", got)
 			}
 		})
@@ -247,8 +267,9 @@ func TestRestartAfterAPauseDoesNotRecoverTheMissingTimeAtOnce(t *testing.T) {
 	if resumedValue != stoppedValue {
 		t.Fatalf("the Store time moved by %d ms while nothing ran", resumedValue-stoppedValue)
 	}
+	var seen *reading
 	for range 100 {
-		mustAdvance(t, restarted, nil)
+		seen = mustAdvance(t, restarted, seen)
 		value := clockOf(t, namespace)
 		if limit := limitMs(clock.monotonic - resumedAt); value-resumedValue > limit {
 			t.Fatalf("%d ms since the restart, the limit is %d", value-resumedValue, limit)
@@ -257,21 +278,20 @@ func TestRestartAfterAPauseDoesNotRecoverTheMissingTimeAtOnce(t *testing.T) {
 			t.Fatalf("%d ms since the stop, the limit is %d", value-stoppedValue, limit)
 		}
 	}
-	if got := clockOf(t, namespace) - resumedValue; got != 100*(maxStepMs+catchUpMs) {
-		t.Errorf("100 writes recovered %d ms", got)
+	if got := clockOf(t, namespace) - resumedValue; got != 100*maxStepMs {
+		t.Errorf("100 writes added %d ms", got)
 	}
 }
 
-func limitMs(elapsed time.Duration) int64 { return int64(1.01*float64(elapsed.Milliseconds())) + 1010 }
+// limitMs is the limit of 4.1 for a monotonic clock that runs at the speed of real time.
+func limitMs(elapsed time.Duration) int64 { return elapsed.Milliseconds() + maxStepMs }
 
-func TestWallClockOnlyLimitsTheCatchUp(t *testing.T) {
-	for name, test := range map[string]struct{ wallOffset, want int64 }{
-		"an hour behind":    {-3_600_000, 1000},
-		"equal":             {0, 1000},
-		"4 ms ahead":        {4, 1004},
-		"10 ms ahead":       {10, 1010},
-		"an hour ahead":     {3_600_000, 1010},
-		"a century forward": {100 * 365 * 24 * 3_600_000, 1010},
+func TestTheWallClockDoesNotMoveTheStoreTime(t *testing.T) {
+	for name, offset := range map[string]int64{
+		"an hour behind":    -3_600_000,
+		"4 ms ahead":        4,
+		"an hour ahead":     3_600_000,
+		"a century forward": 100 * 365 * 24 * 3_600_000,
 	} {
 		t.Run(name, func(t *testing.T) {
 			namespace := newNamespace()
@@ -282,10 +302,10 @@ func TestWallClockOnlyLimitsTheCatchUp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			clock.wall += test.wallOffset
+			clock.wall += offset
 			mustAdvance(t, manager, seen)
-			if got := clockOf(t, namespace) - startMs; got != test.want {
-				t.Errorf("one write added %d ms, want %d", got, test.want)
+			if got := clockOf(t, namespace) - startMs; got != maxStepMs {
+				t.Errorf("one write added %d ms", got)
 			}
 		})
 	}

@@ -17,7 +17,6 @@ import (
 const (
 	checkInterval    = time.Second      // §4.2: the Store time must stay unchanged this long before a write
 	maxStepMs        = 1000             // §4.2: most measured time one write adds
-	catchUpMs        = 10               // §4.2: extra time one write adds while behind the wall clock
 	cleanupInterval  = 60 * time.Second // §8
 	cleanupPage      = 1000             // §8
 	retryInterval    = time.Second
@@ -156,7 +155,8 @@ func (m *Manager) initialize(ctx context.Context) (created bool, err error) {
 			clientv3.OpPut(m.keys.payload+key, first))
 	}
 	empty := clientv3.Compare(clientv3.Version(m.keys.namespace), "=", 0).WithPrefix()
-	return m.commit(ctx, empty, changes...)
+	response, err := m.commit(ctx, empty, changes...)
+	return err == nil && response.Succeeded, err
 }
 
 // check finds out whether the namespace still has what initialize wrote for the server itself.
@@ -174,7 +174,7 @@ func (m *Manager) check(ctx context.Context) error {
 	return nil
 }
 
-// reading is the Store time as read at a monotonic time of this computer.
+// reading is the Store time as known at a monotonic time of this computer.
 type reading struct {
 	value    int64
 	revision int64
@@ -182,7 +182,8 @@ type reading struct {
 }
 
 // advance does one round of §4.2. It continues from seen, or from a new reading when seen is nil,
-// and returns the reading that the next round continues from.
+// and returns what the next round continues from: the value it wrote, as of the response, or the
+// value of another process.
 func (m *Manager) advance(ctx context.Context, seen *reading) (*reading, error) {
 	if seen == nil {
 		var err error
@@ -198,24 +199,20 @@ func (m *Manager) advance(ctx context.Context, seen *reading) (*reading, error) 
 	if next.revision != seen.revision {
 		return next, nil // Another process advanced it.
 	}
+	// The limit keeps the Store time from running ahead of real time, however long this process was
+	// stopped. Time that no write added is not caught up: a late Store time only ends leases later.
 	elapsed := m.time.Monotonic() - seen.at
-	clock, err := encodeClock(seen.value + step(seen.value, elapsed.Milliseconds(), m.time.Wall().UnixMilli()))
+	value := seen.value + min(elapsed.Milliseconds(), maxStepMs)
+	clock, err := encodeClock(value)
 	if err != nil {
 		return nil, err
 	}
 	unchanged := clientv3.Compare(clientv3.ModRevision(m.keys.clock), "=", seen.revision)
-	_, err = m.commit(ctx, unchanged, clientv3.OpPut(m.keys.clock, clock))
-	return nil, err
-}
-
-// step returns the milliseconds to add to clock. Its limit is what keeps the Store time from running
-// ahead of real time, however long this process was stopped and wherever the wall clock is.
-func step(clock, elapsedMs, wallMs int64) int64 {
-	add := min(elapsedMs, maxStepMs)
-	if wallMs > clock+add {
-		add = min(add+catchUpMs, wallMs-clock)
+	response, err := m.commit(ctx, unchanged, clientv3.OpPut(m.keys.clock, clock))
+	if err != nil || !response.Succeeded {
+		return nil, err
 	}
-	return add
+	return &reading{value: value, revision: response.Header.Revision, at: m.time.Monotonic()}, nil
 }
 
 // cleanup removes every record that has expired by the Store time (§8).
@@ -278,18 +275,14 @@ func (m *Manager) get(ctx context.Context, key string, opts ...clientv3.OpOption
 	return m.kv.Get(operation, key, opts...)
 }
 
-// commit applies changes in one transaction if condition holds, and reports whether it did.
-func (m *Manager) commit(ctx context.Context, condition clientv3.Cmp, changes ...clientv3.Op) (bool, error) {
+// commit applies changes in one transaction if condition holds.
+func (m *Manager) commit(ctx context.Context, condition clientv3.Cmp, changes ...clientv3.Op) (*clientv3.TxnResponse, error) {
 	operation, done, err := begin(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer done()
-	response, err := m.kv.Txn(operation).If(condition).Then(changes...).Commit()
-	if err != nil {
-		return false, err
-	}
-	return response.Succeeded, nil
+	return m.kv.Txn(operation).If(condition).Then(changes...).Commit()
 }
 
 // begin refuses a new request once ctx has ended. A request that has begun is not cut short by ctx.
