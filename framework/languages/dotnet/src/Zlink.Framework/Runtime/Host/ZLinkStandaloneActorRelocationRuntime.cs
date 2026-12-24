@@ -1632,17 +1632,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         }
                     }
 
-                    var committedActorRef =
-                        stage.ActorState.NativeActorRef
-                        ?? throw DataLost(
-                            "Standalone Actor target native reference is unavailable."
-                        );
-                    runtime
-                        .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
-                        .Node.SetLocalActorAuthority(
-                            committedActorRef,
-                            committed.AuthorityOwnerGeneration
-                        );
                     MarkAuthorityPublished(stage, committed);
                     //  Spec 25 §5: target-local S2 (CAS confirmed) → S3 (dispatch
                     //  open) resume interval for this unit.
@@ -2431,10 +2420,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         return activation;
     }
 
-    private static void MarkAuthorityPublished(
-        TargetStage stage,
-        ZLinkAuthoritySnapshot publication
-    )
+    private void MarkAuthorityPublished(TargetStage stage, ZLinkAuthoritySnapshot publication)
     {
         if (stage.AuthorityPublished)
             return;
@@ -2444,6 +2430,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.ActorState.NativeActorRef
             ?? throw DataLost("Standalone Actor target native reference is unavailable.");
         var aggregateId = stage.Envelope.AggregateId.ToString("N");
+        // The local authority admits new binds, so the binding that relocated is committed first.
         stage.ActorState.MarkRelocationSessionAuthorityCommitted(
             aggregateId,
             actorRef,
@@ -2455,6 +2442,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.TargetAuthority.NodeGeneration,
             stage.TargetAuthority.OwnerLeaseGeneration
         );
+        runtime
+            .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
+            .Node.SetLocalActorAuthority(actorRef, publication.AuthorityOwnerGeneration);
         if (!stage.ActorState.Handoff.IsAuthorityCommitted(aggregateId))
             stage.ActorState.Handoff.MarkAuthorityCommitted(
                 aggregateId,

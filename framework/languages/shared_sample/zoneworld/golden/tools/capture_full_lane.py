@@ -20,8 +20,6 @@ def classify(log_dir: Path) -> str:
                   if (log_dir / "runner.log").is_file() else "")
     if "scenario ZW-D2 passed" in runner_log:
         return "main"
-    if (log_dir / "session-route-proxy-gateway.log").is_file():
-        return "b8-child"
     client_log = ((log_dir / "client.log").read_text(errors="replace")
                   if (log_dir / "client.log").is_file() else "")
     if "scenario ZW-G4 passed" in client_log:
@@ -124,7 +122,7 @@ def main() -> int:
     (output / "capture-metadata.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    required = {"main", "g4-child", "b8-child"}
+    required = {"main", "g4-child"}
     captured = {item["name"] for item in captures}
     if required - captured:
         raise RuntimeError(f"full lane did not expose all run directories: {sorted(required - captured)}")

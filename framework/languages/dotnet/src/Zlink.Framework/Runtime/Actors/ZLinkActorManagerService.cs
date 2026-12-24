@@ -182,12 +182,13 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"Actor '{actor.ActorId}' generation is stale."
             );
+        var closing = ZLinkActorAuthorityPayloadCodec.IsClosing(snapshot);
         if (
             snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
+            || snapshot.Relocation is not null
             || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
-            || authority.State
-                is not (ZLinkActorAuthorityState.Ready or ZLinkActorAuthorityState.Closing)
+            || !closing && !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(snapshot.Payload.Span)
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -195,26 +196,47 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
 
-        if (
-            authority.State == ZLinkActorAuthorityState.Closing
+        var source = runtime.FindActorCreationSource(authority.MeshName, out _);
+        var ownedHere =
+            source is not null
+            && authority.NodeRid == source.Node.RoutingId
+            && authority.NodeGeneration == source.Node.MeshStatus().LifecycleGeneration;
+        if (closing)
+        {
+            var release = !ownedHere;
+            try
+            {
+                if (ownedHere)
+                    release = !await HasLiveOwnerAsync(snapshot, cancellationToken)
+                        .ConfigureAwait(false);
+                // Location runtime §6.1: the release reads the owner lease from the Store itself
+                // and leaves the record of a live owner unchanged.
+                if (release)
+                    await store
+                        .ReleaseEndedReservationAsync(
+                            authorityKey,
+                            snapshot.StoreVersion,
+                            cancellationToken: cancellationToken
+                        )
+                        .ConfigureAwait(false);
+            }
+            catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A Closing record is an accepted destroy, whatever happens to its release.
+                runtime.ErrorSink.ReportRuntimeTaskException("actor-closing-release", failure);
+            }
+            if (release)
+                return true;
+        }
+        else if (
+            !ownedHere
             && !await HasLiveOwnerAsync(snapshot, cancellationToken).ConfigureAwait(false)
         )
-        {
-            if (
-                await store
-                    .ReleaseEndedReservationAsync(
-                        authorityKey,
-                        snapshot.StoreVersion,
-                        cancellationToken: cancellationToken
-                    )
-                    .ConfigureAwait(false)
-            )
-                return true;
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{actor.ActorId}' Closing authority could not be released."
+                $"Actor '{actor.ActorId}' owner lease is not live.",
+                ZLinkRetryAdvice.RetryAfterStateChange
             );
-        }
 
         // MeshName and NodeRid in ActorRef are route snapshots. Exact destroy
         // fences the logical incarnation by ActorId + ObjectGeneration and
@@ -225,7 +247,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             authority.MeshName,
             authority.NodeRid
         );
-        var source = runtime.ResolveActorCreationSource(authority.MeshName);
+        source ??= runtime.ResolveActorCreationSource(authority.MeshName);
         if (authority.NodeRid == source.Node.RoutingId)
         {
             return await source
@@ -267,19 +289,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 if (
                     observed is not ZLinkAuthorityReadResult.Found current
                     || current.Snapshot.ObjectGeneration > actor.ObjectGeneration
-                )
-                    return true;
-
-                if (
-                    current.Snapshot.ObjectGeneration == actor.ObjectGeneration
-                    && ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot)
-                    && await TryReleaseObservedClosingAsync(
-                            store,
-                            authorityKey,
-                            current.Snapshot,
-                            deadline.Token
-                        )
-                        .ConfigureAwait(false)
+                    || current.Snapshot.ObjectGeneration == actor.ObjectGeneration
+                        && ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot)
                 )
                     return true;
 
@@ -299,33 +310,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         }
     }
 
-    private static async ValueTask<bool> TryReleaseObservedClosingAsync(
-        IZLinkLocationRepository store,
-        ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot snapshot,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            return await store
-                .ReleaseEndedReservationAsync(
-                    key,
-                    snapshot.StoreVersion,
-                    cancellationToken: cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        catch (ZLinkFrameworkException failure)
-            when (failure.Kind == ZLinkFrameworkErrorKind.Unavailable
-                && failure.RetryAdvice == ZLinkRetryAdvice.RetryAfterStateChange
-            )
-        {
-            // The repository observed the ended lease and owns the release wait.
-            return false;
-        }
-    }
-
     private async ValueTask<ZLinkActorCreateResult> SubmitAsync(
         string actorId,
         string actorType,
@@ -336,6 +320,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         CancellationToken cancellationToken
     )
     {
+        await runtime
+            .EnsureActorNotDestroyedInCurrentTurnAsync(actorId, createOnly)
+            .ConfigureAwait(false);
         var deadlineAt = DateTimeOffset.UtcNow.Add(timeout);
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

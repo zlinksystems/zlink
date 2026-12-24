@@ -34,7 +34,6 @@ struct decoder_frame_reservation_t
     uint64_t frame_bytes;
     uint64_t payload_bytes;
     unsigned char msg_flags;
-    bool multipart_started_empty;
     bool active;
 };
 
@@ -44,8 +43,6 @@ struct decoder_frame_reservation_request_t
 
     uint64_t payload_bytes;
     unsigned char msg_flags;
-    bool multipart_started_empty;
-    bool qualify_multipart_from_queue_state;
 };
 
 struct physical_queue_registry_snapshot_t

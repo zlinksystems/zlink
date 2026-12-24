@@ -361,7 +361,14 @@ export class ZLinkSpotRouteDispatchStrategy {
     message: unknown,
     metadata?: ReadonlyMap<string, string>
   ): Promise<void> {
-    await this.sourceSpotRouter.send(sourceSpot, spotRouteTarget, packetName, message, metadata);
+    await this.sourceSpotRouter.send(
+      sourceSpot,
+      spotRouteTarget,
+      packetName,
+      message,
+      metadata,
+      this.options.codecs
+    );
   }
 
   routeRequestRawFromSpotToSpot(

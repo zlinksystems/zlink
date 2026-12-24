@@ -151,7 +151,7 @@ application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#5
 | `0x01` | `ServiceRecord` | RouteMesh의 service wire record. ClientServer connection에서는 쓰지 않는다 |
 | `0x02` | `ChannelHeader`([§1](#1-schema와-생성-경계)의 `channel-header-v1.proto`) | ClientServer application record |
 
-- **Record는 한 part다.** 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
+- **Record는 한 part다.** 아래에서 설명하는 연결 probe를 제외하고, 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
   끝을 넘는 head length는 parse 실패이며 protocol error다. 이 변경 전 형식(head와 payload를 별도 frame으로 보내는
   record)을 보내는 node는 첫 record인 `hello`부터 이 규칙으로 거절된다.
 - **Head 뒤의 bytes가 application payload다.** Payload는 head 안에 넣지 않는다. 큰 typed payload를 head로
@@ -189,6 +189,9 @@ reply 경로를 제공하면, runtime은 application dispatch 없이 command 20�
 terminal을 보낸다. parse에 실패한 record는 부분 decode로 correlation을 되찾지 않는다. 그 record와, reply 경로나
 correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관측하며, 호출자는 reply 없이 자신의 deadline으로
 완료한다. One-way record에는 reply를 보내지 않으며, correlation 0이나 추측한 값을 사용하지 않는다.
+
+Admission 전에 받은 message가 request가 아니고 0 byte part 하나로만 이루어졌으면, Core가 connection을 설정할 때 보내는
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.ko.md)로 보고 버린다. 이때 protocol error를 관측하지 않는다. Request로 온 빈 part, 둘 이상의 빈 part와 admission 뒤에 온 빈 part는 parse에 실패한 record다.
 
 ### Decode 검증과 크기 상한
 
@@ -379,6 +382,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
 - 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
+- `hello`·`admit`·`update`에 같은 ordering을 적용한다. 이미 받아들인 것보다 큰 revision은 어느 command로 와도 받아들이며, `hello`나 `admit`에 담겨 왔다는 이유로 거절하지 않는다. 보내는 쪽이 revision을 올린 뒤 `update`보다 `admit`을 먼저 보낼 수 있기 때문이다. 이때도 바뀔 수 있는 값은 `update`와 같다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
 - RID, topology, security identity, capability와 application version은 connection을 다시 admit해야 바뀐다.
 
@@ -828,6 +832,7 @@ Wire command 자체는 우회 권한이 아니며 ordinary control·malformed re
 - `Hello`의 `wire_major`가 다르면 reject된다.
 - 같은 lifecycle에서 낮은 `DescriptorRevision`이나 같은 revision에 다른 값을 담은 `update`는
   protocol error로 거부되고, 같은 revision·같은 값을 다시 보내면 상태가 그대로 유지된다(idempotent).
+- 같은 lifecycle에서 revision이 커진 `admit`이 같은 revision의 `update`보다 먼저 도착해도 peer는 admitted 상태를 유지하고, 뒤에 온 `update`는 상태를 바꾸지 않는다.
 - Peer deadline의 갱신은 [Transport liveness §3](05-transport-liveness.ko.md#3-routemesh와-clientserver)이 정한다.
 
 **Relocation 전송과 CAS**

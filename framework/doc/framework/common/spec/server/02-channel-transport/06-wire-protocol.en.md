@@ -153,7 +153,7 @@ by the standard protobuf generator and the generated validator.
 | `0x01` | `ServiceRecord` | RouteMesh service-wire records. Not used on a ClientServer connection |
 | `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
-- **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
+- **A record is one part.** Except for the connection probe described below, a Core message with two or more parts, a message shorter than 5 bytes, a kind
   not in the table above, or a head length that runs past the end of the message is a parse failure and a
   protocol error. A node that sends the layout from before this change (head and payload as separate
   frames) is rejected by this rule from its first record, `hello`.
@@ -202,6 +202,11 @@ does not recover its correlation by partial decoding. That record, and a record 
 correlation cannot be obtained, is discarded and the protocol error is observed; the caller may complete at its
 own deadline without a reply. One-way records receive no reply. A zero or guessed
 correlation is never used.
+
+If a message received before admission is not a request and consists of a single 0-byte part, treat it as the
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.en.md) that Core sends when it sets up a connection, and discard it without observing
+a protocol error. An empty part that arrives as a request, two or more empty parts, and
+an empty part that arrives after admission are records that fail to parse.
 
 ### Decode Validation and Size Limits
 
@@ -413,6 +418,7 @@ applies only a record matching the retired identity. When the previous session i
 
 - Only `DescriptorRevision` has strictly increasing ordering within the same lifecycle.
 - An identical descriptor value at the same revision is idempotent; a different value at the same revision, or a lower revision, is a protocol error. Whether two values are identical is decided by comparing parsed values.
+- The same ordering applies to `hello`, `admit`, and `update`. A revision higher than the one already accepted is accepted whichever command carries it; it is not rejected for arriving in a `hello` or `admit`, because a sender that has raised its revision can send an `admit` before the `update`. Only the values that `update` can change may differ here as well.
 - `update` can only change the existing channel weight, runtime state, placement capacity, and maintenance wave.
 - RID, topology, security identity, capability, and application version only change by re-admitting the connection.
 
@@ -907,6 +913,7 @@ The generated-output comparison check and the golden-fixture results (parse, val
 - A record that fails to parse, or whose required fields, ranges and bounds, UTF-8, closed enum value, or topology direction break a validator rule, is rejected as a protocol error before application dispatch and never reaches the application.
 - A `Hello` with a different `wire_major` is rejected.
 - An `update` with a lower `DescriptorRevision` within the same lifecycle, or with a different value at the same revision, is rejected as a protocol error; resending the same revision with the same value leaves state unchanged (idempotent).
+- When an `admit` with a higher revision within the same lifecycle arrives before the `update` with that revision, the peer stays admitted, and the later `update` does not change state.
 - [Transport liveness §3](05-transport-liveness.en.md#3-routemesh-and-clientserver) owns how the peer deadline is refreshed.
 
 **Relocation Transfer and CAS**
