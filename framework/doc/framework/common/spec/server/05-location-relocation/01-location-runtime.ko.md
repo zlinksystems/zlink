@@ -851,7 +851,10 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   장애 전에 steady `Ready`였던 객체의 bound Actor·Spot 메시징과 Spot timer를 `T` 미만에서
   cache로 계속 처리한다. Mesh peer의 수·연결 여부는 실행권 조건이 아니다. 보존 객체끼리의
   같은 node 내 메시징도 포함한다. 새 route 조회, 객체 생성, factory·restore 확정, 새 relocation과
-  수용 공간 변경은 제외한다. 기존 queue·timer·binding·지연 completion을 그대로 유지한다.
+  수용 공간 변경은 제외한다. 이 상태에서 application의 새 호출이 제외한 route 조회나 객체 생성을 필요로 하면, 호출을
+  받은 host가 제출 전에 `ShuttingDown`으로 끝낸다. 신규 admission을 멈춘 것이므로 §5의 잠시 닫힘과 결과가 같고, Store를
+  읽지 못한 `Unavailable`로 바꾸지 않는다. 운영 조회의 결과는 [§7.4](#74-운영-도구에서-현재-위치를-조회한다)를 따른다.
+  기존 queue·timer·binding·지연 completion을 그대로 유지한다.
 - `T`에 의한 폐기는 Store 통신 실패로 시작한 장애가 끝나기 전에만 적용한다. 장애는 lease를 다시 확보하고
   (같은 token의 갱신이나 새 claim) 폐기하지 않은 보존 객체를 모두 확인하면 끝나고, 그 전에 위 규칙의 새 장애가
   시작되면 새 장애로 바뀐다. 장애가 아니면 admission 기한이
