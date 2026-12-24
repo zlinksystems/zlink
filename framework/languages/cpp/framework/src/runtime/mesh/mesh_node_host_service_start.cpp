@@ -22,6 +22,7 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/utils/available_processor_count.hpp"

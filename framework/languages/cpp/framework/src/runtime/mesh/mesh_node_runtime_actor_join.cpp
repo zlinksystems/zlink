@@ -5,6 +5,7 @@
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <chrono>
 #include <utility>

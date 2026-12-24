@@ -7,6 +7,9 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/timers/async_delay.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include <zlink/json.hpp>
 
 #include <atomic>

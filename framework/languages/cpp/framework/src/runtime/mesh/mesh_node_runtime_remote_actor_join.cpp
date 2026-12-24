@@ -11,6 +11,8 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <algorithm>
 #include <chrono>

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/location_lifecycle.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -34,6 +35,11 @@ std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
 
 namespace zlink::framework::runtime
 {
+
+std::optional<location_owner_token_t> location_lifecycle_t::current_owner_token () const
+{
+    return _location_runtime != nullptr ? _location_runtime->current_owner_token () : std::nullopt;
+}
 
 task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_attempt_t> attempt,
                                                    location_owner_token_t token,
