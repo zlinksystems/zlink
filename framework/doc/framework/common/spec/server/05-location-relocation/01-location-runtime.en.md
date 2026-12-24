@@ -1480,8 +1480,9 @@ has passed, it doesn't submit again or start the factory.
 **A reservation that takes effect after the deadline is deleted by the target that submitted it.** A write already submitted can
 still take effect after the deadline, so reading `Missing` once doesn't settle it. The target keeps the `reservationId` whose
 result it doesn't know in memory and reads that authority again each time it renews its owner lease. If its own reservation is
-there, it deletes it on the condition of its fence. It stops once it deleted the reservation, learned the result of the write,
-or that owner lease ended. If the lease ends first, the [§6.1](#61-read-and-cas) release applies. No new timer is added.
+there, it deletes it on the condition of its fence. It stops once it confirmed the deletion, or once every write it submitted
+is known not to have taken effect. If that reservation's owner lease or target lifecycle ends first, the
+[§6.1](#61-read-and-cas) release applies. No new timer is added.
 
 | When the target process ended | What follows |
 |---|---|
@@ -2497,7 +2498,8 @@ store record golden fixture. Each item maps to one test.
 - When the same operation of the same source arrives again during activation, the handler runs only once (§7.1).
 - When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
   factory only once (§7.1).
-- When `Reserve` takes effect after that operation's deadline, the target deletes that reservation at its next owner lease
+- When `Reserve` takes effect after that operation's deadline and after one later read of `Missing`, and the owner lease and
+  lifecycle are still valid, the target deletes that reservation at its next owner lease
   renewal, and an Instance intent message for the same ID succeeds again (§7.1).
 - An authority record whose activation recovery section isn't empty, and an Instance Spot's `pendingCreation` that has
   creation request fields, end with `DataLost` (§3.4).

@@ -1298,8 +1298,9 @@ message는 이미 있는 Spot에 온 message로 다룬다.
 
 **Deadline 뒤에 반영된 예약은 그 예약을 제출한 target이 지운다.** 이미 제출한 쓰기는 deadline 뒤에도 반영될 수 있으므로
 `Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를
-갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지웠거나 그 쓰기의 결과를 알게
-됐거나 그 owner lease가 끝나면 그만둔다. Lease가 먼저 끝나면 [§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다.
+갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지운 것을 확인했거나,
+제출한 쓰기가 모두 반영되지 않은 것으로 확정됐으면 그만둔다. 그 예약의 owner lease나 target lifecycle이 먼저 끝나면
+[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다.
 
 | Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|
@@ -2191,7 +2192,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 최초 request가 취소되거나 deadline이 지난 뒤에 도착한 message도 `Ready` 전에는 실행되지 않는다(§7.1).
 - Activation 중에 같은 source의 같은 operation이 다시 도착하면 handler는 한 번만 실행된다(§7.1).
 - `Reserve`가 반영되고 응답만 잃으면 같은 target이 그 예약을 이어 가고 factory를 한 번만 실행한다(§7.1).
-- `Reserve`가 그 operation의 deadline 뒤에 반영되면, target이 다음 owner lease 갱신 때 그 예약을 지우고 같은 ID의 Instance intent message가 다시 성공한다(§7.1).
+- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약을 지우고 같은 ID의 Instance intent message가 다시 성공한다(§7.1).
 - Activation recovery 구간이 비어 있지 않은 authority record와, 생성 요청 field가 있는 Instance Spot의
   `pendingCreation`은 `DataLost`로 끝난다(§3.4).
 - Instance Spot factory와 `RecreateOnRelocation`·`PreserveStateWith` factory를 등록한 host가 Location Store만으로
