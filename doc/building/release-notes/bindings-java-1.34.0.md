@@ -23,4 +23,8 @@ No public declarations were removed and no signatures changed.
 - When the handshake with a peer fails, the socket keeps retrying at the reconnect interval until you disconnect it. Before, it stopped after the first protocol error (#772).
 - A DEALER or ROUTER announces its initial weight when it connects. It still connects to peers up to 1.33 (#521).
 
+## Known issues
+
+- This package contains Core for linux-x64 and win-x64 only. The other supported platforms come with the next release (#794).
+
 See the [Core 1.34.0 release notes](./core-1.34.0.md) for the full list.
