@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -207,6 +208,8 @@ enum class raw_reply_outcome_t
 {
     delivered,
     message_too_large,
+    no_room,     // the connection has no room now; the same reply can be submitted again
+    target_gone, // the connection ended; no later submit can succeed
     failed
 };
 
@@ -274,6 +277,11 @@ class raw_route_port_t
     raw_reply_outcome_t reply_with_outcome (const zlink::routing_id_t &source,
                                             const zlink::reply_token_t &token,
                                             std::vector<zlink::message_t> parts);
+    // Keeps the message for another submit unless it was delivered.
+    raw_reply_outcome_t reply_with_outcome (const zlink::routing_id_t &source,
+                                            const zlink::reply_token_t &token,
+                                            zlink::message_t &message,
+                                            std::exception_ptr &error);
     void close ();
 
   private:

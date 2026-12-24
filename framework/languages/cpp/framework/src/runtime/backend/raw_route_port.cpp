@@ -17,6 +17,21 @@ namespace zlink::framework::detail::backend
 {
 namespace
 {
+raw_reply_outcome_t reply_outcome (const zlink::submit_error_t &error) noexcept
+{
+    if (runtime::messaging::is_submit_message_too_large (error))
+        return raw_reply_outcome_t::message_too_large;
+    switch (error.result ()) {
+        case zlink::submit_result_t::backpressured:
+            return raw_reply_outcome_t::no_room;
+        case zlink::submit_result_t::not_connected:
+        case zlink::submit_result_t::not_found:
+            return raw_reply_outcome_t::target_gone;
+        default:
+            return raw_reply_outcome_t::failed;
+    }
+}
+
 const char *submit_result_name (zlink::submit_result_t result) noexcept
 {
     switch (result) {
@@ -559,9 +574,26 @@ raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_i
         return raw_reply_outcome_t::delivered;
     }
     catch (const zlink::submit_error_t &error) {
-        if (runtime::messaging::is_submit_message_too_large (error))
-            return raw_reply_outcome_t::message_too_large;
+        return reply_outcome (error);
+    }
+}
+
+raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_id_t &source,
+                                                          const zlink::reply_token_t &token,
+                                                          zlink::message_t &message,
+                                                          std::exception_ptr &error)
+{
+    std::lock_guard lock (*_socket_mutex);
+    if (_socket == nullptr)
         return raw_reply_outcome_t::failed;
+    try {
+        // The binding gives the message back when the submit fails.
+        _socket->reply (source, token).message (message).submit ();
+        return raw_reply_outcome_t::delivered;
+    }
+    catch (const zlink::submit_error_t &submit_error) {
+        error = std::current_exception ();
+        return reply_outcome (submit_error);
     }
 }
 

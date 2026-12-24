@@ -266,6 +266,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/fanout/raw_fanout_owner.cpp
   framework/src/runtime/fanout/fanout_subscription.cpp
   framework/src/runtime/fanout/fanout_location_runtime.cpp
+  framework/src/runtime/client_server/client_server_reply_queue.cpp
   framework/src/runtime/client_server/raw_client_server_owner.cpp
   framework/src/runtime/client_server/server_owner_registry.cpp
   framework/src/runtime/client_server/client_server_location_runtime.cpp
@@ -2813,6 +2814,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       zlink_framework_service_wire_proto
       zlink_framework_channel_header_proto)
   endforeach()
+  add_zlink_framework_test(
+    test_cpp_framework_client_server_reply_queue
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_reply_queue.cpp
+    "framework-unit;framework-regression;framework-client-server;backpressure")
+  target_use_zlink_gtest_main(test_cpp_framework_client_server_reply_queue)
+  add_zlink_framework_test(
+    test_cpp_framework_client_server_reply_wait
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_reply_wait.cpp
+    "framework-unit;framework-regression;framework-client-server;backpressure")
+  target_use_zlink_gtest_main(test_cpp_framework_client_server_reply_wait)
+  target_include_directories(test_cpp_framework_client_server_reply_wait PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_client_server_reply_wait
+    zlink_framework_service_wire_proto
+    zlink_framework_channel_header_proto)
+  set_tests_properties(test_cpp_framework_client_server_reply_wait PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime
+    TIMEOUT 600)
   zlink_framework_cpp_add_test_program(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
