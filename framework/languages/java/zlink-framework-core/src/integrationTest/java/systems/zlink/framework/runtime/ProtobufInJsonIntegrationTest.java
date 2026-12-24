@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
