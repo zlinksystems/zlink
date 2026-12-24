@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -56,13 +57,15 @@ public sealed partial class ActorManagerProductionTests
                 await repository.ReadAuthorityAsync(key, ct)
             );
             Assert.True(ZLinkActorAuthorityPayloadCodec.IsClosing(closing.Snapshot));
-            Assert.False(destroy.IsCompleted);
+            // The caller observes Closing while the owner still holds the last step.
+            Assert.True(await destroy);
             store.ReleaseDelete.SetResult();
 
             if (failDelete)
             {
-                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => destroy);
-                Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+                await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    ActorDestroyTerminal.WaitAsync(ownerRuntime, actorId)
+                );
                 var remaining = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                     await repository.ReadAuthorityAsync(key, ct)
                 );
@@ -70,7 +73,7 @@ public sealed partial class ActorManagerProductionTests
             }
             else
             {
-                Assert.True(await destroy);
+                await ActorDestroyTerminal.WaitAsync(ownerRuntime, actorId);
                 Assert.IsType<ZLinkAuthorityReadResult.Missing>(
                     await repository.ReadAuthorityAsync(key, ct)
                 );
@@ -187,10 +190,8 @@ public sealed partial class ActorManagerProductionTests
                 .Actor;
             var callerNode = callerRuntime.GetSpotNodeRuntime("objects").Node;
             await WaitUntilAsync(() => callerNode.MeshStatus().AdmittedPeerCount == 1);
-            var destroy = caller
-                .GetRequiredService<IZLinkActorManager>()
-                .DestroyAsync(actor, ct)
-                .AsTask();
+            var actors = caller.GetRequiredService<IZLinkActorManager>();
+            Assert.True(await actors.DestroyAsync(actor, ct));
             await ownerStore.DeleteStarted.Task.WaitAsync(ct);
 
             var closing = Assert
@@ -200,7 +201,6 @@ public sealed partial class ActorManagerProductionTests
                 .Snapshot;
             Assert.Equal(actor.ObjectGeneration, closing.ObjectGeneration);
             Assert.True(ZLinkActorAuthorityPayloadCodec.IsClosing(closing));
-            Assert.False(destroy.IsCompleted);
             var ownerToken = new ZLinkLocationOwnerToken(
                 closing.OwnerId,
                 closing.OwnerLeaseGeneration
@@ -213,7 +213,9 @@ public sealed partial class ActorManagerProductionTests
                 await store.ReadAsync(ZLinkProviderLocationRepository.OwnerKey(closing.OwnerId), ct)
             );
 
-            Assert.True(await destroy);
+            // Every later destroy is accepted already, until the release that it starts has
+            // waited for the ended lease (§6.1) and removed the record.
+            await WaitUntilAsync(async () => !await actors.DestroyAsync(actor, ct));
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(
                 await repository.ReadAuthorityAsync(key, ct)
             );
