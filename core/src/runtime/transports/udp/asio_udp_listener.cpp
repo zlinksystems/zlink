@@ -125,10 +125,6 @@ class udp_stream_engine_t final : public i_engine
     {
         _peer->close ();
         if (_listener._peers[_index] == this) {
-            if (_session) {
-                _session->flush ();
-                _session->clear_transport_connection_id ();
-            }
             emit_disconnected (ZLINK_DISCONNECT_UNKNOWN);
             _listener._peers[_index] = nullptr;
             _listener._server->DisconnectClient (_index);
@@ -139,10 +135,8 @@ class udp_stream_engine_t final : public i_engine
     void disconnected (bool timed_out_)
     {
         _peer->close ();
-        if (_session) {
+        if (_session)
             _session->flush ();
-            _session->clear_transport_connection_id ();
-        }
         emit_disconnected (timed_out_ ? ZLINK_DISCONNECT_TRANSPORT_ERROR
                                      : ZLINK_DISCONNECT_UNKNOWN);
         if (_session) {
@@ -231,6 +225,8 @@ class udp_stream_engine_t final : public i_engine
     {
         blob_t rid;
         if (_session) {
+            // Whoever receives the event must already find this connection closed to sends.
+            _session->clear_transport_connection_id ();
             if (!_session->try_claim_transport_disconnected_event (_endpoint.connection_id))
                 return;
             _session->snapshot_peer_routing_id (&rid);

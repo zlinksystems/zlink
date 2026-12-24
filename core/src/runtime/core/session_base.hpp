@@ -27,7 +27,8 @@ enum accepted_progress_test_stage_t
     accepted_progress_test_hello_before_acquire,
     accepted_progress_test_hello_after_acquire,
     accepted_progress_test_ready_before_release,
-    accepted_progress_test_ready_after_release
+    accepted_progress_test_ready_after_release,
+    accepted_progress_test_disconnect_reported
 };
 
 // The hook runs on the accepted session's I/O thread.

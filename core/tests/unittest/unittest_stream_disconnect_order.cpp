@@ -2,8 +2,10 @@
 
 #include "testutil_unity.hpp"
 
-#include "engine/asio/asio_engine.hpp"
+#include "api/socket/socket_api_internal.hpp"
+#include "core/session_base.hpp"
 #include "protocol/wire.hpp"
+#include "sockets/common/socket_base.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -13,216 +15,249 @@
 namespace
 {
 const int event_timeout_ms = 2000;
-const char initial_payload = 'x';
-const uint32_t frame_magic = 0x5A4C494Eu;
-const size_t frame_count = 64;
-const size_t frame_size = 8;
+const char payload = 'x';
 
 void *monitor = NULL;
 fd_t network_peer = retired_fd;
 
-struct disconnect_pause_gate_t
+// Holds the I/O thread right after it reported a disconnect, before it goes on
+// to tear the connection down.
+struct disconnect_gate_t
 {
     std::mutex mutex;
-    std::condition_variable cv;
-    bool armed = false;
-    bool entered = false;
-    bool release = false;
-    int hit_count = 0;
+    std::condition_variable changed;
+    bool reported;
+    bool released;
 };
 
-void on_engine_disconnected_pause (void *userdata_)
+disconnect_gate_t gate;
+
+void hold_after_disconnect_report (zlink::accepted_progress_test_stage_t stage_,
+                                   zlink::socket_base_t *)
 {
-    disconnect_pause_gate_t *const gate =
-      static_cast<disconnect_pause_gate_t *> (userdata_);
-    std::unique_lock<std::mutex> lock (gate->mutex);
-    if (!gate->armed)
+    if (stage_ != zlink::accepted_progress_test_disconnect_reported)
         return;
-    gate->armed = false;
-    gate->entered = true;
-    ++gate->hit_count;
-    gate->cv.notify_all ();
-    gate->cv.wait_for (lock, std::chrono::milliseconds (event_timeout_ms),
-                       [&] () { return gate->release; });
+    std::unique_lock<std::mutex> lock (gate.mutex);
+    gate.reported = true;
+    gate.changed.notify_all ();
+    gate.changed.wait_for (lock, std::chrono::milliseconds (2 * event_timeout_ms),
+                           [] { return gate.released; });
 }
 
-void *open_stream ()
+bool wait_for_disconnect_report ()
+{
+    std::unique_lock<std::mutex> lock (gate.mutex);
+    return gate.changed.wait_for (lock, std::chrono::milliseconds (event_timeout_ms),
+                                  [] { return gate.reported; });
+}
+
+void release_gate ()
+{
+    std::lock_guard<std::mutex> lock (gate.mutex);
+    gate.released = true;
+    gate.changed.notify_all ();
+}
+
+void *open_stream (zlink_stream_recv_mode_t mode_, char (&endpoint_)[MAX_SOCKET_STRING])
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
-    const zlink_stream_recv_mode_t mode = ZLINK_STREAM_RECV_MODE_RAW;
+    const int linger = 0;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
-      stream, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof (mode)));
+      stream, ZLINK_STREAM_OPT_RECV_MODE, &mode_, sizeof (mode_)));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
       stream, ZLINK_OPT_RCVTIMEO, &event_timeout_ms, sizeof (event_timeout_ms)));
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (stream, ZLINK_OPT_LINGER, &linger, sizeof (linger)));
 
     const zlink_socket_monitor_open_options_t options = {
       ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, 0};
     monitor = zlink_socket_monitor_open (stream, &options);
     TEST_ASSERT_NOT_NULL (monitor);
+
+    bind_loopback_ipv4 (stream, endpoint_, sizeof (endpoint_));
+    network_peer = connect_socket (endpoint_, AF_INET, IPPROTO_TCP);
     return stream;
 }
 
-zlink_socket_monitor_event_t next_event (void *monitor_)
+void send_from_peer (const void *data_, size_t size_)
 {
-    zlink_pollitem_t item = {monitor_, 0, ZLINK_POLLIN, 0};
+    TEST_ASSERT_EQUAL_INT (static_cast<int> (size_),
+                           send (network_peer, static_cast<const char *> (data_),
+                                 static_cast<int> (size_), 0));
+}
+
+void close_peer ()
+{
+    TEST_ASSERT_SUCCESS_RAW_ERRNO (close (network_peer));
+    network_peer = retired_fd;
+}
+
+zlink_socket_monitor_event_t next_event (uint64_t expected_)
+{
+    zlink_pollitem_t item = {monitor, 0, ZLINK_POLLIN, 0};
     TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, event_timeout_ms, NULL));
     zlink_socket_monitor_event_t event = {};
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, zlink_socket_monitor_recv (
-      monitor_, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+      monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+    TEST_ASSERT_EQUAL_UINT64 (expected_, event.event);
     return event;
 }
 
-void assert_send_rid_after_disconnect_rejected ()
+void assert_send_rejected (void *stream_, const zlink_routing_id_t &rid_)
 {
-    void *stream = open_stream ();
-    char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (stream, endpoint, sizeof (endpoint));
-
-    network_peer = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
-    TEST_ASSERT_EQUAL_INT (
-      1, send (network_peer, &initial_payload, sizeof (initial_payload), 0));
-
-    const zlink_routing_id_t *packet_rid = NULL;
-    zlink_msg_t packet;
-    TEST_ASSERT_EQUAL_INT (
-      1, test_recv_single_msg (&packet, stream, 0, NULL, &packet_rid));
-    TEST_ASSERT_NOT_NULL (packet_rid);
-    const zlink_routing_id_t rid = *packet_rid;
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&packet));
-
-    const zlink_socket_monitor_event_t ready = next_event (monitor);
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, ready.event);
-    TEST_ASSERT_EQUAL_UINT64 (1, ready.value);
-    TEST_ASSERT_EQUAL_UINT (rid.size, ready.routing_id.size);
-    TEST_ASSERT_EQUAL_MEMORY (rid.data, ready.routing_id.data, rid.size);
-
-    disconnect_pause_gate_t gate;
-    {
-        std::lock_guard<std::mutex> lock (gate.mutex);
-        gate.armed = true;
-    }
-    zlink::test_set_asio_engine_disconnected_hook (
-      &on_engine_disconnected_pause, &gate);
-
-    TEST_ASSERT_SUCCESS_RAW_ERRNO (close (network_peer));
-    network_peer = retired_fd;
-
-    {
-        std::unique_lock<std::mutex> lock (gate.mutex);
-        TEST_ASSERT_TRUE (gate.cv.wait_for (
-          lock, std::chrono::milliseconds (event_timeout_ms),
-          [&] () { return gate.entered; }));
-    }
-
-    // DISCONNECTED is already queued while the I/O thread is paused right
-    // after emit_disconnected() and before unplug()/engine_error().
-    const zlink_socket_monitor_event_t disconnected = next_event (monitor);
-
     zlink_msg_t reply;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&reply, 1));
     static_cast<char *> (zlink_msg_data (&reply))[0] = 'y';
-    errno = 0;
-    const zlink_submit_result_t send_rc = zlink_send_rid (
-      stream, &rid, &reply, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
-    const int saved_errno = errno;
-    if (send_rc != ZLINK_SUBMIT_OK)
-        (void) zlink_msg_close (&reply);
+    const zlink_submit_result_t result = zlink_send_rid (
+      stream_, &rid_, &reply, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
+    const int send_errno = errno;
+    TEST_ASSERT_EQUAL_INT_MESSAGE (ZLINK_SUBMIT_NOT_CONNECTED, result,
+                                   "a send after DISCONNECTED must be refused");
+    TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, send_errno);
+}
 
-    int hit_count = 0;
-    {
-        std::lock_guard<std::mutex> lock (gate.mutex);
-        gate.release = true;
-        hit_count = gate.hit_count;
-        gate.cv.notify_all ();
-    }
-    zlink::test_set_asio_engine_disconnected_hook (NULL, NULL);
+// The I/O thread stays held between the event and the rest of the teardown
+// while this thread receives the event and sends.
+void assert_send_rejected_on_disconnected (void *stream_,
+                                           const zlink_socket_monitor_event_t &ready_)
+{
+    TEST_ASSERT_TRUE (wait_for_disconnect_report ());
+    const zlink_socket_monitor_event_t disconnected =
+      next_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (ready_.connection_id, disconnected.connection_id);
+    assert_send_rejected (stream_, ready_.routing_id);
+    release_gate ();
+}
 
-    TEST_ASSERT_EQUAL_INT (1, hit_count);
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_DISCONNECTED, disconnected.event);
-    TEST_ASSERT_EQUAL_UINT64 (ready.connection_id, disconnected.connection_id);
-    TEST_ASSERT_EQUAL_INT_MESSAGE (
-      ZLINK_SUBMIT_NOT_CONNECTED, send_rc,
-      "zlink_send_rid must be rejected after DISCONNECTED is observed");
-    TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, saved_errno);
+void test_send_rejected_after_peer_close ()
+{
+    char endpoint[MAX_SOCKET_STRING];
+    void *stream = open_stream (ZLINK_STREAM_RECV_MODE_RAW, endpoint);
+    const zlink_socket_monitor_event_t ready = next_event (ZLINK_EVENT_CONNECTION_READY);
 
-    const zlink_socket_monitor_event_t snapshot = next_event (monitor);
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, snapshot.event);
-    TEST_ASSERT_EQUAL_UINT64 (0, snapshot.value);
-    TEST_ASSERT_EQUAL_UINT32 (0, snapshot.flags);
-
+    zlink::test_set_accepted_progress_hook (&hold_after_disconnect_report);
+    close_peer ();
+    assert_send_rejected_on_disconnected (stream, ready);
     test_context_socket_close_zero_linger (stream);
 }
 
-void test_stream_send_rid_rejected_after_disconnected ()
+void test_send_rejected_after_unbind ()
 {
-    assert_send_rid_after_disconnect_rejected ();
+    char endpoint[MAX_SOCKET_STRING];
+    void *stream = open_stream (ZLINK_STREAM_RECV_MODE_RAW, endpoint);
+    const zlink_socket_monitor_event_t ready = next_event (ZLINK_EVENT_CONNECTION_READY);
+
+    zlink::test_set_accepted_progress_hook (&hold_after_disconnect_report);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_unbind (stream, endpoint));
+    assert_send_rejected_on_disconnected (stream, ready);
+    test_context_socket_close_zero_linger (stream);
 }
 
-void test_stream_messages_before_disconnect_all_delivered ()
+// The socket thread ends the connection here, and the engine follows. Only the
+// first of them may report it.
+void test_invalid_packet_reports_one_disconnect ()
 {
-    void *stream = open_stream ();
     char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (stream, endpoint, sizeof (endpoint));
+    void *stream = open_stream (ZLINK_STREAM_RECV_MODE_PACKET, endpoint);
+    const int64_t limit = 1024;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (stream, ZLINK_OPT_MAXMSGSIZE, &limit, sizeof (limit)));
+    const zlink_socket_monitor_event_t ready = next_event (ZLINK_EVENT_CONNECTION_READY);
+    zlink::test_set_accepted_progress_hook (&hold_after_disconnect_report);
 
-    network_peer = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    // A four-GiB body cannot fit the configured maximum message size.
+    const unsigned char invalid[] = {0, 1, 0xff, 0xff, 0xff, 0xff};
+    send_from_peer (invalid, sizeof (invalid));
+    zlink_msg_t header, body;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&body));
+    const zlink_routing_id_t *rid = NULL;
+    TEST_ASSERT_NOT_EQUAL (ZLINK_RECV_OK, zlink_stream_recv_packet (
+      stream, &rid, &header, &body, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
 
-    std::vector<unsigned char> wire (frame_count * frame_size);
-    for (size_t i = 0; i < frame_count; ++i) {
-        zlink::put_uint32 (&wire[i * frame_size], static_cast<uint32_t> (i));
-        zlink::put_uint32 (&wire[i * frame_size + 4], frame_magic);
-    }
+    const zlink_socket_monitor_event_t disconnected =
+      next_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (ready.connection_id, disconnected.connection_id);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
+                              disconnected.value);
+    assert_send_rejected (stream, ready.routing_id);
 
-    size_t sent = 0;
-    while (sent < wire.size ()) {
-        const int n = send (
-          network_peer, reinterpret_cast<const char *> (&wire[sent]),
-          static_cast<int> (wire.size () - sent), 0);
-        TEST_ASSERT_TRUE (n > 0);
-        sent += static_cast<size_t> (n);
-    }
-    TEST_ASSERT_SUCCESS_RAW_ERRNO (close (network_peer));
-    network_peer = retired_fd;
+    TEST_ASSERT_TRUE (wait_for_disconnect_report ());
+    release_gate ();
+    next_event (ZLINK_EVENT_CONNECTION_READY);
+    zlink_pollitem_t item = {monitor, 0, ZLINK_POLLIN, 0};
+    TEST_ASSERT_EQUAL_INT_MESSAGE (0, zlink_poll (&item, 1, 100, NULL),
+                                   "one connection must report one DISCONNECTED");
+    test_context_socket_close_zero_linger (stream);
+}
 
-    // Wait until DISCONNECTED is emitted (flush -> clear id -> emit).
-    bool saw_disconnected = false;
-    while (!saw_disconnected) {
-        const zlink_socket_monitor_event_t ev = next_event (monitor);
-        if (ev.event == ZLINK_EVENT_DISCONNECTED)
-            saw_disconnected = true;
-    }
+void test_data_received_before_disconnect_is_delivered ()
+{
+    char endpoint[MAX_SOCKET_STRING];
+    void *stream = open_stream (ZLINK_STREAM_RECV_MODE_RAW, endpoint);
+    next_event (ZLINK_EVENT_CONNECTION_READY);
 
-    // All bytes sent before close must still be delivered in order.
+    std::vector<unsigned char> sent (4096);
+    for (size_t i = 0; i < sent.size (); i += 4)
+        zlink::put_uint32 (&sent[i], static_cast<uint32_t> (i));
+    send_from_peer (sent.data (), sent.size ());
+    close_peer ();
+    next_event (ZLINK_EVENT_DISCONNECTED);
+
     std::vector<unsigned char> received;
-    received.reserve (wire.size ());
-    while (received.size () < wire.size ()) {
+    while (received.size () < sent.size ()) {
         zlink_msg_t part;
-        const int rc = test_recv_single_msg (&part, stream, 0, NULL, NULL);
-        TEST_ASSERT_TRUE (rc > 0);
+        TEST_ASSERT_GREATER_THAN (0, test_recv_single_msg (&part, stream, 0, NULL, NULL));
         const unsigned char *data =
           static_cast<const unsigned char *> (zlink_msg_data (&part));
-        const size_t size = zlink_msg_size (&part);
-        received.insert (received.end (), data, data + size);
+        received.insert (received.end (), data, data + zlink_msg_size (&part));
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&part));
     }
+    TEST_ASSERT_EQUAL_UINT (sent.size (), received.size ());
+    TEST_ASSERT_EQUAL_MEMORY (sent.data (), received.data (), sent.size ());
+    test_context_socket_close_zero_linger (stream);
+}
 
-    TEST_ASSERT_EQUAL_UINT (wire.size (), received.size ());
-    TEST_ASSERT_EQUAL_MEMORY (wire.data (), received.data (), wire.size ());
+// Many of these connections end before the socket thread attaches them, so
+// their ready entry is recorded after the engine reported the disconnect.
+void test_ready_count_returns_to_zero_after_short_connections ()
+{
+    char endpoint[MAX_SOCKET_STRING];
+    void *stream = open_stream (ZLINK_STREAM_RECV_MODE_RAW, endpoint);
+    close_peer ();
+    for (int i = 0; i < 300; ++i) {
+        network_peer = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+        close_peer ();
+    }
+
+    // The event sequence ends when every connection is gone.
+    zlink_pollitem_t item = {monitor, 0, ZLINK_POLLIN, 0};
+    while (zlink_poll (&item, 1, 300, NULL) == 1) {
+        zlink_socket_monitor_event_t event = {};
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, zlink_socket_monitor_recv (
+          monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+    }
+    TEST_ASSERT_EQUAL_UINT32 (
+      0, as_socket_handle (stream).socket->test_monitor_ready_count ());
     test_context_socket_close_zero_linger (stream);
 }
 }
 
 void setUp ()
 {
+    gate.reported = false;
+    gate.released = false;
     setup_test_context ();
 }
 
 void tearDown ()
 {
-    zlink::test_set_asio_engine_disconnected_hook (NULL, NULL);
-    if (network_peer != retired_fd) {
-        close (network_peer);
-        network_peer = retired_fd;
-    }
+    zlink::test_set_accepted_progress_hook (NULL);
+    release_gate ();
+    if (network_peer != retired_fd)
+        close_peer ();
     if (monitor)
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
     teardown_test_context ();
@@ -232,7 +267,10 @@ int main ()
 {
     setup_test_environment ();
     UNITY_BEGIN ();
-    RUN_TEST (test_stream_send_rid_rejected_after_disconnected);
-    RUN_TEST (test_stream_messages_before_disconnect_all_delivered);
+    RUN_TEST (test_send_rejected_after_peer_close);
+    RUN_TEST (test_send_rejected_after_unbind);
+    RUN_TEST (test_invalid_packet_reports_one_disconnect);
+    RUN_TEST (test_data_received_before_disconnect_is_delivered);
+    RUN_TEST (test_ready_count_returns_to_zero_after_short_connections);
     return UNITY_END ();
 }

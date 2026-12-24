@@ -343,12 +343,6 @@ class asio_engine_t : public i_engine
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_engine_t)
 };
-
-#ifdef ZLINK_BUILD_TESTS
-typedef void (*asio_engine_disconnected_test_hook_fn) (void *userdata_);
-void test_set_asio_engine_disconnected_hook (
-  asio_engine_disconnected_test_hook_fn hook_, void *userdata_);
-#endif
 } // namespace zlink
 
 #endif // ZLINK_IOTHREAD_POLLER_USE_ASIO
