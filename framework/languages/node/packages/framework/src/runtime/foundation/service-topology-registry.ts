@@ -405,7 +405,8 @@ export class ServiceTopologyRegistry {
     return descriptor?.objectRole === 'client';
   }
 
-  private knownPeerDescriptor(nodeRoutingId: string): ServiceNodeDescriptor | undefined {
+  /** The last descriptor received from this RID, borrowed for a synchronous read. */
+  knownPeerDescriptor(nodeRoutingId: string): ServiceNodeDescriptor | undefined {
     const admitted = this.peersByRid.get(nodeRoutingId)?.descriptor;
     return (
       admitted ??
