@@ -269,6 +269,44 @@ void test_envelope_round_trip (test_context_t &test)
                     && aggregate_envelope->saved_work.size () == 1
                     && aggregate_envelope->saved_work.front ().participant_id == 2,
                   "participant ids must follow the sorted authority-key inventory");
+    auto actor_with_work = actor;
+    actor_with_work.pending_application = queued.pending_application;
+    std::uint32_t both_crc = 0;
+    const auto both_bytes = maintenance_runtime_t::encode_envelope ({queued, actor_with_work},
+                                                                    relocation, 1, {}, &both_crc);
+    const auto both_envelope = read_stream (both_bytes, both_bytes.size (), both_crc);
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> numbered;
+    if (both_envelope)
+        for (const auto &work : both_envelope->saved_work)
+            numbered.emplace_back (work.participant_id, work.order);
+    test.require (numbered
+                    == std::vector<std::pair<std::uint64_t, std::uint64_t>>{{1, 1},
+                                                                            {1, 2},
+                                                                            {1, 3},
+                                                                            {1, 4},
+                                                                            {2, 1},
+                                                                            {2, 2},
+                                                                            {2, 3},
+                                                                            {2, 4}},
+                  "each participant must number its own saved work from one");
+    // Relocation flow §5.3: the saved records of a unit have no limit of their own.
+    auto long_queue = queued;
+    long_queue.pending_application.clear ();
+    constexpr std::uint64_t long_queue_size = 5000;
+    for (std::uint64_t item = 1; item <= long_queue_size; ++item) {
+        auto record = admitted;
+        record.operation = {1, item};
+        record.reply_route_id = item;
+        long_queue.pending_application.push_back (
+          {0, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (record)});
+    }
+    std::uint32_t long_crc = 0;
+    const auto long_bytes =
+      maintenance_runtime_t::encode_envelope ({long_queue}, relocation, 1, {}, &long_crc);
+    const auto long_envelope = read_stream (long_bytes, long_bytes.size (), long_crc);
+    test.require (long_envelope && long_envelope->saved_work.size () == long_queue_size
+                    && long_envelope->saved_work.back ().order == long_queue_size,
+                  "a long source queue must be saved whole");
     const relocation_session_binding_t binding{{actor.owner.key, actor.owner.object_generation},
                                                {0, {'s'}, 7, "session-owner", 9, {'r'}, 11}};
     std::uint32_t bound_crc = 0;
