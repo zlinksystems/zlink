@@ -127,8 +127,28 @@ application traffic flows.
 seconds.** A record is a probe or ACK, a request, reply, or error reply, or a regular
 application message, and a record received on either lane of the pair counts.
 The framework resets the deadline when it actually receives the record; a record left unread
-under receive-flow `PAUSED` doesn't reset it. So while application backpressure keeps one
-lane unread, other receipts that keep arriving prevent closing a healthy peer.
+doesn't reset it.
+
+<a id="receive-wait-deadline"></a>
+**The deadline stops while this host can't get a permit and doesn't read.** When
+[job memory or the combined number reaches its limit](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory),
+the host itself stops reading, and probes and ACKs pile up on the same connection too. That silence says
+nothing about the peer.
+
+- Each target stops separately. A RouteMesh peer stops only when no lane of its pair can be read, and a Classic
+  fanout publisher only when its SUB socket can't be read. When a permit is granted at once, nothing stopped.
+- The stop ends **when the host first gets to read that target** after it resumes: a readable lane of that pair for
+  RouteMesh, and the SUB socket of that publisher for fanout. Reading another target, or reaching the cap of a
+  receive rotation, is not that target's turn. If the host receives a record on that turn, it resets the deadline to
+  15 seconds. If there is nothing, it continues with the time that was left before the stop. Repeated stops add no
+  time, so a peer that doesn't respond is closed in the end.
+- It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
+  the same rule to its own receiving.
+- A disconnect event and a change of the selected route are handled at once even while stopped.
+
+The 15-second receive deadlines for RouteMesh peers and Classic fanout publishers in this document are all measured
+by this rule. It doesn't apply to the TCP values of Core ([§3.1](#31-clientserver-uses-cores-connection-management)).
+
 
 | Input received | Effect on the current connection |
 |---|---|
@@ -244,14 +264,15 @@ of the following.
 Afterward, it updates the last-receive time whenever it receives either. If nothing is
 received for 15 seconds, only that publisher is switched to not-ready and its dedicated
 socket is closed. It reconnects with a new socket per the current connection configuration.
+These 15 seconds also stop while the host can't get a permit and doesn't read ([§3](#receive-wait-deadline)),
+because a new socket would lose the records that had already arrived at the old one.
 
 Since the beacon uses the same PUB socket as application records, it also follows that
 socket's Classic fanout loss rule
 ([Channel messaging](02-channel-messaging.en.md)). By default, a beacon published while a
-subscriber's receive queue is full is dropped and doesn't arrive again later. So if a host
-stays saturated for more than 15 seconds while fanout application traffic keeps filling the
-queue, that publisher becomes not-ready. This determination isn't a false positive — during
-that time the subscriber genuinely can't process application records.
+subscriber's receive queue is full is dropped and doesn't arrive again later. When the host
+receives a record that was left in the queue while it had stopped reading, 15 seconds are measured anew from
+that moment. When no record was left, the remaining time continues.
 
 On a socket where the publisher has enabled `NoDrop`, if even one pipe matching the beacon
 topic isn't ready during a beacon cycle, that beacon isn't delivered to any subscriber. A
@@ -317,7 +338,7 @@ confirmed.
   disconnect event is a trigger to query the snapshot again, and the decision uses the selected-route
   condition below.
 - The RouteMesh peer deadline was exceeded.
-- A fanout publisher sent no record for 15 seconds.
+- No record was received from a fanout publisher for 15 seconds.
 - Identity, [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation) (which
   distinguishes different process runs using the same RID), or security verification failed.
 - Core's selected route disappeared or changed to a new route generation. The new route goes
@@ -474,6 +495,11 @@ contract test.
 - In RouteMesh, even while one node's Application connection is `PAUSED`, both nodes keep
   the connection as long as that node receives replies on the pair's Completion connection,
   the peer receives that node's requests, and each receive interval stays under 15 seconds.
+- When handlers are held so that job memory stays at its limit for 20 seconds and are then released, the
+  RouteMesh connection isn't closed meanwhile and every waiting record is processed once. If the peer
+  process ends while the limit holds, the peer is removed at once by the disconnect event. A peer that stopped
+  responding is closed once the time during which it could be read adds up to 15 seconds, even if the limit is
+  reached and released every 10 seconds.
 
 **ClientServer**
 
@@ -487,6 +513,8 @@ contract test.
 
 **Fanout**
 
+- When the combined number is held at its limit for 20 seconds and then released, no new SUB socket is made
+  meanwhile and every record that had arrived is received.
 - Uses a dedicated SUB socket per publisher. Only becomes ready after the first normal
   application record or beacon.
 - The beacon uses the precise topic/payload/2-frame format, and doesn't build ACK, application

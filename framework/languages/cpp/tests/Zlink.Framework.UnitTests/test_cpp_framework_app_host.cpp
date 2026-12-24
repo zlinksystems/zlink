@@ -21,12 +21,14 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -216,6 +218,23 @@ wait_for_http_listener (zlink::framework::app_t &app, const std::string &configu
     }
     provider.close ();
     return std::nullopt;
+}
+
+bool verify_moved_app_route_client_factory ()
+{
+    alignas (zlink::framework::app_t) unsigned char storage[sizeof (zlink::framework::app_t)]{};
+    auto *original = new (storage) zlink::framework::app_t ();
+    original->add_zlink_framework ();
+    auto moved = std::move (*original);
+    original->~app_t ();
+    // Overwrite the moved-from object so a factory capturing `this` dereferences
+    // an invalid _state pointer on every platform.
+    std::memset (storage, 0xA5, sizeof (storage));
+    auto provider = moved.advanced ().services ().build_provider ();
+    auto &route_client = provider.get_required<zlink::framework::route_client_t> ();
+    (void) route_client;
+    provider.close ();
+    return true;
 }
 
 bool verify_http_listener_statuses ()
@@ -2724,6 +2743,9 @@ int main (int test_argc, char **test_argv)
     if (!verify_source_waiter_host_ownership () || !verify_source_waiter_host_ownership (true)
         || !verify_source_waiter_host_ownership (false, true))
         return 77;
+    trace.phase = "moved app route client factory";
+    if (!verify_moved_app_route_client_factory ())
+        return 78;
     trace.success = true;
     return 0;
 }
