@@ -1,0 +1,21 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -1975,6 +1975,9 @@ serial_execution_queue_t::take_application_suffix (
+               }
+               for (const auto &actor : actors)
+                   actor->import_publications ();
++              std::lock_guard lock (_mutex);
++              if (holds_bound_application_locked ())
++                  return suffix;
+           }
+           const auto collect = [&] (work_item_t &item) {
+               const auto bytes = item.byte_cost;
+@@ -1996,8 +1999,6 @@ serial_execution_queue_t::take_application_suffix (
+               std::unique_lock lock (_mutex, std::defer_lock);
+               if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
+                   lock.lock ();
+-              if (binding && holds_bound_application_locked ())
+-                  return false;
+               // The gate's seal stops the Actors that share it.
+               if (binding && !shared_spot_gate ())
+                   std::atomic_store (&_relocation_seal, binding);

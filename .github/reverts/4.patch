@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -3284,7 +3284,7 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
+     // The caller holds this queue's mutex, which every change of its own seal takes. Work
+     // returned to a sealed queue arrives as its record; no other work goes ahead of it.
+     if (options.lane == serial_work_lane_t::application && starting
+-        && (execution_paused () || (_relocation_seal && !options.application_record)))
++        && (execution_paused () || (_relocation_seal && (options.withdraw || options.relocatable))))
+         return false;
+     if (starting) {
+         starting->withdraw = std::move (options.withdraw);

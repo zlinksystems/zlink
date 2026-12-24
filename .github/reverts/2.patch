@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+@@ -1580,8 +1580,6 @@ task_t<bool> public_host_runtime_t::cut_relocation_source (
+     bool complete = taken && (!gate || gate->relocation_sealed ());
+     if (taken) {
+         // A publish on its way from the mailbox to the queue precedes the originals taken here.
+-        for (auto &handover : handovers)
+-            co_await handover;
+         // Originals accepted before the cut enter their source FIFOs in mailbox order, ahead of
+         // the ingress held after it; each keeps its reply route and mailbox credit.
+         for (std::size_t index = 0; index != participants.size (); ++index)

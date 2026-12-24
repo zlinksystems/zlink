@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
+@@ -171,6 +171,7 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
+         }
+         catch (...) {
+             cut_error = std::current_exception ();
++            exported.clear ();
+         }
+         // Whatever left a queue is in its source FIFO before the attempt goes on or aborts.
+         for (std::size_t index = 0; index != exported.size (); ++index)

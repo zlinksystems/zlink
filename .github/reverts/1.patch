@@ -1,0 +1,15 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -3823,7 +3823,11 @@ void serial_execution_queue_t::drain_loop ()
+             _draining = true;
+             return;
+         }
+-        auto next = take_next_locked ();
++        std::optional<work_item_t> next;
++        if (has_ready_locked ()) {
++            // The answer may have changed since the question.
++            next.emplace (std::move (*take_next_locked ()));
++        }
+         if (!next) {
+             _draining = false;
+             _claim_started_at.reset ();

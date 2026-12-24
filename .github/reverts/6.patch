@@ -1,0 +1,12 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp
+@@ -551,8 +551,7 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover
+     }
+     const auto fence = source_fence (*state);
+     const bool cancelled = co_await _authority->cancel_source_capture (state->source, fence);
+-    if (!cancelled
+-        || (!before_ready && !_authority->owner_lease_live (fence.source_owner).value_or (false))) {
++    if (!cancelled) {
+         std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
+         for (const auto &sealed : state->seal_attempt.seal.participants)
+             participants.push_back (sealed.owner);
