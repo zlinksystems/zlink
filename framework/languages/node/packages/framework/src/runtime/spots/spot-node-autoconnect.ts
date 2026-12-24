@@ -138,6 +138,12 @@ function meshDescriptorPeerResolver(
           generation: descriptor.lifecycleGeneration,
           updatedAt: descriptor.updatedAt,
           metadata: {
+            monitoringState:
+              descriptor.state === ZLinkFrameworkRuntimeState.Relocating ||
+              descriptor.state === ZLinkFrameworkRuntimeState.Relocated ||
+              descriptor.state === ZLinkFrameworkRuntimeState.Draining
+                ? 'draining'
+                : 'serving',
             objectRole: descriptor.objectRole,
             hasRouteMeshServerChannel: String(Object.keys(descriptor.channelWeights).length > 0),
             descriptorRevision: descriptor.descriptorRevision.toString(),
@@ -240,6 +246,7 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
         nodeRoutingId: String(target.nodeRid),
         endpoint: target.endpoint,
         securityIdentity: toAdmissionSecurityIdentity(target.metadata?.securityIdentity),
+        monitoringState: target.metadata?.monitoringState,
         lifecycleGeneration: target.lifecycleGeneration
       });
     }
