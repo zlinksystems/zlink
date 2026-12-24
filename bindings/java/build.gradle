@@ -271,6 +271,7 @@ tasks.register('prepareZlinkNativeResources') {
                 if (approved != null && (approved.version != '1.34.0'
                     || approved.provenanceSha256 != sha256(manifest)
                     || approved.runtime.sha256 != sha256(carried[0])
+                    || (soname && approved.runtime.soname != soname)
                     || metadata.abiMajor != 0)) {
                     throw new GradleException(
                         "Core package no longer matches its approved exact provenance: ${prefix}")
