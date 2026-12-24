@@ -500,6 +500,7 @@ internal sealed class ZLinkActorDispatchRouter(
         bool callerOwnsDispatchTurn = false
     )
     {
+        await Zlink.Framework.Runtime.Diagnostics.DrepHook.At("hold:turn").ConfigureAwait(false);
         var placement = await state
             .ExecuteLockedAsync(() => state.SelectPlacementLocked(false), cancellationToken)
             .ConfigureAwait(false);
