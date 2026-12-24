@@ -1,46 +1,254 @@
-name: Framework STREAM kind 6 cross-language
+name: Cross-language stages (temporary)
 
+# 임시 workflow다. main에 합치지 않는다. workflow_dispatch는 main에 있는 파일 이름만 받으므로
+# 이 가지에서만 framework-kind6-cross-language.yml의 내용을 바꿔 쓴다.
+#
+# 알아내려는 것: 어느 workflow에도 없는 C++ 언어 사이 시험(run_cross_language_smoke.sh의 모든 stage)과
+# java-cross가 hosted 기계에서 얼마나 걸리고, 지금 통과하는가. 실패는 고치지 않고 적기만 한다.
+#
+#   build   C++만 만든다. Core, C++ binding, 언어 사이 host와 join-completion-owner가 쓰는 시험 하나
+#   stages  Java·.NET·Node를 준비하고 stage를 하나씩 돌린다. 이 job만 다시 띄울 수 있다
+#
+# stage의 목록은 .github/xlang-probe/stages.sh가 스크립트에서 뽑는다.
 on:
   workflow_dispatch:
-    inputs:
-      main_sha:
-        description: Commit SHA to test (defaults to the selected ref)
-        type: string
-        required: false
-      cell:
-        description: Optional server/connector/transport cell (for example dotnet/dotnet/tcp)
-        type: string
-        required: false
-      build_only:
-        description: Build the selected drivers without running the cells
-        type: boolean
-        default: false
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: cross-language-stages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
+  # hosted 기계는 4 core, 16 GB다. framework-cpp.yml의 hosted 값과 같다(#5177).
+  BUILD_PARALLEL: "2"
+  CPP_BUILD_DIR: ${{ github.workspace }}/framework/languages/cpp/build/linux-ninja-release
 
 jobs:
-  kind6:
+  build:
+    name: Build C++
     runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      core-prefix: ${{ steps.core.outputs.prefix }}
+      cpp-seconds: ${{ steps.cpp.outputs.seconds }}
+      total-seconds: ${{ steps.pack.outputs.total }}
     env:
-      APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
-      XLANG_BROWSER_INSTALL_SCRIPT: browser:install:ci
-      BUILD_PARALLEL: "2"
+      # framework-cpp.yml과 같은 값이라야 main이 저장한 sccache가 맞는다.
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
+      SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_GHA_ENABLED: "false"
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
     steps:
-      # The runner context is not available in job-level env.
-      - name: Select the output directory
-        run: echo "XLANG_OUTPUT_DIR=${RUNNER_TEMP}/kind6" >> "$GITHUB_ENV"
+      - name: Start the clock
+        run: |
+          echo "JOB_STARTED=$(date +%s)" >> "${GITHUB_ENV}"
+          df -h /
 
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch the zlink-wire generated module
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Cache apt packages
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.APT_CACHE_DIR }}
+          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
+          save: 'false'
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p "${APT_CACHE_DIR}"
+          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get -o DPkg::Lock::Timeout=600 update
+          sudo apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+            install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
+
+      - name: Resolve the runner vcpkg
+        id: vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+
+      - name: Cache Framework C++ vcpkg dependencies
+        id: linux-vcpkg-cache
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLED_DIR }}
+            ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: ${{ steps.vcpkg.outputs.cache-key }}
+          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+          save: 'false'
+
+      - name: Install Framework C++ vcpkg dependencies
+        if: ${{ steps.linux-vcpkg-cache.outputs.cache-hit != 'true' }}
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
+
+      - name: Verify vcpkg versions against the manifest and Conan locks
+        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
+
+      # 네 언어가 같은 Core를 쓴다. main의 Core는 게시된 같은 번호의 Core보다 앞서 있어 checkout에서 만든다.
+      - name: Build the checkout Core package
+        id: core
+        env:
+          ZLINK_CORE_CACHE_DIR: ${{ github.workspace }}/.artifacts/core-checkout
+        run: |
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          core_build="${RUNNER_TEMP}/framework-cpp-core-build"
+          cmake -S core -B "${core_build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}" \
+            -DENABLE_LTO=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build "${core_build}" --parallel "${BUILD_PARALLEL}" --target install
+          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
+          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
+          # Java, .NET, Node 패키지는 출처 기록이 있는 prefix를 받는다(build-xlang.sh의 common 단계와 같다).
+          prefix="$(bash scripts/gate/materialize-local-core-prefix.sh "${core_build}")"
+          echo "prefix=${prefix}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build the checkout C++ binding package
+        env:
+          ZLINK_BINDING_BUILD_JOBS: "2"
+        run: bash scripts/ci/framework-cpp-build-binding.sh
+
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
+          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.22.0
+
+      - name: Read the Framework C++ compiler outputs saved by main
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache022-v1-
+          save: 'false'
+
+      # framework-cpp-configure-build.sh와 같은 설정에 언어 사이 host만 켠다. 그 스크립트는 시험을 전부 빌드한다.
+      - name: Build the cross-language host and the join completion test
+        id: cpp
+        working-directory: framework/languages/cpp
+        run: |
+          set -euo pipefail
+          started="$(date +%s)"
+          cmake --preset linux-ninja-release \
+            "-DVCPKG_MANIFEST_FEATURES=etcd;postgresql" \
+            -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
+            -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
+            -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/framework/languages/cpp/cmake/vcpkg-triplets" \
+            -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
+            -DZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL=ON \
+            -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
+            -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
+            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=ON
+          cmake --build "${CPP_BUILD_DIR}" --parallel "${BUILD_PARALLEL}" \
+            --target zlink_cpp_cross_language_host
+          sccache --show-stats
+          echo "seconds=$(( $(date +%s) - started ))" >> "${GITHUB_OUTPUT}"
+
+      # host는 이 경로들을 RPATH로 가리킨다. 두 job의 checkout 경로가 같으므로 그 자리에 다시 푼다.
+      # join-completion-owner가 cmake --build를 부르므로 목적 파일과 vcpkg 라이브러리도 함께 보낸다.
+      - name: Pack the C++ tree
+        id: pack
+        run: |
+          set -euo pipefail
+          tar --format=posix --zstd -cf "${RUNNER_TEMP}/cpp-tree.tar.zst" \
+            "${CPP_BUILD_DIR#"${GITHUB_WORKSPACE}"/}" \
+            .artifacts/framework-cpp-ci/install \
+            .artifacts/core-checkout \
+            .cache/framework-cpp/vcpkg-installed
+          ls -lh "${RUNNER_TEMP}/cpp-tree.tar.zst"
+          df -h /
+          echo "total=$(( $(date +%s) - JOB_STARTED ))" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the C++ tree
+        uses: actions/upload-artifact@v6
+        with:
+          name: cross-language-cpp-tree
+          path: ${{ runner.temp }}/cpp-tree.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  stages:
+    name: ${{ matrix.group }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: owner-cpp, only: 'actor-destroy-(dotnet|java|node)-cpp' }
+          - { group: from-cpp, only: 'actor-destroy-cpp-.*' }
+          - { group: no-cpp, only: 'actor-destroy-(dotnet|java|node)-(dotnet|java|node)' }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/framework/languages/node/.cache/ms-playwright
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # cross-language-e2e.sh와 같다. build server가 stage 사이에 남지 않게 한다.
+      UseSharedCompilation: "false"
+      MSBUILDDISABLENODEREUSE: "1"
+      XLANG_STAGE_SECONDS: "600"
+      XLANG_ONLY: ${{ matrix.only }}
+      # job의 시간 제한보다 먼저 멈춰 표와 로그를 남긴다.
+      XLANG_BUDGET_SECONDS: "17400"
+      XLANG_BUILD_SECONDS: ${{ needs.build.outputs.total-seconds }}
+      XLANG_CPP_SECONDS: ${{ needs.build.outputs.cpp-seconds }}
+    steps:
+      # The runner context is not available in job-level env.
+      - name: Start the clock and select the output directory
+        run: |
+          echo "JOB_STARTED=$(date +%s)" >> "${GITHUB_ENV}"
+          echo "XLANG_OUTPUT_DIR=${RUNNER_TEMP}/xlang" >> "${GITHUB_ENV}"
+          echo "GRADLE_USER_HOME=${RUNNER_TEMP}/framework-java-gradle" >> "${GITHUB_ENV}"
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # 빌드 전에 목록이 뽑히는지 먼저 본다. 스크립트가 바뀌어 못 뽑으면 여기서 끝난다.
+      - name: List the stages
+        run: bash .github/xlang-probe/stages.sh list
+
+      - name: Fetch the zlink-wire generated module
+        run: bash scripts/wire/fetch-wire.sh
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: |
-            8.0.x
-            10.0.x
+          dotnet-version: 8.0.x
 
       - uses: actions/setup-java@v5
         with:
@@ -52,61 +260,159 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
+      - name: Cache Gradle dependencies and wrapper
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v2
+          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+          save: 'false'
+
       - name: Cache apt packages
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.APT_CACHE_DIR }}
           key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
+          save: 'false'
 
-      - name: Install Linux build dependencies
+      # redis-server가 있으면 스크립트가 stage마다 자기 Redis를 프로세스로 띄운다. 없으면 Docker를 쓰는데,
+      # 첫 stage가 20초 안에 image까지 받아야 한다. Node smoke는 자기 Redis를 늘 Docker로 띄운다.
+      - name: Install system dependencies and Redis
         run: |
+          set -euo pipefail
           mkdir -p "${APT_CACHE_DIR}"
           sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
-          { grep -l -r packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
+          bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get -o DPkg::Lock::Timeout=600 update
-          sudo apt-get -o DPkg::Lock::Timeout=600 \
-            -o Dir::Cache::archives="${APT_CACHE_DIR}" \
-            -o APT::Keep-Downloaded-Packages=true \
-            -o Binary::apt::APT::Keep-Downloaded-Packages=true \
-            install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev ripgrep
+          sudo apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+            install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev redis-server
+          sudo chown -R "${USER}" "${APT_CACHE_DIR}"  # the post steps hash the workspace again
+          redis-server --version
+          docker pull "$(sed -nE "s/^ *'(redis:[^']+)'.*/\1/p" framework/languages/node/cross-language/node_dotnet_smoke.js | head -n 1)"
 
-      - name: Resolve the runner vcpkg
-        id: vcpkg
-        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+      - name: Download the C++ tree
+        uses: actions/download-artifact@v7
+        with:
+          name: cross-language-cpp-tree
+          path: ${{ runner.temp }}/cpp-tree
 
-      - name: Cache Framework C++ vcpkg archives
+      - name: Unpack the C++ tree
+        run: |
+          set -euo pipefail
+          tar --zstd -xf "${RUNNER_TEMP}/cpp-tree/cpp-tree.tar.zst"
+          rm "${RUNNER_TEMP}/cpp-tree/cpp-tree.tar.zst"
+          test -x "${CPP_BUILD_DIR}/zlink_cpp_cross_language_host"
+          test -d "${{ needs.build.outputs.core-prefix }}"
+          df -h /
+
+      - name: Build the Java binding and install the Java host
+        env:
+          CORE_PREFIX: ${{ needs.build.outputs.core-prefix }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
+          bash scripts/local-package/java/build-wsl.sh --core-prefix "${CORE_PREFIX}"
+          cd framework/languages/java
+          ./gradlew --no-daemon -p cross-language :Host:installDist
+
+      - name: Pack the .NET binding
+        env:
+          CORE_PREFIX: ${{ needs.build.outputs.core-prefix }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/framework-node-cross-dotnet.sh \
+            "$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)" "${CORE_PREFIX}"
+
+      # 같은 번호의 패키지가 nuget.org에도 있을 수 있다. 둘 다 이 checkout에서 만든 것만 받게 한다.
+      # MSBuild는 환경 변수를 속성으로 읽으므로 stage 안의 dotnet run과 dotnet test도 이 설정을 쓴다.
+      - name: Build the .NET test host
+        env:
+          CORE_PREFIX: ${{ needs.build.outputs.core-prefix }}
+        run: |
+          set -euo pipefail
+          export RestoreConfigFile="${RUNNER_TEMP}/NuGet.xlang.config"
+          cat > "${RestoreConfigFile}" <<XML
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="xlang-local" value="${ZLINK_LOCAL_PACKAGE_ROOT}/nuget" />
+            </packageSources>
+            <packageSourceMapping>
+              <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+              <packageSource key="xlang-local"><package pattern="Zlink" /><package pattern="Zlink.HttpClient" /></packageSource>
+            </packageSourceMapping>
+          </configuration>
+          XML
+          echo "RestoreConfigFile=${RestoreConfigFile}" >> "${GITHUB_ENV}"
+          host=framework/languages/dotnet/cross-language/Zlink.Framework.TestHost
+          dotnet build "${host}/Zlink.Framework.TestHost.csproj" --framework net8.0
+          cmp "${CORE_PREFIX}/lib/libzlink.so.0" \
+            "${host}/bin/Debug/net8.0/runtimes/linux-x64/native/libzlink.so.0"
+
+      - name: Build the checkout Node binding package
+        uses: ./.github/actions/node-binding-package
+        env:
+          ZLINK_CORE_SOURCE: release
+          ZLINK_CORE_PACKAGE_PREFIX: ${{ needs.build.outputs.core-prefix }}
+        with:
+          core-prefix: ${{ needs.build.outputs.core-prefix }}
+
+      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
+        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
+
+      - name: Install and build the Node framework workspace
+        working-directory: framework/languages/node
+        run: |
+          bash ../../../scripts/ci/framework-node-cross-install.sh \
+            "$(sed -n 's/^ZLINK_BINDING_VERSION=//p' ../../../bindings/node/VERSION)"
+
+      - name: Cache Chromium for browser connector E2E
         uses: ./.github/actions/main-cache
         with:
-          path: ${{ env.VCPKG_ARCHIVE_DIR }}
-          key: framework-kind6-vcpkg-${{ steps.vcpkg.outputs.cache-key }}
-          restore-keys: |
-            framework-kind6-vcpkg-${{ steps.vcpkg.outputs.restore-key }}
-            framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
+          save: 'false'
 
-      - name: Run kind 6 matrix
-        env:
-          MAIN_SHA: ${{ inputs.main_sha || github.sha }}
-          XLANG_CELL: ${{ inputs.cell }}
-          XLANG_BUILD_ONLY: ${{ inputs.build_only }}
-        shell: bash
+      - name: Install Chromium and Linux dependencies
+        working-directory: framework/languages/node
+        run: npm run browser:install:ci
+
+      # checkout한 파일이 목적 파일보다 새것이면 join-completion-owner의 cmake --build가 전부 다시 컴파일한다.
+      - name: Keep the unpacked C++ build up to date
         run: |
-          git rev-parse HEAD
-          export VCPKG_DEFAULT_BINARY_CACHE="$VCPKG_ARCHIVE_DIR"
-          args=()
-          if [[ -n "$XLANG_CELL" ]]; then args+=(--cell "$XLANG_CELL"); fi
-          if [[ "$XLANG_BUILD_ONLY" == true ]]; then args+=(--build-only); fi
-          bash framework/languages/cpp/cross-language/run-xlang.sh \
-            "$MAIN_SHA" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          test -x "${CPP_BUILD_DIR}/zlink_cpp_cross_language_host"
+          df -h /
+          echo "XLANG_PREPARE_SECONDS=$(( $(date +%s) - JOB_STARTED ))" >> "${GITHUB_ENV}"
 
-      - name: Upload kind 6 evidence
-        if: always()
+      # 실패는 요약 단계가 판정한다.
+      - name: Run the stages
+        env:
+          ZLINK_CPP_BUILD_DIR: ${{ env.CPP_BUILD_DIR }}
+        run: bash .github/xlang-probe/stages.sh run "${XLANG_OUTPUT_DIR}"
+
+      - name: Summarize the stages
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          bash .github/xlang-probe/stages.sh summary "${XLANG_OUTPUT_DIR}" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      # 파일 이름의 제한과 남은 socket을 피하려고 한 파일로 묶는다.
+      - name: Pack the logs
+        if: ${{ always() }}
+        run: |
+          mkdir -p "${XLANG_OUTPUT_DIR}"
+          tar -czf "${RUNNER_TEMP}/cross-language-logs.tar.gz" -C "${XLANG_OUTPUT_DIR}" .
+          df -h /
+
+      - name: Upload the logs
+        if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: framework-kind6-evidence
-          path: |
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/build-*.log
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/*.log
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/write.trace
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/server.bin
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/evidence.json
-            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/verdict.txt
+          name: cross-language-logs-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cross-language-logs.tar.gz
+          retention-days: 14
