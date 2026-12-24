@@ -41,7 +41,6 @@ runtime이 진행 중인 relocation을 자동으로 이어받는 기능은 제�
 | Target runtime | Temporary queue를 먼저 준비하고 object를 생성·복원한다. boundary 전 relay batch와 cutover를 검증한 뒤에만 Location Store CAS를 실행하고, 성공한 경우에만 target queue를 연다. Bound Actor라면 그 뒤 Session owner에 target route 적용과 seal 해제를 알린다. |
 | Session owner | Bound Actor의 physical Session을 유지한다. 이 handoff에서 요청받는 역할은 §7이 정의하며, 실제 처리는 [Session과 Actor binding 「8」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 소유한다. |
 | Location Store | 현재 owner, object generation과 membership을 보관한다. 예상한 source 값이 그대로일 때만 target이 요청한 값을 한 번에 반영한다. |
-| [Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store) | Actor·Spot relocation의 state·기존 작업·timer handoff payload는 보관하지 않는다. Instance Spot cold activation의 최초 message·생성 정보와, relocation 뒤 완료되는 pending request의 reply payload·terminal 결과만 보관한다. Owner를 결정하지 않는다. |
 | Transport | Authenticated peer, node 실행 세대와 frame 형식을 확인한다. 같은 TCP connection으로 보낸 relay와 전환 경계의 순서를 유지한다. |
 
 한 주체가 다른 주체의 결정을 반복해서 검증하지 않는다. Transport의 peer 검증, target의
@@ -339,7 +338,7 @@ callback이 같은 배타적 접근 primitive를 다시 획득하는 구조가 �
 payload 소유권과 순서를 다음 handoff로 원자적으로 넘긴다. 실행 중이거나 끝난 record는 suffix에
 들지 않고, 다음 handoff는 이전 prefix 전체의 handler terminal을 기다리지 않는다.
 
-Dispatch가 runnable해진 backlog turn의 permit 취득과 반환은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 기다리는 item은 backlog payload owner가 계속 소유한다. Timer는 원래 timer
+Dispatch가 runnable해진 backlog turn의 permit 취득과 반환은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 아직 실행할 수 없는 item은 backlog payload owner가 계속 소유한다. Timer는 원래 timer
 lifecycle을 유지하고 callback turn이 runnable할 때 해당 ingress 규칙을 따른다.
 
 Target은 owner 변경, queue 병합과 application dispatch 개방을 끝낸 뒤 source에 별도의 완료
@@ -510,7 +509,7 @@ Core가 pipe별 적용 HWM과 accounted charge를 조회하는 공개 관찰 API
 계상하지 않는다(§4.4).
 
 Staging backlog의 permit handoff와 runnable callback permit은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 따라서
-ordered backlog 크기가 target의 live job limit보다 커도 failure나 all-at-once reservation
+ordered backlog 크기가 target의 `MaxQueuedApplicationJobs`보다 커도 failure나 all-at-once reservation
 없이 점진적으로 실행한다. Backlog payload의 retained-byte ownership은 마지막 item이 ordinary
 terminal ownership으로 이전되거나 정리될 때까지 유지한다.
 
@@ -686,7 +685,7 @@ Runtime memory, frame size, Store page와 payload처럼 모든 기능에 적용�
 |---|---|
 | Owner가 동시에 둘이 되지 않는다. | Target-only Location Store CAS가 성공하기 전에는 source, 성공한 뒤에는 target을 owner로 인정한다. |
 | Target은 준비 전에 message를 실행하지 않는다. | Factory, Restore와 temporary queue가 준비되고, 완전한 relay와 cutover 검증 뒤 CAS가 성공해야 dispatch를 연다. |
-| Relocation backlog가 live job limit를 우회하지 않는다. | Permit handoff와 runnable turn 계상은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. |
+| 실행 가능해진 relocation backlog도 host의 job 수와 job memory에 센다. | Permit handoff와 runnable turn 계상은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. |
 | 정상 cutover에서 같은 relay connection의 순서를 유지한다. | TCP connection 안에서 boundary 전 relay 뒤 cutover가 도착한다. |
 | Bound Session의 physical connection을 조건부로 유지한다. | Exact route update가 `SessionRelocationSealTimeout` 안에 도착하면 route만 바꾼다. Timeout이면 connection을 종료한다. |
 | 서로 다른 connection의 전역 순서는 보장하지 않는다. | Message Follow relay와 target direct message의 상대 순서는 정의하지 않는다. |
@@ -748,7 +747,7 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 **Backlog 순서와 message 완료 의미**
 
 - Payload로 전송된 기존 작업이 전환 경계 전 relay보다 먼저 target queue에 들어간다.
-- Target backlog가 live job limit보다 커도 backlog의 handler turn이 순서대로 처리되며 capacity
+- Target backlog가 `MaxQueuedApplicationJobs`보다 커도 backlog의 handler turn이 순서대로 처리되며 capacity
   때문에 실패하지 않는다.
 - `send`는 application response 없이 처리하고, `request`는 operation identity·reply
   route·deadline을 유지한다.

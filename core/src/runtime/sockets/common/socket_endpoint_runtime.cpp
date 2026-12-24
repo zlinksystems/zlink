@@ -40,13 +40,13 @@ const zlink::pipe_t *zlink::socket_endpoint_runtime_t::attached_pipe (size_t ind
     return attached_pipes[index_];
 }
 
-void zlink::socket_endpoint_runtime_t::disable_transport_pair_reconnects ()
+void zlink::socket_endpoint_runtime_t::retire_transport_pair_intents ()
 {
     for (socket_endpoints_t::iterator it = endpoints.begin (),
                                       end = endpoints.end ();
          it != end; ++it) {
         if (it->second.transport_pair_state)
-            it->second.transport_pair_state->disable_reconnect ();
+            it->second.transport_pair_state->retire_intent ();
     }
 }
 

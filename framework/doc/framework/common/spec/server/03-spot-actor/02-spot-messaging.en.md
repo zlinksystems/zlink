@@ -341,7 +341,7 @@ are two or more distinct types, the caller must specify a stable type. The
 procedure by which the source selects a target node and delivers the first
 application message together with the information needed for Spot creation as a
 single [activation envelope](../00-foundation/02-glossary.en.md#activation-envelope), the target's
-securing of creation authority, durable inbox restoration, and the barrier-opening
+securing of creation authority, the processing of the first message, and the barrier-opening
 order, are defined by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 If [Spot authority](../00-foundation/02-glossary.en.md#authority) already exists, the Spot kind,
@@ -814,14 +814,15 @@ tied to the receiving side's processing speed
 owns local/remote error classification; [§9 of that document](../00-foundation/07-framework-error-model.en.md#9-verification-requirements)
 owns the public observations.
 
-Work handled by the Spot control claim **doesn't share** the application queue
-limit. If join/leave and lifecycle control failed due to business-payload backlog,
+Work handled by the Spot control claim **does not fail** because business payload is backed up.
+If join/leave and lifecycle control failed for that reason,
 there would be no way left to clear the backlog.
 
 **The control claim has no limit of its own.** It is kept separate from the application queue
-only to order the work; how much has piled up is counted once, as the host's job count. As
-control keeps arriving that number rises and `PAUSED` goes out, and the consecutive cap in the
-priority rule below still gives application payload its turn.
+only to order the work. Control that ends inside the Framework returns its permit right after it is handled, so it does not
+stay as a waiting job. A job that runs a callback, such as join or leave, is counted like any other callback in one place per host, as the
+number of jobs and their memory ([Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory)).
+The consecutive cap in the priority rule below still gives application payload its turn.
 
 ### 5.4 Spot Turn and Callback Order
 
@@ -939,7 +940,7 @@ return values/errnos).
   selected target without first recording itself as owner.
 
 The verification requirements for cleaning up a Reserved authority after its process
-ends, restoration within the same execution, durable inbox confirmation, and the Serving gate opening order are
+ends and processing the first message are
 owned by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 ### 8.3 Channel Calls Started from a Spot

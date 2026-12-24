@@ -926,7 +926,8 @@ function actorRequestFixture(t, actorRef, initialNodeRid) {
   };
   meshRuntime.meshCompletionTable = () => completions;
   host.streamBindingRuntime.sendLocalBoundSessionResponse = (actorId, name, requestSeq, response) => {
-    responses.push([actorId, name, requestSeq, response]);
+    assert.equal(response.codec, protocol.ZLinkStreamCodec.Json);
+    responses.push([actorId, name, requestSeq, JSON.parse(Buffer.from(response.payload))]);
     return true;
   };
   return {

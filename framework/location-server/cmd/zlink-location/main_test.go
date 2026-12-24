@@ -599,10 +599,14 @@ func TestTheServerEndsWhenEtcdCannotWrite(t *testing.T) {
 	}
 }
 
+// fillLimit is the most fill writes, in MiB. etcd checks the quota against the size of its last
+// flush, so a fast computer writes far more than the quota before the first refusal.
+const fillLimit = 100
+
 // fill writes records of 1 MiB until the store refuses one.
 func fill(t *testing.T, client *clientv3.Client, key func(int) string) {
 	t.Helper()
-	for i := range 100 {
+	for i := range fillLimit {
 		_, err := client.Put(deadline(t), key(i), strings.Repeat("v", 1<<20))
 		if isFull(err) {
 			return
@@ -640,16 +644,34 @@ func TestAFullStoreDoesNotEndTheServer(t *testing.T) {
 
 // A store that old revisions have filled accepts writes after a restart, before a client can meet it full.
 func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
+	t.Run("without credentials", func(t *testing.T) { restartFullStore(t, false) })
+	t.Run("with credentials", func(t *testing.T) { restartFullStore(t, true) })
+}
+
+func restartFullStore(t *testing.T, login bool) {
 	t.Parallel()
 	address := freeAddress(t)
-	path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address, "quotaBytes": 20 << 20})
+	cfg := map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address, "quotaBytes": 20 << 20}
+	if login {
+		cfg["credentials"] = map[string]string{"username": "app", "password": "test-private-value"}
+	}
+	path := writeConfig(t, cfg)
 	s := start(t, "--config", path)
 	s.waitReady()
-	client := connect(t, address, nil)
-	if _, err := client.Put(deadline(t), "record", "value"); err != nil {
+	var client *clientv3.Client
+	if login {
+		var err error
+		client, err = account(t, address, "app", "test-private-value")
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		client = connect(t, address, nil)
+	}
+	if _, err := client.Put(deadline(t), "zlink\x00record", "value"); err != nil {
 		t.Fatal(err)
 	}
-	fill(t, client, func(int) string { return "rewritten" })
+	fill(t, client, func(int) string { return "zlink\x00rewritten" })
 	before := storeTime(t, client)
 	s.kill()
 
@@ -658,7 +680,7 @@ func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
 	go func() {
 		for {
 			attempt, done := context.WithTimeout(ctx, 5*time.Second)
-			_, err := client.Put(attempt, "after", "value")
+			_, err := client.Put(attempt, "zlink\x00after", "value")
 			done()
 			if err == nil || isFull(err) || ctx.Err() != nil {
 				first <- err
@@ -676,10 +698,10 @@ func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
 	if !strings.Contains(s.output.String(), "accepts writes again") {
 		t.Error("freeing the space was not reported")
 	}
-	if got := read(t, client, "record"); got != "value" {
+	if got := read(t, client, "zlink\x00record"); got != "value" {
 		t.Errorf("the record became %q", got)
 	}
-	if got := read(t, client, "rewritten"); got != strings.Repeat("v", 1<<20) {
+	if got := read(t, client, "zlink\x00rewritten"); got != strings.Repeat("v", 1<<20) {
 		t.Errorf("the rewritten record has %d bytes", len(got))
 	}
 	if got := storeTime(t, client); got < before {
@@ -721,7 +743,7 @@ func TestAStoreWithTooManyRecordsStaysFull(t *testing.T) {
 	}
 	s.kill()
 
-	startWith(40 << 20)
+	startWith(2 * fillLimit << 20)
 	if _, err := client.Put(deadline(t), "after", "value"); err != nil {
 		t.Errorf("writing after quotaBytes was increased: %v", err)
 	}

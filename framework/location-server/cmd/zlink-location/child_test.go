@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	rpc "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/auth"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -388,4 +390,43 @@ func TestNoReadinessIfAuthenticationFails(t *testing.T) {
 	}
 	storeTime(t, c)
 	denied(t, address, "", "")
+}
+
+// The application account may call only what the application needs.
+func TestTheApplicationAccountIsLimitedToRecords(t *testing.T) {
+	address := freeAddress(t)
+	path := writeConfig(t, map[string]any{"data": t.TempDir(), "listen": address, "credentials": map[string]string{"username": "app", "password": "test-private-value"}})
+	s := start(t, "--config", path)
+	s.waitReady()
+	c, err := account(t, address, "app", "test-private-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := c.ActiveConnection()
+	_, err = rpc.NewLeaseClient(conn).LeaseGrant(deadline(t), &rpc.LeaseGrantRequest{TTL: 10})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Errorf("LeaseGrant: %v", err)
+	}
+	stream, err := rpc.NewWatchClient(conn).Watch(deadline(t))
+	if err == nil {
+		stream.Send(&rpc.WatchRequest{RequestUnion: &rpc.WatchRequest_CreateRequest{CreateRequest: &rpc.WatchCreateRequest{Key: []byte(clockKey)}}})
+		_, err = stream.Recv()
+	}
+	if status.Code(err) != codes.PermissionDenied {
+		t.Errorf("Watch: %v", err)
+	}
+}
+
+func TestAServerOnEveryAddressAnswersOnLoopback(t *testing.T) {
+	address := freeAddress(t)
+	path := writeConfig(t, map[string]any{"data": t.TempDir(), "listen": strings.Replace(address, "127.0.0.1", "0.0.0.0", 1), "allowPlaintext": true})
+	s := start(t, "--config", path)
+	s.waitReady()
+	c := connect(t, address, nil)
+	if _, err := c.Put(deadline(t), "record", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, c, "record") != "value" {
+		t.Fatal("wrong value")
+	}
 }

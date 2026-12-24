@@ -56,6 +56,7 @@ JOBS = {
         "release-dotnet": ("binding", EVERY_RUN),
         "check-mirror-access": ("framework", PUBLISHING_RUN),
         "test-dotnet": ("framework", EVERY_RUN),
+        "build-framework-dotnet-windows-binding": ("framework", EVERY_RUN),
         "build-framework-dotnet": ("framework", EVERY_RUN),
         "examples-dotnet": ("framework", EVERY_RUN),
         "publish-framework-dotnet": ("framework", PUBLISHING_RUN),
