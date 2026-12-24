@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 export const sampleName = 'ShoppingMall.Ts';
 
+const require = createRequire(import.meta.url);
 const waitAttempts = Number.parseInt(process.env.SHOPPINGMALL_WAIT_ATTEMPTS ?? '300', 10);
 const waitIntervalMs = 100;
 
@@ -89,8 +91,6 @@ export async function runSample(ctx) {
     paymentFailureOrderId: clientOrder(clientLog, 'payment-failure'),
     scaleOutOrderIds: [clientOrder(clientLog, 'scale-a'), clientOrder(clientLog, 'scale-b')]
   };
-  const assertion = await postJson(sample.apiAHttpUrl, '/self-check/assert', orders);
-  if (assertion.passed !== true) throw new Error('ShoppingMall server evidence assertion failed.');
 
   const checkpoint = await postJson(
     sample.apiAHttpUrl,
@@ -101,11 +101,59 @@ export async function runSample(ctx) {
   const checkpointGeneration = requireString(checkpoint.objectGeneration, 'Relocation checkpoint ObjectGeneration');
   const relocationSource = await findRelocationSource(ctx, checkpointOrderId);
   const relocationEndpoint = relocationSource === 'workflow-a' ? sample.workflowAHttpUrl : sample.workflowBHttpUrl;
-  const relocation = await postJson(relocationEndpoint, '/self-check/relocate', {});
+  const projectionPath = `/self-check/projection/${encodeURIComponent(orders.successfulOrderId)]`;
+  await postJson(sample.apiAHttpUrl, `${projectionPath]/delete`, {});
+  const relocationRequest = postJson(relocationEndpoint, '/self-check/relocate', {});
+  // Stagger new starts across both APIs while the source workflow drains.
+  const drainRequests = Promise.all(Array.from({ length: 6 }, async (_, index) => {
+    if (index !== 0) await delay(index * waitIntervalMs);
+    const apiUrl = index % 2 === 0 ? sample.apiAHttpUrl : sample.apiBHttpUrl;
+    const started = await postJson(apiUrl, '/orders/start', request(
+      'cart-inventory-fail', 'addr-home', 'pm-ok', `runner-drain-${process.pid]-${index]`
+    ));
+    return requireString(started.state?.orderId, `Drain order ${index] ID`);
+  }));
+  const [relocation, rebuiltAfterDrain, drainOrderIds] = await Promise.all([
+    relocationRequest,
+    relocationRequest.then(() => postJson(sample.apiBHttpUrl, `${projectionPath]/rebuild`, {})),
+    drainRequests
+  ]);
   if (relocation.outcome !== 'relocated') {
     throw new Error(`Planned relocation was not completed (outcome=${String(relocation.outcome)}).`);
   }
-  await continueAfterRelocation(sample.apiAHttpUrl, checkpointOrderId);
+  if (rebuiltAfterDrain.state?.status !== 'Confirmed') {
+    throw new Error(`Projection rebuilt after drain has status '${rebuiltAfterDrain.state?.status]'.`);
+  }
+  if (new Set(drainOrderIds).size !== 6) throw new Error('Expected six distinct drain orders.');
+  await Promise.all(drainOrderIds.map((orderId) =>
+    waitForOrder(sample.apiBHttpUrl, orderId, 'Failed')
+  ));
+  const resumedCheckpoint = await postJson(
+    sample.apiAHttpUrl, `/orders/${encodeURIComponent(checkpointOrderId)]/continue`, {}
+  );
+  if (resumedCheckpoint.state?.status !== 'Confirmed') {
+    throw new Error(`Relocated order '${checkpointOrderId]' has status '${resumedCheckpoint.state?.status]'.`);
+  }
+
+  const assertion = await postJson(sample.apiAHttpUrl, '/self-check/assert', { ...orders, drainOrderIds });
+  if (assertion.passed !== true) {
+    throw new Error(`ShoppingMall server evidence assertion failed: ${JSON.stringify(assertion.evidence)]`);
+  }
+
+  const retryTargets = [
+    ...drainOrderIds.map((id) => `order=${id] request=StartOrderWorkflowReq `),
+    `order=${orders.successfulOrderId] request=RebuildOrderProjectionReq `
+  ];
+  for (const target of retryTargets) {
+    const retries = ['api-a', 'api-b'].reduce(
+      (total, role) => total + logCount(ctx, role, `shoppingmall-request-retry ${target]`), 0
+    );
+    if (retries > 1) throw new Error(`Request was repeated ${retries] times: ${target]`);
+  }
+  const retries = ['api-a', 'api-b'].reduce(
+    (total, role) => total + logCount(ctx, role, 'shoppingmall-request-retry '), 0
+  );
+  console.log(`shoppingmall-drain orders=${drainOrderIds.length] retries=${retries]`);
 
   await waitLogAtLeast(ctx, 'workflow-a', 'shoppingmall-order started order=', 1);
   await waitLogAtLeast(ctx, 'workflow-b', 'shoppingmall-order started order=', 1);
@@ -176,33 +224,13 @@ async function waitForOrder(apiUrl, orderId, expectedStatus) {
   throw new Error(`Order '${orderId}' did not reach '${expectedStatus}'.`);
 }
 
-async function continueAfterRelocation(apiUrl, orderId) {
-  let lastFailure = 'no response';
-  for (let attempt = 0; attempt < waitAttempts; attempt += 1) {
-    try {
-      const response = await fetch(new URL(`/orders/${encodeURIComponent(orderId)}/continue`, apiUrl), {
-        method: 'POST',
-        signal: AbortSignal.timeout(5_000)
-      });
-      const payload = await response.json();
-      if (response.ok && payload.state?.status === 'Confirmed') return;
-      lastFailure = response.ok
-        ? `unexpected state ${String(payload.state?.status)}`
-        : JSON.stringify(payload);
-    } catch (error) {
-      lastFailure = error instanceof Error ? error.message : String(error);
-    }
-    await delay(waitIntervalMs);
-  }
-  throw new Error(`Relocated order '${orderId}' did not resume on its target: ${lastFailure}.`);
-}
-
 async function postJson(apiUrl, route, body) {
+  const { SampleNames } = require('../dist/Shared/Configuration/sample-names.js');
   const response = await fetch(new URL(route, apiUrl), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000)
+    signal: AbortSignal.timeout(SampleNames.httpRequestTimeout)
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(`POST ${route} failed: ${JSON.stringify(payload)}`);
