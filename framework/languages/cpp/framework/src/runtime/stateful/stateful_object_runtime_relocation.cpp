@@ -183,6 +183,13 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
     } else {
         plan.binding->bound.store (true, std::memory_order_release);
     }
+    // Relocation flow §4.2: the source finishes what it started, whichever participant owns it
+    // and whatever its relocation policy keeps.
+    if (plan.binding->started_handlers) {
+        const auto ended = co_await runtime::await_result (plan.binding->started_handlers ());
+        if (!ended)
+            co_return co_await conflict ();
+    }
     while (true) {
         // The wait registers in the same lane turn that observes an active turn, so the
         // next quiescence change cannot be missed. The caller is not held meanwhile.

@@ -2579,6 +2579,18 @@ serial_execution_queue_t::reserve_barrier_next (
     return result_t<std::shared_ptr<detail::deferred_barrier_t>>::success (std::move (barrier));
 }
 
+namespace
+{
+void add_cancellation (std::function<void ()> &current, std::function<void ()> next)
+{
+    current = [previous = std::move (current), next = std::move (next)] {
+        if (previous)
+            previous ();
+        next ();
+    };
+}
+} // namespace
+
 result_t<void> serial_execution_queue_t::retain_mailbox_until (task_t<void> terminal,
                                                                std::function<void ()> cancel)
 {
@@ -2601,15 +2613,8 @@ result_t<void> serial_execution_queue_t::retain_mailbox_until (task_t<void> term
               }
               if (current_turn_locked () && current_turn_locked ()->turn) {
                   current_turn_locked ()->turn->retain_until (std::move (*pending));
-                  if (cancel) {
-                      auto previous = std::move (current_turn_locked ()->cancel);
-                      current_turn_locked ()->cancel = [previous = std::move (previous),
-                                                        cancel = std::move (cancel)] {
-                          if (previous)
-                              previous ();
-                          cancel ();
-                      };
-                  }
+                  if (cancel)
+                      add_cancellation (current_turn_locked ()->cancel, std::move (cancel));
                   return;
               }
               auto turn =
@@ -2640,6 +2645,76 @@ task_t<void> wait_handler_terminals (std::vector<task_t<void>> terminals)
 }
 } // namespace
 
+// Closing this queue ends the wait for its handlers through closed.
+std::vector<task_t<void>>
+serial_execution_queue_t::started_handlers_owned (const std::function<void ()> &closed)
+{
+    std::vector<task_t<void>> terminals;
+    const auto current = current_turn_locked ();
+    for (auto &entry : _handler_turns) {
+        if (entry.turn->is_barrier () || (!_lane_policy.owns_spot_gate () && &entry != current))
+            continue;
+        terminals.push_back (entry.turn->observe_handler ());
+        add_cancellation (entry.cancel, closed);
+    }
+    if (_lane_policy.owns_spot_gate () && _suspended_lifecycle && _suspended_lifecycle->turn
+        && !_suspended_lifecycle->turn->is_barrier ())
+        terminals.push_back (_suspended_lifecycle->turn->observe_handler ());
+    return terminals;
+}
+
+task_t<void> serial_execution_queue_t::started_handlers_ended ()
+{
+    std::vector<task_t<void>> ended;
+    auto own = std::make_shared<task_completion_source_t<void>> ();
+    ended.push_back (own->task ());
+    const std::function<void ()> closed = [own] {
+        own->complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                "Execution queue closed before its handler ended"));
+    };
+    // This step and the queue's choice of its next start exclude each other. A handler chosen
+    // before the seal is observed here, and a later choice finds the seal.
+    if (!submit_control (
+          [this, retained = weak_from_this ().lock (), own, closed] {
+              std::vector<task_t<void>> terminals;
+              {
+                  std::unique_lock lock (_mutex, std::defer_lock);
+                  if (!owns_shared_gate ())
+                      lock.lock ();
+                  terminals = started_handlers_owned (closed);
+              }
+              if (!terminals.empty ()
+                  && _closed.load (std::memory_order_acquire) != execution_status_t::allowed) {
+                  closed ();
+                  return;
+              }
+              auto pending =
+                std::make_shared<task_t<void>> (wait_handler_terminals (std::move (terminals)));
+              detail::observe_task_terminal (
+                *pending,
+                [own, pending] (const result_t<void> &result) { own->complete (result); });
+          },
+          nullptr, {}))
+        closed ();
+    std::vector<std::weak_ptr<serial_execution_queue_t>> followers;
+    {
+        std::lock_guard lock (_mutex);
+        followers = _seal_followers;
+    }
+    for (const auto &weak_follower : followers)
+        if (const auto follower = weak_follower.lock ())
+            ended.push_back (follower->started_handlers_ended ());
+    return wait_handler_terminals (std::move (ended));
+}
+
+void serial_execution_queue_t::add_seal_follower (
+  const std::shared_ptr<serial_execution_queue_t> &follower)
+{
+    std::lock_guard lock (_mutex);
+    std::erase_if (_seal_followers, [] (const auto &queue) { return queue.expired (); });
+    _seal_followers.push_back (follower);
+}
+
 result_t<std::shared_ptr<serial_handler_participant_t>>
 serial_execution_queue_t::observe_handler_terminal ()
 {
@@ -2667,16 +2742,8 @@ serial_execution_queue_t::observe_handler_terminal ()
               std::unique_lock lock (_mutex, std::defer_lock);
               if (!owns_shared_gate ())
                   lock.lock ();
-              if ((_closed.load (std::memory_order_acquire) == execution_status_t::allowed)) {
-                  const auto current = current_turn_locked ();
-                  for (const auto &entry : _handler_turns)
-                      if (!entry.turn->is_barrier ()
-                          && (_lane_policy.owns_spot_gate () || &entry == current))
-                          terminals.push_back (entry.turn->observe_handler ());
-                  if (_lane_policy.owns_spot_gate () && _suspended_lifecycle
-                      && _suspended_lifecycle->turn && !_suspended_lifecycle->turn->is_barrier ())
-                      terminals.push_back (_suspended_lifecycle->turn->observe_handler ());
-              }
+              if (_closed.load (std::memory_order_acquire) == execution_status_t::allowed)
+                  terminals = started_handlers_owned ([observer] { observer->cancel (); });
           }
           if (_closed.load (std::memory_order_acquire) != execution_status_t::allowed) {
               observer->cancel ();

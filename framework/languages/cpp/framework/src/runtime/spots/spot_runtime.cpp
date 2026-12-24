@@ -1272,6 +1272,8 @@ spot_serial_executor_t::timer_queue_on_lane (const std::string &timer_name)
           *_worker_executor, runtime::serial_execution_queue_options_t{},
           queue_t::error_handler_t{}, runtime::serial_lane_policy_t::actor_delivery ());
         queue->set_application_start_policy (timer_start_policy (std::atomic_load (&_preparation)));
+        if (_spot_queue)
+            _spot_queue->add_seal_follower (queue);
         if (_execution_admission)
             queue->set_execution_policy (
               [spot = _spot_queue] (const queue_t &) { return spot->execution_status (); });

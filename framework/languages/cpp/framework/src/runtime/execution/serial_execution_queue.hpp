@@ -256,6 +256,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
       std::function<task_t<std::vector<std::shared_ptr<serial_execution_queue_t>>> ()>
         participants = {});
     result_t<std::shared_ptr<serial_handler_participant_t>> observe_handler_terminal ();
+    // Ends when every handler that this queue and its seal followers had started has ended. A
+    // lifecycle barrier is no handler. A caller seals this queue first, so no other starts.
+    task_t<void> started_handlers_ended ();
+    // Adds a queue whose application start policy reads this queue's relocation seal.
+    void add_seal_follower (const std::shared_ptr<serial_execution_queue_t> &follower);
     result_t<void> retain_mailbox_until (task_t<void> terminal, std::function<void ()> cancel = {});
     // Continues an already accepted turn, including its shutdown completion.
     bool try_post_continuation (std::string name,
@@ -395,6 +400,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
         bool cancel_requested = false;
     };
     active_turn_t *current_turn_locked () noexcept;
+    std::vector<task_t<void>> started_handlers_owned (const std::function<void ()> &closed);
     bool schedule_drain_locked (const std::function<void ()> &on_wake_rejected);
     bool publish_locked (std::unique_ptr<publication_node_t> node,
                          std::function<void ()> *continuation,
@@ -598,6 +604,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     std::shared_ptr<serial_execution_queue_t> _spot_gate;
     // Reverse of attach_spot_gate; lifecycle notifications only, never turn selection.
     std::vector<std::weak_ptr<serial_execution_queue_t>> _execution_children;
+    std::vector<std::weak_ptr<serial_execution_queue_t>> _seal_followers;
     enum class gate_state_t : unsigned char
     {
         idle,

@@ -517,6 +517,61 @@ TEST (FrameworkRelocationSealContract, aggregate_cut_uses_spot_gate_after_actor)
     host->close ();
 }
 
+// The seal waits for the handler that the source had started, and a source that closes meanwhile
+// ends that wait and keeps its owner.
+TEST (FrameworkRelocationSealContract, closing_source_ends_the_wait_for_its_handler)
+{
+    zlink::framework::test::manual_internal_scheduler_t worker;
+    auto gate = std::make_shared<runtime::serial_execution_queue_t> (
+      worker, runtime::serial_execution_queue_options_t{},
+      runtime::serial_execution_queue_t::error_handler_t{},
+      runtime::serial_lane_policy_t::spot_wide ());
+    auto host = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = test_descriptor ("closing-source"),
+        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    host->configure_relocation_gate (
+      [gate] (const auto &) -> task_t<std::shared_ptr<runtime::serial_execution_queue_t>> {
+          co_return gate;
+      });
+    auto &objects = host->objects ();
+    const stateful::object_ref_t spot{
+      stateful::object_kind_t::user_spot, "closing-spot", 1, 1, "mesh", "source"};
+    const auto created = begin_reserved_object (objects, spot, "room", {});
+    ASSERT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
+    int captures = 0;
+    objects.configure_relocation_state (
+      [&] (const stateful::object_ref_t &owner, const std::string &stable_type,
+           std::stop_token) -> task_t<stateful::frozen_object_state_t> {
+          ++captures;
+          co_return stateful::frozen_object_state_t{.owner = owner, .stable_type = stable_type};
+      },
+      [] (const auto &, const auto &, std::stop_token) -> task_t<bool> { co_return true; });
+    runtime::serial_execution_queue_t::async_completion_t finish;
+    ASSERT_TRUE (
+      gate->try_post_async ("started", [&] (auto complete) { finish = std::move (complete); }));
+    worker.run_all ();
+    ASSERT_TRUE (finish);
+
+    const std::vector<stateful::object_ref_t> participants{spot};
+    auto sealing = objects.try_seal_relocation_aggregate (participants);
+    ASSERT_TRUE (worker.run_until ([&] { return gate->relocation_sealed (); }));
+    worker.run_all ();
+    EXPECT_FALSE (sealing.await_ready ());
+    gate->cancel_pending ();
+    worker.run_until (sealing);
+    const auto sealed = sealing.result ();
+    ASSERT_TRUE (sealed.has_value ());
+    EXPECT_EQ (sealed.value ().error, stateful::stateful_error_t::conflict);
+    EXPECT_EQ (captures, 0);
+    EXPECT_TRUE (objects.find (spot.kind, spot.key, stateful::object_state_t::ready));
+    finish ([] {});
+    worker.run_all ();
+    gate->drain ();
+    worker.run_all ();
+    host->close ();
+}
+
 TEST (FrameworkRelocationSealContract, cut_exception_preserves_cause_after_abort)
 {
     stateful::stateful_object_runtime_t objects;

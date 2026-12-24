@@ -296,6 +296,10 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 struct relocation_seal_binding_t
 {
     std::atomic_bool bound{false};
+    // Ends when every handler that the execution owner had started has ended. The bound seal
+    // starts no other, so the source is then stopped. It posts no work to the owner: a Join
+    // drives its relocation from the owner's own lifecycle turn. Unset without an owner.
+    std::function<task_t<void> ()> started_handlers;
     // The Kernel invokes this outside StateLane after restoring the source. It returns the saved
     // work to its queues and opens the seal; nothing else opens it.
     std::function<task_t<void> ()> reopen;
