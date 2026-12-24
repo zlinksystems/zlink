@@ -60,7 +60,8 @@ internal sealed class DestroyHost : IAsyncDisposable
     internal static async Task<DestroyHost> StartAsync(
         IZLinkLocationStore? store = null,
         bool client = false,
-        TimeSpan? requestTimeout = null
+        TimeSpan? requestTimeout = null,
+        TimeSpan? pollingInterval = null
     )
     {
         var own = new DestroyStore(store ?? new ZLinkInMemoryProviderLocationStore());
@@ -70,7 +71,8 @@ internal sealed class DestroyHost : IAsyncDisposable
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(own);
-            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options.ConfigureLocations().PollingInterval =
+                pollingInterval ?? TimeSpan.FromMilliseconds(10);
             options.DefaultRequestTimeout = requestTimeout ?? Limit;
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             if (client)
