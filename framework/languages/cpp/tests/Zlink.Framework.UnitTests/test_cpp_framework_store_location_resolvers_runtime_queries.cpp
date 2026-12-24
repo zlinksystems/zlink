@@ -312,7 +312,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
 TEST (ZLinkFrameworkStoreLocationResolvers, RuntimeQueryProjectsMeshNodeDescriptors)
 {
     in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = claim_test_owner (store, "owner-a");
     for (const auto &[rid, state] :
          std::vector<std::pair<std::string, zlink::framework::framework_runtime_state_t>>{
@@ -360,7 +360,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RuntimeQueryProjectsMeshNodeDescript
 TEST (ZLinkFrameworkStoreLocationResolvers, ServiceSummaryCountsReleasedOwnerAsStopped)
 {
     in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto live_owner = claim_test_owner (store, "owner-live");
     const auto released_owner = claim_test_owner (store, "owner-released");
     for (const auto &[rid, owner] :
@@ -406,7 +406,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RuntimeQueryProjectsExactAndPagedObj
 {
     using namespace zlink::framework;
     in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = claim_test_owner (store, "owner-objects");
     const auto unavailable_owner = claim_test_owner (store, "owner-unavailable");
     const auto publish_node = [&] (const location_owner_token_t &token, const std::string &rid) {

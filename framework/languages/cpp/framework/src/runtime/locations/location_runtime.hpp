@@ -36,7 +36,8 @@ namespace zlink::framework::runtime
 enum class owner_lease_claim_rejection_t
 {
     conflict,
-    generation_exhausted
+    generation_exhausted,
+    store_changed
 };
 
 class owner_lease_claim_rejected_error_t final : public std::runtime_error

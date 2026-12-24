@@ -28,7 +28,7 @@ struct mesh_node_host_service_test_access_t
     {
         service._location_store = std::move (store);
         service._location_runtime = &runtime;
-        service._location_store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        service._location_store->configure_release_wait (std::chrono::milliseconds::zero ());
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = "publication-mesh";
         descriptor.rid = zlink::routing_id_t::from ("local");

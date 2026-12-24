@@ -725,6 +725,22 @@ struct location_store_cancellation_t
     std::shared_ptr<const std::function<void ()>> refresh;
 };
 
+struct location_reclaim_test_access_t;
+
+// Location runtime §5: the owner isolation timeout of a host that does not set one.
+inline std::chrono::milliseconds default_owner_isolation_timeout (std::chrono::milliseconds ttl)
+{
+    return ttl + std::chrono::seconds (30);
+}
+
+// Location runtime §6.1: how long a releaser waits after it first reads an owner lease as invalid.
+inline std::chrono::milliseconds owner_release_wait (std::chrono::milliseconds isolation_timeout,
+                                                     std::chrono::milliseconds fencing_margin,
+                                                     std::chrono::milliseconds lease_ttl)
+{
+    return isolation_timeout + fencing_margin - lease_ttl;
+}
+
 class location_repository_t
 {
     friend struct location_reclaim_test_access_t;
@@ -736,7 +752,8 @@ class location_repository_t
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
         std::function<task_t<void> (isolated_authorities_t)> isolate;
-        std::chrono::milliseconds renew_interval{};
+        // The owner lease this host holds now; empty while it holds none.
+        std::function<std::optional<location_owner_token_t> ()> owner;
     };
     void configure_access (std::shared_ptr<const access_t> access)
     {
@@ -768,12 +785,29 @@ class location_repository_t
         return nullptr;
     }
 
-    void configure_reclaim_margin (std::chrono::milliseconds margin)
+    void configure_release_wait (std::chrono::milliseconds wait)
     {
         const std::lock_guard lock (_reclaim_mutex);
-        _reclaim_margin = margin;
+        _release_wait = wait;
     }
-    virtual task_t<void> ensure_store_format (std::stop_token) { co_return; }
+
+    // The Store ID this process remembers, and the one the Store holds now. Reading never creates
+    // an ID; only the first format preparation or claim of a process without one does (§5.1).
+    virtual std::optional<store_id_t> remembered_store_id () const { return std::nullopt; }
+    virtual task_t<std::optional<store_id_t>> read_store_id (location_store_cancellation_t = {})
+    {
+        co_return remembered_store_id ();
+    }
+    // Drops everything read from the old Store, so the next start may join the new one.
+    virtual void forget_store ()
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        _release_observations.clear ();
+    }
+    virtual task_t<store_format_result_t> ensure_store_format (std::stop_token)
+    {
+        co_return store_format_result_t::ready;
+    }
 
     virtual task_t<void> refresh_capacity_metrics (std::string mesh_name, zlink::routing_id_t rid)
     {
@@ -1068,129 +1102,65 @@ class location_repository_t
   protected:
     std::shared_ptr<const access_t> host_access () const { return std::atomic_load (&_access); }
 
+    // Location runtime §6.1: a batch that creates a record without the version of a record it read
+    // carries the writing host's own lease. A repository without a host has no lease to carry.
+    std::optional<location_owner_token_t> writing_owner () const
+    {
+        const auto access = host_access ();
+        if (!access || !access->owner)
+            return std::nullopt;
+        auto owner = access->owner ();
+        if (!owner)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "The host holds no owner lease for a new Location record");
+        return owner;
+    }
+
   private:
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
 
   protected:
-    // An invalid authority owner token keeps its first observation for this repository.
-    bool authority_release_wait_elapsed (const location_owner_token_t &owner)
+    // Location runtime §6.1. The caller has just read `owner` as invalid at `store_now`. Each token
+    // keeps the first such observation: an invalid token never becomes valid again, so a delayed
+    // read can neither restart nor shorten the wait, and every record of the token shares it.
+    bool release_wait_elapsed (const location_owner_token_t &owner,
+                               std::chrono::system_clock::time_point store_now)
     {
         const std::lock_guard lock (_reclaim_mutex);
         const auto now = _reclaim_now ();
-        const auto first = _authority_reclaim_observations
-                             .try_emplace (std::pair{owner.owner_id, owner.lease_generation}, now)
-                             .first;
-        return reclaim_delay_elapsed (now - first->second);
+        const auto &first = _release_observations
+                              .try_emplace (std::pair{owner.owner_id, owner.lease_generation},
+                                            release_observation_t{now, store_now})
+                              .first->second;
+        return now - first.at >= _release_wait && store_now - first.store_now >= _release_wait;
     }
 
-    using holder_set_t = std::set<std::pair<std::string, std::int64_t>>;
-    // Remember only tokens actually seen without an ACK. A later empty lease scan
-    // cannot erase their obligation to pass the invalid-owner wait in §6.1.
-    holder_set_t pending_isolation_holders (const std::string &generation,
-                                            const holder_set_t &missing)
+    std::chrono::steady_clock::time_point release_clock_now ()
     {
         const std::lock_guard lock (_reclaim_mutex);
-        auto &pending = _unacknowledged[generation];
-        pending.insert (missing.begin (), missing.end ());
-        return pending;
+        return _reclaim_now ();
     }
 
-    void retire_isolation_holders (const std::set<std::string> &active)
+    std::chrono::milliseconds release_wait ()
     {
         const std::lock_guard lock (_reclaim_mutex);
-        std::erase_if (_unacknowledged,
-                       [&] (const auto &item) { return !active.contains (item.first); });
-    }
-
-    // Fixed RID claims retain the descriptor-scoped observation.
-    // Capture the sequence before Store I/O; older continuations cannot replace newer observations.
-    std::uint64_t reclaim_read_sequence ()
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        return ++_reclaim_sequence;
-    }
-
-    bool
-    reclaim_wait_elapsed (const std::string &key,
-                          const location_owner_token_t &owner,
-                          bool owner_live,
-                          std::uint64_t read_sequence = std::numeric_limits<std::uint64_t>::max ())
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        if (read_sequence == std::numeric_limits<std::uint64_t>::max ())
-            read_sequence = ++_reclaim_sequence;
-        auto found = _reclaim_observations.find (key);
-        if (found != _reclaim_observations.end () && found->second.sequence > read_sequence) {
-            if (owner_live || found->second.owner.owner_id != owner.owner_id
-                || found->second.owner.lease_generation != owner.lease_generation)
-                return false;
-            read_sequence = found->second.sequence;
-        }
-        if (owner_live) {
-            _reclaim_observations.erase (key);
-            return false;
-        }
-        const auto now = _reclaim_now ();
-        if (found == _reclaim_observations.end ())
-            found =
-              _reclaim_observations.emplace (key, reclaim_observation_t{owner, now, read_sequence})
-                .first;
-        else if (found->second.owner.owner_id != owner.owner_id
-                 || found->second.owner.lease_generation != owner.lease_generation)
-            found->second = {owner, now, read_sequence};
-        else
-            found->second.sequence = read_sequence;
-        return reclaim_delay_elapsed (now - found->second.at);
-    }
-
-    void retain_reclaim_observation (
-      const std::string &key,
-      std::optional<location_owner_token_t> owner = std::nullopt,
-      std::uint64_t read_sequence = std::numeric_limits<std::uint64_t>::max ())
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        const auto found = _reclaim_observations.find (key);
-        if (found != _reclaim_observations.end () && found->second.sequence <= read_sequence
-            && (!owner || found->second.owner.owner_id != owner->owner_id
-                || found->second.owner.lease_generation != owner->lease_generation))
-            _reclaim_observations.erase (found);
-    }
-
-    void remove_reclaim_observation (
-      const std::string &key,
-      const location_owner_token_t &owner,
-      std::uint64_t read_sequence = std::numeric_limits<std::uint64_t>::max ())
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        const auto found = _reclaim_observations.find (key);
-        if (found != _reclaim_observations.end () && found->second.sequence <= read_sequence
-            && found->second.owner.owner_id == owner.owner_id
-            && found->second.owner.lease_generation == owner.lease_generation)
-            _reclaim_observations.erase (found);
+        return _release_wait;
     }
 
   private:
-    bool reclaim_delay_elapsed (std::chrono::steady_clock::duration elapsed) const
+    struct release_observation_t
     {
-        return std::chrono::duration_cast<std::chrono::milliseconds> (elapsed) / 3
-               >= _reclaim_margin;
-    }
-
-    struct reclaim_observation_t
-    {
-        location_owner_token_t owner;
         std::chrono::steady_clock::time_point at;
-        std::uint64_t sequence;
+        std::chrono::system_clock::time_point store_now;
     };
     std::mutex _reclaim_mutex;
-    std::map<std::string, reclaim_observation_t> _reclaim_observations;
-    std::map<std::string, holder_set_t> _unacknowledged;
-    std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
-      _authority_reclaim_observations;
-    std::uint64_t _reclaim_sequence = 0;
-    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin ()};
+    std::map<std::pair<std::string, std::int64_t>, release_observation_t> _release_observations;
+    std::chrono::milliseconds _release_wait{
+      owner_release_wait (default_owner_isolation_timeout (detail::default_owner_lease_ttl ()),
+                          detail::default_owner_lease_fencing_margin (),
+                          detail::default_owner_lease_ttl ())};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

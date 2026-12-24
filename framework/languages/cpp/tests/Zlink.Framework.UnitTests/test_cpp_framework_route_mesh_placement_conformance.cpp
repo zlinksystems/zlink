@@ -13,7 +13,6 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/cpp_source_root.hpp"
-#include "../support/location_reclaim_clock.hpp"
 #include "../support/locked_value.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
@@ -423,12 +422,7 @@ bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     while (!host.app.is_ready () && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
-    if (!host.app.is_ready ())
-        return false;
-    auto services = host.app.advanced ().services ().build_provider ();
-    fw::location_reclaim_test_access_t::restore_steady_clock (
-      services.get_required<fw::location_repository_t> ());
-    return true;
+    return host.app.is_ready ();
 }
 
 void configure_host (host_t &host,
@@ -501,12 +495,6 @@ void configure_host (host_t &host,
 
 void start_host (host_t &host)
 {
-    // Applying the configuration creates the repository whose clock the startup claim reads.
-    host.app.add_zlink_framework ([] (auto &) {});
-    auto services = host.app.advanced ().services ().build_provider ();
-    fw::location_reclaim_test_access_t clock;
-    clock.bind (services.get_required<fw::location_repository_t> (),
-                [clock] { clock.advance (std::chrono::seconds (15)); });
     host.thread = std::thread ([&host] {
         char program[] = "route-mesh-placement-conformance";
         char *arguments[] = {program, nullptr};

@@ -275,7 +275,7 @@ descriptor_owner_lease_result_t run_descriptor_owner_lease_selection (
     std::shared_ptr<owner_lease_time_store_t> observed_store;
     if (lease_view) {
         provider_location_repository_t seeder (*inner);
-        seeder.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        seeder.configure_release_wait (std::chrono::milliseconds::zero ());
         const auto claimed =
           seeder.claim_owner_lease ("stale-target-owner", std::chrono::seconds (30))
             .result ()

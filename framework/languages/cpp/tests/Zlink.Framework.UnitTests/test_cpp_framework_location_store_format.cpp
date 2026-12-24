@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/location_store_id.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <map>
 
 namespace
 {
@@ -22,6 +24,7 @@ using json_t = nlohmann::json;
 
 const store_key_t format_key{"zlink:v12:format"};
 const store_key_t floor_key{"zlink:v12:generation-floor"};
+const store_key_t store_id_key{"store-id"};
 
 json_t fixture ()
 {
@@ -52,6 +55,9 @@ class startup_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        // A hook may replace itself, so the running copy belongs to this call.
+        if (const auto hook = before_write)
+            co_await hook (request);
         if (on_capacity_write
             && std::any_of (request.mutations.begin (), request.mutations.end (),
                             [] (const auto &mutation) {
@@ -69,7 +75,39 @@ class startup_store_t final : public location_store_t
                     ++writes_before_conversion;
             }
         }
-        co_return co_await store.write (std::move (request));
+        const bool creates_store_id = puts (request, store_id_key);
+        auto result = co_await store.write (std::move (request));
+        if (creates_store_id && lose_store_id_reply)
+            throw framework_exception_t (framework_error_kind_t::unavailable, "lost response");
+        co_return result;
+    }
+
+    static bool puts (const store_write_request_t &request, const store_key_t &key)
+    {
+        return std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            return put && put->key.value == key.value;
+        });
+    }
+
+    std::map<std::string, std::vector<std::byte>> rows ()
+    {
+        std::map<std::string, std::vector<std::byte>> result;
+        const auto scanned = store.scan ({"", std::nullopt}).result ().value ();
+        const auto &page = std::get<store_scan_page_t> (scanned);
+        EXPECT_FALSE (page.next_cursor);
+        for (const auto &item : page.items)
+            result.emplace (item.key.value, item.value.bytes);
+        return result;
+    }
+
+    // The Store came back empty, as after a loss of its data.
+    void empty ()
+    {
+        store_write_request_t remove;
+        for (const auto &[key, value] : rows ())
+            remove.mutations.push_back (store_delete_t{{key}});
+        (void) store.write (std::move (remove)).result ().value ();
     }
 
     void seed (std::string key, std::string_view value)
@@ -96,6 +134,8 @@ class startup_store_t final : public location_store_t
     }
 
     std::function<task_t<store_write_result_t> (const store_write_request_t &)> on_capacity_write;
+    std::function<task_t<void> (const store_write_request_t &)> before_write;
+    bool lose_store_id_reply = false;
     in_memory_location_store_t store;
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
@@ -246,7 +286,7 @@ TEST (LocationStoreFormat, CapacityConflictAndLostResponse)
             const std::string_view mode = scenario;
             if (mode == "existing_zero") {
                 EXPECT_EQ (request.mutations.size (), 1u);
-                EXPECT_EQ (request.conditions.size (), 1u);
+                EXPECT_EQ (request.conditions.size (), 2u); // the capacity row and the Store ID
             }
             if (mode == "zero_lost") {
                 (void) co_await store.store.write (request);
@@ -296,6 +336,248 @@ TEST (LocationStoreFormat, CapacityConflictAndLostResponse)
                 || std::string_view (scenario) == "removed")
                 EXPECT_EQ (store.value ({counter}), std::nullopt);
         }
+    }
+}
+
+std::string other_store_id ()
+{
+    return std::string (16, 'n');
+}
+
+location_owner_token_t claim (location_repository_t &repository, std::string owner)
+{
+    return std::get<owner_lease_claimed_t> (
+             repository.claim_owner_lease (std::move (owner), std::chrono::seconds (30))
+               .result ()
+               .value ())
+      .token;
+}
+
+bool claim_finds_changed_store (location_repository_t &repository, std::string owner)
+{
+    return std::holds_alternative<owner_lease_store_changed_t> (
+      repository.claim_owner_lease (std::move (owner), std::chrono::seconds (30))
+        .result ()
+        .value ());
+}
+
+TEST (LocationStoreId, TwoHostsCreatingTogetherKeepOneId)
+{
+    startup_store_t store;
+    std::optional<store_id_t> winner;
+    // The second host reads Missing and creates the ID while the first host's batch is on its way.
+    store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
+        EXPECT_TRUE (startup_store_t::puts (request, store_id_key));
+        store.before_write = {};
+        winner = co_await zlink::framework::runtime::read_or_create_store_id (store);
+    };
+    const auto first =
+      zlink::framework::runtime::read_or_create_store_id (store).result ().value ();
+    ASSERT_TRUE (winner);
+    EXPECT_EQ (first, *winner);
+    EXPECT_EQ (zlink::framework::runtime::read_store_id (store).result ().value (), winner);
+    EXPECT_EQ (store.rows ().size (), 1u);
+}
+
+TEST (LocationStoreId, LostCreationReplyKeepsTheStoredId)
+{
+    startup_store_t store;
+    store.lose_store_id_reply = true;
+    const auto created =
+      zlink::framework::runtime::read_or_create_store_id (store).result ().value ();
+    EXPECT_EQ (zlink::framework::runtime::read_store_id (store).result ().value (), created);
+    ASSERT_EQ (store.rows ().size (), 1u);
+    EXPECT_EQ (store.rows ().at (store_id_key.value).size (), 16u);
+}
+
+TEST (LocationStoreId, FailedCreationReportsTheProviderError)
+{
+    startup_store_t store;
+    store.before_write = [] (const store_write_request_t &) -> task_t<void> {
+        throw framework_exception_t (framework_error_kind_t::unavailable, "write refused");
+        co_return;
+    };
+    const auto created = zlink::framework::runtime::read_or_create_store_id (store).result ();
+    ASSERT_FALSE (created);
+    EXPECT_EQ (created.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_TRUE (store.rows ().empty ());
+}
+
+TEST (LocationStoreId, ReadingNeverCreates)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    EXPECT_EQ (zlink::framework::runtime::read_store_id (store).result ().value (), std::nullopt);
+    EXPECT_EQ (repository.read_store_id ().result ().value (), std::nullopt);
+    EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    EXPECT_TRUE (store.rows ().empty ());
+}
+
+TEST (LocationStoreId, WrongLengthIsStoreDamage)
+{
+    for (const std::size_t length : {std::size_t{0}, std::size_t{15}, std::size_t{17}}) {
+        SCOPED_TRACE (length);
+        startup_store_t store;
+        store.seed (store_id_key.value, std::string (length, 'x'));
+        provider_location_repository_t repository (store);
+        const auto expect_damage = [] (const auto &result) {
+            ASSERT_FALSE (result);
+            EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
+        };
+        expect_damage (zlink::framework::runtime::read_store_id (store).result ());
+        expect_damage (zlink::framework::runtime::read_or_create_store_id (store).result ());
+        expect_damage (repository.ensure_store_format ({}).result ());
+        expect_damage (repository.claim_owner_lease ("host", std::chrono::seconds (30)).result ());
+        EXPECT_EQ (store.rows ().size (), 1u);
+        EXPECT_EQ (store.value (store_id_key), std::string (length, 'x'));
+    }
+}
+
+TEST (LocationStoreId, ClaimInAnEmptiedStoreReportsTheChangeWithoutCreatingAnId)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    (void) claim (repository, "host");
+    const auto remembered = repository.remembered_store_id ();
+    ASSERT_TRUE (remembered);
+    EXPECT_EQ (repository.read_store_id ().result ().value (), remembered);
+
+    store.empty ();
+    EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
+    EXPECT_TRUE (store.rows ().empty ());
+    EXPECT_EQ (repository.remembered_store_id (), remembered);
+    EXPECT_EQ (repository.read_store_id ().result ().value (), std::nullopt);
+
+    // Another host joins the emptied Store first; the remembered ID still does not match.
+    provider_location_repository_t other (store);
+    (void) claim (other, "other");
+    const auto rebuilt = store.rows ();
+    EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
+    EXPECT_EQ (store.rows (), rebuilt);
+
+    repository.forget_store ();
+    EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    (void) claim (repository, "host");
+    EXPECT_EQ (repository.remembered_store_id (), other.remembered_store_id ());
+    EXPECT_NE (repository.remembered_store_id (), remembered);
+}
+
+TEST (LocationStoreId, ClaimConflictInTheSameStoreIsNotAChange)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    provider_location_repository_t other (store);
+    (void) claim (repository, "host");
+    bool contended = false;
+    store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
+        store.before_write = {};
+        contended = true;
+        (void) co_await other.claim_owner_lease ("other", std::chrono::seconds (30));
+    };
+    EXPECT_EQ (claim (repository, "second").lease_generation, 3);
+    EXPECT_TRUE (contended);
+}
+
+TEST (LocationStoreId, RenewalAndReleaseDoNotReadTheStoreId)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    const auto owner = claim (repository, "host");
+    std::size_t writes = 0;
+    store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
+        ++writes;
+        EXPECT_TRUE (std::ranges::none_of (request.conditions, [] (const auto &condition) {
+            const auto *value = std::get_if<store_value_condition_t> (&condition);
+            return value && value->key.value == store_id_key.value;
+        }));
+        co_return;
+    };
+    EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (owner, std::chrono::seconds (30)).result ().value ()));
+    EXPECT_TRUE (std::holds_alternative<owner_lease_released_t> (
+      repository.release_owner_lease (owner).result ().value ()));
+    EXPECT_EQ (writes, 2u);
+}
+
+// Every batch that prepares the format carries the Store ID: the Store is replaced just before the
+// named batch arrives, and that batch must leave the new Store as it is.
+TEST (LocationStoreId, EveryFormatBatchStopsInAChangedStore)
+{
+    constexpr auto aggregate = "zlink:v11:aggregate:000000000000400080000000000000a1";
+    constexpr auto capacity = "zlink:v11:capacity:mesh:target";
+    for (const std::string key :
+         {std::string (aggregate), floor_key.value, std::string (capacity), format_key.value}) {
+        for (const bool rebuilt : {false, true}) {
+            SCOPED_TRACE (key);
+            SCOPED_TRACE (rebuilt);
+            startup_store_t store;
+            store.seed (aggregate, json_t{{"aggregateId", "000000000000400080000000000000a1"},
+                                          {"aggregateGeneration", 1},
+                                          {"status", "preparing"},
+                                          {"targetMeshName", "mesh"},
+                                          {"targetNodeRid", "target"},
+                                          {"targetLifecycleGeneration", 1},
+                                          {"targetOwner",
+                                           {{"ownerId", "target-owner"}, {"leaseGeneration", 1}}},
+                                          {"capacityBundle", {{"actors", 1}, {"spots", 0}}}}
+                                     .dump ());
+            store.seed (
+              capacity,
+              R"({"active":{"actors":4,"spots":0,"spotTypes":{}},"pending":{"actors":0,"spots":0,"spotTypes":{}}})");
+            std::optional<std::map<std::string, std::vector<std::byte>>> replaced;
+            store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
+                if (replaced
+                    || std::ranges::none_of (request.mutations, [&] (const auto &mutation) {
+                           return std::visit ([] (const auto &item) { return item.key.value; },
+                                              mutation)
+                                  == key;
+                       }))
+                    co_return;
+                store_write_request_t change;
+                if (rebuilt)
+                    change.mutations.push_back (
+                      store_put_t{store_id_key, bytes (other_store_id ()), std::nullopt});
+                else
+                    change.mutations.push_back (store_delete_t{store_id_key});
+                (void) co_await store.store.write (std::move (change));
+                replaced = store.rows ();
+            };
+            provider_location_repository_t repository (store);
+            const auto prepared = repository.ensure_store_format ({}).result ();
+            ASSERT_TRUE (prepared);
+            EXPECT_EQ (prepared.value (), store_format_result_t::store_changed);
+            ASSERT_TRUE (replaced);
+            EXPECT_EQ (store.rows (), *replaced);
+            // The change stays visible until the process forgets the old Store.
+            EXPECT_EQ (repository.ensure_store_format ({}).result ().value (),
+                       store_format_result_t::store_changed);
+            EXPECT_EQ (store.rows (), *replaced);
+        }
+    }
+}
+
+TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
+{
+    for (const bool prepared : {false, true}) {
+        SCOPED_TRACE (prepared ? "claim" : "format");
+        startup_store_t store;
+        provider_location_repository_t repository (store);
+        if (prepared)
+            ASSERT_EQ (repository.ensure_store_format ({}).result ().value (),
+                       store_format_result_t::ready);
+        else
+            (void) claim (repository, "earlier");
+        store.empty ();
+        location_runtime_t runtime (repository, {}, "changed-store-owner");
+        try {
+            runtime.start (zlink::routing_id_t::from ("startup"));
+            ADD_FAILURE () << "A changed Store allowed startup";
+        }
+        catch (const zlink::framework::runtime::owner_lease_claim_rejected_error_t &error) {
+            EXPECT_EQ (error.rejection (),
+                       zlink::framework::runtime::owner_lease_claim_rejection_t::store_changed);
+        }
+        EXPECT_TRUE (store.rows ().empty ());
     }
 }
 

@@ -74,7 +74,7 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
     namespace host = rt::host;
     auto provider = std::make_shared<rt::in_memory_location_store_t> ();
     auto store = std::make_shared<rt::provider_location_repository_t> (*provider);
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("startup-owner", 60s).result ().value ())
                          .token;
@@ -208,7 +208,7 @@ static void verify_ready_recovery_root_deletion (bool local_available)
         fw::task_completion_source_t<void> release;
     };
     auto store = std::make_shared<held_read_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("owner", 60s).result ().value ())
                          .token;

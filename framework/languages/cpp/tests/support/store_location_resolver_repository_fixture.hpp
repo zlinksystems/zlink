@@ -104,7 +104,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
   public:
     test_location_repository_t ()
     {
-        _inner.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        _inner.configure_release_wait (std::chrono::milliseconds::zero ());
     }
 
     bool fail_authority_queries = false;

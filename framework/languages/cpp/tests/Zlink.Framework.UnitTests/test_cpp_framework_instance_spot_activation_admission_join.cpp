@@ -115,7 +115,7 @@ static void verify_same_target_activation_order (
         fw::task_completion_source_t<void> release;
     };
     auto store = std::make_shared<held_reservation_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     store->hold_commit = ready_request;
     store->hold_terminal = close_during_terminal;
     const auto owner = std::get<fw::owner_lease_claimed_t> (

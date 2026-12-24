@@ -130,7 +130,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
       std::unique_ptr<location_repository_t> (owned_store.release ()));
     services.add_singleton<runtime::location_runtime_t> (
       std::make_unique<runtime::location_runtime_t> (store));
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<runtime::location_runtime_t> ().start (*registration->routing_id);

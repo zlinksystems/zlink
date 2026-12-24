@@ -272,7 +272,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
       AutoConnectRetainsExistingMaintenanceMeshPipeUntilDescriptorRetires)
 {
     auto store = std::make_shared<in_memory_location_repository_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     location_options_t options;
     options.polling_interval = std::chrono::milliseconds (20);
     options.owner_lease_renew_interval = std::chrono::milliseconds (50);

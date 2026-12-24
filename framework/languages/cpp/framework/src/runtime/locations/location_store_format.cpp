@@ -8,12 +8,15 @@
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_record_fields.hpp"
+#include "runtime/locations/location_store_id.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/sha256.hpp"
 
 #include <zlink/framework/detail/binary_text_codec.hpp>
 
 #include <nlohmann/json.hpp>
+
+#include <openssl/rand.h>
 
 #include <charconv>
 #include <iostream>
@@ -66,13 +69,80 @@ void unreadable_actor_authority (std::string_view actor_id)
     unreadable_authority_payload ("actor", actor_id, actor_authority_key (actor_id));
 }
 
+namespace
+{
+const store_key_t store_id_key{"store-id"};
+
+std::optional<store_id_t> decode_store_id (const store_read_result_t &read)
+{
+    const auto *found = std::get_if<store_found_t> (&read);
+    if (!found)
+        return std::nullopt;
+    store_id_t id;
+    if (found->value.bytes.size () != id.bytes.size ())
+        throw framework_exception_t (framework_error_kind_t::data_lost,
+                                     "The Location Store ID is not 16 bytes");
+    std::ranges::copy (found->value.bytes, id.bytes.begin ());
+    return id;
+}
+} // namespace
+
+store_id_t new_store_id ()
+{
+    store_id_t id;
+    if (RAND_bytes (reinterpret_cast<unsigned char *> (id.bytes.data ()),
+                    static_cast<int> (id.bytes.size ()))
+        != 1)
+        throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                     "Could not generate a Location Store ID");
+    return id;
+}
+
+store_condition_t store_id_condition (const store_id_t &id)
+{
+    return store_value_condition_t{store_id_key, {id.bytes.begin (), id.bytes.end ()}};
+}
+
+task_t<std::optional<store_id_t>> read_store_id (location_store_t &store)
+{
+    co_return decode_store_id (co_await store.read (store_id_key));
+}
+
+task_t<store_id_t> read_or_create_store_id (location_store_t &store)
+{
+    for (;;) {
+        if (const auto current = co_await read_store_id (store))
+            co_return *current;
+        const auto candidate = new_store_id ();
+        store_write_request_t create{
+          {store_missing_condition_t{store_id_key}},
+          {store_put_t{
+            store_id_key, {candidate.bytes.begin (), candidate.bytes.end ()}, std::nullopt}}};
+        const auto result = co_await await_result (store.write (std::move (create)));
+        if (result && std::holds_alternative<store_write_applied_t> (result.value ()))
+            co_return candidate;
+        if (result && std::holds_alternative<store_write_conflict_t> (result.value ()))
+            continue;
+        // A lost response may hide a stored ID. Only the Store can tell.
+        if (const auto stored = co_await read_store_id (store))
+            co_return *stored;
+        (void) result.value ();
+        throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                     "The Location Store rejected the Store ID");
+    }
+}
+
 class provider_location_repository_t::store_format_t
 {
   public:
-    store_format_t (location_store_t &store, std::stop_token cancellation) :
-        _store (store), _cancellation (cancellation)
+    store_format_t (location_store_t &store,
+                    const store_id_t &store_id,
+                    std::stop_token cancellation) :
+        _store (store), _store_id (store_id), _cancellation (cancellation)
     {
     }
+
+    bool store_changed () const noexcept { return _store_changed; }
 
     task_t<std::uint64_t> convert ()
     {
@@ -110,6 +180,28 @@ class provider_location_repository_t::store_format_t
     {
         check_cancelled ();
         return _store.read (std::move (key));
+    }
+
+    // Location runtime §5.1: the process holds no owner lease yet, so every batch of this
+    // preparation requires the Store ID it joined.
+    static store_write_request_t in_store (const store_id_t &id, store_write_request_t request)
+    {
+        request.conditions.push_back (store_id_condition (id));
+        return request;
+    }
+
+    task_t<result_t<store_write_result_t>> write (const store_write_request_t &request)
+    {
+        check_cancelled ();
+        auto result = co_await await_result (_store.write (request));
+        if (result && std::holds_alternative<store_write_conflict_t> (result.value ())) {
+            const auto current = co_await runtime::read_store_id (_store);
+            _store_changed = current != _store_id;
+            if (_store_changed)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "The Location Store changed during its preparation");
+        }
+        co_return result;
     }
 
     task_t<store_scan_result_t> scan (std::string scan_prefix,
@@ -631,11 +723,10 @@ class provider_location_repository_t::store_format_t
 
     task_t<bool> settle_batch (const store_write_request_t &batch)
     {
-        if (!batch_fits (batch))
+        const auto request = in_store (_store_id, batch);
+        if (!batch_fits (request))
             invalid_format ("v11 aggregate settlement exceeds Store batch limits");
-        check_cancelled ();
-        const auto result = co_await await_result (_store.write (batch));
-        co_return applied (result);
+        co_return applied (co_await write (request));
     }
 
     task_t<void> settle_child (const store_scan_item_t &root,
@@ -1161,11 +1252,10 @@ class provider_location_repository_t::store_format_t
 
     task_t<std::vector<std::byte>> put_missing (store_key_t key, std::vector<std::byte> bytes)
     {
-        const store_write_request_t request{{store_missing_condition_t{key}},
-                                            {store_put_t{key, bytes, std::nullopt}}};
+        const auto request = in_store (
+          _store_id, {{store_missing_condition_t{key}}, {store_put_t{key, bytes, std::nullopt}}});
         for (;;) {
-            check_cancelled ();
-            const auto result = co_await await_result (_store.write (request));
+            const auto result = co_await write (request);
             if (applied (result))
                 co_return bytes;
             const auto current = co_await read (key);
@@ -1321,11 +1411,12 @@ class provider_location_repository_t::store_format_t
         }
     }
 
-    static store_write_request_t capacity_move (const std::string &scope,
+    static store_write_request_t capacity_move (const store_id_t &store_id,
+                                                const std::string &scope,
                                                 const store_key_t &key,
                                                 const std::vector<std::byte> &bytes)
     {
-        store_write_request_t request{{store_value_condition_t{key, bytes}}, {}};
+        auto request = in_store (store_id, {{store_value_condition_t{key, bytes}}, {}});
         try {
             auto record = parse_json (bytes);
             for_each_capacity_count (
@@ -1364,9 +1455,8 @@ class provider_location_repository_t::store_format_t
         const auto scope = capacity_prefix (mesh, resolve_rid (raw, descriptors->second));
         for (;;) {
             const auto bytes = std::get<store_found_t> (current).value.bytes;
-            const auto request = capacity_move (scope, key, bytes);
-            check_cancelled ();
-            const auto result = co_await await_result (_store.write (request));
+            const auto request = capacity_move (_store_id, scope, key, bytes);
+            const auto result = co_await write (request);
             if (applied (result))
                 co_return;
 
@@ -1405,18 +1495,60 @@ class provider_location_repository_t::store_format_t
     }
 
     location_store_t &_store;
+    const store_id_t _store_id;
     std::stop_token _cancellation;
+    bool _store_changed = false;
     std::map<std::string, descriptor_rids_t> _descriptor_rids;
 };
 
-task_t<void> provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
+task_t<store_format_result_t>
+provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
 {
     if (_generation_floor.load (std::memory_order_relaxed) != 0)
-        co_return;
-    store_format_t format (_store, cancellation);
-    const auto floor = co_await format.convert ();
-    _generation_floor.store (floor, std::memory_order_relaxed);
+        co_return store_format_result_t::ready;
+    store_format_t format (_store, co_await join_store (), cancellation);
+    const auto floor = co_await await_result (format.convert ());
+    if (format.store_changed ())
+        co_return store_format_result_t::store_changed;
+    _generation_floor.store (floor.value (), std::memory_order_relaxed);
+    co_return store_format_result_t::ready;
 }
+
+std::optional<store_id_t> provider_location_repository_t::remembered_store_id () const
+{
+    const std::lock_guard lock (_store_id_mutex);
+    return _store_id;
+}
+
+task_t<std::optional<store_id_t>>
+provider_location_repository_t::read_store_id (location_store_cancellation_t cancellation)
+{
+    co_return decode_store_id (co_await _store.read (store_id_key, cancellation));
+}
+
+task_t<store_id_t> provider_location_repository_t::join_store ()
+{
+    if (const auto remembered = remembered_store_id ())
+        co_return *remembered;
+    const auto joined = co_await read_or_create_store_id (_store);
+    const std::lock_guard lock (_store_id_mutex);
+    // A concurrent first use may have joined already; its conditions decide which Store is current.
+    if (!_store_id)
+        _store_id = joined;
+    co_return *_store_id;
+}
+
+void provider_location_repository_t::forget_store ()
+{
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        _store_id.reset ();
+    }
+    _generation_floor.store (0, std::memory_order_relaxed);
+    forget_isolation_waits ();
+    location_repository_t::forget_store ();
+}
+
 store_location_runtime_query_t::store_location_runtime_query_t (
   location_repository_t &store,
   location_runtime_t &runtime,

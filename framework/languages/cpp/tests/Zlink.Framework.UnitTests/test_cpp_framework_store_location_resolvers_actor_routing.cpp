@@ -513,7 +513,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RejectsMalformedActorAuthorityPayloa
 TEST (ZLinkFrameworkStoreLocationResolvers, ResolverFiltersExpiredMeshNodeDescriptors)
 {
     in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     seed_mesh_node (store, "owner-live", "mesh-a", "node-live", "tcp://127.0.0.1:7001");
     const auto expired = claim_test_owner (store, "owner-expired", std::chrono::milliseconds (20));
     ASSERT_EQ (location_write_status_t::stored,
