@@ -5171,6 +5171,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 && spot.context() instanceof DefaultSpotContext context) {
             return withCurrentOutbound(context.dispatchOutbound(), callback);
         }
+        if (spotSurface instanceof ZLinkEntrySpot<?> entry
+                && entry.context() instanceof DefaultEntrySpotContext context) {
+            // The Actor turn waits here for the callback, which runs on the Spot gate. The queued
+            // callback takes over the job permit of that turn and returns it when it starts.
+            return context.enqueueLifecycle(
+                    () -> actorSessions.runtime().invokeActorLifecycle(actor, callback));
+        }
         return callback.get();
     }
 
@@ -6161,7 +6168,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         actorId ->
                                 CompletableFuture.completedFuture(
                                         ZLinkSpotActorJoinResult.accept()),
-                        joinedActor -> notifySpotActorLifecycle(rawEntrySpot, joinedActor, true));
+                        joinedActor ->
+                                entry.context.enqueueLifecycle(
+                                        () ->
+                                                notifySpotActorLifecycle(
+                                                        rawEntrySpot, joinedActor, true)));
             }
             // A same-node Actor returns to the Entry Spot through the same-node Join path:
             // Entry commit, Entry OnJoinedActor, then the one-way source OnLeaveActor.
