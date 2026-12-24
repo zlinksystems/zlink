@@ -1774,11 +1774,11 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     successor,
                     authority,
                     null,
-                    async completeSuccessor =>
+                    completeSuccessor =>
                     {
                         publishEntered.TrySetResult();
-                        await releasePublication.Task;
-                        await completeSuccessor();
+                        releasePublication.Task.GetAwaiter().GetResult();
+                        completeSuccessor();
                     }
                 )
                 .AsTask();
@@ -3066,7 +3066,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         int actorLimit = 100,
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
-        bool relocateInstances = false
+        bool relocateInstances = false,
+        TimeSpan? instanceSpotIdleTimeout = null
     )
     {
         var store =
@@ -3105,6 +3106,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                 .SetRoutingIdPrefix("spot-close")
                 .SetActorLimit(actorLimit)
                 .SetSpotLimit(spotLimit)
+                .SetInstanceSpotIdleTimeout(instanceSpotIdleTimeout ?? TimeSpan.Zero)
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()
@@ -3324,6 +3326,8 @@ internal sealed class SpotCloseProbeState
     internal Task<bool>? JoinedContextCloseTask { get; set; }
     internal bool ThrowOnClosing { get; set; }
     internal bool HoldOnClosing { get; set; }
+    internal TimeSpan ClosingDuration { get; set; }
+    internal ConcurrentQueue<ZLinkSpotCloseReason> InstanceCloseReasons { get; } = new();
     internal bool HoldJoin { get; set; }
     internal Func<string, ZLinkSpotActorJoinResult>? OnJoin { get; set; }
     internal bool ThrowOnInitialize { get; set; }
@@ -3397,11 +3401,14 @@ internal sealed class SpotCloseInstance : IZLinkInstanceSpot
         CancellationToken cleanupCancellationToken
     )
     {
+        State.InstanceCloseReasons.Enqueue(context.Reason);
         State.OnInstanceClosing?.Invoke(Context.ObjectGeneration);
         State.RecordOnClosing();
         State.OnClosingEntered.TrySetResult();
         if (State.HoldOnClosing)
             await State.ReleaseOnClosing.Task.WaitAsync(cleanupCancellationToken);
+        if (State.ClosingDuration > TimeSpan.Zero)
+            await Task.Delay(State.ClosingDuration, cleanupCancellationToken);
     }
 }
 
@@ -3743,6 +3750,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+    internal Func<ZLinkStoreKey, Task>? AfterRead { get; set; }
     internal Func<ZLinkStoreScanPage, ValueTask<ZLinkStoreScanPage>>? FilterScanPage { get; set; }
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
@@ -3752,7 +3760,10 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     {
         if (BeforeRead is { } beforeRead)
             await beforeRead(key);
-        return await inner.ReadAsync(key, cancellationToken);
+        var result = await inner.ReadAsync(key, cancellationToken);
+        if (AfterRead is { } afterRead)
+            await afterRead(key);
+        return result;
     }
 
     public async ValueTask<ZLinkStoreWriteResult> WriteAsync(

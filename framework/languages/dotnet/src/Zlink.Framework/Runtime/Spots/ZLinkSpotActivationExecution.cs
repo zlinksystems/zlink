@@ -1120,57 +1120,58 @@ internal abstract partial class ZLinkSpotActivation
     internal bool HasCommittedClose => _successor is not null;
     internal bool HasCompletedClose => _successor?.Task.IsCompleted == true;
 
-    private (string SpotId, string Source, Task Completion)? CommittedClose =>
+    private (string SpotId, string Cause, Task Completion)? CommittedClose =>
         _successor is { Task: { } completion }
             ? (SpotId, (string)completion.AsyncState!, completion)
             : null;
 
-    internal void BeginCommittedClose(string source)
+    internal void BeginCommittedClose(string cause)
     {
-        _successor = new(source, TaskCreationOptions.RunContinuationsAsynchronously);
+        _successor = new(cause, TaskCreationOptions.RunContinuationsAsynchronously);
         _serial.SchedulePendingApplications();
     }
 
     internal ZLinkSpotActivation? CompletedSuccessor =>
         _successor is { Task.IsCompletedSuccessfully: true } outcome ? outcome.Task.Result : null;
 
-    internal ValueTask SetSuccessorAsync(
+    // The queue turn comes first and `commit` takes the catalog lane inside it: the catalog lane
+    // never waits for a queue turn.
+    internal async ValueTask SetSuccessorAsync(
         ZLinkSpotActivation? successor,
         ZLinkAuthoritySnapshot? authority,
         ZLinkFrameworkException? intentFailure,
-        Func<Func<ValueTask>, ValueTask> commit
+        Action<Action> commit
     )
     {
-        return commit(CompleteSuccessorAsync);
-
-        async ValueTask CompleteSuccessorAsync()
-        {
-            await _serial
-                .VisitPendingAcceptedStateAsync(
-                    successor?._serial,
-                    state =>
+        await _serial
+            .VisitPendingAcceptedStateAsync(
+                successor?._serial,
+                state =>
+                {
+                    if (state is DurableActivationDispatch pending && authority is { } snapshot)
                     {
-                        if (state is DurableActivationDispatch pending && authority is { } snapshot)
-                        {
-                            pending.Received.RebindAuthority(
-                                snapshot.Allocation.DescriptorLifecycleGeneration,
-                                snapshot.AuthorityOwnerGeneration,
-                                checked((ulong)snapshot.OwnerLeaseGeneration)
-                            );
-                            _ = successor!.DispatchDurableActivationAsync(pending);
-                        }
+                        pending.Received.RebindAuthority(
+                            snapshot.Allocation.DescriptorLifecycleGeneration,
+                            snapshot.AuthorityOwnerGeneration,
+                            checked((ulong)snapshot.OwnerLeaseGeneration)
+                        );
+                        _ = successor!.DispatchDurableActivationAsync(pending);
                     }
-                )
-                .ConfigureAwait(false);
-            if (intentFailure is null)
-                _successor!.TrySetResult(successor);
-            else
-            {
-                _successor!.TrySetException(intentFailure);
-                _ = _successor.Task.Exception;
-            }
-            _serial.SchedulePendingApplications();
-        }
+                },
+                () =>
+                {
+                    if (intentFailure is null)
+                        _successor!.TrySetResult(successor);
+                    else
+                    {
+                        _successor!.TrySetException(intentFailure);
+                        _ = _successor.Task.Exception;
+                    }
+                },
+                commit
+            )
+            .ConfigureAwait(false);
+        _serial.SchedulePendingApplications();
     }
 
     internal void SetSuccessorFailure(Exception error)
@@ -1362,12 +1363,6 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (
-            reason == ZLinkSpotCloseReason.IdleEvicted
-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
-        )
-            return false;
-
         return await _serial
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
@@ -1378,12 +1373,6 @@ internal abstract partial class ZLinkSpotActivation
                     //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
                     if (requireNoActors && activation._actors.Count > 0)
                         return false;
-                    if (
-                        reason == ZLinkSpotCloseReason.IdleEvicted
-                        && activation._serial.HasPendingApplicationWork
-                    )
-                        return false;
-
                     if (activation.TryBeginClosing())
                         await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
@@ -1397,14 +1386,24 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
+    // A Spot that takes part in Message Follow is not idle.
+    internal async ValueTask<bool> TryBeginIdleCloseBoundaryAsync(TimeSpan idleTimeout) =>
+        Volatile.Read(ref _messageFollow) is null
+        && !await _lane
+            .RunAsync(() => _holdIngressForMessageFollow || _messageFollowPending.Count != 0)
+            .ConfigureAwait(false)
+        && await _serial.TryBeginCloseBoundaryAsync(idleTimeout).ConfigureAwait(false);
+
+    internal async ValueTask InvokeCommittedClosingAsync(
+        ZLinkSpotCloseReason reason,
+        ZLinkSpotClosingDeadline deadline
+    )
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
-                .ConfigureAwait(false);
+            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -1412,31 +1411,9 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    internal bool HasIdleRelocationParticipation
-    {
-        get
-        {
-            if (
-                _serial.HasRelocationBarrier
-                || PerActorShellRelocationPlan is not null
-                || Volatile.Read(ref _messageFollow) is not null
-            )
-                return true;
-            return AwaitStateLane(
-                _lane.RunAsync(() =>
-                    _holdIngressForMessageFollow || _messageFollowPending.Count != 0
-                )
-            );
-        }
-    }
-
-    internal bool HasPendingApplicationWork => _serial.HasPendingApplicationWork;
-
     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
 
     internal bool HasClosingSeal => _serial.HasClosingSeal;
-
-    internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
     private ValueTask RunClosingAsync(
         ZLinkSpotCloseReason reason,
