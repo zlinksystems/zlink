@@ -1,0 +1,24 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorSessionDestroy.cs
+@@ -170,10 +170,17 @@
+         var spotTurnEnd = callerTurns.OfType<ZLinkSerialTurn>().SingleOrDefault()?.Item.Completion;
+         if (!callerTurns.OfType<ZLinkActorRuntimeState.DispatchOwnership>().Any())
+             return spotTurnEnd;
+-        var reply = ZLinkBoundSessionDispatchScope.CurrentEnd(state.ActorId);
+-        if (reply is null)
+-            return spotTurnEnd;
+-        return spotTurnEnd is null ? reply : Task.WhenAll(reply, spotTurnEnd);
++        var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        return ZLinkBoundSessionDispatchScope.TryDefer(
++            state.ActorId,
++            _ =>
++            {
++                replied.TrySetResult();
++                return ValueTask.CompletedTask;
++            }
++        )
++            ? Task.WhenAll(replied.Task, spotTurnEnd ?? Task.CompletedTask)
++            : spotTurnEnd;
+     }
+ 
+     /// <summary>
