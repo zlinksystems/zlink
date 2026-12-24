@@ -1330,36 +1330,6 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task ReconcilerAndLateRelayMergeOnlyOneHeldJournal()
-    {
-        var stage = CreateTargetStageForHeldJournal();
-        ZLinkSpotRetireHeldRecord[] first = [new(43, new byte[] { 1 })];
-        ZLinkSpotRetireHeldRecord[] conflicting = [new(43, new byte[] { 2 })];
-        using var start = new ManualResetEventSlim();
-
-        var reconciler = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, first);
-        });
-        var relay = Task.Run(() =>
-        {
-            start.Wait();
-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, conflicting);
-        });
-        start.Set();
-        var attempts = await Task.WhenAll(reconciler, relay);
-
-        Assert.Single(attempts, static accepted => accepted);
-        var winner = Assert.Single(stage.HeldRecords);
-        Assert.Equal<ulong>(43, winner.AcceptedSequence);
-        Assert.True(
-            winner.Payload.Span.SequenceEqual(first[0].Payload)
-                || winner.Payload.Span.SequenceEqual(conflicting[0].Payload)
-        );
-    }
-
-    [Fact]
     public async Task ExpiryCleanupKeepsStageWhenAuthorityReadFails()
     {
         var stage = CreateTargetStageForHeldJournal();
@@ -2055,10 +2025,7 @@ public sealed partial class RelocationRuntimeTests
                 job.Payload.ToArray()
             ))
             .ToArray();
-        var stage = CreateTargetStageForHeldJournal();
         ZLinkSpotRetireTargetRuntime.ValidateHeldRecords(held);
-        Assert.True(ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, held));
-        Assert.Equal(recordCount, stage.HeldRecords.Count);
 
         var impossibleLegacyCount = ZLinkRelocationEnvelopeCodec.Encode(
             inventory with
@@ -4383,8 +4350,10 @@ public sealed partial class RelocationRuntimeTests
                 },
                 Body = new()
                 {
-                    Case1 = new()
+                    Case7 = new()
                     {
+                        ChannelName = "c",
+                        Topic = "t",
                         PayloadDescriptor = new()
                         {
                             PacketName = "p",
@@ -5252,7 +5221,10 @@ public sealed partial class RelocationRuntimeTests
             1,
             1,
             1
-        );
+        )
+        {
+            SavedRecords = [],
+        };
 
     private static (
         TargetStage Stage,

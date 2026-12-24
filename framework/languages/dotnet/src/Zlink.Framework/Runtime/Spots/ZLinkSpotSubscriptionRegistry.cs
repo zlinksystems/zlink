@@ -210,7 +210,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
                 ? ZLinkApplicationJobQueueInvocation.Enter(admission)
                 : null;
             using (message)
-                await DispatchMessageAsync(
+                await DispatchAsync(
                         message,
                         codecs,
                         dispatchErrors,
@@ -222,7 +222,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
         }
     }
 
-    private async ValueTask DispatchMessageAsync(
+    internal async ValueTask DispatchAsync(
         ZLinkBackendSubscribeMessage message,
         ZLinkCodecRegistryBuilder? codecs,
         ZLinkDispatchErrorReporter dispatchErrors,

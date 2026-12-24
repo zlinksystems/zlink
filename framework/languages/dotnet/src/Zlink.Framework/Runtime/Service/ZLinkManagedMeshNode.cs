@@ -8991,8 +8991,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 .StageDataAsync(data, sourceNodeRid, _stop?.Token ?? CancellationToken.None)
                 .ConfigureAwait(false);
         }
-        catch
+        catch (Exception exception)
         {
+            ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-data", exception);
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
         }
     }

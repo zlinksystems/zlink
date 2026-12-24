@@ -1,0 +1,1087 @@
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRelocationCompletion.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRelocationCompletion.cs
+index b3f35fcdae..0fe62bb1b1 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRelocationCompletion.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRelocationCompletion.cs
+@@ -7,11 +7,8 @@ internal sealed partial class ZLinkFrameworkRuntime
+     ) =>
+         stage
+             .Envelope.Participants.SelectMany(participant =>
+-                (
+-                    participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
+-                        ? participant.AcceptedJobs.Concat(stage.SnapshotHeldRecords())
+-                        : participant.AcceptedJobs
+-                )
++                stage
++                    .SnapshotAcceptedJobs(participant)
+                     .Where(static job => job.CanonicalRequest is { ReplyRouteId: not 0 })
+                     .Select(job =>
+                     {
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRetire.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRetire.cs
+index 29644d4d1a..e431b2230f 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRetire.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Host/ZLinkFrameworkRuntimeSpotRetire.cs
+@@ -66,6 +66,11 @@ internal sealed partial class ZLinkFrameworkRuntime
+             throw new InvalidDataException(
+                 "The inbound SPOT relocation target does not match its envelope."
+             );
++        var savedRecords = spotParticipant
++            .AcceptedJobs.Select(job =>
++                ZLinkSpotRelocationReplay.Create(job, request.MeshName, members: [])
++            )
++            .ToArray();
+ 
+         var targetOwnerGeneration = spotParticipant.AuthorityOwnerGeneration;
+         async ValueTask<PreparedReservedSpot> PrepareTargetSpotAsync()
+@@ -183,7 +188,10 @@ internal sealed partial class ZLinkFrameworkRuntime
+                 request.TargetNodeLifecycleGeneration,
+                 request.TargetOwnerLeaseGeneration,
+                 request.TargetAttemptGeneration
+-            );
++            )
++            {
++                SavedRecords = savedRecords,
++            };
+         }
+         catch (Exception primaryFailure)
+         {
+@@ -623,21 +631,17 @@ internal sealed partial class ZLinkFrameworkRuntime
+             authorityOwnerGeneration
+         );
+         AdmitInboundAggregateActors(stage);
+-        var replayJobs = spotParticipant
+-            .AcceptedJobs.Concat(stage.SnapshotHeldRecords())
+-            .OrderBy(static job => job.AcceptedSequence)
+-            .ToArray();
+         var terminals = new List<Task> { stage.AdmissionDrainTask! };
+         try
+         {
+-            foreach (var job in replayJobs.Skip(stage.AdmittedSpotJobCount))
++            foreach (var replay in stage.SnapshotSpotReplays().Skip(stage.AdmittedSpotJobCount))
+             {
+                 var terminal = await stage
+-                    .Spot.Activation.AdmitAcceptedRelocationJobAsync(
+-                        job,
+-                        stage.SourceMeshName,
++                    .Spot.Activation.AdmitRelocationReplayAsync(
++                        replay,
+                         stage.TargetAdmissionSeal,
+-                        (reply, token) => CompleteAcceptedReplayAsync(stage, job, reply, token),
++                        (reply, token) =>
++                            CompleteAcceptedReplayAsync(stage, replay.Job, reply, token),
+                         cancellationToken
+                     )
+                     .ConfigureAwait(false);
+@@ -682,8 +686,9 @@ internal sealed partial class ZLinkFrameworkRuntime
+                 );
+             _ = actorState.Handoff.PrepareCanonicalMaintenanceReplay(handoffId);
+ 
+-            var jobs = participant
+-                .AcceptedJobs.Where(job => job.CanonicalRequest is { ReplyRouteId: not 0 })
++            var accepted = stage.SnapshotAcceptedJobs(participant);
++            var jobs = accepted
++                .Where(job => job.CanonicalRequest is { ReplyRouteId: not 0 })
+                 .ToDictionary(static job =>
+                 {
+                     var request = job.CanonicalRequest!;
+@@ -732,8 +737,8 @@ internal sealed partial class ZLinkFrameworkRuntime
+                         ),
+                     acceptedThrough: checked(
+                         (long)
+-                            participant
+-                                .AcceptedJobs.Select(static job => job.AcceptedSequence)
++                            accepted
++                                .Select(static job => job.AcceptedSequence)
+                                 .DefaultIfEmpty()
+                                 .Max()
+                     )
+@@ -765,14 +770,7 @@ internal sealed partial class ZLinkFrameworkRuntime
+     )
+     {
+         cancellationToken.ThrowIfCancellationRequested();
+-        if (!stage.Envelope.IsCanonicalStream)
+-        {
+-            if (capturedReply is not null)
+-                throw new ZLinkRelocationDataLostException(
+-                    "A legacy relocation reply has no exact request-source fence for service-wire relay."
+-                );
+-        }
+-        else if (job.CanonicalRequest is { ReplyRouteId: not 0 })
++        if (job.CanonicalRequest is { ReplyRouteId: not 0 })
+         {
+             if (capturedReply is null)
+                 throw new ZLinkRelocationDataLostException(
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkRelocationEnvelope.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkRelocationEnvelope.cs
+index f1e418ebd1..aeaf1706f9 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkRelocationEnvelope.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkRelocationEnvelope.cs
+@@ -29,6 +29,7 @@ internal sealed record ZLinkRelocationQueuedJob(
+ 
+     internal ZLinkCanonicalRequestSourceFence? RequestSource { get; init; }
+     internal ZLinkCanonicalAcceptedRequest? CanonicalRequest { get; init; }
++    internal ZLinkCanonicalAcceptedPublish? CanonicalPublish { get; init; }
+ }
+ 
+ internal sealed record ZLinkCanonicalRequestSourceFence(
+@@ -52,7 +53,16 @@ internal sealed record ZLinkCanonicalAcceptedRequest(
+     ulong TargetOwnerLeaseGeneration,
+     Pb.MetadataFrame? Metadata,
+     ZLinkCanonicalApplicationPayload ApplicationPayload,
+-    bool InstanceIntent = false
++    bool InstanceIntent = false,
++    bool TargetsActor = false
++);
++
++internal sealed record ZLinkCanonicalAcceptedPublish(
++    string ChannelName,
++    string Topic,
++    string? SourceSpotId,
++    Pb.MetadataFrame? Metadata,
++    ZLinkCanonicalApplicationPayload ApplicationPayload
+ );
+ 
+ internal sealed record ZLinkRelocationLogicalTimer(
+@@ -939,10 +949,34 @@ internal static class ZLinkRelocationEnvelopeCodec
+             throw new InvalidDataException(
+                 "The accepted Instance Spot work addresses another incarnation."
+             );
+-        if (actor is null && spot is null && ready is null)
++        // The Join recovery attachment is projected with the stream record that carries it.
++        if (job.IsJoinRecovery)
++            return job;
++        var publish = head.Body.Case7;
++        if (actor is null && spot is null && ready is null && publish is null && Environment.GetEnvironmentVariable("PUB_REVERT") == "late")
+             return job;
++        if (actor is null && spot is null && ready is null && publish is null)
++            throw new InvalidDataException(
++                $"The relocation saved work kind '{head.Body.SelectedCaseCase}' cannot be replayed."
++            );
+ 
+         var descriptor = ZLinkServiceWireCodec.FrozenPayloadDescriptor(head.Body)!;
++        var applicationPayload = new ZLinkCanonicalApplicationPayload(
++            descriptor.PacketName,
++            descriptor.ContentType,
++            work.Payload.GetValueOrDefault()
++        );
++        if (publish is not null)
++            return job with
++            {
++                CanonicalPublish = new(
++                    publish.ChannelName,
++                    publish.Topic,
++                    sourceSpot,
++                    head.Metadata,
++                    applicationPayload
++                ),
++            };
+         var targetId = actor?.ActorId ?? spot?.SpotId ?? ready!.TargetSpotId;
+         var targetGeneration =
+             actor?.ActorObjectGeneration
+@@ -988,12 +1022,9 @@ internal static class ZLinkRelocationEnvelopeCodec
+                 targetOwnerGeneration,
+                 targetLease,
+                 head.Metadata,
+-                new(
+-                    descriptor.PacketName,
+-                    descriptor.ContentType,
+-                    work.Payload.GetValueOrDefault()
+-                ),
+-                ready?.InstanceIntent ?? false
++                applicationPayload,
++                ready?.InstanceIntent ?? false,
++                TargetsActor: actor is not null
+             ),
+         };
+     }
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
+index d9eee4ac05..3de42a3573 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Service/ZLinkManagedMeshNode.cs
+@@ -8991,8 +8991,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
+                 .StageDataAsync(data, sourceNodeRid, _stop?.Token ?? CancellationToken.None)
+                 .ConfigureAwait(false);
+         }
+-        catch
++        catch (Exception exception)
+         {
++            ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-data", exception);
+             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
+         }
+     }
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+index 4bca157e66..12ea865441 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationDispatcher.cs
+@@ -401,6 +401,20 @@ internal sealed class ZLinkSpotActivationDispatcher
+             .ConfigureAwait(false);
+     }
+ 
++    // Runs one publish that relocation handed over instead of the mesh.
++    internal ValueTask DispatchSubscriptionAsync(
++        ZLinkBackendSubscribeMessage message,
++        CancellationToken cancellationToken
++    ) =>
++        subscriptions.DispatchAsync(
++            message,
++            runtime.Registration.Codecs,
++            _dispatchErrors,
++            _logger,
++            InvokeSubscriptionAsync,
++            cancellationToken
++        );
++
+     public async ValueTask DiscardSubscriptionsAsync(CancellationToken cancellationToken)
+     {
+         await subscriptions
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+index fe96a69122..a129fe7f98 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationExecution.cs
+@@ -2830,21 +2830,64 @@ internal abstract partial class ZLinkSpotActivation
+         return ValueTask.CompletedTask;
+     }
+ 
+-    internal async ValueTask<Task> AdmitAcceptedRelocationJobAsync(
+-        ZLinkRelocationQueuedJob job,
+-        string sourceMeshName,
++    internal ValueTask<Task> AdmitRelocationReplayAsync(
++        ZLinkSpotRelocationReplay replay,
+         ZLinkSpotRelocationSeal admissionSeal,
+         Func<byte[][]?, CancellationToken, ValueTask> complete,
+         CancellationToken cancellationToken
+     )
+     {
+         cancellationToken.ThrowIfCancellationRequested();
+-        var journal = DecodeRelocationReplayRecord(job, sourceMeshName);
+-        if (journal.ReplyRouteId != 0 && job.CanonicalRequest is null)
+-            throw new ZLinkRelocationDataLostException(
+-                "A legacy relocation reply has no exact request-source fence for service-wire relay."
+-            );
+-        var parts = ZLinkRawRouterServicePort.CreateMessages(journal.Parts);
++        return replay switch
++        {
++            ZLinkSpotRelocationReplay.Publish publish => AdmitPublishReplayAsync(
++                publish,
++                admissionSeal
++            ),
++            ZLinkSpotRelocationReplay.Route route => AdmitRouteReplayAsync(
++                route,
++                admissionSeal,
++                complete
++            ),
++            ZLinkSpotRelocationReplay.Deferred deferred => throw deferred.Error,
++            _ => throw new InvalidOperationException("Unknown Spot relocation replay."),
++        };
++    }
++
++    private async ValueTask<Task> AdmitPublishReplayAsync(
++        ZLinkSpotRelocationReplay.Publish publish,
++        ZLinkSpotRelocationSeal admissionSeal
++    )
++    {
++        var message = new ZLinkBackendSubscribeMessage(
++            publish.Message.ChannelName,
++            publish.Message.Topic,
++            ZLinkRawRouterServicePort.CreateMessages(publish.Parts),
++            ZLinkMeshMetadataCodec.ProjectWireMetadata(publish.Message.Metadata)
++        );
++        var terminal = await ImportReplayAsync(
++                publish.Job,
++                admissionSeal,
++                message,
++                (activation, token) =>
++                    activation._dispatcher.DispatchSubscriptionAsync(message, token)
++            )
++            .ConfigureAwait(false);
++        // A publish has no caller. The Spot queue already reported its failure, as it does for a
++        // publish received from the mesh, so only the end of the turn reaches the relocation.
++        return Environment.GetEnvironmentVariable("PUB_REVERT") == "terminal" ? terminal : ObserveTurnEndAsync(terminal);
++
++        static async Task ObserveTurnEndAsync(Task turn) =>
++            await turn.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
++    }
++
++    private ValueTask<Task> AdmitRouteReplayAsync(
++        ZLinkSpotRelocationReplay.Route route,
++        ZLinkSpotRelocationSeal admissionSeal,
++        Func<byte[][]?, CancellationToken, ValueTask> complete
++    )
++    {
++        var journal = route.Journal;
+         byte[][]? capturedReply = null;
+         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
+         if (journal.ReplyRouteId != 0)
+@@ -2856,7 +2899,7 @@ internal abstract partial class ZLinkSpotActivation
+             };
+         }
+         var received = new ZLinkBackendRouteReceived(
+-            parts,
++            ZLinkRawRouterServicePort.CreateMessages(journal.Parts),
+             journal.SourceNodeRid,
+             journal.SpotId,
+             journal.RequestSequence,
+@@ -2871,6 +2914,27 @@ internal abstract partial class ZLinkSpotActivation
+             requestSource: journal.RequestSource,
+             instanceIntent: journal.InstanceIntent
+         );
++        return ImportReplayAsync(
++            route.Job,
++            admissionSeal,
++            received,
++            async (activation, token) =>
++            {
++                await activation
++                    ._dispatcher.DispatchRouteAsync(received, token)
++                    .ConfigureAwait(false);
++                await complete(capturedReply, token).ConfigureAwait(false);
++            }
++        );
++    }
++
++    private async ValueTask<Task> ImportReplayAsync(
++        ZLinkRelocationQueuedJob job,
++        ZLinkSpotRelocationSeal admissionSeal,
++        IDisposable received,
++        Func<ZLinkSpotActivation, CancellationToken, ValueTask> dispatch
++    )
++    {
+         try
+         {
+             return await _serial
+@@ -2880,12 +2944,7 @@ internal abstract partial class ZLinkSpotActivation
+                     async (activation, token) =>
+                     {
+                         using (received)
+-                        {
+-                            await activation
+-                                ._dispatcher.DispatchRouteAsync(received, token)
+-                                .ConfigureAwait(false);
+-                            await complete(capturedReply, token).ConfigureAwait(false);
+-                        }
++                            await dispatch(activation, token).ConfigureAwait(false);
+                     },
+                     received.Dispose
+                 )
+@@ -2898,77 +2957,6 @@ internal abstract partial class ZLinkSpotActivation
+         }
+     }
+ 
+-    internal static ZLinkSpotAcceptedJournalRecord DecodeRelocationReplayRecord(
+-        ZLinkRelocationQueuedJob job,
+-        string channelName
+-    )
+-    {
+-        if (job.CanonicalRequest is not { } request)
+-            return ZLinkSpotAcceptedJournal.Decode(job.Payload.Span);
+-        return new ZLinkSpotAcceptedJournalRecord(
+-            RoutingId.FromHex(request.Source.NodeRid),
+-            request.Source.NodeGeneration,
+-            new ZLinkServiceWireCodec.RequestSourceFence(
+-                request.Source.OwnerId,
+-                request.Source.OwnerLeaseGeneration,
+-                RoutingId.FromHex(request.Source.NodeRid),
+-                request.Source.NodeGeneration
+-            ),
+-            request.SourceSpotId,
+-            request.ReplyRouteId != 0 ? request.ReplyRouteId : null,
+-            request.ReplyRouteId,
+-            new MeshOperationId(request.OperationHigh, request.OperationLow),
+-            request.TargetNodeGeneration,
+-            request.TargetAuthorityOwnerGeneration,
+-            request.TargetOwnerLeaseGeneration,
+-            0,
+-            request.Metadata,
+-            MaterializeCanonicalReplayParts(request, channelName),
+-            request.InstanceIntent
+-        );
+-    }
+-
+-    private static IReadOnlyList<ReadOnlyMemory<byte>> MaterializeCanonicalReplayParts(
+-        ZLinkCanonicalAcceptedRequest request,
+-        string channelName
+-    )
+-    {
+-        var application = request.ApplicationPayload;
+-        if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
+-        {
+-            if (
+-                application.ContentType
+-                    != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
+-                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
+-                    application.Payload,
+-                    out var parts
+-                )
+-            )
+-                throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
+-            return parts;
+-        }
+-        var kind = request.ReplyRouteId == 0 ? ZLinkMessageKind.Command : ZLinkMessageKind.Request;
+-        using var header = ZLinkEnvelopeCodec.EncodeHeader(
+-            new ZLinkEnvelopeHeader(
+-                kind,
+-                channelName,
+-                request.ApplicationPayload.PacketName,
+-                request.ApplicationPayload.ContentType,
+-                request.ReplyRouteId == 0
+-                    ? null
+-                    : request.ReplyRouteId.ToString(
+-                        System.Globalization.CultureInfo.InvariantCulture
+-                    ),
+-                null,
+-                null,
+-                null,
+-                null,
+-                request.SourceSpotId
+-            )
+-        );
+-        return [header.ToArray(), application.Payload];
+-    }
+-
+     private async ValueTask<bool> DispatchTimerAsync(
+         ZLinkSpotTimerDescriptor descriptor,
+         ZLinkTimerTick tick,
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRetireTransport.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRetireTransport.cs
+index 4ddc0e58d3..f79a759a8a 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRetireTransport.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRetireTransport.cs
+@@ -513,15 +513,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
+         return ValueTask.CompletedTask;
+     }
+ 
+-    internal static bool TrySetHeldRecords(
+-        TargetStage stage,
+-        IReadOnlyList<ZLinkSpotRetireHeldRecord> records
+-    )
+-    {
+-        var digest = ComputeHeldDigest(records);
+-        return stage.TrySetHeldRecords(records, digest);
+-    }
+-
+     internal static void ValidateHeldRecords(IReadOnlyList<ZLinkSpotRetireHeldRecord> records)
+     {
+         long bytes = 0;
+@@ -2643,11 +2634,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
+         TargetStageTerminalOutcome outcome
+     )
+     {
+-        var heldRelayDigest = stage.GetHeldRelayDigest();
+         var tombstone = new TargetStageTombstone(
+             stage.SourceNodeRid,
+             stage.StageRequestDigest.ToArray(),
+-            heldRelayDigest,
+             outcome,
+             Stopwatch.GetElapsedTime(0) + TombstoneRetention
+         );
+@@ -2658,26 +2647,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
+         _terminalOrder.Enqueue(fence);
+         return true;
+     }
+-
+-    private static byte[] ComputeHeldDigest(IReadOnlyList<ZLinkSpotRetireHeldRecord> records)
+-    {
+-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+-        Span<byte> number = stackalloc byte[8];
+-        BinaryPrimitives.WriteUInt64BigEndian(number, checked((ulong)records.Count));
+-        hash.AppendData(number);
+-        foreach (var record in records)
+-        {
+-            BinaryPrimitives.WriteUInt64BigEndian(number, record.AcceptedSequence);
+-            hash.AppendData(number);
+-            BinaryPrimitives.WriteUInt64BigEndian(
+-                number,
+-                checked((ulong)record.Payload.LongLength)
+-            );
+-            hash.AppendData(number);
+-            hash.AppendData(record.Payload);
+-        }
+-        return hash.GetHashAndReset();
+-    }
+ }
+ 
+ internal interface ITargetStageEntry
+@@ -2701,7 +2670,6 @@ internal enum TargetStageTerminalOutcome
+ internal sealed record TargetStageTombstone(
+     RoutingId SourceNodeRid,
+     byte[] StageRequestDigest,
+-    byte[]? HeldRelayDigest,
+     TargetStageTerminalOutcome Outcome,
+     TimeSpan ExpiresAt
+ ) : ITargetStageEntry
+@@ -2716,12 +2684,6 @@ internal sealed record TargetStageTombstone(
+         && StageRequestDigest
+             .AsSpan()
+             .SequenceEqual(ZLinkSpotRetireTargetRuntime.ComputeStageRequestDigest(request));
+-
+-    internal bool MatchesRelay(RoutingId sourceNodeRid, ReadOnlySpan<byte> relayDigest) =>
+-        SourceNodeRid == sourceNodeRid
+-        && Outcome == TargetStageTerminalOutcome.Completed
+-        && HeldRelayDigest is { } expected
+-        && expected.AsSpan().SequenceEqual(relayDigest);
+ }
+ 
+ internal sealed record TargetStage(
+@@ -2859,19 +2821,51 @@ internal sealed record TargetStage(
+                 is ZLinkPlacementObjectKind.UserSpot
+                     or ZLinkPlacementObjectKind.InstanceSpot
+         );
+-    public byte[]? HeldDigest;
+-    public byte[]? HeldRelayDigest;
++
++    // A stage exists only after every saved record of its Spot has its replay form.
++    internal required IReadOnlyList<ZLinkSpotRelocationReplay> SavedRecords { get; init; }
+ 
+     // The state lane owns the relay list and replaces it with the verified
+-    // array at cutover. Consumers read through SnapshotHeldRecords.
+-    public IReadOnlyList<ZLinkRelocationQueuedJob> HeldRecords { get; private set; } =
+-        new List<ZLinkRelocationQueuedJob>();
++    // array at cutover. Consumers read through the two snapshots.
++    private IReadOnlyList<ZLinkSpotRelocationReplay> HeldRecords { get; set; } =
++        new List<ZLinkSpotRelocationReplay>();
++
++    // The saved work of one participant and the records relayed to it.
++    internal ZLinkRelocationQueuedJob[] SnapshotAcceptedJobs(
++        ZLinkRelocationParticipantEnvelope participant
++    ) =>
++        AwaitStateLane(
++            _lane.RunAsync(() =>
++                participant
++                    .AcceptedJobs.Concat(
++                        HeldRecords
++                            .Where(replay => ParticipantKey(replay) == participant.AuthorityKey && (Environment.GetEnvironmentVariable("PUB_REVERT") != "reserve" || replay is not ZLinkSpotRelocationReplay.MemberActor))
++                            .Select(static replay => replay.Job)
++                    )
++                    .ToArray()
++            )
++        );
+ 
+-    internal ZLinkRelocationQueuedJob[] SnapshotHeldRecords() =>
++    // The saved records precede the relayed records (relocation flow §4.6).
++    internal ZLinkSpotRelocationReplay[] SnapshotSpotReplays() =>
+         AwaitStateLane(
+-            _lane.RunAsync(() => HeldRecords as ZLinkRelocationQueuedJob[] ?? HeldRecords.ToArray())
++            _lane.RunAsync(() =>
++                SavedRecords
++                    .Concat(
++                        HeldRecords.Where(static replay =>
++                            replay is not ZLinkSpotRelocationReplay.MemberActor
++                        )
++                    )
++                    .OrderBy(static replay => replay.Job.AcceptedSequence)
++                    .ToArray()
++            )
+         );
+ 
++    private ZLinkAuthorityKey ParticipantKey(ZLinkSpotRelocationReplay replay) =>
++        replay is ZLinkSpotRelocationReplay.MemberActor member
++            ? member.Participant
++            : SpotParticipant.AuthorityKey;
++
+     // Relocation flow §4.4: a resent batch replaces any partial relay prefix
+     // on the same stage once cutover verifies the last declared records.
+     internal void ValidateBoundary(ZLinkServiceWireCodec.RelocationCutoverRecord cutover)
+@@ -2880,7 +2874,7 @@ internal sealed record TargetStage(
+             _lane.RunAsync(() =>
+             {
+                 var held = HeldRecords;
+-                var verified = held as ZLinkRelocationQueuedJob[];
++                var verified = held as ZLinkSpotRelocationReplay[];
+                 var count = cutover.BoundaryRecordCount;
+                 if (
+                     count > (ulong)held.Count
+@@ -2894,8 +2888,8 @@ internal sealed record TargetStage(
+                 if (
+                     cutover.BoundaryChecksumCrc32c
+                     != ZLinkRelocationBoundaryBatch.ComputeChecksum(
+-                        batch.Select(static job =>
+-                            job.RequireFrozenRecord().ReceivedBytes
++                        batch.Select(static replay =>
++                            replay.Job.RequireFrozenRecord().ReceivedBytes
+                             ?? throw new InvalidDataException(
+                                 "The boundary record bytes are missing."
+                             )
+@@ -2908,19 +2902,53 @@ internal sealed record TargetStage(
+                 if (verified is not null)
+                     return;
+ 
+-                var lastCapturedSequence = SpotParticipant
+-                    .AcceptedJobs.Select(static job => job.AcceptedSequence)
+-                    .DefaultIfEmpty(0UL)
+-                    .Max();
+-                HeldRecords = batch
+-                    .Select(
+-                        (job, index) =>
+-                            job with
++                // Each record runs behind the saved work of its own participant.
++                var sequences = Envelope.Participants.ToDictionary(
++                    static participant => participant.AuthorityKey,
++                    static participant =>
++                        participant
++                            .AcceptedJobs.Where(static job => !job.IsJoinRecovery)
++                            .Select(static job => job.AcceptedSequence)
++                            .DefaultIfEmpty(0UL)
++                            .Max()
++                );
++                var records = batch
++                    .Select(replay =>
++                    {
++                        var key = ParticipantKey(replay);
++                        var sequence = sequences[key] = checked(sequences[key] + 1);
++                        var job = replay.Job with { AcceptedSequence = sequence };
++                        return replay is ZLinkSpotRelocationReplay.MemberActor member
++                            ? member with
+                             {
+-                                AcceptedSequence = checked(lastCapturedSequence + (ulong)index + 1),
++                                Job = job,
++                                Frame = member.Frame with
++                                {
++                                    ArrivalIndex = checked((long)sequence),
++                                },
+                             }
+-                    )
++                            : replay with
++                            {
++                                Job = job,
++                            };
++                    })
+                     .ToArray();
++                // The commit follows this verification, so a refused import never commits.
++                foreach (
++                    var member in records
++                        .OfType<ZLinkSpotRelocationReplay.MemberActor>()
++                        .GroupBy(static record => record.Participant)
++                )
++                    ActorStates
++                        .Single(state =>
++                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(state.ActorId)
++                            == member.Key
++                        )
++                        .Handoff.AppendCanonicalMaintenanceImport(
++                            Envelope.AggregateId.ToString("N"),
++                            member.Select(static record => record.Frame).ToArray()
++                        );
++                HeldRecords = records;
+             })
+         );
+     }
+@@ -3029,36 +3057,13 @@ internal sealed record TargetStage(
+         );
+     }
+ 
+-    internal bool TrySetHeldRecords(
+-        IReadOnlyList<ZLinkSpotRetireHeldRecord> records,
+-        byte[] digest
+-    ) =>
+-        AwaitStateLane(
+-            _lane.RunAsync(() =>
+-            {
+-                if (HeldDigest is { } priorDigest)
+-                    return priorDigest.AsSpan().SequenceEqual(digest);
+-                HeldDigest = digest;
+-                HeldRecords = records
+-                    .Select(static record => new ZLinkRelocationQueuedJob(
+-                        record.AcceptedSequence,
+-                        record.Payload.ToArray()
+-                    ))
+-                    .ToList();
+-                return true;
+-            })
+-        );
+-
+-    internal byte[]? GetHeldRelayDigest() =>
+-        AwaitStateLane(_lane.RunAsync(() => HeldRelayDigest?.ToArray()));
+-
+     internal ValueTask AppendCanonicalInboundDataAsync(
+         ZLinkServiceWireCodec.RelocationDataRecord data
+     ) =>
+         _lane.RunAsync(() =>
+         {
+             if (
+-                HeldRecords is not List<ZLinkRelocationQueuedJob> held
++                HeldRecords is not List<ZLinkSpotRelocationReplay> held
+                 || Volatile.Read(ref AuthorityPublished) != 0
+             )
+                 throw new InvalidDataException(
+@@ -3070,7 +3075,7 @@ internal sealed record TargetStage(
+                 data.FrozenRecord,
+                 data.Object
+             );
+-            held.Add(job);
++            held.Add(ZLinkSpotRelocationReplay.Create(job, SourceMeshName, Envelope.Participants));
+         });
+ 
+     private AbortCleanupPreparation PrepareAbortCleanup()
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+index 91bd37bbf1..b236e07df3 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSerialExecutor.cs
+@@ -1285,9 +1285,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
+                     _relocationBarrier?.Generation != seal.Generation
+                     || _queue.TryImportAcceptedRelocation(
+                         seal.QueueSeal,
+-                        job.FrozenRecord is null ? job.Payload : default,
+-                        job.FrozenRecord?.MeasureLength() ?? job.Payload.Length,
+-                        job.FrozenRecord is null ? null : job,
++                        default,
++                        job.RequireFrozenRecord().MeasureLength(),
++                        job,
+                         CreateAcceptedOperation(operation, relocationRelease),
+                         relocationRelease,
+                         out var admitted
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSubscriptionRegistry.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSubscriptionRegistry.cs
+index 0fcbc2b10c..f9e033c038 100644
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSubscriptionRegistry.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotSubscriptionRegistry.cs
+@@ -210,7 +210,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
+                 ? ZLinkApplicationJobQueueInvocation.Enter(admission)
+                 : null;
+             using (message)
+-                await DispatchMessageAsync(
++                await DispatchAsync(
+                         message,
+                         codecs,
+                         dispatchErrors,
+@@ -222,7 +222,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
+         }
+     }
+ 
+-    private async ValueTask DispatchMessageAsync(
++    internal async ValueTask DispatchAsync(
+         ZLinkBackendSubscribeMessage message,
+         ZLinkCodecRegistryBuilder? codecs,
+         ZLinkDispatchErrorReporter dispatchErrors,
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/InstanceSpotRelocationReplayTests.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/InstanceSpotRelocationReplayTests.cs
+index d5ed2c6125..17ce56cd87 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/InstanceSpotRelocationReplayTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/InstanceSpotRelocationReplayTests.cs
+@@ -118,7 +118,15 @@ public sealed partial class EntrySpotActorDispatchTests
+                     31,
+                     37,
+                     1
+-                );
++                )
++                {
++                    SavedRecords = Assert
++                        .Single(envelope.Participants)
++                        .AcceptedJobs.Select(static job =>
++                            ZLinkSpotRelocationReplay.Create(job, "entry", members: [])
++                        )
++                        .ToArray(),
++                };
+                 if (relay)
+                 {
+                     var data = new ZLinkServiceWireCodec.RelocationDataRecord(
+@@ -163,7 +171,10 @@ public sealed partial class EntrySpotActorDispatchTests
+                             checksum
+                         )
+                     );
+-                    var held = stage.SnapshotHeldRecords();
++                    var held = stage
++                        .SnapshotAcceptedJobs(stage.SpotParticipant)
++                        .Skip(stage.SpotParticipant.AcceptedJobs.Count)
++                        .ToArray();
+                     Assert.Equal(
+                         replayedPrefixCount > 0 ? new[] { 6UL, 7UL } : new[] { 1UL, 2UL },
+                         held.Select(static job => job.AcceptedSequence)
+@@ -183,21 +194,16 @@ public sealed partial class EntrySpotActorDispatchTests
+                 Assert.Empty(spot.Deliveries);
+                 var replies = new List<ulong>();
+                 var deliveries = new List<Task>();
+-                foreach (
+-                    var job in stage
+-                        .SpotParticipant.AcceptedJobs.Concat(stage.SnapshotHeldRecords())
+-                        .OrderBy(static job => job.AcceptedSequence)
+-                )
++                foreach (var replay in stage.SnapshotSpotReplays())
+                 {
+-                    var journal = ZLinkSpotActivation.DecodeRelocationReplayRecord(job, "entry");
++                    var journal = Assert.IsType<ZLinkSpotRelocationReplay.Route>(replay).Journal;
+                     Assert.Contains(
+                         journal.Metadata!.Items,
+                         static item => item.Key == "k" && item.Value == "v"
+                     );
+                     Assert.Equal("source-room", journal.SpotId);
+-                    var delivery = await activation.AdmitAcceptedRelocationJobAsync(
+-                        job,
+-                        "entry",
++                    var delivery = await activation.AdmitRelocationReplayAsync(
++                        replay,
+                         seal,
+                         (reply, _) =>
+                         {
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.StagedAuthority.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.StagedAuthority.cs
+index 0cd4e152b0..1687bde4b4 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.StagedAuthority.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.StagedAuthority.cs
+@@ -33,7 +33,7 @@ public sealed partial class RelocationRuntimeTests
+         );
+         // protoc --encode=zlink.framework.service.v1.FrozenRecord, pinned schema.
+         var frozenRecord = Convert.FromHexString(
+-            "0a130a110a016e1101000000000000001a016f200132210a1f0a1d0a017012186170706c69636174696f6e2f6f637465742d73747265616d"
++            "0a130a110a016e1101000000000000001a016f200132273a250a01631201741a1d0a017012186170706c69636174696f6e2f6f637465742d73747265616d"
+         );
+         var data = new ZLinkServiceWireCodec.RelocationDataRecord(
+             relocationId,
+@@ -54,7 +54,7 @@ public sealed partial class RelocationRuntimeTests
+             ZLinkRelocationRole.Source,
+             subject,
+             1,
+-            0x0598222eU
++            0xd369474fU
+         );
+ 
+         stage.ValidateBoundary(cutover);
+@@ -66,11 +66,11 @@ public sealed partial class RelocationRuntimeTests
+                 cutover with
+                 {
+                     // Independent CRC-32C for packet name "q" in the same frozen record.
+-                    BoundaryChecksumCrc32c = 0x5ba6b08eU,
++                    BoundaryChecksumCrc32c = 0x8d57d5efU,
+                 }
+             )
+         );
+-        var held = Assert.Single(stage.SnapshotHeldRecords()).RequireFrozenRecord();
++        var held = stage.SnapshotAcceptedJobs(spot)[^1].RequireFrozenRecord();
+         Assert.Equal(frozenRecord, held.ReceivedBytes!.Value.ToArray());
+         Assert.Empty(held.Payload!.Value.ToArray());
+     }
+diff --git a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.cs b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.cs
+index 5f45ea0a22..ef2c8bc9f3 100644
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RelocationRuntimeTests.cs
+@@ -1329,36 +1329,6 @@ public sealed partial class RelocationRuntimeTests
+         Assert.Equal(1, warnings);
+     }
+ 
+-    [Fact]
+-    public async Task ReconcilerAndLateRelayMergeOnlyOneHeldJournal()
+-    {
+-        var stage = CreateTargetStageForHeldJournal();
+-        ZLinkSpotRetireHeldRecord[] first = [new(43, new byte[] { 1 })];
+-        ZLinkSpotRetireHeldRecord[] conflicting = [new(43, new byte[] { 2 })];
+-        using var start = new ManualResetEventSlim();
+-
+-        var reconciler = Task.Run(() =>
+-        {
+-            start.Wait();
+-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, first);
+-        });
+-        var relay = Task.Run(() =>
+-        {
+-            start.Wait();
+-            return ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, conflicting);
+-        });
+-        start.Set();
+-        var attempts = await Task.WhenAll(reconciler, relay);
+-
+-        Assert.Single(attempts, static accepted => accepted);
+-        var winner = Assert.Single(stage.HeldRecords);
+-        Assert.Equal<ulong>(43, winner.AcceptedSequence);
+-        Assert.True(
+-            winner.Payload.Span.SequenceEqual(first[0].Payload)
+-                || winner.Payload.Span.SequenceEqual(conflicting[0].Payload)
+-        );
+-    }
+-
+     [Fact]
+     public async Task ExpiryCleanupKeepsStageWhenAuthorityReadFails()
+     {
+@@ -2055,10 +2025,7 @@ public sealed partial class RelocationRuntimeTests
+                 job.Payload.ToArray()
+             ))
+             .ToArray();
+-        var stage = CreateTargetStageForHeldJournal();
+         ZLinkSpotRetireTargetRuntime.ValidateHeldRecords(held);
+-        Assert.True(ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(stage, held));
+-        Assert.Equal(recordCount, stage.HeldRecords.Count);
+ 
+         var impossibleLegacyCount = ZLinkRelocationEnvelopeCodec.Encode(
+             inventory with
+@@ -4383,8 +4350,10 @@ public sealed partial class RelocationRuntimeTests
+                 },
+                 Body = new()
+                 {
+-                    Case1 = new()
++                    Case7 = new()
+                     {
++                        ChannelName = "c",
++                        Topic = "t",
+                         PayloadDescriptor = new()
+                         {
+                             PacketName = "p",
+@@ -5252,7 +5221,10 @@ public sealed partial class RelocationRuntimeTests
+             1,
+             1,
+             1
+-        );
++        )
++        {
++            SavedRecords = [],
++        };
+ 
+     private static (
+         TargetStage Stage,
+diff --git a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRelocationReplay.cs b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRelocationReplay.cs
+new file mode 100644
+index 0000000000..71c2a6525b
+--- /dev/null
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotRelocationReplay.cs
+@@ -0,0 +1,160 @@
++using Zlink.Framework.Runtime.Locations;
++using Zlink.Framework.Runtime.Messaging;
++using Zlink.Framework.Runtime.Protocol.ServiceWire;
++using Zlink.Framework.Runtime.Service;
++
++namespace Zlink.Framework.Runtime.Spots;
++
++/// <summary>
++/// One record that a Spot relocation transfers, in the form its target executes. The target creates this form when it
++/// receives the record, so a record it cannot execute fails before the Location Store commit
++/// (relocation flow §4.3, §4.4). The parts are slices of the received payload.
++/// </summary>
++internal abstract record ZLinkSpotRelocationReplay(ZLinkRelocationQueuedJob Job)
++{
++    internal sealed record Route(
++        ZLinkRelocationQueuedJob Job,
++        ZLinkSpotAcceptedJournalRecord Journal
++    ) : ZLinkSpotRelocationReplay(Job);
++
++    internal sealed record Publish(
++        ZLinkRelocationQueuedJob Job,
++        ZLinkCanonicalAcceptedPublish Message,
++        IReadOnlyList<ReadOnlyMemory<byte>> Parts
++    ) : ZLinkSpotRelocationReplay(Job);
++
++    // Ingress that the source held for an Actor moving with the Spot. That Actor's queue runs it.
++    internal sealed record MemberActor(
++        ZLinkRelocationQueuedJob Job,
++        ZLinkAuthorityKey Participant,
++        ZLinkActorHandoffFrame Frame
++    ) : ZLinkSpotRelocationReplay(Job);
++
++    /// <param name="members">
++    /// The participants whose Actors this record may address. Saved work belongs to one participant
++    /// (relocation flow §4.2), so the Spot's own saved work passes none.
++    /// </param>
++    internal sealed record Deferred(ZLinkRelocationQueuedJob Job, Exception Error) : ZLinkSpotRelocationReplay(Job);
++
++    internal static ZLinkSpotRelocationReplay Create(ZLinkRelocationQueuedJob job, string meshName, IReadOnlyList<ZLinkRelocationParticipantEnvelope> members)
++    {
++        if (Environment.GetEnvironmentVariable("PUB_REVERT") == "member") members = [];
++        try { return CreateNow(job, meshName, members); }
++        catch (InvalidDataException error) when (Environment.GetEnvironmentVariable("PUB_REVERT") == "late") { return new Deferred(job, error); }
++    }
++
++    private static ZLinkSpotRelocationReplay CreateNow(ZLinkRelocationQueuedJob job, string meshName, IReadOnlyList<ZLinkRelocationParticipantEnvelope> members)
++    {
++        if (job.CanonicalPublish is { } publish && Environment.GetEnvironmentVariable("PUB_REVERT") != "publish")
++            return new Publish(
++                job,
++                publish,
++                MaterializeParts(
++                    publish.ApplicationPayload,
++                    ZLinkMessageKind.Publish,
++                    publish.ChannelName,
++                    correlationId: null,
++                    publish.Topic,
++                    publish.SourceSpotId
++                )
++            );
++        var request =
++            job.CanonicalRequest
++            ?? throw new InvalidDataException("The relocation saved work does not target a Spot.");
++        if (request.TargetsActor)
++        {
++            var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.TargetSpotId);
++            if (
++                !members.Any(member =>
++                    member.AuthorityKey == key
++                    && member.ObjectGeneration == request.TargetSpotGeneration
++                )
++            )
++                throw new InvalidDataException(
++                    "The relocation record targets an Actor outside its participant."
++                );
++            return new MemberActor(
++                job,
++                key,
++                ZLinkCanonicalActorAcceptedJournal
++                    .Decode(job.RequireFrozenRecord(), arrivalIndex: 0)
++                    .Frame
++            );
++        }
++        var sourceNodeRid = RoutingId.FromHex(request.Source.NodeRid);
++        return new Route(
++            job,
++            new(
++                sourceNodeRid,
++                request.Source.NodeGeneration,
++                new ZLinkServiceWireCodec.RequestSourceFence(
++                    request.Source.OwnerId,
++                    request.Source.OwnerLeaseGeneration,
++                    sourceNodeRid,
++                    request.Source.NodeGeneration
++                ),
++                request.SourceSpotId,
++                request.ReplyRouteId != 0 ? request.ReplyRouteId : null,
++                request.ReplyRouteId,
++                new MeshOperationId(request.OperationHigh, request.OperationLow),
++                request.TargetNodeGeneration,
++                request.TargetAuthorityOwnerGeneration,
++                request.TargetOwnerLeaseGeneration,
++                0,
++                request.Metadata,
++                MaterializeParts(
++                    request.ApplicationPayload,
++                    request.ReplyRouteId == 0 ? ZLinkMessageKind.Command : ZLinkMessageKind.Request,
++                    meshName,
++                    request.ReplyRouteId == 0
++                        ? null
++                        : request.ReplyRouteId.ToString(
++                            System.Globalization.CultureInfo.InvariantCulture
++                        ),
++                    topic: null,
++                    request.SourceSpotId
++                ),
++                request.InstanceIntent
++            )
++        );
++    }
++
++    private static IReadOnlyList<ReadOnlyMemory<byte>> MaterializeParts(
++        ZLinkCanonicalApplicationPayload application,
++        ZLinkMessageKind kind,
++        string channelName,
++        string? correlationId,
++        string? topic,
++        string? sourceSpotId
++    )
++    {
++        if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
++        {
++            if (
++                application.ContentType
++                    != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
++                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
++                    application.Payload,
++                    out var parts
++                )
++            )
++                throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
++            return parts;
++        }
++        using var header = ZLinkEnvelopeCodec.EncodeHeader(
++            new ZLinkEnvelopeHeader(
++                kind,
++                channelName,
++                application.PacketName,
++                application.ContentType,
++                correlationId,
++                null,
++                topic,
++                null,
++                null,
++                sourceSpotId
++            )
++        );
++        return [header.ToArray(), application.Payload];
++    }
++}
