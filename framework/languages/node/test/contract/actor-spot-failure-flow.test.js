@@ -11,6 +11,7 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nestjs = require('../../packages/nestjs/dist');
+const protobuf = require('protobufjs');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
@@ -145,6 +146,45 @@ test(
           failures('Snapshot').length,
           1,
           'valid Actor send records no additional failure'
+        );
+      });
+
+      await t.test('Actor and Spot calls refuse a Protobuf message inside JSON', async () => {
+        const Kept = protobuf
+          .parse('syntax = "proto3"; message Kept { repeated uint32 ids = 1; }')
+          .root.lookupType('Kept').ctor;
+        class Carrier {
+          constructor() {
+            this.body = new Kept({ ids: [1] });
+          }
+        }
+        const refusal = /Carrier.*Protobuf message 'Kept'/;
+        await assert.rejects(
+          async () => actor.sendToActor('alice', new Carrier()).submit(),
+          refusal
+        );
+        await assert.rejects(
+          async () => actor.requestToActor('alice', new Carrier()).submit(),
+          refusal
+        );
+        await telemetry.observed();
+        assert.equal(records('Carrier').filter((record) => record.phase === 'sent').length, 0);
+        assert.deepEqual(
+          failures('Carrier').map((record) => [record.reason, record.action, record.actorId]),
+          [
+            ['encode_error', 'fail_caller', 'alice'],
+            ['encode_error', 'fail_caller', 'alice']
+          ]
+        );
+        for (const failure of failures('Carrier')) assert.match(failure.errorMessage, refusal);
+
+        await assert.rejects(
+          async () => spot.sendToSpot('room-1', new Carrier()).submit(),
+          /Protobuf message 'Kept'/
+        );
+        await assert.rejects(
+          async () => spot.requestToSpot('room-1', new Carrier()).submit(),
+          /Protobuf message 'Kept'/
         );
       });
 

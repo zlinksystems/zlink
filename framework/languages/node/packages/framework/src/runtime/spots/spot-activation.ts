@@ -346,7 +346,7 @@ export class ZLinkSpotActivationLifecycle {
         nativeSpot,
         metrics: this.options.metrics
       });
-      serialExecutor.beginPreparation('relocation');
+      serialExecutor.beginPreparation();
       const configured = instance;
       await serial.postBarrierTurn(() =>
         timers.runRelocationInitialization(async () => {
@@ -1255,7 +1255,7 @@ export class ZLinkSpotActivationLifecycle {
     if (!state.nativeDisposed) {
       await cleanup(
         async () => {
-          if (reason === ZLinkSpotCloseReason.HostShutdown) {
+          if (reason === ZLinkSpotCloseReason.HostShutdown || activation.isRelocated) {
             await this.options.releaseActorMembers?.(locationMeshName, activation.spotId);
           }
           await activation.nativeSpot?.dispose();

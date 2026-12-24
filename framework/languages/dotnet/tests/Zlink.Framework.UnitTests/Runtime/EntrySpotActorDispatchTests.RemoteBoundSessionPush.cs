@@ -33,6 +33,7 @@ public sealed partial class EntrySpotActorDispatchTests
             BindExactLocalSession(runtime, originalRef);
             var retained = original.Context.BoundSession;
             await runtime._actorSessionManager.DestroyActorAsync(originalRef.NodeRid, original);
+            await ActorDestroyTerminal.WaitAsync(runtime, actorId);
             Assert.False(runtime.TryGetActorState(actorId, out _));
 
             var replacementRef = new ZLinkBackendActorRef(
@@ -160,10 +161,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ownerLeaseGeneration: 1
                 );
             }
-            Assert.Equal(
-                hasBinding,
-                runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _)
-            );
+            Assert.Equal(hasBinding, runtime.TryGetActorBoundSession(actor.ActorId, out _));
             var call = new ZLinkBoundSessionService(runtime)
                 .Create(state)
                 .Send(new ProbeRouteMessage("push-before-route"));
@@ -238,7 +236,7 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 if (removed)
                     return;
-                Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _));
+                Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out _));
                 if (destroyActor)
                     state.ClearAfterDestroy();
                 else
@@ -342,7 +340,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.True(runtime.TryGetSessionActorBinding(actor.ActorId, token, out _));
                 runtime.UnbindSessionActor(actor.ActorId, context, token);
                 Assert.False(runtime.TryGetSessionActorBinding(actor.ActorId, token, out _));
-                Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _));
+                Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out _));
                 removed = true;
             });
             Assert.True(runtime.TryGetActorState(actor.ActorId, out var state));
@@ -523,9 +521,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         sessionOwnerId: "new-owner",
                         sessionOwnerLeaseGeneration: 1
                     );
-                    Assert.True(
-                        runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var current)
-                    );
+                    Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out var current));
                     Assert.Equal(newToken, current.BindingToken);
                     Assert.Equal(1, entry.EgressLane.QueuedWorkCount);
                     Assert.True(

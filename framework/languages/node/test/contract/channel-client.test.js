@@ -7290,9 +7290,12 @@ test('remote Channel requests decode protobuf replies with an optional reply cla
       assert.equal(reply.value, 'protobuf');
     }
     await assert.rejects(call().submit(Reply, AbortSignal.abort()), { name: 'AbortError' });
-    assert.deepEqual(
-      await client.requestToChannel('play', new JsonQuery()).submit(Reply),
-      { value: 'json' }
+    assert.deepEqual(await client.requestToChannel('play', new JsonQuery()).submit(), { value: 'json' });
+    await assert.rejects(
+      client.requestToChannel('play', new JsonQuery()).submit(Reply),
+      (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError &&
+        /cannot decode Protobuf message 'Reply'.*reply arrived as JSON/.test(error.message)
     );
     const defaultCall = () => client.requestToChannel('play', new DefaultQuery()).timeout(1000);
     await t.test('empty protobuf reply decodes as a default Reply instance', async () => {
