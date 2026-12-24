@@ -2154,8 +2154,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
-  add_dependencies(test_cpp_framework_spot_relocation_single_execution
-    zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_spot_relocation_single_execution PRIVATE
     opentelemetry-cpp::metrics)
   # Each of the four cases starts and relocates its own two hosts.
