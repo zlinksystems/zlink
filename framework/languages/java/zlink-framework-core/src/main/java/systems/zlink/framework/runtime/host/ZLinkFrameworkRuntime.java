@@ -2445,11 +2445,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
                     } catch (RuntimeException unreadable) {
                         // The last status is an observation; the context still has to end.
-                        Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
-                                .log(
-                                        java.util.logging.Level.WARNING,
-                                        "The last Core HWM status could not be read",
-                                        unreadable);
+                        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                Logger.getLogger(ZLinkFrameworkRuntime.class.getName()),
+                                java.util.logging.Level.WARNING,
+                                () -> "The last Core HWM status could not be read",
+                                unreadable);
                     }
                     coreHwmContextActive.set(false);
                     if (interruptSubmissions) backendContext.shutdown();
