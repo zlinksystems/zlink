@@ -803,7 +803,10 @@ public sealed partial class EntrySpotActorDispatchTests
             node.LifecycleGeneration,
             ownerLease,
             1
-        );
+        )
+        {
+            SavedRecords = [],
+        };
         return new SpotCommitOrderFixture(
             runtime,
             node,
