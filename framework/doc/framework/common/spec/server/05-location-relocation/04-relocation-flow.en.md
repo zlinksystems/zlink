@@ -47,7 +47,6 @@ process terminates. The full scope of failure and automatic reselection is defin
 | Target runtime | Prepares the temporary queue first, then creates and restores the object. Only after verifying the pre-boundary relay batch and cutover (§4.4), runs the Location Store CAS and opens the target queue only on success. For a bound Actor, then tells the Session owner to apply the target route and release the seal. |
 | Session owner | Keeps the bound Actor's physical Session. The role this handoff asks of it is defined in §7; the actual handling is owned by [Session and Actor Binding "8. The Session's Responsibility During Actor Relocation"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |
 | Location Store | Stores current owner, object generation, and membership. Applies the target's requested values in one step only when the expected source values still match. |
-| [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) | Doesn't hold the Actor/Spot relocation handoff payload of state, existing work, and timers. Holds only the first message and creation information of Instance Spot cold activation and the reply payload and terminal result of a pending request completed after relocation. Doesn't decide owner. |
 | Transport | Validates authenticated peer, node run generation, and frame shape. Preserves the order of relay and the cutover boundary sent on the same TCP connection. |
 
 One participant doesn't repeat another participant's decision. Transport peer
@@ -306,6 +305,30 @@ boundary. Before owner change it relays it to the temporary queue; after owner c
 delivers it through the path by which the previous owner forwards it to the new owner on
 its behalf, [Message Follow](../00-foundation/02-glossary.en.md#message-follow) (§10).
 
+**The Logical Multicast subscription of a moving User Spot moves from the source to the target at cutover.** A publish
+arrives not at the Spot's address but through each node's local subscription
+([Spot messaging §4.2](../03-spot-actor/02-spot-messaging.en.md#42-publish-processing-order)). In this rule, a
+subscription means that the node matches publishes to this Spot; it is separate from the handler registration in
+`Configure`. The unit that moves the Spot's authority moves the subscription. A unit that moves only Actors doesn't
+change it.
+
+1. A publish that the Spot queue accepted before the source stopped and that hasn't run goes into §4.2's saved work.
+2. A publish accepted after the stop enters the ingress hold as a record of that Spot and is relayed ahead of the boundary.
+3. The source closes the subscription at the point that serializes the relay, when it sets the boundary. The publishes
+   accepted by then are the ones in the cutover's record count and checksum. A local submission not accepted by then ends
+   there. After that the source matches no publish to this Spot and forwards none through Message Follow.
+4. The target doesn't open the subscription during restore; it opens the subscription when it first verifies this move's
+   cutover. Like any other message, a publish accepted before the route switch of
+   [§4.6](#46-target-opens-the-queue-progressively-starting-with-existing-work) enters the temporary queue, and one accepted
+   after it enters the Spot queue behind the backlog. When the target discards the staging, it closes the subscription and
+   discards the publishes it holds.
+
+If the source `Preserve` wins, the source opens the subscription again and runs the publishes of 1 and 2 in their original
+acceptance order. A publish that arrives while the subscription is closed doesn't run. A publish that matches both before
+the source closes the subscription and after the target opens it can run twice, and one that matches on neither node
+doesn't run. [Spot messaging §4.6](../03-spot-actor/02-spot-messaging.en.md#46-what-publish-completion-means) guarantees
+none of these cases. Don't deduplicate or keep overlapping subscriptions to close these gaps.
+
 A Ready Instance Spot `send` (command 39) takes the same path. When the source relays it before owner change, it leaves the operation ID, reply route and metadata unchanged and sends command 39 as received to the target attempt over the same TCP connection as the boundary and cutover. Only the destination node RID and node generation change, and no new command or field is added. A Ready command 39 has no original deadline field, so the relayed message neither creates nor preserves a deadline of its own. Empty metadata and absent metadata are relayed as the same value. The target applies the temporary queue check of [Spot model §3.1](../03-spot-actor/01-spot-model.en.md#31-during-relocation-the-temporary-queue-is-checked-first) to this message too and puts it in the queue before the owner lookup. A message of this kind that arrives after the boundary is not counted in the record count or checksum of the pre-boundary relay. A Ready Instance Spot `request` (command 39) that arrives in the same interval is not relayed. The source ends it once with `Unavailable` on the reply route it received, and the caller retries with the same operation ID. A request after the boundary has no durable reply row (the accepted set of §9.3), so the target has no basis to return its result to the original requester.
 
 When the source lease expires, the source stops dispatch for that unit and discards retained work. Each
@@ -362,7 +385,7 @@ of the suffix that has not started are transferred atomically to the next handof
 barrier's boundary. A running or finished record is not part of the suffix, and the next handoff
 does not wait for the handler terminals of the whole earlier prefix.
 
-Permit acquisition and return for runnable backlog turns follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). Items waiting for a permit remain owned by the backlog payload owner. A timer keeps its original timer lifecycle and follows the relevant ingress rule
+Permit acquisition and return for runnable backlog turns follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). Items that cannot run yet remain owned by the backlog payload owner. A timer keeps its original timer lifecycle and follows the relevant ingress rule
 when its callback turn becomes runnable.
 
 The target sends no separate completion reply to the source after finishing owner
@@ -542,7 +565,7 @@ window is Framework memory that occupies no pipe, so it isn't counted against th
 budget (§4.4).
 
 Permit handoff for the staging backlog and runnable callbacks follows [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). So even when the ordered backlog is larger
-than the target's live job limit, it executes progressively without failure or an
+than the target's `MaxQueuedApplicationJobs`, it executes progressively without failure or an
 all-at-once reservation. The backlog payload's retained-byte ownership is kept until the
 last item's ownership transfers to ordinary terminal ownership or is cleaned up.
 
@@ -736,7 +759,7 @@ relocation-specific state or a new public setting.
 |---|---|
 | Owner is never simultaneously source and target. | Before the target-only Location Store CAS succeeds, source is recognized as owner; after it succeeds, target is. |
 | Target doesn't run a message before preparation. | Dispatch opens only after factory, Restore, and temporary queue are ready and, after verification of the complete relay and cutover, CAS succeeds. |
-| Relocation backlog doesn't bypass the live job limit. | Permit handoff and runnable-turn accounting follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). |
+| Relocation backlog that became runnable is also counted in the host's number of jobs and job memory. | Permit handoff and runnable-turn accounting follow [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order). |
 | On normal cutover, order is kept on the same relay connection. | Within a TCP connection, cutover arrives after the pre-boundary relay. |
 | A bound Session's physical connection is kept conditionally. | If the route update for that binding arrives within `SessionRelocationSealTimeout`, only the route changes. On timeout, the connection is closed. |
 | Global order across different connections isn't guaranteed. | The relative order of a Message Follow relay and a direct target message isn't defined. |
@@ -759,6 +782,12 @@ test.
   queue to become empty.
 - The source sends no ingress-hold relay before the target's ready-to-receive-relay
   notification.
+- Checked with publishes made to match on one node only: one accepted before the stop that hasn't run, and one accepted
+  after the stop and before the boundary, each run once on the target when the move succeeds, and once on the source when
+  the source `Preserve` wins.
+- A publish that reaches the source after the boundary doesn't match that Spot and isn't forwarded to the target.
+- A publish the target accepts after it verified the cutover doesn't run before the CAS succeeds, runs once after the
+  existing work when it succeeds, and is discarded when the source `Preserve` wins.
 - The saved queue prefix and timers fixed by the source-memory payload aren't resent by
   the source relay.
 - Only the ready-to-receive-relay reply is handled as a reply; state chunk, cutover, and
@@ -809,7 +838,7 @@ test.
 
 - Existing work transferred in the payload enters the target queue before the relay
   before the cutover boundary.
-- Even when the target backlog is larger than the live job limit, the backlog's handler
+- Even when the target backlog is larger than `MaxQueuedApplicationJobs`, the backlog's handler
   turns process in order and don't fail because of capacity.
 - `send` is handled with no application response, and `request` keeps operation
   identity, reply route, and deadline.

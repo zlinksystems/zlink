@@ -149,7 +149,30 @@ for _ in $(seq 1 "$WAIT_ATTEMPTS"); do
   sleep "$WAIT_INTERVAL_SECONDS"
 done
 [[ -n "$relocation_http" ]] || { echo 'Runner could not locate the relocation source workflow.' >&2; exit 1; }
+# Orders keep starting on both APIs while one workflow drains, 0.1 s apart. They run in the
+# background so that they overlap the drain. This cart is out of stock, so they reserve nothing.
+drain_pids=()
+for number in 0 1 2 3 4 5; do
+  if (( number % 2 == 0 )); then drain_api_http="$api_a_http"; else drain_api_http="$api_b_http"; fi
+  { sleep "0.$number"; post "$drain_api_http/orders/start" "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-drain-$number\"}"; } \
+    >"$store_dir/drain-order-$number.json" &
+  drain_pids+=("$!")
+done
 post "$relocation_http/self-check/relocate" '{}' | grep -Fq '"outcome":"RELOCATED"'
+# Right after the drain, api-b may still choose the drained workflow for this order. The projection
+# is deleted again because the Client rebuilds it through the public API.
+post "$api_b_http/self-check/projection/$rebuild_order/rebuild" '{}' | grep -Fq '"status":"Confirmed"'
+post "$api_a_http/self-check/projection/$rebuild_order/delete" '{}' >/dev/null
+drain_order_ids=""
+for number in 0 1 2 3 4 5; do
+  wait "${drain_pids[number]}" || { echo "Order $number did not start during the drain." >&2; exit 1; }
+  drain_order="$(field orderId <"$store_dir/drain-order-$number.json")"
+  [[ -n "$drain_order" ]] || { echo "Order $number started during the drain has no order ID." >&2; exit 1; }
+  drain_order_ids+="${drain_order_ids:+,}\"$drain_order\""
+done
+# Each API logs a refused request when it requests again, so a second line means a second repeat.
+repeated="$(grep -oE 'requested-again order=[^ ]+ request=[^ ]+' "$log_dir/api-a.log" "$log_dir/api-b.log" | sort | uniq -d || true)"
+[[ -z "$repeated" ]] || { echo "A refused request was repeated more than once: $repeated" >&2; exit 1; }
 cat >"$client_config" <<EOF
 sample.apiAHttpUrl=$api_a_http
 sample.apiBHttpUrl=$api_b_http
@@ -164,7 +187,7 @@ grep -Fxq 'shoppingmall=completed' "$log_dir/client.log"
 success_order="$(client_order success)"; concurrent_order="$(client_order concurrent)"
 inventory_failure_order="$(client_order inventory-failure)"; payment_failure_order="$(client_order payment-failure)"; scale_out_order="$(client_order scale-out)"
 for order in "$success_order" "$concurrent_order" "$inventory_failure_order" "$payment_failure_order" "$scale_out_order"; do [[ -n "$order" ]] || { echo 'Client did not report its produced order ID.' >&2; exit 1; }; done
-assertion="$(post "$api_a_http/self-check/assert" "{\"successfulOrderId\":\"$success_order\",\"pendingRecoveredOrderId\":\"$pending_order\",\"concurrentOrderId\":\"$concurrent_order\",\"resumedOrderId\":\"$checkpoint_order\",\"inventoryFailureOrderId\":\"$inventory_failure_order\",\"paymentFailureOrderId\":\"$payment_failure_order\",\"scaleOutOrderId\":\"$scale_out_order\"}")"
+assertion="$(post "$api_a_http/self-check/assert" "{\"successfulOrderId\":\"$success_order\",\"pendingRecoveredOrderId\":\"$pending_order\",\"concurrentOrderId\":\"$concurrent_order\",\"resumedOrderId\":\"$checkpoint_order\",\"inventoryFailureOrderId\":\"$inventory_failure_order\",\"paymentFailureOrderId\":\"$payment_failure_order\",\"scaleOutOrderId\":\"$scale_out_order\",\"drainOrderIds\":[$drain_order_ids]}")"
 grep -Fq '"passed":true' <<<"$assertion"
 wait_total_at_least 1 "shoppingmall-evidence order=$checkpoint_order events=" "$log_dir/api-a.log" "$log_dir/api-b.log"
 wait_replay_once "shoppingmall-order replayed order=$checkpoint_order generation=$checkpoint_generation"

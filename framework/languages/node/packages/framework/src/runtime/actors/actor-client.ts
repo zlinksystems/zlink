@@ -1,4 +1,3 @@
-import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from './actor-packet-relay-wire';
 import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { RequestRuntime } from '../foundation/request-runtime';
@@ -67,6 +66,7 @@ import type {
   ZLinkStoreLocationResolvers
 } from '../locations';
 import { resolveFrameworkPacketName } from '../messaging/packet-name';
+import { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
 import { decodeFrameworkPayloadMessage, encodeFrameworkPayload } from '../messaging/payload-codec';
 import {
   classifySubmitResult,
@@ -284,7 +284,18 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
             );
             if (handoff !== undefined) {
               const reply = await handoff;
-              receiver.operationCompleted(requestOperation.id, reply, undefined);
+              receiver.operationCompleted(
+                requestOperation.id,
+                reply instanceof ZLinkEncodedActorReply
+                  ? decodeActorReply(
+                      reply,
+                      this.options.messageSerializers,
+                      decodeStreamHeader(parts[0].data()).name,
+                      replyType
+                    )
+                  : reply,
+                undefined
+              );
               return;
             }
             this.submitActorRequest<TReply>(
@@ -753,103 +764,48 @@ function sameSpotRoute(sourceSpotId: unknown, route: ZLinkResolvedActorRoute): b
   return targetSpotId !== undefined && String(sourceSpotId) === String(targetSpotId);
 }
 
+/** Checks a remote Actor's terminal and returns its reply without decoding the payload. */
+export function readActorCompletion(
+  completion: import('../backend').ZLinkMeshCompletion
+): ZLinkEncodedActorReply {
+  if (completion.terminalResult !== RequestResult.Ok) {
+    closeMeshCompletion(completion);
+    throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
+  }
+  const { parts } = completion;
+  try {
+    const frame = parts.length === 1 ? tryDecodeStreamFrame(parts[0].data()) : undefined;
+    if (frame === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+        'Actor request reply must contain one valid STREAM frame.'
+      );
+    }
+    const { kind, codec } = decodeStreamHeader(frame.header);
+    if (kind === ZLinkStreamMessageKind.Error) throw actorErrorReply(codec, frame.payload);
+    return new ZLinkEncodedActorReply(codec, frame.payload);
+  } finally {
+    closeMessages(parts);
+  }
+}
+
 export function decodeActorCompletion<TReply>(
   completion: import('../backend').ZLinkMeshCompletion,
   serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
   packetName?: string,
   replyType?: Type<TReply>
 ): TReply {
-  if (completion.terminalResult !== RequestResult.Ok) {
-    closeMeshCompletion(completion);
-    throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
-  }
-  return decodeActorReply<TReply>(completion.parts, replyType, serializers, packetName);
+  return decodeActorReply(readActorCompletion(completion), serializers, packetName, replyType);
 }
 
 function decodeActorReply<TReply>(
-  reply: readonly Message[],
-  replyType: Type<TReply> | undefined,
-  serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
-  packetName?: string
+  { codec, payload }: ZLinkEncodedActorReply,
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  packetName: string | undefined,
+  replyType: Type<TReply> | undefined
 ): TReply {
-  try {
-    if (reply.length === 1) {
-      const frame = tryDecodeStreamFrame(reply[0].data());
-      if (frame !== undefined) {
-        const header = decodeStreamHeader(frame.header);
-        if (
-          packetName === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET &&
-          header.kind === ZLinkStreamMessageKind.Response
-        ) {
-          return undefined as TReply;
-        }
-        const payload = RuntimeMessage.from(frame.payload) as Message;
-        try {
-          return decodeActorReplyPayload<TReply>(
-            header.kind,
-            header.codec,
-            payload,
-            replyType,
-            serializers,
-            packetName
-          );
-        } finally {
-          payload.close();
-        }
-      }
-    }
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-      'Actor request reply must contain one valid STREAM frame.'
-    );
-  } finally {
-    closeMessages(reply);
-  }
-}
-
-function closeMessages(parts: readonly Message[]): void {
-  for (const part of parts) part.close();
-}
-
-function decodeActorReplyPayload<TReply>(
-  kind: ZLinkStreamMessageKind,
-  codec: ZLinkStreamCodec,
-  payload: Message,
-  replyType: Type<TReply> | undefined,
-  serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
-  packetName?: string
-): TReply {
-  if (kind === ZLinkStreamMessageKind.Error) {
-    if (codec !== ZLinkStreamCodec.Json || !isUtf8(payload.data())) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        'Actor Error reply requires UTF-8 JSON.'
-      );
-    }
-    const error = decodeFrameworkPayloadMessage<unknown>(payload);
-    if (
-      typeof error !== 'object' ||
-      error === null ||
-      typeof (error as { code?: unknown }).code !== 'string' ||
-      typeof (error as { message?: unknown }).message !== 'string'
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        'Actor Error reply requires code and message strings.'
-      );
-    }
-    const wire = error as { code: string; message: string };
-    const kind = channelErrorKindFromCode(wire.code);
-    if (kind === undefined) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        `Actor Error reply uses an unknown error code '${wire.code}'.`
-      );
-    }
-    throw new ZLinkFrameworkException(kind, wire.message);
-  }
   return decodeFrameworkPayloadMessage(
-    payload,
+    Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength),
     serializers,
     replyType,
     streamCodecContentType(codec),
@@ -857,6 +813,42 @@ function decodeActorReplyPayload<TReply>(
     'reply',
     'actor'
   );
+}
+
+function closeMessages(parts: readonly Message[]): void {
+  for (const part of parts) part.close();
+}
+
+function actorErrorReply(codec: ZLinkStreamCodec, payload: Uint8Array): Error {
+  if (codec !== ZLinkStreamCodec.Json || !isUtf8(payload)) {
+    return createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+      'Actor Error reply requires UTF-8 JSON.'
+    );
+  }
+  const error = decodeFrameworkPayloadMessage<unknown>(
+    Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)
+  );
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    typeof (error as { code?: unknown }).code !== 'string' ||
+    typeof (error as { message?: unknown }).message !== 'string'
+  ) {
+    return createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+      'Actor Error reply requires code and message strings.'
+    );
+  }
+  const wire = error as { code: string; message: string };
+  const kind = channelErrorKindFromCode(wire.code);
+  if (kind === undefined) {
+    return createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+      `Actor Error reply uses an unknown error code '${wire.code}'.`
+    );
+  }
+  return new ZLinkFrameworkException(kind, wire.message);
 }
 
 function mapSubmitError(error: unknown, operationName: string): Error {

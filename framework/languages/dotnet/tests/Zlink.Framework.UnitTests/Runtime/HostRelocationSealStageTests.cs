@@ -713,7 +713,6 @@ public sealed partial class HostRelocationSealStageTests
         IZlinkStreamConnector Connector,
         SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider Backlog,
         SessionOwnerLog SessionLog,
-        SealStageHandler SessionHandler,
         string ActorId
     )
     {
@@ -850,7 +849,6 @@ public sealed partial class HostRelocationSealStageTests
                     connector,
                     backlog,
                     sessionLog,
-                    handler,
                     actorId
                 )
             );
@@ -1032,7 +1030,7 @@ internal sealed class SealStageDebugCapture : IDisposable
 
 internal sealed class SealStageHandler
 {
-    internal TaskCompletionSource Bound { get; set; } =
+    internal TaskCompletionSource Bound { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Disconnected { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -41,7 +41,6 @@ runtime이 진행 중인 relocation을 자동으로 이어받는 기능은 제�
 | Target runtime | Temporary queue를 먼저 준비하고 object를 생성·복원한다. boundary 전 relay batch와 cutover를 검증한 뒤에만 Location Store CAS를 실행하고, 성공한 경우에만 target queue를 연다. Bound Actor라면 그 뒤 Session owner에 target route 적용과 seal 해제를 알린다. |
 | Session owner | Bound Actor의 physical Session을 유지한다. 이 handoff에서 요청받는 역할은 §7이 정의하며, 실제 처리는 [Session과 Actor binding 「8」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 소유한다. |
 | Location Store | 현재 owner, object generation과 membership을 보관한다. 예상한 source 값이 그대로일 때만 target이 요청한 값을 한 번에 반영한다. |
-| [Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store) | Actor·Spot relocation의 state·기존 작업·timer handoff payload는 보관하지 않는다. Instance Spot cold activation의 최초 message·생성 정보와, relocation 뒤 완료되는 pending request의 reply payload·terminal 결과만 보관한다. Owner를 결정하지 않는다. |
 | Transport | Authenticated peer, node 실행 세대와 frame 형식을 확인한다. 같은 TCP connection으로 보낸 relay와 전환 경계의 순서를 유지한다. |
 
 한 주체가 다른 주체의 결정을 반복해서 검증하지 않는다. Transport의 peer 검증, target의
@@ -272,6 +271,25 @@ Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 �
 temporary queue로 relay하고, owner 변경 뒤에는 이전 owner가 그 message를 새 owner에게 대신
 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) 경로로 target에 전달한다(§10).
 
+**이동하는 User Spot의 Logical Multicast 구독은 cutover에서 source로부터 target으로 옮긴다.** Publish는 Spot의 주소가 아니라
+각 node의 local subscription으로 도착한다([Spot 메시징 §4.2](../03-spot-actor/02-spot-messaging.ko.md#42-publish-처리-순서)).
+이 규칙에서 구독은 그 node가 publish를 이 Spot에 일치시키는 것을 뜻하고, `Configure`의 handler 등록과 다르다. 구독은 Spot의
+authority를 옮기는 unit이 옮긴다. Actor만 옮기는 unit은 구독을 바꾸지 않는다.
+
+1. Source가 멈추기 전에 Spot queue가 수락했고 아직 실행하지 않은 publish는 §4.2의 saved work에 담는다.
+2. 멈춘 뒤 수락한 publish는 그 Spot의 record로 ingress hold에 넣고 boundary 앞에 relay한다.
+3. Source는 relay를 직렬화하는 지점에서 boundary를 정할 때 구독도 닫는다. 그때까지 수락한 publish가 cutover의 record 수와
+   checksum에 들어간다. 아직 수락하지 못한 local 제출은 거기서 끝낸다. 그 뒤에는 publish를 이 Spot에 일치시키지 않고
+   Message Follow로 전달하지도 않는다.
+4. Target은 복원하는 동안 구독을 열지 않고, 이 이동의 cutover를 처음 검증한 때 연다. 수락한 publish는 다른 message와 같이
+   [§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)의 route 전환 전에는 temporary queue에, 전환 뒤에는 Spot
+   queue의 backlog 뒤에 넣는다. Staging을 폐기하면 구독을 닫고 받아 둔 publish를 버린다.
+
+Source `Preserve`가 이기면 source는 구독을 다시 열고 1과 2의 publish를 원래 수락 순서로 실행한다. 구독이 닫힌 동안 도착한
+publish는 실행되지 않는다. 같은 publish가 source가 구독을 닫기 전과 target이 연 뒤에 각각 일치하면 두 번 실행될 수 있고, 어느
+쪽에도 일치하지 않으면 실행되지 않는다. 모두 [Spot 메시징 §4.6](../03-spot-actor/02-spot-messaging.ko.md#46-publish-완료의-의미)이
+보장하지 않는 범위이며, 이 틈을 없애려고 중복을 제거하거나 두 구독을 겹쳐 유지하지 않는다.
+
 Ready Instance Spot의 `send`(command 39)도 같은 경로를 쓴다. Owner 변경 전에 이 message를 relay할 때 source는 operation ID, reply route와 metadata를 바꾸지 않고, boundary·cutover와 같은 TCP connection으로 command 39 그대로 target attempt에 보낸다. 바꾸는 값은 전달 대상 node RID와 node generation뿐이며, 새 command나 field를 두지 않는다. Ready command 39에는 원본 deadline field가 없으므로 relay한 message도 따로 deadline을 만들거나 보존하지 않는다. 비어 있는 metadata와 metadata가 없는 것은 같은 값으로 relay한다. Target은 [Spot 모델 §3.1](../03-spot-actor/01-spot-model.ko.md#31-relocation-중에는-temporary-queue를-먼저-확인한다)의 temporary queue 확인을 이 message에도 적용해 owner 조회 전에 queue에 넣는다. Boundary 뒤에 도착한 이 message는 boundary 전 relay의 record 수와 checksum에 들어가지 않는다. 같은 구간에 도착한 Ready Instance Spot `request`(command 39)는 relay하지 않는다. Source는 받은 reply route로 caller에 `Unavailable`을 한 번 보내 끝내고, caller는 같은 operation ID로 다시 시도한다. Boundary 뒤의 request에는 durable reply row가 없으므로(§9.3 수락 집합) target이 원 requester에게 결과를 돌려줄 근거가 없기 때문이다.
 
 Source lease가 만료되면 source는 해당 unit의 dispatch를 중단하고 보관 작업을 폐기한다. Terminal을 아직
@@ -320,7 +338,7 @@ callback이 같은 배타적 접근 primitive를 다시 획득하는 구조가 �
 payload 소유권과 순서를 다음 handoff로 원자적으로 넘긴다. 실행 중이거나 끝난 record는 suffix에
 들지 않고, 다음 handoff는 이전 prefix 전체의 handler terminal을 기다리지 않는다.
 
-Dispatch가 runnable해진 backlog turn의 permit 취득과 반환은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 기다리는 item은 backlog payload owner가 계속 소유한다. Timer는 원래 timer
+Dispatch가 runnable해진 backlog turn의 permit 취득과 반환은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 아직 실행할 수 없는 item은 backlog payload owner가 계속 소유한다. Timer는 원래 timer
 lifecycle을 유지하고 callback turn이 runnable할 때 해당 ingress 규칙을 따른다.
 
 Target은 owner 변경, queue 병합과 application dispatch 개방을 끝낸 뒤 source에 별도의 완료
@@ -491,7 +509,7 @@ Core가 pipe별 적용 HWM과 accounted charge를 조회하는 공개 관찰 API
 계상하지 않는다(§4.4).
 
 Staging backlog의 permit handoff와 runnable callback permit은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. 따라서
-ordered backlog 크기가 target의 live job limit보다 커도 failure나 all-at-once reservation
+ordered backlog 크기가 target의 `MaxQueuedApplicationJobs`보다 커도 failure나 all-at-once reservation
 없이 점진적으로 실행한다. Backlog payload의 retained-byte ownership은 마지막 item이 ordinary
 terminal ownership으로 이전되거나 정리될 때까지 유지한다.
 
@@ -667,7 +685,7 @@ Runtime memory, frame size, Store page와 payload처럼 모든 기능에 적용�
 |---|---|
 | Owner가 동시에 둘이 되지 않는다. | Target-only Location Store CAS가 성공하기 전에는 source, 성공한 뒤에는 target을 owner로 인정한다. |
 | Target은 준비 전에 message를 실행하지 않는다. | Factory, Restore와 temporary queue가 준비되고, 완전한 relay와 cutover 검증 뒤 CAS가 성공해야 dispatch를 연다. |
-| Relocation backlog가 live job limit를 우회하지 않는다. | Permit handoff와 runnable turn 계상은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. |
+| 실행 가능해진 relocation backlog도 host의 job 수와 job memory에 센다. | Permit handoff와 runnable turn 계상은 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)을 따른다. |
 | 정상 cutover에서 같은 relay connection의 순서를 유지한다. | TCP connection 안에서 boundary 전 relay 뒤 cutover가 도착한다. |
 | Bound Session의 physical connection을 조건부로 유지한다. | Exact route update가 `SessionRelocationSealTimeout` 안에 도착하면 route만 바꾼다. Timeout이면 connection을 종료한다. |
 | 서로 다른 connection의 전역 순서는 보장하지 않는다. | Message Follow relay와 target direct message의 상대 순서는 정의하지 않는다. |
@@ -686,6 +704,11 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 - Actor, `PerActor`·`SpotWide` User Spot과 Instance Spot이 같은 target-only CAS 경계를 사용한다.
 - Source가 queue가 빌 때까지 기다리지 않고 이전 주소의 message를 target에 계속 relay한다.
 - Target의 relay 수신 준비 통지 전에 source가 ingress-hold relay를 보내지 않는다.
+- 한 node에만 일치하게 만든 publish로 확인한다. 멈추기 전에 수락하고 실행하지 않은 것과 멈춘 뒤 boundary 전에 수락한 것은
+  이동이 성공하면 target에서, source `Preserve`가 이기면 source에서 각각 한 번 실행된다.
+- Boundary 뒤 source에 도착한 publish는 그 Spot에 일치하지 않고 target으로 전달되지도 않는다.
+- Target이 cutover를 검증한 뒤 수락한 publish는 CAS가 성공하기 전에 실행되지 않고, 성공하면 기존 작업 뒤에 한 번 실행되며,
+  source `Preserve`가 이기면 버려진다.
 - Source memory payload로 확정한 saved queue prefix와 timer를 source relay로 다시 보내지 않는다.
 - Relay 수신 준비만 reply로 처리하고 state chunk, cutover와 Session route update는 one-way로 처리한다.
 - Chunk 하나로 끝나는 payload와 여러 chunk로 나뉘는 payload가 같은 owner 전환 결과, 같은 실패
@@ -724,7 +747,7 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 **Backlog 순서와 message 완료 의미**
 
 - Payload로 전송된 기존 작업이 전환 경계 전 relay보다 먼저 target queue에 들어간다.
-- Target backlog가 live job limit보다 커도 backlog의 handler turn이 순서대로 처리되며 capacity
+- Target backlog가 `MaxQueuedApplicationJobs`보다 커도 backlog의 handler turn이 순서대로 처리되며 capacity
   때문에 실패하지 않는다.
 - `send`는 application response 없이 처리하고, `request`는 operation identity·reply
   route·deadline을 유지한다.

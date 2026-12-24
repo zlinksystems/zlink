@@ -1338,10 +1338,10 @@ into message counts or planning units.
 
 ##### Receive ownership and routed completion
 
-Terminal replies and error replies sent to a DEALER peer use the current ready
-Application pipe and are subject to SNDHWM, RCVHWM, peer `PAUSED`, and
+Terminal replies and error replies sent to a DEALER peer use the Application pipe
+of the pair that carried the REQUEST and are subject to SNDHWM, RCVHWM, peer `PAUSED`, and
 `SNDTIMEO` admission, so `BACKPRESSURED` is possible. Replies sent to a ROUTER
-peer use HWM-free admission on the current ready Completion pipe. A binding
+peer use HWM-free admission on that pair's Completion pipe. A binding
 passes through Core's native result for the peer type and adds no separate retry
 or readiness adapter.
 
@@ -1382,7 +1382,7 @@ IDs, part consumption, and wait-token conditions belong to
 |---|---|
 | SEND `OK`, ID `0` | Follow the SEND stage outcome in [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
 | REQUEST `OK`, nonzero ID | Follow the REQUEST stage outcome in [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
-| `BACKPRESSURED`, `EAGAIN`, nonzero wait token | The binding retains an independently owned staging record that Core does not consume and passes a separate native array to each attempt. If the first attempt consumes the original, the binding creates the staging before calling Core. If the first attempt passes only a separate copy and the original remains, the binding may create the staging from the original after receiving the wait token, still before it registers that wait to receive WRITABLE. Only after a `ZLINK_SEND_ADMITTED` WRITABLE does the binding resubmit the same operation from staging. Staging is released once on admission, terminal failure, or socket/context lifecycle cleanup. Ownership of a public `Message` passes to the Core path at the moment the nonzero wait token and the staging are acquired; after that the caller doesn't use the original again, and if the wait ends without admission (terminal failure or cleanup) only the staging is released, without restoring the original. `ZLINK_SEND_NOT_FOUND` and `ZLINK_SEND_NOT_CONNECTED` project to `NOT_FOUND` and `NOT_CONNECTED`, respectively; any other value, including the ABI-preservation value `ZLINK_SEND_TIMED_OUT` that Core never produces, projects to `INTERNAL_ERROR` with `EPROTO`. Stage outcomes follow [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
+| `BACKPRESSURED`, `EAGAIN`, nonzero wait token | The binding retains an independently owned staging record that Core does not consume and passes a separate native array to each attempt. If the first attempt consumes the original, the binding creates the staging before calling Core. If the first attempt passes only a separate copy and the original remains, the binding may create the staging from the original after receiving the wait token, still before it registers that wait to receive WRITABLE. Only after a `ZLINK_SEND_ADMITTED` WRITABLE does the binding resubmit the same operation from staging. Staging is released once on admission, terminal failure, [cancellation of a waiting operation](async-execution-model.en.md#6-caller-wait-cancellation), or socket/context lifecycle cleanup. Ownership of a public `Message` passes to the Core path at the moment the nonzero wait token and the staging are acquired; after that the caller doesn't use the original again, and if the wait ends without admission (terminal failure or cleanup) only the staging is released, without restoring the original. `ZLINK_SEND_NOT_FOUND` and `ZLINK_SEND_NOT_CONNECTED` project to `NOT_FOUND` and `NOT_CONNECTED`, respectively; any other value, including the ABI-preservation value `ZLINK_SEND_TIMED_OUT` that Core never produces, projects to `INTERNAL_ERROR` with `EPROTO`. Stage outcomes follow [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
 | `BACKPRESSURED`, nonzero wait token, errno other than `EAGAIN` (Core contract violation) | Both SEND and REQUEST project to `INTERNAL_ERROR` with `EPROTO` without waiting. The staging is not created or is released on the spot, and the public `Message` is preserved as for a synchronous failure. A later WRITABLE or completion record for that wait token belongs to a finished context; the binding drops it at once and never joins it with the next submit's registration. |
 | Submit failure without a wait token | Complete the terminal with that submit error (raised as an exception/error, not through the result object). |
 
@@ -1641,14 +1641,14 @@ Every data-path function (`send`, `recv`, `request`, `reply`,
      caller can distinguish the failure cause.
    - Failures allowed by an operation's contract, including
      `BACKPRESSURED`, `NOT_CONNECTED`, and `NOT_FOUND`, are delivered as
-     exceptions. These are never return values. A raw terminal reply admits
-     `BACKPRESSURED` when it uses the current ready Application pipe to a
-     DEALER peer, but does not admit HWM backpressure when it uses the current
-     ready Completion pipe to a ROUTER peer.
-   - When no current ready reply route exists, a terminal reply fails with
-     `NOT_CONNECTED` (`ENOTCONN`). The same rule applies when an already
-     selected reply route disappears while the reply is being committed. This is not
-     backpressure, so readiness (`POLLOUT`) does not make a retry viable. A
+     exceptions. These are never return values. [Core Request
+     and reply](../../../core/doc/spec/core/socket/README.en.md#request-and-reply)
+     defines the pair a raw terminal reply goes to. A raw terminal reply admits `BACKPRESSURED`
+     for a DEALER peer but no HWM backpressure for a ROUTER peer.
+   - When that pair has ended, its `ReplyToken` has ended too, so a terminal
+     reply fails with `NOT_FOUND` (`ENOENT`). A reply submitted while the pair
+     is ending, or whose pair ends while it waits, fails with `NOT_CONNECTED`
+     (`ENOTCONN`). This is not backpressure, so readiness (`POLLOUT`) does not make a retry viable. A
      binding never retains such a one-shot reply nor resubmits it
      automatically, and it does not hand parts that were already consumed
      back to the caller.
@@ -3190,7 +3190,8 @@ results are delivered immediately.
 |------|-----------|
 | success | returns normally |
 | the HWM/`PAUSED` wait for a DEALER peer expires | `SubmitError(BACKPRESSURED)` |
-| not connected | `SubmitError(NOT_CONNECTED)` |
+| the REQUEST's pair has already ended | `SubmitError(NOT_FOUND)` |
+| submitted while the pair is ending, or the pair ends during the wait | `SubmitError(NOT_CONNECTED)` |
 | socket/context terminated | `SubmitError(TERMINATED)` |
 | invalid argument | `SubmitError(INVALID_ARGUMENT)` |
 | any other failure | `SubmitError(<matching submit code>)` |
@@ -4367,8 +4368,8 @@ maps to one contract test.
   Public Result Enum Catalog remain distinguishable.
 - When a raw reply to a DEALER peer is not admitted within `SNDTIMEO` because
   of Application HWM or `PAUSED`, each language returns `BACKPRESSURED`. A raw
-  reply to a ROUTER peer returns the HWM-free admission result of the current
-  ready Completion pipe.
+  reply to a ROUTER peer returns the HWM-free admission result of the
+  Completion pipe of the pair that carried the REQUEST.
 - Every binding provides receive-flow setter, request/reply,
   completion-receive, and monitor signatures. No public API sets or queries the
   lane count.

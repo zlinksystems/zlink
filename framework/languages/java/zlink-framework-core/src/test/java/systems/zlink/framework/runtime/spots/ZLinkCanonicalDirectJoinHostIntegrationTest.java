@@ -884,6 +884,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         }
 
                         @Override
+                        public void requireReplayable(
+                                ZLinkCanonicalRelocationProtocol.ObjectFence unit,
+                                WireRecord frozenRecord) {
+                            endpoint.requireReplayable(unit, frozenRecord);
+                        }
+
+                        @Override
                         public CompletionStage<Void> stageRelayedRecord(
                                 ZLinkSpotRetireControl.StageRequest request,
                                 WireRecord frozenRecord) {
@@ -981,7 +988,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             targetSpotAuthority.authorityOwnerGeneration(),
                             targetDescriptor.leaseGeneration(),
                             targetSpot,
-                            actor -> targetSpots.notifySpotActorLifecycle(targetSpot, actor, true),
+                            actor -> targetSpots.notifySpotActorJoined(targetSpot, actor),
                             "application/json",
                             new byte[0],
                             preparationDeadline);
@@ -1306,6 +1313,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                 .orElseThrow())
                                 .toCompletableFuture()
                                 .get(4, TimeUnit.SECONDS));
+                systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                targetActors, ACTOR_ID)
+                        .toCompletableFuture()
+                        .get(4, TimeUnit.SECONDS);
                 assertTrue(EVENTS.contains("client.closed"));
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,
@@ -1789,6 +1800,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             .orElseThrow())
                             .toCompletableFuture()
                             .get(4, TimeUnit.SECONDS));
+            systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess.awaitTeardown(
+                            sourceActors, "source-inventory-" + index)
+                    .toCompletableFuture()
+                    .get(4, TimeUnit.SECONDS);
         }
         assertEquals(List.of(), sourceActors.activeActorIds());
         var result =
@@ -2874,6 +2889,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         public void publish(
                 Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {
             fail("direct Join requires the committed owner generation");
+        }
+
+        @Override
+        public void setCommittedAuthority(Object actor, ZLinkAuthoritySnapshot snapshot) {
+            ((ZLinkActorRuntime.PreparedTransferredActor) actor).setCommittedAuthority(snapshot);
         }
 
         @Override

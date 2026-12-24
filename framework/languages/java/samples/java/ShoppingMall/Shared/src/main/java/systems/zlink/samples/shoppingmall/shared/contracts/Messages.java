@@ -82,7 +82,8 @@ public final class Messages {
             String resumedOrderId,
             String inventoryFailureOrderId,
             String paymentFailureOrderId,
-            String scaleOutOrderId) {}
+            String scaleOutOrderId,
+            List<String> drainOrderIds) {}
 
     public record ServerAssertionRes(boolean passed, List<String> evidence) {}
 }

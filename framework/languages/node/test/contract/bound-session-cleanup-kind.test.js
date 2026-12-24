@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { destroyToTerminal } = require('../helpers/actor-destroy-terminal');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkMessage,
@@ -271,7 +272,7 @@ const cases = {
     expected: 'NotFound',
     async finish({ manager, statefulNode }) {
       const { actor } = await manager.createReservedActorResult(actorId, actorType);
-      await manager.destroyActor(statefulNode, 'source', actor);
+      await destroyToTerminal(manager, statefulNode, 'source', actor);
     }
   },
   'current-binding-absent': {

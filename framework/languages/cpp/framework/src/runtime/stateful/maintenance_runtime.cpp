@@ -1120,15 +1120,10 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
      * the wire and retained until authority settles. Nothing is
      * written to the Relocation Store on this path. */
     std::optional<std::pair<relocation_terminal_t, relocation_reason_t>> failed;
-    const auto reject = [&] (relocation_reason_t reason, const std::exception &cause) {
+    std::exception_ptr cause;
+    const auto reject = [&] (relocation_reason_t reason) {
         failed.emplace (relocation_terminal_t::blocked, reason);
-        // The host result carries neither the object nor the cause, so the host log keeps both.
-        if (state->context.monitoring)
-            state->context.monitoring->runtime_failures->report_diagnostic (
-              std::make_exception_ptr (
-                std::runtime_error (std::string ("Relocation source could not encode ")
-                                    + runtime::metric_object_kind (state->source.kind) + " '"
-                                    + state->source.key + "': " + cause.what ())));
+        cause = std::current_exception ();
     };
     try {
         if (state->context.augment_frozen
@@ -1146,11 +1141,11 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         if (state->manifest.chunk_count > protocol::service_wire::BOUNDS.relocationChunkCount)
             throw std::length_error ("Relocation payload exceeds the wire chunk count");
     }
-    catch (const std::length_error &error) {
-        reject (relocation_reason_t::payload_bound_exceeded, error);
+    catch (const std::length_error &) {
+        reject (relocation_reason_t::payload_bound_exceeded);
     }
-    catch (const std::exception &error) {
-        reject (relocation_reason_t::payload_encoding_failed, error);
+    catch (...) {
+        reject (relocation_reason_t::payload_encoding_failed);
     }
     if (!failed) {
         if (co_await _authority->capture_source (state->source, preparing_version)) {
@@ -1162,6 +1157,22 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     }
     (void) co_await abort_relocation_before_cutover (state, true);
     state->result.emplace (finish ({failed->first, failed->second, std::nullopt}));
+    // The host result carries neither the object nor the cause, so the host log keeps both.
+    if (cause && state->context.monitoring) {
+        std::string message = std::string ("Relocation source could not encode ")
+                              + runtime::metric_object_kind (state->source.kind) + " '"
+                              + state->source.key + "'";
+        try {
+            std::rethrow_exception (cause);
+        }
+        catch (const std::exception &error) {
+            message.append (": ").append (error.what ());
+        }
+        catch (...) {
+        }
+        state->context.monitoring->runtime_failures->report_diagnostic (
+          std::make_exception_ptr (std::runtime_error (message)));
+    }
     co_return false;
 }
 

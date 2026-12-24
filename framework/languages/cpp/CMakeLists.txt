@@ -1899,7 +1899,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     target_link_options(test_cpp_framework_close_failure PRIVATE
       -Wl,--wrap=zlink_poller_destroy -Wl,--wrap=zlink_close -Wl,--wrap=zlink_poller_wait -Wl,--wrap=zlink_socket -Wl,--wrap=zlink_timer_start
       -Wl,--wrap=zlink_socket_monitor_open -Wl,--wrap=zlink_monitor_close -Wl,--wrap=zlink_poller_remove)
-    foreach(owner server-registry-retained-close store-server-registry-start-retry manual-server-monitor-close manual-server-monitor-close-once manual-server-monitor-close-repeated delay-close delay-wait delay-success host-pending-delay delay-after-stop delay-stop-registration-race delay-reap-completed delay-preflight-host-teardown timer-self-close timer-concurrent-close native-channel-continue cleanup-continue cleanup-multiple server-close-lane client-close-lane server-close-retry client-close-retry route dealer timer mesh mesh-close-lane fanout-poller fanout-publisher fanout-subscriber channel-publisher channel-poller host-stop host-timer host-runtime-report timer-destructor stream-worker stream-worker-no-monitoring destructor-publisher destructor-mesh)
+    foreach(owner server-registry-retained-close store-server-registry-start-retry manual-server-monitor-close manual-server-monitor-close-once manual-server-monitor-close-repeated delay-close delay-wait delay-success host-pending-delay delay-after-stop delay-stop-registration-race delay-reap-completed delay-preflight-host-teardown timer-self-close timer-concurrent-close native-channel-continue cleanup-continue cleanup-multiple server-close-lane client-close-lane server-close-retry client-close-retry route dealer timer mesh mesh-close-lane mesh-node-stop fanout-poller fanout-publisher fanout-subscriber channel-publisher channel-poller host-stop host-timer host-runtime-report timer-destructor stream-worker stream-worker-no-monitoring destructor-publisher destructor-mesh)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_close_failure_${owner}
         COMMAND test_cpp_framework_close_failure ${owner}
@@ -2404,9 +2404,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_shared_test_sources(zlink_cpp_framework_actor_join_fixture
     tests/support/actor_maintenance_join_actors.cpp
     tests/support/actor_maintenance_join_host_fixture.cpp
-    tests/support/actor_maintenance_join_placement.cpp)
+    tests/support/actor_maintenance_join_placement.cpp
+    tests/support/actor_maintenance_join_stream_fixture.cpp)
   zlink_framework_cpp_add_boost_headers(zlink_cpp_framework_actor_join_fixture)
-  target_link_libraries(zlink_cpp_framework_actor_join_fixture PRIVATE zlink::framework)
+  target_link_libraries(zlink_cpp_framework_actor_join_fixture PRIVATE
+    zlink::framework
+    zlink::stream_connector)
   target_link_zlink_test_harness(zlink_cpp_framework_actor_join_fixture)
   target_include_directories(zlink_cpp_framework_actor_join_fixture PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -2421,6 +2424,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_property(TEST test_cpp_framework_actor_join_relocation_policy APPEND PROPERTY
     ENVIRONMENT "ZLINK_CPP_MESH_TRACE=1")
   set_tests_properties(test_cpp_framework_actor_join_relocation_policy PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_st_e1c_session_seal_timeout
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
+    "framework-unit;framework-contract;stream;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_st_e1c_session_seal_timeout)
+  target_link_libraries(test_cpp_framework_st_e1c_session_seal_timeout PRIVATE
+    zlink::stream_connector)
+  target_include_directories(test_cpp_framework_st_e1c_session_seal_timeout PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_st_e1c_session_seal_timeout PROPERTIES
+    TIMEOUT 60
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
@@ -3846,7 +3860,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/actor_maintenance_join_host_access.cpp
       tests/support/actor_maintenance_join_location_store_fixtures.cpp
       tests/support/actor_maintenance_join_native_fixture.cpp
-      tests/support/actor_maintenance_join_stream_fixture.cpp
       tests/support/actor_maintenance_join_suffix_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
@@ -4339,6 +4352,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30)
   endforeach()
+  zlink_framework_cpp_add_test_program(test_cpp_framework_stream_stop_deadline
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_stop_deadline.cpp)
+  zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_stop_deadline)
+  target_include_directories(test_cpp_framework_stream_stop_deadline PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_stream_stop_deadline PRIVATE zlink::framework)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_stop_deadline
+    COMMAND test_cpp_framework_stream_stop_deadline
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
   zlink_framework_cpp_add_boost_headers(
     test_cpp_framework_stream_framework)
   target_include_directories(test_cpp_framework_stream_framework PRIVATE

@@ -95,8 +95,8 @@ current authority and requests the release. Only after an explicit `Close`, `Idl
 or another formal lifecycle operation completes authority release can the resolver produce a
 new `Missing` input.
 
-Stored creation intent resumes only an incomplete first cold-activation operation on the
-same target node and lifecycle, while that authority's owner lease is valid. It isn't used for takeover or queue recovery after a
+A cold activation continues only inside the target process that received the first message. Once that process ends or
+its owner lease becomes invalid, it isn't continued, and it isn't used for takeover or queue recovery after a
 steady `Ready` owner failure.
 
 Without this distinction, one typo builds an object. A message sent with a wrong ID would
@@ -145,10 +145,11 @@ already-validated `Ready` route.
 
 So the order is as follows.
 
-1. The target node commits `Ready` authority to the Location Store.
+1. When initialization finishes, the first message is at the head of a queue that isn't open yet, and the target node
+   commits `Ready` authority to the Location Store.
 2. In the same synchronous continuation in which the commit succeeds, the target runtime
    registers the `instance intent`.
-3. After that, the activation continuation enqueues the first application message.
+3. After that, the queue opens.
 
 If step 2 is delayed, `Ready` exists in the Store while the target runtime has no route.
 The first application message arriving during this gap can end in `NotFound` or a
@@ -289,11 +290,12 @@ save, and that's the application's job.
 
 ## 6. Which Unit Memory Accounting Uses
 
-**Only one place measures memory in bytes: Core.** Core's byte HWM bounds the frame bytes a
+**Core counts the bytes not received yet.** Core's byte HWM bounds the frame bytes a
 queue holds, and when nothing reads them they accumulate and hold the sender back.
 
-**The Framework counts items only.** A host counts the jobs waiting for a handler to start,
-and applies `PAUSED` once that number reaches 80% of its limit. There is one place per host
+**The Framework counts the number and the memory of received jobs.** A host applies `PAUSED` once the
+number of jobs waiting for a handler to start reaches its threshold, and stops receiving once their
+memory reaches its limit. There is one place per host
 that counts. Execution queues, mailboxes and the worker queue have no bound of their own — a
 second bound would count the same thing twice, and the outcome would then depend on which
 layer filled first.

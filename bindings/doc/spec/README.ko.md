@@ -1142,9 +1142,9 @@ flag를 그대로 투영한다.
 
 ##### Receive ownership과 routed 완료
 
-DEALER peer로 보내는 terminal reply와 error reply는 현재 ready Application pipe를 사용하여
+DEALER peer로 보내는 terminal reply와 error reply는 REQUEST가 들어온 pair의 Application pipe를 사용하여
 SNDHWM·RCVHWM, peer PAUSED와 `SNDTIMEO` admission을 적용하며 `BACKPRESSURED` result가
-가능하다. ROUTER peer로 보내는 reply는 현재 ready Completion pipe의 HWM-free admission을 사용한다.
+가능하다. ROUTER peer로 보내는 reply는 그 pair의 Completion pipe의 HWM-free admission을 사용한다.
 Binding은 peer type에 따른 Core native result를 전달하며 별도 retry나 readiness adapter를 만들지 않는다.
 
 <a id="receive-ownership"></a>
@@ -1183,7 +1183,7 @@ Binding은 Framework의 application job queue count를 Core byte snapshot에 합
 |---|---|
 | SEND `OK`·ID `0` | [비동기 실행 모델 §5](async-execution-model.ko.md#5-submit-결과와-completion의-합류)의 SEND stage 결과를 따른다. |
 | REQUEST `OK`·nonzero ID | [비동기 실행 모델 §5](async-execution-model.ko.md#5-submit-결과와-completion의-합류)의 REQUEST stage 결과를 따른다. |
-| `BACKPRESSURED`·`EAGAIN`·nonzero 대기 토큰 | 바인딩은 Core가 소비하지 않는 독립 staging record를 보관하고 매 시도에 별도 native 배열을 전달한다. 첫 시도가 원본을 소비하면 staging은 Core 호출 전에 만든다. 첫 시도가 원본의 별도 사본만 넘겨 원본이 남으면 대기 토큰을 받은 뒤 원본에서 만들 수 있고, 이때도 그 대기를 WRITABLE을 받을 수 있게 등록하기 전에 만든다. `ZLINK_SEND_ADMITTED`인 WRITABLE 뒤에만 바인딩은 staging에서 같은 operation을 다시 제출한다. Staging은 admission·terminal 실패·socket/context lifecycle cleanup에서 한 번 정리한다. 공개 `Message`의 소유권은 nonzero 대기 토큰과 staging을 확보한 그 시점에 Core 경로로 넘어간다 — 그 뒤 caller는 원본을 다시 쓰지 않고, 대기가 admission 없이 끝나도(terminal 실패·cleanup) 원본으로 되돌리지 않고 staging만 정리한다. `ZLINK_SEND_NOT_FOUND`·`ZLINK_SEND_NOT_CONNECTED`는 각각 `NOT_FOUND`·`NOT_CONNECTED`로, 그 밖의 값(Core가 발행하지 않는 ABI 보존 값 `ZLINK_SEND_TIMED_OUT` 포함)은 `INTERNAL_ERROR`·`EPROTO`로 투영한다. Stage 결과는 [비동기 실행 모델 §5](async-execution-model.ko.md#5-submit-결과와-completion의-합류)를 따른다. |
+| `BACKPRESSURED`·`EAGAIN`·nonzero 대기 토큰 | 바인딩은 Core가 소비하지 않는 독립 staging record를 보관하고 매 시도에 별도 native 배열을 전달한다. 첫 시도가 원본을 소비하면 staging은 Core 호출 전에 만든다. 첫 시도가 원본의 별도 사본만 넘겨 원본이 남으면 대기 토큰을 받은 뒤 원본에서 만들 수 있고, 이때도 그 대기를 WRITABLE을 받을 수 있게 등록하기 전에 만든다. `ZLINK_SEND_ADMITTED`인 WRITABLE 뒤에만 바인딩은 staging에서 같은 operation을 다시 제출한다. Staging은 admission·terminal 실패·[기다리던 operation의 취소](async-execution-model.ko.md#6-caller-wait-cancellation)·socket/context lifecycle cleanup에서 한 번 정리한다. 공개 `Message`의 소유권은 nonzero 대기 토큰과 staging을 확보한 그 시점에 Core 경로로 넘어간다 — 그 뒤 caller는 원본을 다시 쓰지 않고, 대기가 admission 없이 끝나도(terminal 실패·cleanup) 원본으로 되돌리지 않고 staging만 정리한다. `ZLINK_SEND_NOT_FOUND`·`ZLINK_SEND_NOT_CONNECTED`는 각각 `NOT_FOUND`·`NOT_CONNECTED`로, 그 밖의 값(Core가 발행하지 않는 ABI 보존 값 `ZLINK_SEND_TIMED_OUT` 포함)은 `INTERNAL_ERROR`·`EPROTO`로 투영한다. Stage 결과는 [비동기 실행 모델 §5](async-execution-model.ko.md#5-submit-결과와-completion의-합류)를 따른다. |
 | `BACKPRESSURED`·nonzero 대기 토큰·`EAGAIN`이 아닌 errno(Core 계약 위반) | SEND·REQUEST 모두 기다리지 않고 `INTERNAL_ERROR`·`EPROTO`로 투영한다. Staging은 만들지 않거나 그 자리에서 정리하고, 공개 `Message`는 동기 실패처럼 보존한다. 이 대기 토큰으로 나중에 오는 WRITABLE·완료 레코드는 끝난 context의 것이므로 바인딩이 바로 버리고 다음 submit의 등록과 합치지 않는다. |
 | 대기 토큰 없는 submit 실패 | 해당 submit error로 terminal을 끝낸다(결과 객체가 아니라 예외/에러). |
 
@@ -1410,11 +1410,11 @@ Actor의 공개 service 계약은 [Framework API](../../../framework/doc/framewo
    - 예외에는 `int code` (0–709 범위) 를 포함하여 호출자가 실패 원인을
      구분할 수 있게 한다.
    - 각 operation 계약이 허용하는 `BACKPRESSURED`, `NOT_CONNECTED`, `NOT_FOUND`
-   등의 실패는 예외로 전달한다. 이들은 반환값이 아니다. Raw terminal reply는 DEALER peer의
-   현재 ready Application pipe를 사용할 때 `BACKPRESSURED`를 허용하고, ROUTER peer의 현재 ready
-   Completion pipe를 사용할 때는 HWM backpressure를 허용하지 않는다.
-   - 현재 ready reply route가 없으면 terminal reply는 `NOT_CONNECTED` (`ENOTCONN`)로 실패한다.
-     이미 선택한 reply route가 reply를 커밋하는 도중 사라진 경우에도 같은 규칙을 적용한다. 이는 backpressure가 아니므로 readiness
+   등의 실패는 예외로 전달한다. 이들은 반환값이 아니다. Raw terminal reply가 가는
+   pair는 [Core Request와 reply](../../../core/doc/spec/core/socket/README.ko.md#request와-reply)가 정한다.
+   DEALER peer이면 `BACKPRESSURED`를 허용하고, ROUTER peer이면 HWM backpressure를 허용하지 않는다.
+   - 그 pair가 끝났으면 `ReplyToken`도 끝나 terminal reply는 `NOT_FOUND` (`ENOENT`)로 실패한다.
+     Pair가 끝나는 중에 냈거나 기다리는 동안 pair가 끝나면 `NOT_CONNECTED` (`ENOTCONN`)다. 이는 backpressure가 아니므로 readiness
      (`POLLOUT`) 가 서더라도 재시도가 가능해지지 않는다. 바인딩은 이 실패를 받은
      one-shot reply를 보관하거나 자동으로 다시 submit하지 않으며, 소유권 규칙에 따라
      이미 소비된 part를 호출자에게 되돌리지 않는다.
@@ -2817,7 +2817,8 @@ Application HWM·PAUSED와 `SNDTIMEO`를 적용하고, ROUTER peer에는 HWM 없
 |------|-----------|
 | 성공 | 정상 반환 |
 | DEALER peer의 HWM·PAUSED 대기 만료 | `SubmitError(BACKPRESSURED)` |
-| not connected | `SubmitError(NOT_CONNECTED)` |
+| REQUEST가 들어온 pair가 이미 끝남 | `SubmitError(NOT_FOUND)` |
+| pair가 끝나는 중에 냈거나 기다리는 동안 끝남 | `SubmitError(NOT_CONNECTED)` |
 | socket/context 종료 | `SubmitError(TERMINATED)` |
 | 잘못된 인자 | `SubmitError(INVALID_ARGUMENT)` |
 | 기타 실패 | `SubmitError(해당 submit 코드)` |
@@ -3796,7 +3797,7 @@ Core에 native service ABI가 없다는 규칙은 [Core runtime boundary](../../
   값 66개가 모두 서로 구분된다.
 - DEALER peer로 보내는 raw reply가 Application HWM·PAUSED 때문에 `SNDTIMEO` 안에 admission되지
   않으면 각 언어는 `BACKPRESSURED` submit error를 반환한다. ROUTER peer로 보내는 raw reply는
-  현재 ready Completion pipe의 HWM-free admission 결과를 반환한다.
+  REQUEST가 들어온 pair의 Completion pipe의 HWM-free admission 결과를 반환한다.
 - 모든 binding은 receive-flow setter, request·reply, completion receive와 monitor signature를
   제공한다. Lane count를 설정하거나 조회하는 public API는 없다.
 

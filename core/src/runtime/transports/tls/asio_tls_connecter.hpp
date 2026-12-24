@@ -73,9 +73,6 @@ class asio_tls_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     void add_connect_timer ();
     void add_reconnect_timer ();
 
-    //  Internal function to return a reconnect backoff delay.
-    int get_new_reconnect_ivl ();
-
     //  Create SSL context from options
     bool create_ssl_context (const std::string &hostname_);
 
@@ -87,9 +84,6 @@ class asio_tls_connecter_t ZLINK_FINAL : public own_t, public io_object_t
 
     //  Close the socket
     void close ();
-
-    //  Reference to the io_context from asio_poller
-    boost::asio::io_context &_io_context;
 
     //  The ASIO socket for connecting
     boost::asio::ip::tcp::socket _socket;
@@ -124,15 +118,9 @@ class asio_tls_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     bool _reconnect_timer_started;
     bool _connect_timer_started;
 
-    //  Connection states
-    bool _tcp_connecting; // TCP connect in progress
-    bool _terminating;    // process_term called
-
-    //  Linger value saved from process_term for deferred termination
-    int _linger;
-
-    //  Current reconnect ivl, updated for backoff strategy
-    int _current_reconnect_ivl;
+    //  True from async_connect until its completion callback runs, even after
+    //  the socket is closed
+    bool _tcp_connecting;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_tls_connecter_t)
 };

@@ -101,6 +101,7 @@ endif()
 set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
   ${INTEGRATION_TEST_ROOT}/test_tcp_keepalive
+  ${INTEGRATION_TEST_ROOT}/test_socket_inheritance
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
   ${INTEGRATION_TEST_ROOT}/test_dealer_request_backpressure_bypass
   ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
@@ -213,6 +214,11 @@ set(ROUTER_ROUTER_ZLINK_CONNECT_TEST
     "scenario/router_router/zlink-connect/test_scenario_router_router_zlink_connect")
 if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ROUTER_ROUTER_ZLINK_CONNECT_TEST}.cpp")
   list(APPEND tests ${ROUTER_ROUTER_ZLINK_CONNECT_TEST})
+endif()
+
+# Its frame proxy drives POSIX sockets directly.
+if(NOT WIN32)
+  list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_reply_pair_bound_contract)
 endif()
 
 set(STREAM_SCENARIO_ZMQ_DIST_ROOT_DEFAULT
@@ -437,6 +443,12 @@ foreach(test_source ${tests})
         PROPERTIES
           TIMEOUT 30)
     endif()
+    if(${test} STREQUAL "test_reply_pair_bound_contract")
+      set_tests_properties(
+        ${test}
+        PROPERTIES
+          TIMEOUT 120)
+    endif()
     if(${test} STREQUAL "test_router_reciprocal_handover_lanes")
       set_tests_properties(
         ${test}
@@ -534,6 +546,10 @@ if(TARGET test_socket_disconnect_progress_without_app_poll)
   set_tests_properties(
     test_socket_disconnect_progress_without_app_poll
     PROPERTIES TIMEOUT 60)
+endif()
+if(TARGET test_socket_inheritance)
+  # When everything fails: five searches of 15 s and four blocked terminations of 20 s.
+  set_tests_properties(test_socket_inheritance PROPERTIES TIMEOUT 180)
 endif()
 if(TARGET test_issue_566)
   set_tests_properties(test_issue_566 PROPERTIES TIMEOUT 30)
@@ -815,6 +831,8 @@ set(DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_SPECS
     test_single_lane_wire_symmetric_owner=test_sl_wire_symmetric_direction_and_inproc_order
     test_single_lane_wire_mandatory_count=test_sl_wire_mandatory_lane_count_rejections
     test_single_lane_wire_old_peer_rejected=test_sl_wire_old_peer_without_lane_count_rejected
+    test_single_lane_wire_rejected_retry_backoff=test_sl_wire_rejected_dealer_retry_backs_off
+    test_single_lane_wire_rejected_retry_disconnect=test_sl_wire_rejected_router_retry_ends_with_disconnect
     test_single_lane_wire_transport_matrix=test_sl_wire_transport_matrix_counts
     test_single_lane_request_reply_at_head=test_sl_request_reply_at_head_completion_only
     test_single_lane_request_data_before_reply=test_sl_request_multipart_data_before_reply_fifo
@@ -835,7 +853,7 @@ set(DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_SPECS
     test_single_lane_monitor_polling_split=test_sl_monitor_polling_separates_data_and_completion
     test_single_lane_monitor_detach_count_one=test_sl_monitor_detach_count_one_has_single_lifecycle
     test_single_lane_monitor_detach_count_two=test_sl_monitor_detach_count_two_retires_pair
-    test_single_lane_monitor_reply_reconnect=test_sl_monitor_reply_token_reconnect_uses_current_application
+    test_single_lane_monitor_reply_reconnect=test_sl_monitor_reply_reconnect_keeps_application_connection
     test_single_lane_monitor_status_abi=test_sl_monitor_status_abi_and_flow_detail_stable
     test_single_lane_monitor_status_mask=test_sl_monitor_status_ready_is_independent_of_event_mask)
 
@@ -1320,6 +1338,18 @@ if(WITH_UDP)
   target_compile_definitions(test_stream_udp_faults PRIVATE
     ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
   target_link_libraries(test_stream_udp_faults PRIVATE test-core)
+  # issuer.c uses _Static_assert. MSVC takes it only as C11 (as in udp/CMakeLists.txt).
+  foreach(udp_issuer_target stream_udp_test_client test_stream_udp_faults)
+    target_compile_features(${udp_issuer_target} PRIVATE c_std_11)
+  endforeach()
+  if(WIN32)
+    # As in the shipped client (udp/unity/native): <windows.h> without NOUSER
+    # turns yojimbo's SendMessage into SendMessageA.
+    foreach(udp_client_target stream_udp_test_client test_stream_udp_faults)
+      target_compile_definitions(${udp_client_target} PRIVATE
+        NOMINMAX WIN32_LEAN_AND_MEAN NOUSER)
+    endforeach()
+  endif()
   add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
     "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
