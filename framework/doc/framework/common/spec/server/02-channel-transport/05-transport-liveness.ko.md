@@ -439,7 +439,7 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 - Probe와 ACK는 application handler에 전달되지 않는다.
 - ACK는 보낸 host가 Store에서 직접 받은 가장 큰 Store 시각과 Store ID를 싣는다. 다른 host에게서 들은 시각은 싣지 않는다. Store 응답을
   받은 적이 없거나 Location Store를 쓰지 않는 host의 ACK에는 두 값이 없다.
-- 8초 넘게 멈췄다 깨어난 host는 기다리던 ID 대신 새 ID의 probe를 보낸다.
+- 직전 갱신 시도의 시작부터 `renew interval + renew timeout`(기본 8초)이 넘도록 멈췄다 깨어난 host는 기다리던 ID 대신 새 ID의 probe를 보낸다.
 - RouteMesh에서 한쪽 node의 Application connection이 `PAUSED`여도, 그 node가 같은 pair의
   Completion connection으로 reply를 받고 상대가 그 node의 request를 받으며 각 수신 간격이 15초
   미만이면 양쪽 모두 연결을 유지한다.

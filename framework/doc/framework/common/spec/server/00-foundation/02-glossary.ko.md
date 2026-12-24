@@ -2052,8 +2052,8 @@ public abstract record ZLinkOwnerLeaseReadResult
 <a id="owner-isolation-timeout"></a>
 ### Owner isolation timeout
 
-Location Store에 닿지 못하고 Store 시각을 알려 줄 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다. 이 시간과
-fencing margin에서 다른 host가 객체를 가져가기 전의 해제 대기를 유도한다. 판정 규칙은 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정한다.
+Location Store에 닿지 못하고 Store 시각을 알려 줄 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다. 다른 host가
+객체를 가져가기 전의 해제 대기는 이 시간에 fencing margin을 더하고 owner lease TTL을 뺀 값이다. 판정 규칙은 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정한다.
 
 | 항목 | 내용 |
 |---|---|

@@ -282,7 +282,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 3 | `reject` | infrastructure | 없음 | — | `send` | admission 거부 |
 | 4 | `update` | infrastructure | 없음 | — | `send` | admitted descriptor revision 갱신 |
 | 5 | `livenessProbe` | infrastructure | 없음 | — | `send` | 현재 connection의 round-trip 확인 |
-| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답. 보낸 host가 아는 Store 시각과 Store ID([Transport liveness §3](05-transport-liveness.ko.md)) |
+| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답. 보낸 host가 Store에서 직접 받은 Store 시각과 Store ID([Transport liveness §3](05-transport-liveness.ko.md)) |
 | 16 | `nodeSend` | application | 필수 | 허용 | `send` | node one-way |
 | 17 | `nodeRequest` | application | 필수 | 허용 | `request` | node request |
 | 18 | `channelSend` | application | 필수 | — | `send` | channel one-way (RouteMesh connection 전용) |

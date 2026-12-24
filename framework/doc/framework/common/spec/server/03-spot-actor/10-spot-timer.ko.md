@@ -96,7 +96,7 @@ Spot timer의 새 tick queue 투입과 callback 시작은 service runtime이
 
 실행권을 잃었거나 폐기한 object·owner authority의 pending tick은 실행하지 않으며, peer나 Store가 돌아오거나 새 lease를 얻어도
 복원하지 않는다. 잠시 닫혔다가 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)로 다시 열린 객체의 timer와 pending tick은 그대로 유지한다.
-Callback 도중 멈췄다 재개한 경우의 한계도 그 절을 따른다. 일반 overrun은 §2의 policy를 따른다.
+Callback 도중 멈췄다 재개한 경우의 한계는 [Location runtime §5.2](../05-location-relocation/01-location-runtime.ko.md#52-실행이-겹치지-않는-범위와-남는-위험)가 정한다. 일반 overrun은 §2의 policy를 따른다.
 
 ## 4. 공유 scheduler — 자원은 등록 수에 비례하지 않는다
 

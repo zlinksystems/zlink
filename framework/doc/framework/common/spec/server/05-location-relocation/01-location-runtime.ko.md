@@ -246,7 +246,7 @@ Location Store SPI의 정확한 operation 목록은
 ### 3.1 Host process가 다시 시작됐는지 구분한다
 
 Host process 하나가 실행되는 동안 Framework는 `(OwnerId, LeaseGeneration)` 조합을 사용한다.
-**Process가 다시 시작되면 이전 값과 다른 조합을 발급한다.** Process가 실행되는 동안 Location Store가 비워지거나 바뀐 것을 알면
+**Process가 다시 시작되면 이전 값과 다른 조합을 발급한다.** Process가 실행되는 동안 Location Store가 비워졌거나 바뀌었거나 옛 상태로 되돌아간 것을 알면
 `OwnerId`를 새로 만든다([§5.1](#51-실행권을-판정하고-다시-참여한다)). 이때 MeshNode의 RID와 node 실행 세대는 그대로 두고, 이미 맺은
 연결도 끊지 않는다.
 
@@ -519,7 +519,7 @@ Actor와 User Spot을 만드는 node는 생성 요청 record(§7)를 읽어 그 
 1. **격리.** `DataLost`를 확인한 Framework는 provider raw read로 얻은 그 record의 raw version을 조건으로, 그 ID에 격리 marker가 없을 때만 marker를 만든다. 두 조건은 한 batch에서 검사한다. Marker는 `(object 종류, ID, 깨진 raw version)`마다 고유한 격리 세대를 가진다. 같은 raw version을 본 다른 호출자는 새 marker를 만들지 않고 기존 격리 세대를 쓴다. 격리하는 동안 authority bytes는 그대로 둔다. `DataLost`와 격리는 provider의 exact read가 성공해 bytes와 raw version을 돌려준 record에만 적용한다. Provider가 자기 저장 형식 손상이나 전송 실패를 Store failure로 돌려준 경우([etcd §3.2](07-location-store-etcd.ko.md#32-metadata-형식)의 알 수 없는 `formatTag`·한쪽만 있는 key·범위 밖 만료 시각 등)는 `DataLost`가 아니며 격리하지 않고 [§10](#10-store-응답을-받지-못했을-때)으로 처리한다.
 2. **실행권을 닫는다.** 격리된 ID에 대해 각 host는 그 ID의 이전 incarnation과 관련된 local admission을 영구히 닫고, 기존 gate에서 시작 전 queue·timer와 늦게 온 completion을 정리한다. 조회, 생성·복구 확정, 같은 token의 갱신 뒤 실행 재개, relocation 확정·되돌리기 어느 경로도 격리를 우회하지 않는다. 한 번 닫은 incarnation은 다시 열지 않으며, [§5.1](#51-실행권을-판정하고-다시-참여한다)의 재참여와 새 host의 시작에도 같은 규칙을 적용한다.
 3. **각 host가 손을 뗐음을 기록한다.** 격리 marker 집합을 바꾸는 batch는 domain의 격리 revision을 함께 바꾼다. Owner lease claim·renew는 격리 revision을 **scan 전에** 읽고, 격리 목록을 끝까지 읽어 2를 마친 뒤 `(격리 세대, 깨진 raw version, OwnerId, LeaseGeneration)` 확인을 기록한다. Claim·renew의 조건부 쓰기는 읽은 격리 revision이 그대로인지도 함께 검사한다. 이번 회차의 scan과 확인을 증명하지 못하면 그 claim·renew를 제출하지 않으며 성공한 갱신으로 세지 않는다. 격리 revision 충돌은 소유권 상실이 아니며, 정확한 read로 확인한 뒤 다시 scan한다. 이미 있는 확인은 다시 쓰지 않는다. 새로 쓸 확인과 claim·renew 쓰기를 합쳐 provider batch 한도를 넘으면, 확인을 같은 격리 revision 조건을 단 batch 여러 개로 먼저 쓰고 claim·renew batch는 그 revision 조건으로 commit한다 — 같은 lease generation이 같은 revision에서 남긴 확인이므로 한 batch와 같다. 확인을 다 쓰지 못하면 그 claim·renew를 제출하지 않는다.
-4. **지운다.** 격리 marker를 commit한 Store 시각을 `q`라 한다. Marker bytes는 쓰기 전에 정해지므로 격리 batch는 `isolatedAtStoreMs`를 `null`로 쓰고, commit 응답이 돌려준 Store 시각을 marker raw version을 조건으로 다시 써 넣는다. 응답을 잃었으면 그 marker를 처음 exact read한 Store 시각을 `q`로 쓴다(실제 commit보다 늦으므로 보수적이다). `isolatedAtStoreMs`가 `null`인 동안에는 3의 확인은 하되 삭제하지 않는다. 지우는 host는 `q` 뒤에 owner lease 목록을 끝까지 한 번 읽고, 그 scan의 `StoreNow`(`s`)와 3의 확인을 남기지 않은 lease들의 `ExpiresAt` 가운데 가장 큰 값(`e`, 없으면 `s`)을 기억한다. 지울 수 있는 가장 이른 시각은 `max(s, e) + 해제 대기`([§6.1](#61-read와-cas))다. 격리 revision이 바뀐 뒤의 claim·renew는 3의 확인 없이 성공할 수 없으므로, 확인을 남기지 않은 generation은 모두 `max(s, e)`까지 만료된다. TTL이 host마다 달라도 lease에 적힌 `ExpiresAt`을 쓰므로 맞다. 이 시각이 지났는지는 §6.1과 같이 Store 시각과 자기 local monotonic으로 모두 확인하며, 재시작해 `s`와 `e`를 잃으면 scan부터 다시 한다. 그 시각 뒤의 완전한 scan에서 살아 있는 모든 lease가 확인을 남겼으면 옛 token마다 따로 무효 관측과 해제 대기를 증명하지 않는다. 남는 위험은 [§5.2](#52-실행이-겹치지-않는-범위와-남는-위험)와 같다. 따라서 지난 generation 목록(inventory)은 따로 저장하지 않는다. 그 scan에 확인을 남기지 않은 살아 있는 lease가 있으면 지우지 않고 다음 heartbeat에 다시 본다. 최종 batch는 같은 격리 세대·같은 raw version과 인덱스·수용 공간·membership·relocation 정리 조건을 함께 검사하고, authority 삭제와 marker 종료를 같은 batch로 commit한다. 그 뒤에야 그 ID의 생성은 일반 `Missing` 경로를 탄다. 4의 판단과 최종 batch는 claim·renew와 별개 작업이다: claim·renew의 결과는 1~3만으로 정하고, 4의 Store 오류·지연·parse 실패는 claim·renew 실패로 세지 않으며 log에 남기고 다음 heartbeat에 다시 시도한다. 정리 입력(수용 공간 차감량과 대상 node, membership, relocation 상태)은 다음 중 하나로 확정될 때만 쓴다: (가) canonical JSON은 읽히고 손상이 `payload`(`ZLAU` envelope)에만 있으면, 독립적으로 decode·검증되는 JSON field의 값을 쓴다. (나) JSON 자체를 읽을 수 없어도 그 ID의 영구 세대 counter(`ObjectGeneration`·`AuthorityOwnerGeneration` 발급 counter)가 모두 `Missing`이면 할당된 적 없는 ID이므로 차감 없이 지우며, 최종 batch가 두 counter의 `Missing`도 함께 검사한다. 수용 공간은 node별 합계라 그 밖의 경우 차감량을 추측해 빼지 않는다. 이렇게 확정되지 않는 정리 입력이 있거나 결과를 알 수 없으면 격리를 유지하고(Framework는 그 ID·Store key를 log와 monitoring에 계속 드러낸다) [§10](#10-store-응답을-받지-못했을-때)으로 다시 확인한다.
+4. **지운다.** 격리 marker를 commit한 Store 시각을 `q`라 한다. Marker bytes는 쓰기 전에 정해지므로 격리 batch는 `isolatedAtStoreMs`를 `null`로 쓰고, commit 응답이 돌려준 Store 시각을 marker raw version을 조건으로 다시 써 넣는다. 응답을 잃었으면 그 marker를 처음 exact read한 Store 시각을 `q`로 쓴다(실제 commit보다 늦으므로 보수적이다). `isolatedAtStoreMs`가 `null`인 동안에는 3의 확인은 하되 삭제하지 않는다. 지우는 host는 `q` 뒤에 owner lease 목록을 끝까지 한 번 읽고, 그 scan의 `StoreNow`(`s`)와 3의 확인을 남기지 않은 lease들의 `ExpiresAt` 가운데 가장 큰 값(`e`, 없으면 `s`)을 기억한다. 지울 수 있는 가장 이른 시각은 `max(s, e) + 해제 대기`([§6.1](#61-read와-cas))다. 격리 revision이 바뀐 뒤의 claim·renew는 3의 확인 없이 성공할 수 없으므로, 확인을 남기지 않은 generation은 모두 `max(s, e)`까지 만료된다. TTL이 host마다 달라도 lease에 적힌 `ExpiresAt`을 쓰므로 맞다. 이 시각이 지났는지는 §6.1과 같이 두 시계로 모두 확인한다. Store 시각은 `max(s, e) + 해제 대기`에 닿아야 하고, 자기 local monotonic은 그 scan의 첫 page 응답을 받은 때부터 `max(s, e) - s + 해제 대기`만큼 지나야 한다. 지우는 host가 재시작해 이 값들을 잃으면 scan부터 다시 한다. 그 시각 뒤의 완전한 scan에서 살아 있는 모든 lease가 확인을 남겼으면 옛 token마다 따로 무효 관측과 해제 대기를 증명하지 않는다. 남는 위험은 [§5.2](#52-실행이-겹치지-않는-범위와-남는-위험)와 같다. 따라서 지난 generation 목록(inventory)은 따로 저장하지 않는다. 그 scan에 확인을 남기지 않은 살아 있는 lease가 있으면 지우지 않고 다음 heartbeat에 다시 본다. 최종 batch는 같은 격리 세대·같은 raw version과 인덱스·수용 공간·membership·relocation 정리 조건을 함께 검사하고, authority 삭제와 marker 종료를 같은 batch로 commit한다. 그 뒤에야 그 ID의 생성은 일반 `Missing` 경로를 탄다. 4의 판단과 최종 batch는 claim·renew와 별개 작업이다: claim·renew의 결과는 1~3만으로 정하고, 4의 Store 오류·지연·parse 실패는 claim·renew 실패로 세지 않으며 log에 남기고 다음 heartbeat에 다시 시도한다. 정리 입력(수용 공간 차감량과 대상 node, membership, relocation 상태)은 다음 중 하나로 확정될 때만 쓴다: (가) canonical JSON은 읽히고 손상이 `payload`(`ZLAU` envelope)에만 있으면, 독립적으로 decode·검증되는 JSON field의 값을 쓴다. (나) JSON 자체를 읽을 수 없어도 그 ID의 영구 세대 counter(`ObjectGeneration`·`AuthorityOwnerGeneration` 발급 counter)가 모두 `Missing`이면 할당된 적 없는 ID이므로 차감 없이 지우며, 최종 batch가 두 counter의 `Missing`도 함께 검사한다. 수용 공간은 node별 합계라 그 밖의 경우 차감량을 추측해 빼지 않는다. 이렇게 확정되지 않는 정리 입력이 있거나 결과를 알 수 없으면 격리를 유지하고(Framework는 그 ID·Store key를 log와 monitoring에 계속 드러낸다) [§10](#10-store-응답을-받지-못했을-때)으로 다시 확인한다.
 5. **격리 중에는 바꾸지 않는다.** Authority를 바꾸는 모든 batch는 그 ID가 격리 중이 아님을 같은 요청에서 확인한다. 격리 전에 다른 batch가 먼저 commit해 raw version이 바뀌었으면 격리는 새 record부터 다시 판정한다.
 
 새 durable 상태는 격리 lifecycle 하나다: domain 격리 revision 1개, 격리 ID마다 marker 1개, 격리 ID × 확인한 lease generation마다 확인 1개. Key preimage는 §3.4 표의 세 행이다. Value는 authority와 같은 canonical JSON이며 `recordVersion`은 1이다 — revision은 `{"recordVersion":1,"revision":"<부호 없는 10진수>"}`, marker는 `{"recordVersion":1,"kind":"actor|spot","id":…,"isolationGeneration":"<32자리 소문자 hex, 128-bit 무작위>","brokenRawVersion":"<provider raw version 문자열>","isolatedAtStoreMs":<q>}`, 확인은 `{"recordVersion":1,"isolationGeneration":…,"brokenRawVersion":…,"ownerId":…,"leaseGeneration":"<10진수>"}`. Key의 `{hex(IsolationGeneration)}`는 같은 32자리 hex, `{LeaseGeneration}`은 부호와 선행 0이 없는 10진수다. 같은 key·value 벡터를 zlink-wire Store record golden fixture에 더한다. 새 periodic timer와 object별 lease 갱신은 두지 않고 기존 heartbeat 주기를 쓴다. 동시에 처리할 격리·holder 수가 provider batch 한도를 넘으면 나눠 지우지 않고 격리를 유지한다.
@@ -845,8 +845,9 @@ cancellation하면 startup은 취소로 끝나며 이 규칙으로 성공이 되
    4. 처음 닫은 때부터 15초가 지나면 오지 않은 ACK를 더 기다리지 않고 이 확인을 끝낸다. 기다리는 동안 다시 멈췄어도 이
       15초를 새로 재지 않는다.
 
-**닫은 까닭이 모두 없어져야 연다.** 규칙 3, 규칙 4와 lease 없이 마친 startup은 서로 다른 까닭으로 닫는다. 하나가 없어질 때마다 규칙
-1~4를 다시 확인하고, 남은 까닭이 없고 폐기를 기록하지 않았을 때만 연다. 규칙 4의 확인이 끝나기 전에 갱신이 성공하거나 상대가 생겨도 열지 않는다.
+**닫은 까닭이 모두 없어져야 연다.** 닫는 까닭은 셋이다: 규칙 3, 규칙 4, 그리고 새 claim의 descriptor 게시를 아직 확인하지 못한 것(startup의 첫
+claim과 폐기한 뒤의 재참여). 하나가 없어질 때마다 규칙 1~4를 다시 확인하고, 남은 까닭이 없을 때만 연다. 폐기한 객체는 이때도 다시 열지
+않으며, host는 새로 만드는 객체부터 받는다. 규칙 4의 확인이 끝나기 전에 갱신이 성공하거나 상대가 생겨도 열지 않는다.
 
 **시계.** 규칙 3과 4의 경과 시간은 host가 suspend된 동안에도 진행하는 단조 시계로 잰다. 플랫폼이 그런 시계를 주지 않으면 단조 시계의
 경과와 wall clock의 경과 가운데 큰 값을 쓴다. Wall clock이 앞으로 뛰면 필요 없이 닫고 확인할 뿐이고, 규칙 3의 15초는 닫은 뒤부터 새로
@@ -864,12 +865,14 @@ cancellation하면 startup은 취소로 끝나며 이 규칙으로 성공이 되
 
 - 아직 시작하지 않은 queue 작업과 timer는 callback을 실행하지 않고 실행권 상실(`NotFound`)로 끝난다. Queue·timer·binding·지연
   completion을 정리하고 메모리의 상태를 버린다.
-- Owner lease를 잃었으면 같은 process가 같은 `OwnerId`로 새 `LeaseGeneration`을 claim한다(Store가 바뀌었으면 위의 새 `OwnerId`). 이 claim은 이미 시작한 callback의 종료를
+- Owner lease를 잃었으면 같은 process가 같은 `OwnerId`로 새 `LeaseGeneration`을 claim한다(Store가 바뀌었거나 되돌아갔으면 새 `OwnerId`). 이 claim은 이미 시작한 callback의 종료를
   기다리지 않는다. 그 callback이 만드는 Store 변경은 옛 token을 쓰므로 Store가 거절한다. 종료를 기다리면 오래 실행되는 callback 하나가
   host 전체의 재참여를 막는다.
 - 새 claim이 성공하면 새 `LeaseGeneration`을 기록한 descriptor를 §4의 Revision 증가와 `Renew` intent로 다시 게시한다. **일반 새
   작업은 이 게시가 Store에 반영된 것을 확인한 뒤에 받는다.** 먼저 열면 다른 host가 옛 descriptor를 보는 동안 새 token으로 작업을
-  시작하게 된다. 게시 결과가 불확정이면 §10으로 확인한다.
+  시작하게 된다. 게시 결과가 불확정이면 §10으로 확인한다. 새 `OwnerId`로 참여할 때
+  Store에 같은 RID와 같은 node 실행 세대의 descriptor가 남아 있으면, 거기 적힌 `OwnerId`가 옛것이어도 이 process 자신의 것이다. 해제
+  대기 없이 읽은 `StoreVersion`을 조건으로 바꾼다. 없으면 새로 만든다.
 - Store 후퇴를 감지하면([Location Store §1](02-location-store.ko.md#1-범위와-독자)) 규칙 1~4와 관계없이 모든 객체를 폐기하고, Store가 바뀐 때와
   같이 **새 `OwnerId`로** 다시 참여한다. 되돌아간 counter가 같은 `LeaseGeneration`을 다시 발급할 수 있기 때문이다. 다른
   owner의 Store record를 지우거나 namespace를 비우는 것을 허용하는 뜻은 아니다.
@@ -2082,7 +2085,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 다른 Store ID의 소식은 확인한 Store 시각에 반영하지 않고, 그 peer를 상대로 세지 않는다. 늦게 온 소식, 중복된 소식, 끊긴 연결에서 온
   소식은 확인한 Store 시각을 낮추지 않고, 지금 값보다 크면 높인다.
 - 같은 token의 갱신이 성공하면 객체 authority를 하나씩 읽지 않고 이어 간다. 닫은 까닭이 모두 없어지면 보류한 작업을 한 번 실행한다.
-- 멈췄다 깨어난 host의 갱신이 성공해도 새 ID의 ACK가 오기 전에는 보류한 작업의 실행 횟수가 0이고, ACK가 온 뒤 1이다.
+- 멈췄다 깨어난 host의 갱신이 성공하고 상대 하나가 연결을 유지하면, 새 ID의 ACK를 받은 때와 처음 닫은 뒤 15초가 지난 때 가운데 먼저 온
+  때의 직전까지 보류한 작업의 실행 횟수는 0이고 그때 한 번 실행한다.
 - Lease의 `ExpiresAt`을 읽은 위치 entry는, `RouteCacheMaxAge`가 지나고 재조회가 통신 실패여도 그 route로 보낸다. 같은 Store ID의 소식으로
   `ExpiresAt`에 닿은 Store 시각을 확인하면 entry를 제거하고 그 route로 보내지 않는다. 그 소식이 이미 끊긴 연결에서 왔어도 같다.
 - Store가 멈춘 동안에도 ready인 ClientServer·RouteMesh target은 select-one의 후보로 남는다.

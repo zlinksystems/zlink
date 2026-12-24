@@ -19,7 +19,7 @@ chunk를 직접 읽거나 해석하지 않는다.
 - 정상 baseline과 polling 기반 automatic discovery
 - Store 장애 중 기존 connection 유지와 신규 topology 변경 보류
 - Owner lease 만료 뒤 stale provider 제외와 replacement
-- 짧고 긴 Store 장애의 복구
+- Store 장애 중 실행 중인 Actor·Spot의 계속 실행과 복구
 - Store 응답 지연과 무관한 application 처리의 격리
 - Relocation Store 잔존 책임과 장애 경계, 장기 relocation과 owner replacement
 - Public operational query pagination과 capacity 결과
@@ -119,23 +119,24 @@ Failure grace를 넘긴 뒤에는 Store에서 검증할 수 없는 신규 provid
 - 세부 동작: [Location runtime §4](../spec/server/05-location-relocation/01-location-runtime.ko.md)를
   검증한다.
 
-#### SF-B3 Discovery grace가 stateful owner lease를 연장하지 않는다
+#### SF-B3 Store 장애만으로 실행 중인 객체를 멈추지 않는다
 
 우선순위: `P0`
 
-Discovery connection을 유지하는 grace와 Actor·Spot owner가 신규 업무를 받을 수 있는 lease는 다른
-정책이다.
+Store가 멈추면 누구도 owner를 바꿀 수 없으므로, 실행 중인 Actor·Spot은 Store가 돌아올 때까지 시간 제한 없이 처리한다. 새로 만드는
+것만 실패한다.
 
-**검증 질문:** Transport는 유지되어도 owner lease deadline 뒤 Instance Spot 신규 request가 거부되는가.
+**검증 질문:** Owner lease TTL과 owner isolation timeout을 모두 넘긴 Store 장애 중에도 실행 중인 Instance Spot의 request와 timer가
+계속되고, 새 객체 생성만 `Unavailable`인가.
 
 - 시작 조건: Consumer와 provider connection은 ready이고 provider에 active Instance Spot과 periodic timer가
-  있다. Failure grace는 owner lease TTL보다 길다.
-- 절차: Store를 중지한 채 owner lease deadline을 넘긴다. 같은 Instance Spot에 request를 보내고 timer
-  application evidence를 읽는다.
-- 검증: RouteMesh peer는 transport liveness가 정상일 수 있지만 신규 stateful request는 `ShuttingDown`으로
-  끝난다. Lease deadline 뒤 timer callback evidence도 증가하지 않는다.
+  있다.
+- 절차: Store를 중지하고 owner isolation timeout보다 길게 기다린다. 같은 Instance Spot에 request를 보내고 timer application evidence를
+  읽는다. 처음 쓰는 ID로 새 Actor 생성을 요청한다. Store를 다시 시작한 뒤 같은 생성을 다시 요청한다.
+- 검증: 중지 중에도 request는 같은 instance에서 성공하고 timer callback evidence가 계속 증가한다. 새 Actor 생성은 `Unavailable`로 끝나고
+  복구 뒤에는 성공한다. 복구 뒤에도 Instance Spot은 같은 instance다.
 - 세부 동작: [Object routing과 생성 recovery](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md#4-object-routing과-생성-recovery)와
-  [Store 장애](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md#7-store-장애)를 검증한다.
+  [Store 장애 중 실행권](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)을 검증한다.
 
 ### Track C — Stale provider와 lifecycle을 구분
 
@@ -255,14 +256,14 @@ snapshot으로 reconcile할 수 있다.
   유지한다.
 - 검증: 모든 request가 terminal result를 하나씩 받고 current provider set은 A·B로 유지된다. Application
   evidence에 불필요한 re-registration 호출은 없다.
-- 세부 동작: [Store 연결이 끊기면 이전 owner의 새 작업을 막는다](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)를 검증한다.
+- 세부 동작: [Store 장애 중 실행권과 새 작업 수용](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)을 검증한다.
 
-#### SF-D2 긴 장애 뒤 재등록한 provider만 유지한다
+#### SF-D2 긴 장애 뒤 살아 있는 provider만 유지한다
 
 우선순위: `P0`
 
-Store 장애가 lease TTL보다 길면 모든 이전 lease가 만료된다. 복구한 runtime은 자기 current lifecycle을
-다시 게시하고, 장애 중 crash한 provider는 target set에서 제외해야 한다.
+Store가 멈춘 동안에는 Store 시각도 멈추므로 lease가 만료되지 않는다. 복구한 뒤 살아 있는 provider는 같은 lease를 갱신해 그대로 이어 가고,
+장애 중 crash한 provider는 lease가 만료되어 target set에서 빠져야 한다.
 
 **검증 질문:** Long outage 복구 뒤 실행 중인 A는 유지되고 crash한 B만 제외되는가.
 
@@ -271,7 +272,7 @@ Store 장애가 lease TTL보다 길면 모든 이전 lease가 만료된다. 복�
   수렴할 때까지 A requests를 보낸다.
 - 검증: A requests는 가능한 구간에서 계속 성공하고 복구 뒤 ready target은 A 하나다. B를 replacement로
   자동 생성하거나 이전 route로 보내지 않는다.
-- 세부 동작: [Store 연결 fence](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)와
+- 세부 동작: [실행권 판정과 재참여](../spec/server/05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)와
   [정상 처리 순서](../spec/server/05-location-relocation/01-location-runtime.ko.md)를 검증한다.
 
 #### SF-D3 Public status가 Ready·Degraded·Ready로 수렴한다

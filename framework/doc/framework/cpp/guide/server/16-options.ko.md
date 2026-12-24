@@ -168,7 +168,10 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 
 **lease 값은 함께 움직인다.** `max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout`이
 `OwnerLeaseTtl - OwnerLeaseFencingMargin`보다 작아야 한다. 기본값은 8초와 25초로 이 관계를
-만족한다. `route_cache_max_age`는 `message_follow_duration`
+만족한다. `OwnerIsolationTimeout`을 정하면 두 관계가 더 있다. `15초 + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout`이
+`OwnerIsolationTimeout + OwnerLeaseFencingMargin`보다 작아야 하고(기본값 56초와 65초),
+`0.0005 × (OwnerIsolationTimeout + OwnerLeaseFencingMargin) + 1초`가 `owner_lease_fencing_margin` 이하여야 한다. 하나라도 어기면 시작이
+실패한다. `route_cache_max_age`는 `message_follow_duration`
 보다 5초 이상 작아야 하고, 각각 `0`이면 경로 캐시와 message 전달을 끈다. 위치 결정과 이전
 동작은 [Location](25-location.ko.md)과 [Relocation](37-relocation.ko.md)이 다룬다.
 

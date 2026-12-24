@@ -123,7 +123,7 @@ Location Store를 왕복하면 대부분 다른 process(etcd 등)를 오가는 �
 | 보관하는 이유 | 경로만 캐시하고 fence를 빼면 낡은 owner로 보내 놓고도 그 사실을 알지 못한다. Owner 경로와 수락 판단에 필요한 fence 값을 함께 보관하는 이유다. |
 | 기본 설정 | `RouteCacheMaxAge` 기본값은 15초다. 0이면 route cache를 사용하지 않는다. |
 | 저장하지 않는 결과 | `Missing`, `Creating`과 Store failure는 캐시에 두지 않는다. 이전 실패만으로 다음 call을 끝내지 않는다. 이 상태를 캐시하면 잠깐의 실패가 캐시 수명만큼 지속되는 장애가 된다. |
-| 즉시 무효화하는 조건(일반 cache; bound route는 §3.2) | 더 큰 `StoreVersion`, stale route 결과, Store recovery event, owner lease invalidation 또는 **relay 통지**를 확인하면 entry를 제거한다. |
+| 즉시 무효화하는 조건(일반 cache; bound route는 §3.2) | 더 큰 `StoreVersion`, stale route 결과, owner lease invalidation 또는 **relay 통지**를 확인하면 entry를 제거한다. |
 | Relay 통지 | Actor나 Spot이 다른 MeshNode로 옮겨진 뒤에도 이전 owner에 도착한 message를 새 owner에게 대신 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) relay가 message를 새 owner로 넘기면 원 송신 runtime에 통지한다. 통지를 받은 runtime은 해당 entry를 제거하고 다음 call에서 owner를 다시 조회한다. |
 | 실행 중 설정 변경 | `RouteCacheMaxAge`의 실행 중 변경 규칙은 [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)이 정한다. |
 
@@ -487,7 +487,7 @@ Request는 reply, error, timeout, cancellation 또는 shutdown 가운데 먼저 
   Ready authority를 조회한다.
 - `Missing`, `Creating`과 Store failure를 negative 결과로 캐시에 두지 않는다.
 - Positive cache가 Store에 닿는 동안 `RouteCacheMaxAge`를 넘지 않고, Store 읽기가 통신 실패인 동안에는 그 뒤에도 쓰이며, higher
-  `StoreVersion`, stale result, Store recovery와 lease invalidation에서 즉시
+  `StoreVersion`, stale result와 lease invalidation에서 즉시
   제거된다.
 - Resolver 결과가 `Missing`과 `Unavailable`을 서로 다른 tag로 돌려주고, `Missing`은
   creation coordinator에만 연결된다. `Unavailable`은 Instance intent가 `Creating`·explicit Close·idle cleanup·owner lease가 무효인 steady `Ready`를 만난 경우 [Object lifecycle §3](09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)의 전달 대상으로, 그 밖에는 terminal completion mapper로 연결된다.

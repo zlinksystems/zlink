@@ -220,7 +220,7 @@ Caller는 다음 값을 Actor message target으로 지정하지 않는다.
 - Missing, Creating과 Store failure 결과는 negative cache에 저장하지 않는다.
 - Ready 상태인 현재 위치를 보관하는 positive cache의 수명은
   [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)을 따른다.
-- 더 큰 StoreVersion, stale result 또는 Store recovery event를 확인하면 positive
+- 더 큰 StoreVersion 또는 stale result를 확인하면 positive
   cache를 즉시 무효화한다.
 - `ObjectGeneration`은 Actor direct message의 target 일치 조건이 아니다.
 - Resolve 뒤 같은 owner에서 Actor가 destroy되고 같은 `ActorId`로 다시 만들어졌다면,
