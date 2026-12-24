@@ -1,0 +1,47 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -1973,6 +1973,15 @@
+               std::lock_guard lock (_mutex);
+               actors = gate_actors_locked ();
+           }
++          if (binding && _lane_policy.owns_spot_gate ()) {
++              std::vector<std::unique_lock<std::mutex>> actor_producers;
++              actor_producers.reserve (actors.size ());
++              for (const auto &actor : actors)
++                  actor_producers.emplace_back (actor->_mutex);
++              std::lock_guard lock (_mutex);
++              if (gate_actors_locked () != actors || holds_bound_application_locked ())
++                  return suffix;
++          }
+           const auto visit_publications = [&] (auto visit) {
+               if (!shared_spot_gate () && (!producer_cut || !owns_shared_gate ()))
+                   return;
+@@ -1984,27 +1993,9 @@
+           const auto take = [&] () -> bool {
+               if (shared_spot_gate () && seal)
+                   seal ();
+-              // Match the Actor producer's order. Hold its publication boundary until
+-              // the Spot seal is visible to the next producer.
+-              std::vector<std::unique_lock<std::mutex>> actor_producers;
+               std::unique_lock lock (_mutex, std::defer_lock);
+-              if (binding && _lane_policy.owns_spot_gate ()) {
+-                  for (;;) {
+-                      actor_producers.reserve (actors.size ());
+-                      for (const auto &actor : actors)
+-                          actor_producers.emplace_back (actor->_mutex);
+-                      lock.lock ();
+-                      auto current = gate_actors_locked ();
+-                      if (current == actors)
+-                          break;
+-                      lock.unlock ();
+-                      actor_producers.clear ();
+-                      actors = std::move (current);
+-                  }
+-              } else if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
++              if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
+                   lock.lock ();
+-              if (binding && holds_bound_application_locked ())
+-                  return false;
+ 
+               // Prepare records before removing any item or publishing the seal.
+               const auto prepare = [&] (const work_item_t &item) {

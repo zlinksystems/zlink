@@ -1,0 +1,21 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -3781,12 +3781,13 @@
+             spot_complete ([] {});
+             return;
+         }
+-        auto taken =
+-          actor->select_next_lane_locked (actor->next_application_locked ().ready) == lane
+-            ? actor->take_next_locked (lane)
+-            : std::nullopt;
++        if (actor->select_next_lane_locked (actor->next_application_locked ().ready) != lane) {
++            spot_complete ([this, actor] { connect_actor_head (actor); });
++            return;
++        }
++        auto taken = actor->take_next_locked (lane);
+         if (!taken) {
+-            spot_complete ([this, actor] { connect_actor_head (actor); });
++            spot_complete ([] {});
+             return;
+         }
+         auto actor_item = std::make_shared<work_item_t> (std::move (*taken));

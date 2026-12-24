@@ -1,0 +1,73 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -1962,9 +1962,7 @@
+           if (owns_shared_gate ())
+               import_publications ();
+           std::vector<std::shared_ptr<serial_application_record_t>> suffix;
+-          std::vector<std::pair<std::shared_ptr<relocatable_work_t>,
+-                                std::shared_ptr<serial_application_record_t>>>
+-            leaving;
++          std::vector<std::pair<std::size_t, std::shared_ptr<relocatable_work_t>>> leaving;
+           std::vector<work_item_t> withdrawn;
+           std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
+           constexpr auto step_name = "relocation-cut";
+@@ -1998,38 +1996,21 @@
+               if (binding && holds_bound_application_locked ())
+                   return false;
+ 
+-              // Prepare records before removing any item or publishing the seal.
+-              const auto prepare = [&] (const work_item_t &item) {
+-                  if (failure || !binding || item.application_record)
+-                      return;
+-                  if (auto work = item.turn->relocatable ())
+-                      settle_application_owned (step_name, failure, [&] {
+-                          auto record = work->leave ();
+-                          if (!record)
+-                              throw std::logic_error ("Relocatable work has no record");
+-                          leaving.emplace_back (std::move (work), std::move (record));
+-                      });
+-              };
+-              for (const auto &item : _application.queue)
+-                  prepare (item);
+-              visit_publications ([&] (const auto &item) { prepare (*item); });
+-              if (failure)
+-                  return false;
+-
++              // Leave only after the queue has relinquished the originals.
+               // The gate's seal stops the Actors that share it.
+               if (binding && !shared_spot_gate ())
+                   std::atomic_store (&_relocation_seal, binding);
+               if (!shared_spot_gate () && seal)
+                   seal ();
+               suffix.reserve (_application.queue.size ());
+-              auto next_leaving = leaving.begin ();
+               const auto collect = [&] (work_item_t &item) {
+                   const auto bytes = item.byte_cost;
+                   if (item.application_record)
+                       suffix.push_back (std::move (item.application_record));
+-                  else if (binding && item.turn->relocatable ())
+-                      suffix.push_back (std::move ((next_leaving++)->second));
+-                  else if (binding && item.turn->withdraw ())
++                  else if (auto work = binding ? item.turn->relocatable () : nullptr) {
++                      leaving.emplace_back (suffix.size (), std::move (work));
++                      suffix.emplace_back ();
++                  } else if (binding && item.turn->withdraw ())
+                       withdrawn.push_back (std::move (item));
+                   else
+                       return false;
+@@ -2060,8 +2041,13 @@
+           for (const auto &item : withdrawn)
+               settle_application_owned (step_name, failure, *item.turn->withdraw ());
+           withdrawn.clear ();
+-          for (const auto &work : leaving)
+-              settle_application_owned (step_name, failure, [&] { work.first->finish_leave (); });
++          for (const auto &[index, work] : leaving)
++              settle_application_owned (step_name, failure, [&] {
++                  suffix[index] = work->leave ();
++                  if (suffix[index])
++                      work->finish_leave ();
++              });
++          std::erase (suffix, nullptr);
+           for (auto &record : suffix) {
+               settle_application_owned (step_name, failure, [&] { record->take_over (); });
+               auto &owned =

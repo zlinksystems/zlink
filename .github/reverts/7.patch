@@ -1,0 +1,213 @@
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.cpp
+@@ -1427,8 +1427,8 @@
+         std::erase_if (gate->_execution_children,
+                        [] (const auto &child) { return child.expired (); });
+         gate->_execution_children.push_back (weak_from_this ());
+-        _spot_gate = std::move (gate);
+-    }
++    }
++    _spot_gate = std::move (gate);
+ }
+ 
+ template <typename Callback>
+@@ -1925,18 +1925,19 @@
+                && !item.turn->accepted_continuation ();
+     };
+     const auto queued = [&stays] (const serial_execution_queue_t &queue) {
+-        if (std::ranges::any_of (queue._application.queue, stays))
+-            return true;
+-        if (queue.owns_shared_gate ())
+-            for (auto *node = queue._publication_cursor->next.load (std::memory_order_acquire);
+-                 node; node = node->next.load (std::memory_order_acquire))
+-                if (node->item && stays (*node->item))
+-                    return true;
+-        return false;
++        return std::ranges::any_of (queue._application.queue, stays);
+     };
+-    return queued (*this)
+-           || std::ranges::any_of (gate_actors_locked (),
+-                                   [&queued] (const auto &actor) { return queued (*actor); });
++    if (queued (*this))
++        return true;
++    if (owns_shared_gate ())
++        for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
++             node = node->next.load (std::memory_order_acquire))
++            if (node->item && stays (*node->item))
++                return true;
++    // The gate's owner imported its Actors' publications before this step and alone changes
++    // their queues.
++    return std::ranges::any_of (gate_actors_locked (),
++                                [&queued] (const auto &actor) { return queued (*actor); });
+ }
+ 
+ std::vector<std::shared_ptr<serial_execution_queue_t>>
+@@ -1966,12 +1967,16 @@
+                                 std::shared_ptr<serial_application_record_t>>>
+             leaving;
+           std::vector<work_item_t> withdrawn;
+-          std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
+           constexpr auto step_name = "relocation-cut";
+           std::exception_ptr failure;
+           if (binding && _lane_policy.owns_spot_gate ()) {
+-              std::lock_guard lock (_mutex);
+-              actors = gate_actors_locked ();
++              std::vector<std::shared_ptr<serial_execution_queue_t>> actors;
++              {
++                  std::lock_guard lock (_mutex);
++                  actors = gate_actors_locked ();
++              }
++              for (const auto &actor : actors)
++                  actor->import_publications ();
+           }
+           const auto visit_publications = [&] (auto visit) {
+               if (!shared_spot_gate () && (!producer_cut || !owns_shared_gate ()))
+@@ -1984,24 +1989,8 @@
+           const auto take = [&] () -> bool {
+               if (shared_spot_gate () && seal)
+                   seal ();
+-              // Match the Actor producer's order. Hold its publication boundary until
+-              // the Spot seal is visible to the next producer.
+-              std::vector<std::unique_lock<std::mutex>> actor_producers;
+               std::unique_lock lock (_mutex, std::defer_lock);
+-              if (binding && _lane_policy.owns_spot_gate ()) {
+-                  for (;;) {
+-                      actor_producers.reserve (actors.size ());
+-                      for (const auto &actor : actors)
+-                          actor_producers.emplace_back (actor->_mutex);
+-                      lock.lock ();
+-                      auto current = gate_actors_locked ();
+-                      if (current == actors)
+-                          break;
+-                      lock.unlock ();
+-                      actor_producers.clear ();
+-                      actors = std::move (current);
+-                  }
+-              } else if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
++              if (!owns_shared_gate () || shared_spot_gate () || producer_cut || binding)
+                   lock.lock ();
+               if (binding && holds_bound_application_locked ())
+                   return false;
+@@ -3098,8 +3087,7 @@
+ bool serial_execution_queue_t::publish_locked (std::unique_ptr<publication_node_t> node,
+                                                std::function<void ()> *continuation,
+                                                work_item_t *rejected,
+-                                               const std::function<void ()> &on_wake_rejected,
+-                                               std::unique_lock<std::mutex> gate_producer)
++                                               const std::function<void ()> &on_wake_rejected)
+ {
+     auto *previous = _publication_tail;
+     auto *published = node.release ();
+@@ -3107,14 +3095,13 @@
+     _publication_tail = published;
+     bool scheduled;
+     try {
+-        scheduled = shared_spot_gate ()
+-                      ? submit_control (
+-                          [actor = shared_from_this ()] {
+-                              actor->import_publications ();
+-                              actor->_spot_gate->connect_actor_head (actor);
+-                          },
+-                          continuation, on_wake_rejected, std::move (gate_producer))
+-                      : schedule_drain_locked (on_wake_rejected);
++        scheduled = shared_spot_gate () ? submit_control (
++                                            [actor = shared_from_this ()] {
++                                                actor->import_publications ();
++                                                actor->_spot_gate->connect_actor_head (actor);
++                                            },
++                                            continuation, on_wake_rejected)
++                                        : schedule_drain_locked (on_wake_rejected);
+     }
+     catch (...) {
+         previous->next.store (nullptr, std::memory_order_release);
+@@ -3184,8 +3171,7 @@
+ 
+ bool serial_execution_queue_t::submit_control (std::function<void ()> control,
+                                                std::function<void ()> *continuation,
+-                                               const std::function<void ()> &on_wake_rejected,
+-                                               std::unique_lock<std::mutex> gate_producer)
++                                               const std::function<void ()> &on_wake_rejected)
+ {
+     if (!owns_shared_gate ()) {
+         control ();
+@@ -3200,13 +3186,10 @@
+         return true;
+     }
+     if (shared_spot_gate ())
+-        return _spot_gate->submit_control (std::move (control), nullptr, on_wake_rejected,
+-                                           std::move (gate_producer));
++        return _spot_gate->submit_control (std::move (control), nullptr, on_wake_rejected);
+     auto node = std::make_unique<publication_node_t> ();
+     node->control = std::move (control);
+-    if (!gate_producer.owns_lock ())
+-        gate_producer = std::unique_lock (_mutex);
+-    assert (gate_producer.mutex () == &_mutex);
++    std::lock_guard lock (_mutex);
+     return publish_locked (std::move (node), nullptr, nullptr, on_wake_rejected);
+ }
+ 
+@@ -3317,20 +3300,11 @@
+                                                std::function<void ()> resume)
+ {
+     auto *const starting = std::get_if<new_handler_t> (&origin);
+-    std::unique_lock<std::mutex> gate_producer;
+-    if (options.lane == serial_work_lane_t::application && starting) {
+-        if (execution_paused ())
+-            return false;
+-        if (!options.application_record) {
+-            auto *owner = shared_spot_gate ();
+-            // Reuse the mutex acquisition for the Actor publication's gate control.
+-            // Inline publication already owns the gate's execution turn.
+-            if (owner && current_shared_gate != owner)
+-                gate_producer = std::unique_lock (owner->_mutex);
+-            if ((owner ? owner : this)->_relocation_seal)
+-                return false;
+-        }
+-    }
++    // The caller holds this queue's mutex, which every change of its own seal takes. Work
++    // returned to a sealed queue arrives as its record; no other work goes ahead of it.
++    if (options.lane == serial_work_lane_t::application && starting
++        && (execution_paused () || (_relocation_seal && !options.application_record)))
++        return false;
+     if (starting) {
+         starting->withdraw = std::move (options.withdraw);
+         starting->relocatable = std::move (options.relocatable);
+@@ -3392,7 +3366,7 @@
+             try {
+                 accepted =
+                   publish_locked (std::move (node), shared_spot_gate () ? &continuation : nullptr,
+-                                  &item, on_wake_rejected, std::move (gate_producer));
++                                  &item, on_wake_rejected);
+             }
+             catch (...) {
+                 retire_work_locked (lane, 1, bytes);
+@@ -3440,8 +3414,6 @@
+             ++_next_submission_id;
+     }
+     catch (...) {
+-        if (gate_producer.owns_lock ())
+-            gate_producer.unlock ();
+         if (owns_shared_gate () && producer.owns_lock ())
+             producer.unlock ();
+         throw;
+--- a/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp
++++ b/framework/languages/cpp/framework/src/runtime/execution/serial_execution_queue.hpp
+@@ -402,16 +402,14 @@
+     bool publish_locked (std::unique_ptr<publication_node_t> node,
+                          std::function<void ()> *continuation,
+                          work_item_t *rejected,
+-                         const std::function<void ()> &on_wake_rejected,
+-                         std::unique_lock<std::mutex> gate_producer = {});
++                         const std::function<void ()> &on_wake_rejected);
+     void import_publications ();
+     void import_publications_until (publication_node_t *cut);
+     void run_shared_gate ();
+     void release_shared_gate ();
+     bool submit_control (std::function<void ()> control,
+                          std::function<void ()> *continuation,
+-                         const std::function<void ()> &on_wake_rejected,
+-                         std::unique_lock<std::mutex> gate_producer = {});
++                         const std::function<void ()> &on_wake_rejected);
+     template <typename T, typename TControl> task_t<T> control_async (TControl control)
+     {
+         auto completion = std::make_shared<task_completion_source_t<T>> ();
