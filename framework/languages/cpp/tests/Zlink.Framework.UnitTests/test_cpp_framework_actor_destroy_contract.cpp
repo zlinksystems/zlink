@@ -589,7 +589,7 @@ TEST_F (ActorDestroyContract, OwnerDescriptorRepublicationDoesNotHideAuthorityRe
     const auto closed = repository.read_authority (key).result_for (wait_budget);
     ASSERT_TRUE (closed.has_value ());
     ASSERT_FALSE (*closed);
-    EXPECT_EQ (closed->error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (closed->error_kind (), fw::framework_error_kind_t::shutting_down);
     ASSERT_NE (closed->error (), nullptr);
     expect_authority_missing_in_store ();
 

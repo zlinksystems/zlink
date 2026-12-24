@@ -519,7 +519,7 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
         const auto blocked = store ().reserve (request).result ();
         EXPECT_FALSE (blocked);
         if (!blocked)
-            EXPECT_EQ (framework_error_kind_t::unavailable, blocked.error_kind ());
+            EXPECT_EQ (framework_error_kind_t::shutting_down, blocked.error_kind ());
     }
     EXPECT_EQ (status_t::ownership_lost, actor->execution_status ());
 

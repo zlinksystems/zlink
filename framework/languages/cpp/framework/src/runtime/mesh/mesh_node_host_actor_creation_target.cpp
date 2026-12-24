@@ -78,7 +78,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
       request.source_node_generation,
       {request.operation.high, request.operation.low}};
-    if (const auto retained = co_await store->read_creation_terminal (operation)) {
+    if (const auto retained = co_await store->read_creation_terminal_for_new_work (operation)) {
         if (auto replay =
               decode_actor_creation_terminal_reply (retained->terminal_envelope, request)) {
             completion (std::move (*replay));
