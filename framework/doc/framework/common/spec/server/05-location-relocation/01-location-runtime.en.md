@@ -8,7 +8,7 @@ title: "Location Runtime"
 
 > Defines how the Framework finds an application object's current location and moves it to another node.
 
-## 1. Location Overview — Responsibilities of the Two Stores
+## 1. Location Overview — Responsibilities of the Location Store
 
 The unit that runs message handlers and Actors is called a
 [Spot](../00-foundation/02-glossary.en.md#spot). An Actor can belong to an Entry Spot or a User Spot.
@@ -25,16 +25,14 @@ owners at once.** The store holding the current owner and location so multiple n
 check it together is called the [Location Store](../00-foundation/02-glossary.en.md#location-store).
 Creating and initializing a new Instance Spot from its first message when no instance is
 running is called
-[cold activation](../00-foundation/02-glossary.en.md#cold-activation). The store holding this
-cold activation's creation record is called the [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store).
-The Actor/Spot relocation handoff payload — application state, queue, and timers — doesn't
-pass through either Store; the source sends it to the target directly.
+[cold activation](../00-foundation/02-glossary.en.md#cold-activation). The first message and the
+Actor/Spot relocation handoff payload — application state, queue, and timers — aren't stored. The
+target that receives the first message keeps it in memory, and the source sends the handoff payload
+to the target directly.
 
 The SPI a store implementer must follow is defined by the
-[Location Store provider](02-location-store-redis.en.md) and
-[Relocation Store provider](03-relocation-store-redis.en.md) documents. This document
-explains the order in which the Framework uses the two Stores and the state it must keep
-on failure.
+[Location Store provider](02-location-store-redis.en.md) document. This document explains the order
+in which the Framework uses the Location Store and the state it must keep on failure.
 
 ### 1.1 Results the Framework Guarantees
 
@@ -59,19 +57,16 @@ not failover but a required check to avoid creating two owners.
 The Core transport only carries bytes — it doesn't interpret Actor/Spot location,
 creation, or relocation state.
 
-### 1.2 Information the Two Stores Store Separately
+### 1.2 What the Location Store Stores and What It Doesn't
 
-The Framework stores location-decision information and recovery payloads in different
-Stores.
+The Framework stores only location-decision information and completion results in the Location Store.
 
-| Store | Information stored | How the Framework uses it |
-|---|---|---|
-| Location Store | Current owner and location, generation number, Spot membership, secured capacity, and relocation progress state | Makes the final decision on which node to recognize as the current owner. |
-| Relocation Store | The Instance Spot cold activation's creation info and first message | Provides the data needed for cold-activation recovery. Results of requests that finish after relocation are Location Store rows (§9.3). |
-
-The application state, unexecuted queue, and timers a new owner restores during
-Actor/Spot relocation aren't stored in either Store. The source keeps them in memory and
-sends them to the target directly (§8).
+| Information | Where it's kept |
+|---|---|
+| Current owner and location, generation number, Spot membership, secured capacity, and relocation progress state | The Location Store. It makes the final decision on which node to recognize as the current owner. |
+| Results of requests that finish after relocation | Location Store rows (§9.3) |
+| An Instance Spot's first message | The memory of the target that received it. It's lost when the target process ends (§7.1). |
+| The application state, unexecuted queue, and timers a new owner restores | The source's memory. They're sent to the target directly (§8). |
 
 The relationship of which Actor belongs to which User Spot is called
 [Actor membership](../00-foundation/02-glossary.en.md#actor-membership). The list of relocation targets
@@ -117,13 +112,12 @@ request declared, and verifies the relocation target list against the Location S
 total entry count and content checksum. **Restore only begins once both verifications
 succeed.** Separate Stores aren't created for Actors versus Spots.
 
-**An external Store provider implements only the Location Store SPI and Relocation Store
-SPI — it doesn't directly implement the Framework's Actor/Spot rules.**
+**An external Store provider implements only the Location Store SPI — it doesn't directly
+implement the Framework's Actor/Spot rules.**
 
 | Responsibility | Owner |
 |---|---|
 | Reads and, only when a specified version is unchanged, writes keys and bytes whose meaning it doesn't interpret. | Location Store provider |
-| Stores, reads, and deletes a payload that, once stored, doesn't change. | Relocation Store provider |
 | Interprets running node information, owner expiry, and the meaning of the current location record. | Framework |
 | Computes remaining capacity, moves multiple objects together, and cleans up failure results. | Framework |
 
@@ -147,15 +141,12 @@ internal choice in this contract — it's the public contract the
 defines.** Because runtimes in different languages must read and write the same logical
 record, a different provider implementation per language must still produce the same
 Redis key and the same byte representation for interop to hold. §3.4 summarizes this
-format. The Redis key/storage format for payloads the Relocation Store holds is also a
-separately versioned public contract, defined by the
-[Relocation Store's official Redis implementation](03-relocation-store-redis.en.md#8-the-official-redis-provider).
-Language-private secondary indexes a provider adds aren't part of this public contract.
+format. Language-private secondary indexes a provider adds aren't part of this public contract.
 
 Beyond this public contract, a Redis provider can internally use Lua scripts or change
 detection features. The Framework doesn't convert to a Redis implementation and call these
-features directly. So a different database provider can also implement the same two Store
-SPIs and the record format §3.4 summarizes.
+features directly. So a different database provider can also implement the same Location Store
+SPI and the record format §3.4 summarizes.
 
 The location-lookup and readiness APIs an application uses aren't Store implementation
 APIs. The application uses Framework runtime APIs and doesn't call the Store provider
@@ -204,18 +195,17 @@ same `RelocationId`, target attempt, and source fence, and a single Location Sto
 CAS exposes the new owner — instead of synchronizing two systems, the design makes a
 single CAS the only point that fixes the owner.
 
-Relocation Store usage depends on the kind of move. The Actor/Spot relocation handoff
-payload doesn't pass through this Store.
+How a payload is handled depends on the work.
 
 | Work | Framework behavior |
 |---|---|
 | Same-node Actor join | Changes only membership in the Location Store and creates no payload. |
 | `DisableRelocation` cross-node move | Rejected before Capture. |
-| `RecreateOnRelocation` cross-node Actor/Spot move | Captures the not-yet-executed queue/timers without application state and sends them to the target directly. Nothing is stored in the Relocation Store. |
-| `PreserveStateWith` cross-node Actor/Spot move | Captures application state and the not-yet-executed queue/timers and sends them to the target directly. Nothing is stored in the Relocation Store. |
+| `RecreateOnRelocation` cross-node Actor/Spot move | Captures the not-yet-executed queue/timers without application state and sends them to the target directly. |
+| `PreserveStateWith` cross-node Actor/Spot move | Captures application state and the not-yet-executed queue/timers and sends them to the target directly. |
 | Actor/User Spot move for host maintenance | Sends per-target state and incomplete work to the target directly. Only the results of requests that finish after relocation are stored, as Location Store rows (§9.3). |
 | Cross-node Actor `JoinSpot`/`JoinEntrySpot` | Sends a payload matching the moving Actor's policy to the target directly. |
-| Processing a message while first creating an Instance Spot | Stores creation info and the first message together in the Relocation Store. Used even when policy is `DisableRelocation`. |
+| Processing a message while first creating an Instance Spot | Sends creation info and the first message to the target directly. The target keeps the first message in memory and processes it. This is the same for every policy (§7.1). |
 
 Information announcing a running node stops being used once that host's owner expiry
 ends. An Actor/Spot's current location record is kept until deleted under a defined
@@ -225,9 +215,7 @@ needed condition before sending a request or placing a new object.
 
 ## 2. Roles and Responsibilities — Provider vs. Framework
 
-Location Store and Relocation Store are each registered exactly once in the Framework
-configuration. **The two Stores aren't bundled into one interface or a Redis-only
-registration function.**
+The Location Store is registered exactly once in the Framework configuration.
 
 A connection group where several runtime nodes exchange messages is called a
 [RouteMesh](../00-foundation/02-glossary.en.md#routemesh). A MeshNode participates in a RouteMesh to
@@ -250,34 +238,24 @@ another node is called a [relocation policy](../00-foundation/02-glossary.en.md#
 [PreserveStateWith](../00-foundation/02-glossary.en.md#preserve-state-relocation-policy) restores stored
 application state.
 
-**A Framework configuration with even one `RecreateOnRelocation` or `PreserveStateWith`
-policy registered on an Object Server factory, or even one Instance Spot factory
-registered, must register exactly one Relocation Store.** Registering none or more than one
-is a startup configuration error before socket bind. A Relocation Store is only unnecessary
-when there's no Instance Spot factory and every factory is `DisableRelocation`.
-
 Once registration succeeds, the Framework is responsible for terminating the Store
 instance. It first finishes work that uses the Store, then disposes of the instance exactly
-once. If the two Stores share the same database connection, the provider decides when to
-close the connection.
+once.
 
-The following .NET example registers the two Stores separately. Other languages follow
-the same registration rules.
+The following is the .NET registration example. Other languages follow the same registration rules.
 
 ```csharp
 services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(locationStore);     // makes the final decision on the current owner and location.
-    options.AddRelocationStore(relocationStore); // stores the actual data to restore.
 });
 ```
 
-### 2.1 Package Principles Shared by the Two SPIs
+### 2.1 Provider Package Principles
 
-The operation lists for the Location Store SPI and the Relocation Store SPI are
-defined by [02](02-location-store-redis.en.md#2-responsibilities-of-the-public-spi) and
-[03](03-relocation-store-redis.en.md#2-public-spi-and-responsibility-boundary)
-respectively. The package boundary the two SPIs share is as follows.
+The operation list of the Location Store SPI is
+defined by [02](02-location-store-redis.en.md#2-responsibilities-of-the-public-spi). The provider
+package boundary is as follows.
 
 - **The SPI types and interfaces are owned by a provider abstraction package or module
   separate from the core Framework API.** The core Framework package depends on this
@@ -552,7 +530,7 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). For Actor and User Spot creation, `requestContentReference` has the single value `record-v1`, meaning the creation request bytes are in the creation request record (§7). For Instance Spot cold activation the field is the reference of the Relocation Store cold activation record, stored and verified by the Relocation Store payload rules (§10) — no creation request record is used. No other value is recognized. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`. For Actor and User Spot creation it also includes `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). The only value of `requestContentReference` is `record-v1`, which means the creation request bytes are in the creation request record (§7). Other values aren't recognized. Instance Spot cold activation doesn't write these three fields, because the first message isn't stored (§7.1). An Instance Spot's `pendingCreation` that has any of the three is an unreadable authority record, handled as below. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
@@ -582,10 +560,11 @@ The `aggregate` field holds the aggregate marker fields and an optional `relocat
 
 **An unreadable authority record ends with `DataLost`.** When the authority record's canonical JSON or its `payload` (the `ZLAU` envelope) cannot be decoded, or a required field from the table above is missing or malformed, lookup, creation, deletion, and relocation of that ID fail with `DataLost`. The record is not treated as absent, is never overwritten, and is deleted only through the §3.5 procedure below, because losing the owner and relocation facts left in a broken record could create the same object on two nodes. On each such failure the Framework logs the object kind, the ID, and the Location Store key. When this failure goes in a remote reply it uses `relocationDataLost`, the code in the `DataLost` row of [error model §2.1](../00-foundation/07-framework-error-model.en.md#21-wire-failure-codes-and-errorkind), with no new code. The Framework does not delete that record at once: it isolates it as [§3.5](#35-isolating-and-automatically-removing-an-unreadable-authority-record) describes and deletes it only after confirming that every host that could own the ID has let go of it (user decision 2026-12-15, #129, replacing the 2026-12-11 rule that an operator deletes it).
 
-Payloads the Relocation Store holds (the cold-activation envelope)
-don't use this opaque record. A separately versioned key space and raw-bytes storage
-format is defined by the
-[Relocation Store's official Redis implementation](03-relocation-store-redis.en.md#8-the-official-redis-provider).
+**The activation recovery section of `payload` is always empty.** The last section of the `ZLAU` body starts with a
+presence byte and a 4-byte length. A writer writes `0` for both and nothing after them. A reader that finds a nonzero
+value handles the record as the unreadable authority record above. This is how a record of an earlier version, which
+kept the first message in a store, ends. A store used by an earlier version is emptied before use; there's no path
+that reads the old values.
 
 Each language implementation must run a conformance test against the shared golden
 fixture that verifies the opaque record's key derivation and value byte representation
@@ -1232,8 +1211,7 @@ steady `Ready` record whose owner lease is missing, has a different `LeaseGenera
 expired, the Location repository releases that record. **The type's relocation policy isn't considered.**
 The policy configures planned moves, and no policy has state to bring back after the owner has ended. A User Spot's `Closing`
 isn't eligible merely because its allocation is `Active`; it follows its own lifecycle procedure.
-**A `Ready` Instance Spot that still has an activation recovery pointer counts as a steady `Ready` for
-this release.** The same holds for "steady `Ready`" in other documents that refer to this release. An Actor's `Closing` is a state in which the destroy
+A `Ready` Instance Spot whose first message hasn't finished is also subject to this release. An Actor's `Closing` is a state in which the destroy
 has already closed admission, so if its owner lease is missing, has a different `LeaseGeneration`, or
 has expired, it's released by the same conditional batch. Both a creating
 operation and a call that destroys the same generation start this release. For an Instance Spot, the target
@@ -1255,12 +1233,7 @@ so no membership commits to that incarnation once its lease is invalid. An expir
 discards prior pages and is read again; Store failure or an incomplete scan isn't treated as empty
 membership, and neither is a process-local list. A record that carries relocation progress
 or belongs to an aggregate isn't subject to this release and follows its own recovery procedure.
-A `Ready` that still has an activation recovery pointer can be released because, once the owner lease is
-invalid and the release wait has passed, the old execution can no longer change the Store, and no
-execution remains to take over the first message. After the release commits, the stored first message isn't run. The
-releasing side deletes the payload that pointer referenced only after it confirms the commit. A payload
-it fails to delete is removed when its retention ends. While the release isn't committed or its result
-is unknown, the payload isn't deleted. The release checks, in
+The first message of an Instance Spot released before that message's handler finished isn't run again. The release checks, in
 one batch, the same conditions as the reservation release above (authority `StoreVersion`, owner
 lease state, descriptor state, and capacity record), removes the authority together with that
 incarnation's membership, and returns the active capacity. If ended-owner members exist, the same
@@ -1269,8 +1242,8 @@ releases that Actor authority and its capacity the same way. A released member A
 `Missing`, and a later creation of the same ActorId starts a new incarnation. If this batch exceeds
 the provider's single-batch bound, nothing is removed partially; nothing changes and `Unavailable`
 is returned. Only after the release commits is a new
-incarnation created from `Missing` — the previous incarnation's state, accepted operations, and
-recovery information aren't carried over. Whether the kind and stable type match is checked before
+incarnation created from `Missing` — the previous incarnation's state and accepted operations
+aren't carried over. Whether the kind and stable type match is checked before
 the release decision (a different type keeps the existing `TypeMismatch`). If the owner lease is
 valid, the existing result for the type and operation is returned. If the owner lease is invalid
 and the release conditions aren't met, `Unavailable` is returned. Ordinary messages and `Find`
@@ -1338,8 +1311,7 @@ location lookup through `Ready` confirmation. Specifying the same option twice, 
 resubmitting the same call, is `InvalidOperation`.
 
 The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
-stored in the Location Store's creation request record. They aren't stored in the
-Relocation Store. The creation request record stores the request bytes as they are, not JSON
+stored in the Location Store's creation request record. The creation request record stores the request bytes as they are, not JSON
 (the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
 [§3.4](#34-how-different-languages-read-and-write-the-same-redis-record) with the logical key preimage
 `creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
@@ -1458,18 +1430,15 @@ target candidates.
 sequenceDiagram
     participant S as Source
     participant T as Target
-    participant B as Relocation Store
     participant L as Location Store
 
     S->>T: send creation info and the first message
-    T->>B: store the first message so it can be recovered
+    T->>T: keep the first message in memory
     T->>L: secure a Creating record with itself as owner
     L-->>T: return the generation and StoreVersion
     T->>T: run factory and initialization
     T->>L: record Ready and the capacity in use
     T->>T: process the first message at the head of the queue
-    T->>L: record processing completion and end use of recovery info
-    T->>B: delete the stored data
 ```
 
 The identifying information linking a request and reply to the same call is called
@@ -1482,29 +1451,32 @@ pre-create an owner or generation.
 
 The target checks the Location Store and the in-process Instance Spot list together. If
 it's already the `Ready` owner of the same generation, it uses the existing queue. Only
-when no record exists does it store the first message in the Relocation Store and secure
+when no record exists does it keep the first message in memory and secure
 a `Creating` record together with capacity. If multiple targets try at the same time, only
 the one that succeeds runs the factory.
 
-Even after recording `Ready`, the stored data is kept until the first message's execution
-completion is recorded. The Framework restores the first message to the head of the
-queue before receiving new messages. Putting it on the queue alone doesn't delete the
-stored data. Only after the handler-completion record is stored does it record the end of
-use in the Location Store and delete the payload. The source doesn't resend the first
-message.
+**The first message isn't stored.** The target puts that message at the head of the new Spot's queue and runs the
+factory and initialization. It opens the queue after recording `Ready`, and puts messages that arrived meanwhile
+behind the first message in arrival order. Even if the first message's call ends early through cancellation or its
+deadline, no other message runs before `Ready`. The source doesn't resend the first message.
 
-This recovery info may remain only during the initial creation of a `Ready` Instance Spot.
-It isn't used for Actor, other Spot kinds, `Creating`, `Closing`, `Relocating`, or host relocation.
+**The same operation arriving again during activation runs only once.** Until activation ends, the target keeps in
+memory the source node RID, the source's execution generation, and the operation ID of each operation it received. When
+all three match, the arrival isn't queued. Its content isn't compared.
 
-| When the process terminated | Handling by the restarted Framework |
+**When the `Reserve` response isn't received, the authority is read again to decide (§10).** The target creates
+`reservationId` before the request and uses the same value when it resubmits. If the re-read record's
+`pendingCreation.reservationId` is that value, the reservation is its own and it continues. If the record is `Missing`,
+it resubmits. Otherwise it follows the losing-`Reserve` result below.
+
+| When the target process ended | What follows |
 |---|---|
-| After storing payload, before recording `Creating` | Data pointed to by no location record, so it's deleted once retention ends. |
+| Before recording `Creating` | Nothing remains in the store. |
 | After recording `Creating`, before `Ready` | Follows the reservation release decision of [§6.1](#61-read-and-cas). |
-| After `Ready`, before removing the activation recovery pointer | The restarted host is a different execution, so it doesn't take over the first message. The record becomes `Missing` after the [§6.1](#61-read-and-cas) release. The first message's handler may not have run, may have been cut off partway, or may already have finished; in no case is it run again. |
+| After `Ready` | The restarted host is a different execution, so it doesn't take over this authority. It becomes `Missing` after the [§6.1](#61-read-and-cas) release. |
 
-Resuming a restoration interrupted within the same execution lifecycle, while that authority's owner lease is
-valid, is defined by
-[Wire protocol §8](../02-channel-transport/06-wire-protocol.en.md#8-instance-spot-cold-activation-recovery).
+In no case is the first message run again. Its handler may not have run, may have been cut off partway, or may already
+have finished. A request that didn't get a result ends through the existing completion contract.
 
 A steady `Ready` authority with an invalid owner lease first requests the [§6.1](#61-read-and-cas) release, and
 after the release commits, `Reserve`s from `Missing`. If an existing `Ready` authority points to
@@ -1708,7 +1680,7 @@ into multiple records, and the results of requests that finish after relocation 
 | Per-request result row | The reply bytes and delivery state of a request that finishes after relocation (§9.3) |
 
 The application state, queue, and timers to restore exist only in source memory and
-aren't stored in either Store. Which Actor belongs to which User Spot is judged by the
+aren't stored in the Location Store. Which Actor belongs to which User Spot is judged by the
 Location Store's total entry count and list content checksum.
 
 A whole `SpotWide` User Spot move secures target space first. That step fixes together the object ID,
@@ -2102,8 +2074,8 @@ The owner that first accepts the request reads these values once at acceptance a
 them. A request handed over by relay or relocation keeps the recorded values and does not read
 the Store again. Peer admission does not wait to read this descriptor from the Store.
 
-**Each request's completion result is stored as one Location Store row.** The Relocation Store blob and the aggregate
-fields on the authority (completion count, delivery-pending count, payload reference and checksum) aren't used.
+**Each request's completion result is stored as one Location Store row.** The aggregate fields on the authority
+(completion count, delivery-pending count, payload reference and checksum) aren't used.
 
 **Row key and value.** The row's logical key is `$zlink/relocation-reply/<relocationId>/<ownerId>.<leaseGeneration>.<nodeRid>.<nodeGeneration>/<operationId>`.
 Everything up to `<relocationId>/` is one relocation's prefix, and the prefix snapshot scan uses it including the trailing `/`.
@@ -2204,8 +2176,7 @@ applies to the Location Store CAS performed by the target. Cutover and Session r
 update are one-way, so the target sends no completion reply to the source, and the
 source doesn't update the Location Store on the target's behalf. The return values
 and input limits of provider functions are defined by
-[Location Store](02-location-store-redis.en.md) and
-[Relocation Store](03-relocation-store-redis.en.md).
+[Location Store](02-location-store-redis.en.md).
 
 On a transient error or indeterminate response, the target resubmits its original `NewOwner` CAS (the §8.1 whole-unit batch for `SpotWide`) with the same expected source fence, `RelocationId`, and expected `StoreVersion`. The target sets no deadline or separate timeout on this resubmission. Resubmission ends on confirmed target commit with that `RelocationId`, a definitive `Conflict` that excludes this target commit, a confirmed source `Preserve`, or target lease expiry before commit confirmation. Confirmed target commit opens target dispatch; every other end discards staging. Dispatch stays closed until target commit is confirmed.
 
@@ -2294,23 +2265,8 @@ When a MeshNode descriptor write is sent again and the stored record differs fro
 descriptor only in its update time (`updatedAtEpochMs`), the earlier write already took effect, so the
 write ends as `Stored` regardless of its intent (`NewClaim` or `Renew`).
 
-A Relocation Store write must support being read or stored again using the same reference
-the Framework fixed in advance. That recheck has no separate time limit and runs within the deadline of the operation that started the write. Confirming that the same bytes are stored ends it as a success. When the re-read finds nothing, the same bytes are stored again under the same reference. When the put returns `Conflict` or the re-read finds different bytes, it is treated as the same collision and the store starts again with a new reference. This proceeds within that operation's deadline, with no retry cap and no separate time limit. A payload the Location Store already points to that is missing or fails its checksum follows the `DataLost` handling below, not this rule. Payload not pointed to by the Location Store is deleted
-after retention ends. If a provider keeps input bytes even after an async request finishes,
+If a provider keeps input bytes even after an async request finishes,
 it must make a copy. Bytes returned as a success result must not change afterward.
-
-**Payloads stored in the Relocation Store — the Instance Spot cold-activation record — are stored first and re-verified. Only afterward
-does the Location Store CAS to point at that reference.** When replacing a payload,
-the new payload is stored and verified first, then reference, checksum, and entry count
-are changed together. On deletion, the Location Store first records the end of reference
-use, then the payload is deleted. The two Stores don't need to be bundled in a
-distributed transaction or 2PC, and can live on different Redis instances.
-
-If the payload the Location Store points to is temporarily invisible, it's re-read only
-a limited number of times, and the current location record is also re-checked. If the
-payload is permanently missing or the checksum differs, it's `DataLost`. The runtime
-records the error in the current location record. It doesn't roll back an already-changed
-owner and membership to the source, or guess and use a different payload.
 
 ## 11. Cleaning Up Store Records When a Host Shuts Down
 
@@ -2351,8 +2307,7 @@ cleanup and the return boundary of `ForceStopped` follow
 ## 12. Implementation and Contract-Test Verification Requirements
 
 The following is confirmed using only the public surface — the results of the Location
-Store SPI (`ReadAsync`/`WriteAsync`/`ScanAsync`) and the Relocation Store SPI
-([03 §2](03-relocation-store-redis.en.md#2-public-spi-and-responsibility-boundary)), the
+Store SPI (`ReadAsync`/`WriteAsync`/`ScanAsync`), the
 results of the Manager's `Create`/`GetOrCreate`/`Find`/`Destroy`/`Close`, the responses of
 remote commands 20/47/48/49, the result of host startup (success, startup error or
 cancelled), and the key/value bytes a provider conformance test observes against the
@@ -2484,14 +2439,12 @@ store record golden fixture. Each item maps to one test.
   target runs the factory.
 - If the process is forcibly ended while an Instance Spot's first-message handler is running and is then
   restarted, the next Instance intent message for the same ID succeeds with a new `ObjectGeneration` after
-  lease expiry and the release wait. The interrupted first message isn't run again. Its stored
-  payload is deleted, or, if the deletion fails, removed after its retention ends. When the same process loses its
+  lease expiry and the release wait. The interrupted first message isn't run again. When the same process loses its
   owner lease and obtains a new one, it doesn't continue the old authority, and the result is the same. While
   the owner lease is valid, no release happens.
 - If the lease becomes invalid while the old execution's first handler is still running, the release wait
-  passes, and a new incarnation of the same ID is created, then when the old handler finishes, the completion record the old execution writes to
-  the Location Store is rejected, and the new incarnation's authority and stored first message
-  remain unchanged.
+  passes, and a new incarnation of the same ID is created, then when the old handler finishes, writes the old execution sends to
+  the Location Store are rejected, and the new incarnation's authority remains unchanged.
 - The [§6.1](#61-read-and-cas) ended-owner release applies the same inputs to the provider and in-memory
   repositories in all four implementations. Released inputs (an Actor, a User Spot with no members or only
   ended-owner members, a new Instance intent for a steady `Ready` Instance Spot) verify, for every relocation policy
@@ -2525,8 +2478,15 @@ store record golden fixture. Each item maps to one test.
 - The `Creating` record and securing/using/returning space are each handled as one Store
   request, and the same space info isn't duplicated in Framework-internal bytes.
 - During the initial creation of an Instance Spot, the source doesn't pre-create an owner, only
-  one target runs the factory, and the first message and recovery info are stored before
-  `Ready` (§7.1).
+  one target runs the factory. The first message isn't written to the store and runs first in the new Spot (§7.1).
+- A message that arrives after the first request was cancelled or passed its deadline also doesn't run before `Ready` (§7.1).
+- When the same operation of the same source arrives again during activation, the handler runs only once (§7.1).
+- When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
+  factory only once (§7.1).
+- An authority record whose activation recovery section isn't empty, and an Instance Spot's `pendingCreation` that has
+  creation request fields, end with `DataLost` (§3.4).
+- A host that registers an Instance Spot factory and `RecreateOnRelocation`/`PreserveStateWith` factories starts with only
+  a Location Store and moves Actors, User Spots, and Instance Spots to another node (§2).
 
 **Relocation Space And Stages**
 
@@ -2559,11 +2519,7 @@ store record golden fixture. Each item maps to one test.
   delivery confirmation changes only on the original requester's answer or the end of the source lease. A second
   transition to a different terminal state and a CAS after the writer lease ended are rejected (§9.3).
 - A reply over 1 MiB is stored as an `InternalFailure` failure reply, and a relocation whose accepted rows exceed the batch limit is aborted before target commit. When dispatch opens, `Completed` is recorded and the next `Relocate` isn't blocked even with `pending` rows left (§9.3).
-- For a payload stored in the Relocation Store, its storage and verification are
-  observed before the Location Store CAS, and the Location Store's ending of reference
-  use is observed before payload deletion (§10).
-- If a payload stored in the Relocation Store is permanently missing or its checksum
-  differs, `DataLost` is observed. A checksum mismatch on a directly transmitted handoff
+- A checksum mismatch on a directly transmitted handoff
   payload is observed as an explicit failure before restore, and it's never restored
   from a partially assembled payload. An already-changed owner never reverts to the
   source.

@@ -631,14 +631,13 @@ Object placement and activation follow these rules:
 
 Instance cold activation follows this order.
 
-1. Finalize the durable inbox's first record.
-2. Commit [`Ready`](../00-foundation/02-glossary.en.md#ready) — the state where object
+1. Commit [`Ready`](../00-foundation/02-glossary.en.md#ready) — the state where object
    creation and initialization and the Location Store record are finished, so it can
-   receive application messages — which includes the recovery root and cursor.
-3. Apply the admission deadline computed from the lease of the
+   receive application messages. The first message stays at the local queue head.
+2. Apply the admission deadline computed from the lease of the
    [Owner](../00-foundation/02-glossary.en.md#owner) — the MeshNode that currently runs the
-   Actor or Spot — to restore the first record to the local queue head.
-4. Open the Framework activation barrier.
+   Actor or Spot.
+3. Open the Framework activation barrier.
 
 ## 15. Error Handling
 

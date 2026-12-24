@@ -217,23 +217,14 @@ duplicates are not rejected separately.
 
 ## 10. Durable Envelope
 
-Bytes that remain in storage outlive the process and need format identification and integrity. So the envelope is kept and only
-the body becomes protobuf.
+Bytes that remain in storage outlive the process and need format identification and integrity.
 
-- **The envelope.** A 4-byte magic, a 1-byte formatVersion, 2-byte flags (big-endian), a 4-byte body length (big-endian), the
-  protobuf body, and a 4-byte CRC-32C (Castagnoli) (big-endian) covering from the magic through the body. No flag bit is defined, so nonzero flags are rejected.
-- **formatVersion is `2`.** A format 1 value is handled by "an unrecognized format fails explicitly"
-  ([Redis Location Store §10](../05-location-relocation/02-location-store-redis.en.md#10-verification-requirements)), and there is no conversion path.
-- **Three durable formats get a protobuf body, and their names end with `-v2`.** `instance-activation-recovery-v2` (`ZLIA`),
-  `relocation-data-chunk-v2` (`ZLTC`), `relocation-manifest-v2` (`ZLTM`). The number in the name equals the formatVersion. Each body is
-  the protobuf message of the same name. All three stay in the Relocation Store for at most 24 hours
-  ([Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.en.md)), so values written before an upgrade disappear once retention ends.
-- **`authority-payload-v1` (`ZLAU`) does not change.** It is the `payload` of a Location Store authority record, so it lives as long as
+- **Only `authority-payload-v1` (`ZLAU`) uses an envelope.** It is a 4-byte magic, a 1-byte formatVersion, 2-byte flags (big-endian), a 4-byte body length (big-endian), the
+  body, and a 4-byte CRC-32C (Castagnoli) (big-endian) covering from the magic through the body. No flag bit is defined, so nonzero flags are rejected. It is the `payload` of a Location Store authority record, so it lives as long as
   the object. It keeps formatVersion `1` and its current body layout; its format is owned by the authority record `payload` in
   [Location runtime §3.4](../05-location-relocation/01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record) and the shared golden.
-- **An application payload carried by a Store value lives inside the body.** A Store value is not a wire record and has no payload after a head, so the body's
-  `payload` bytes field carries the payload, and the same body's `payload_descriptor` carries the packet name and content type.
-  `instance-activation-recovery-v2` and `creation-operation-terminal-v2` work this way.
+- **An application payload carried by a Store value lives inside the body.** A Store value is not a wire record and has no payload after a head, so the
+  `payload` bytes field of the `creation-operation-terminal-v2` body carries the payload, and the same body's `payload_descriptor` carries the packet name and content type.
 - **`creation-operation-terminal-v2` is the protobuf message bytes as is, with no envelope.** An old v1 value starts with the version byte `1`,
   which protobuf reads as a tag for field number 0, so parsing fails and the old value fails explicitly. The Store does not
   interpret these bytes and only retains them, and the retention is until five minutes after the first deadline
@@ -243,8 +234,8 @@ the body becomes protobuf.
   failure, and there is no partial restore. The body's parse and validator follow [§8](#8-the-generated-validator) and
   [§9](#9-invalid-input-and-decode-results). The storage provider does not interpret these bytes.
 - **Long-lived values keep their format.** `object-creation-intent` is not a standalone Store value but the `pendingCreation` field
-  of the authority record, so it follows the authority JSON format and does not change. The format of `relocation-root-pointer` does
-  not change either. The format of `aggregate-participant-mutation-bytes` and the participant ID rule do not change either, and
+  of the authority record, so it follows the authority JSON format.
+  The format of `aggregate-participant-mutation-bytes` and the participant ID rule do not change either, and
   [09. JSON Storage Formats](../05-location-relocation/09-json-storage-formats.en.md) owns them.
 
 ## 11. Relocation Logical Stream

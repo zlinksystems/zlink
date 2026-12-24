@@ -400,11 +400,8 @@ performs resolve and activation in the following order.
    - Missing cold activation uses route kind `2` and only delivers target
      Mesh/node RID/lifecycle, Spot ID, stable type, descriptor version, and
      deadline. It doesn't include a not-yet-existing authority generation.
-   - Route kind `2`'s deadline must match the deadline of the
-     `instance-activation-recovery-v1` recorded in the Relocation Store.
    - Both cold-activation send and request use a non-zero operation
-     identity preventing duplicate execution, and the metadata flag and
-     ZLIA metadata presence must also match.
+     identity preventing duplicate execution.
 9. The target checks the Location Store's current owner record together
    with its own Spot list. If it's the current owner and a Spot of the
    same generation already exists, it puts the first message into that
@@ -412,38 +409,28 @@ performs resolve and activation in the following order.
    Store points to a different owner or generation, it's judged stale and
    the message isn't run.
 10. If the Store has no owner and the target also has no currently usable
-    Spot, the target stores the complete
-    [activation envelope](../00-foundation/02-glossary.en.md#activation-envelope) in the
-    Relocation Store as an unchangeable recovery root. After confirming
-    reference, SHA-256, encoded size, and retention, it requests, via
-    `Reserve`, permission to create this Spot itself. The Location Store
+    Spot, the target keeps the received
+    [activation envelope](../00-foundation/02-glossary.en.md#activation-envelope) in memory and
+    requests, via `Reserve`, permission to create this Spot itself. The first message isn't stored
+    in a store. The Location Store
     re-checks the target's lifecycle, owner lease, type, and remaining
     capacity. If conditions are met, it changes object state from
     `Missing` to `Creating` (the `Missing → Creating` transition). In the
-    same transaction it records the [recovery receipt](../00-foundation/02-glossary.en.md#recovery-receipt) confirming the link between the recovery root and creation reservation, provider-issued
-    reservation fence, and in-progress creation capacity.
+    same transaction it records the creation reservation and the in-progress creation capacity.
 11. Only the target that succeeds this reservation runs factory and
-    initialize. Handler execution is blocked by a barrier until the first
-    message is confirmed as the first record of the [durable activation inbox](../00-foundation/02-glossary.en.md#durable-activation-inbox) (an internal confirmation condition — no handler runs before the
-    durable record). `Commit` for the same reservation publishes a `Ready`
-    authority keeping the recovery root and replay cursor, and publishes
-    active capacity. The runtime restores the first record to the head of
-    the local queue, then opens the barrier. A subsequent message can't
-    overtake this record, and the source doesn't resend the same message
-    after readiness is confirmed.
-12. Only after durably recording the first handler's completion and
-    updating the [replay cursor](../00-foundation/02-glossary.en.md#replay-cursor) to
-    that inbox sequence is the recovery pointer removed via an
-    expected-version `Preserve` CAS. The pointer isn't removed merely
-    because it was put on the queue. Once the CAS succeeds, the Relocation
-    Store's root is deleted idempotently.
+    initialize. `Commit` for the same reservation publishes a `Ready`
+    authority and active capacity. The target keeps the first message at the head of
+    the local queue, publishes `Ready`, and then opens the queue. A subsequent message can't
+    overtake the first message, and the source doesn't resend the same message
+    after readiness is confirmed. The handling of the same operation arriving again and of a `Reserve`
+    whose response isn't received is defined by
+    [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message).
 
 ```mermaid
 sequenceDiagram
     participant Caller
     participant Source
     participant Store as Location Store
-    participant Recovery as Relocation Store
     participant Target
     participant Spot
 
@@ -451,17 +438,11 @@ sequenceDiagram
     Source->>Store: Query current authority
     Store-->>Source: Return Missing
     Source->>Target: Deliver the first request as an activation envelope
-    Target->>Recovery: Store the complete activation envelope
-    Recovery-->>Target: Return reference, hash, and receipt
-    Target->>Store: Request an owner reservation with the recovery info
+    Target->>Store: Request an owner reservation
     Store-->>Target: Confirm Creating authority and reservation fence
     Target->>Spot: Run factory and initialize
-    Target->>Recovery: Confirm the first request as the durable inbox's first record
-    Target->>Store: Commit Ready keeping the recovery root and cursor
-    Target->>Spot: Restore the first record to the queue head and run the handler
-    Spot->>Recovery: Record handler completion and replay cursor update
-    Target->>Store: Remove the recovery pointer
-    Target->>Recovery: Delete the activation root
+    Target->>Store: Commit Ready
+    Target->>Spot: Run the first request at the queue head
     Spot-->>Caller: Return the reply with the original correlation
 ```
 
@@ -476,19 +457,13 @@ and completes the original operation with the `Unavailable` result in §4.2.
 **If the target process terminates after `Reserve`, the startup complete
 authority scan passes the previous lifecycle's `Creating` authority to the
 reservation release of [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).**
-After the release is confirmed, the activation recovery work deletes that
-reservation's recovery root. The scope in which stored creation intent resumes
-follows [Object lifecycle §3](09-object-lifecycle.en.md#3-when-to-build-a-missing-object).
+The first message was lost with the process, so the creation isn't continued.
 
-**If the process terminates after the `Ready` commit but before completion
-of the first message is recorded, the restarted host doesn't take over that
+**If the process terminates after the `Ready` commit but before the first
+message finishes, the restarted host doesn't take over that
 message.** The authority is released under the conditions of
 [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas),
-and the next Instance-intent message creates a new incarnation. If the
-restoration is interrupted within the same execution lifecycle while that
-authority's owner lease is valid, the
-recovery root and cursor are used to restore the first record first, and
-that owner's Serving gate isn't opened until this finishes (§4.1 step 11).
+and the next Instance-intent message creates a new incarnation.
 A new message doesn't join the activation of an authority whose owner
 lease became invalid, even if that activation's handler is still running.
 
@@ -557,10 +532,10 @@ A one-way call only waits up to local outbound admission. Even if cold
 activation is needed, it doesn't wait for application handler execution.
 Here, outbound admission is the moment the activation envelope is accepted
 by the selected target transport — it doesn't mean reservation or Ready
-commit completion. A one-way call's activation deadline (the deadline of route kind `2` and ZLIA)
+commit completion. A one-way call's activation deadline (the deadline of route kind `2`)
 is computed once as the terminal send submission start time plus the source MeshNode's default
 request timeout, and isn't recomputed after resolve. This deadline applies only
-to the target's activation work (reservation and recovery) and doesn't end the caller's send
+to the target's activation work and doesn't end the caller's send
 wait — the send wait follows
 [Submit and completion §7](../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout). A request completes terminal-once, within one deadline,
 across resolve, cold activation, first-message dispatch, and reply. A
@@ -643,9 +618,8 @@ joined call's result; a joined call ends only with the shared result or its own 
 before Ready ([Spot timer §1](10-spot-timer.en.md#1-timer-generation-and-cancel)), so such a request only comes from
 `Configure`, `OnCreateAsync` or `OnInitializeAsync`. The request enters the lifecycle lane as the single Close work
 item of step 1 and starts after the Spot becomes Ready. For an Instance Spot cold activation, Ready isn't enough: it
-starts only after the first business message's handler completes and the replay-cursor update is durable, so the
-activation recovery pointer has been released ([§4.1](#41-procedure--from-resolve-to-activation) step 12) — moving authority to
-`Closing` earlier would leave a recovery pointer on `Closing` authority. Once started, the Close follows this section's
+starts only after the first message's handler completes. Starting earlier would pass the first message to the next
+generation, and if that initialization requests a Close again, the message would never run. Once started, the Close follows this section's
 membership check, owner and generation fences and completion rules; deferral doesn't guarantee `true`. For example, a
 Close requested during relocation target initialization ends `false` if the Spot has member Actors. The requesting
 callback doesn't wait for the Close to complete — the Close starts only after that callback returns and the Spot

@@ -340,39 +340,29 @@ Terminal call은 별도 check와 send로 나누지 않고 다음 순서로 resol
    - Missing cold activation은 route kind `2`를 사용하며 target Mesh·node RID·lifecycle, Spot
      ID, stable type, descriptor version과 deadline만 전달한다. 아직 존재하지 않는 authority
      generation은 포함하지 않는다.
-   - Route kind `2`의 deadline은 Relocation Store에 기록하는 `instance-activation-recovery-v1`의
-     deadline과 같아야 한다.
    - Cold activation send와 request는 모두 중복 실행을 막는 non-zero operation identity를
-     사용하며 metadata flag와 ZLIA metadata presence도 같아야 한다.
+     사용한다.
 9. Target은 Location Store의 현재 owner 기록과 자신의 Spot 목록을 함께 확인한다. 현재 owner가
    자신이고 같은 generation의 Spot이 이미 있으면 최초 message를 그 Spot의 기존 queue에 넣는다.
    자신의 목록에 Spot이 있더라도 Store가 다른 owner나 generation을 가리키면 오래된 Spot으로
    판단하여 message를 실행하지 않는다.
-10. Store에 owner가 없고 target에도 현재 사용할 Spot이 없으면 target은 complete
-    [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 Relocation Store에 변경할
-    수 없는 recovery root로 저장한다. Reference, SHA-256, encoded size와 retention을 확인한
-    다음 자신에게 이 Spot을 만들어도 되는지 `Reserve`로 요청한다. Location Store는 target의
+10. Store에 owner가 없고 target에도 현재 사용할 Spot이 없으면 target은 받은
+    [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 memory에 두고, 자신에게 이
+    Spot을 만들어도 되는지 `Reserve`로 요청한다. 최초 message는 저장소에 저장하지 않는다. Location Store는 target의
     lifecycle, owner lease, type과 남은 capacity를 다시 확인한다. 조건을 만족하면 object
     상태를 `Missing`에서 `Creating`으로 바꾼다(`Missing → Creating` transition). 같은
-    transaction에서 recovery root와 생성 예약의 연결을 확인하는 [recovery receipt](../00-foundation/02-glossary.ko.md#recovery-receipt), provider가 발급한 reservation fence와 생성 중 capacity를
-    기록한다.
-11. 이 예약에 성공한 target만 factory와 initialize를 실행한다. 최초 message를 [durable activation inbox](../00-foundation/02-glossary.ko.md#durable-activation-inbox)의 첫 record로 확정할 때까지 handler 실행은 barrier로 차단한다(내부 확인
-    조건 — durable 기록 전에는 handler를 실행하지 않는다). 같은 reservation의 `Commit`은
-    recovery root와 replay cursor를 유지하는 `Ready` authority를 게시하고 active capacity를
-    게시한다. Runtime은 첫 record를 local queue 선두에 복원한 뒤 barrier를 연다. 후속
-    message는 이 record를 추월할 수 없으며, Source는 준비 완료 뒤 같은 message를 다시 보내지
-    않는다.
-12. 최초 handler의 완료를 durable하게 기록하고 [replay cursor](../00-foundation/02-glossary.ko.md#replay-cursor)를
-    해당 inbox sequence까지 갱신한 뒤에만 expected-version `Preserve` CAS로 recovery pointer를
-    제거한다. Queue에 넣었다는 사실만으로 pointer를 제거하지 않는다. CAS가 성공한 다음
-    Relocation Store의 root를 idempotent하게 삭제한다.
+    transaction에서 생성 예약과 생성 중 capacity를 기록한다.
+11. 이 예약에 성공한 target만 factory와 initialize를 실행한다. 같은 reservation의 `Commit`은 `Ready` authority와
+    active capacity를 게시한다. Target은 최초 message를 local queue 선두에 둔 채 `Ready`를 게시한 뒤 queue를 연다.
+    후속 message는 최초 message를 추월할 수 없으며, Source는 준비 완료 뒤 같은 message를 다시 보내지 않는다.
+    같은 operation이 다시 도착했을 때와 `Reserve`의 응답을 받지 못했을 때의 처리는
+    [Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)이 정한다.
 
 ```mermaid
 sequenceDiagram
     participant Caller
     participant Source
     participant Store as Location Store
-    participant Recovery as Relocation Store
     participant Target
     participant Spot
 
@@ -380,17 +370,11 @@ sequenceDiagram
     Source->>Store: current authority 조회
     Store-->>Source: Missing 반환
     Source->>Target: 최초 request를 activation envelope로 전달
-    Target->>Recovery: complete activation envelope 저장
-    Recovery-->>Target: reference, hash와 receipt 반환
-    Target->>Store: recovery 정보와 함께 owner 예약 요청
+    Target->>Store: owner 예약 요청
     Store-->>Target: Creating authority와 reservation fence 확정
     Target->>Spot: factory 실행과 초기화
-    Target->>Recovery: 최초 request를 durable inbox 첫 record로 확정
-    Target->>Store: recovery root와 cursor를 유지한 Ready commit
-    Target->>Spot: 첫 record를 queue 선두에 복원하고 handler 실행
-    Spot->>Recovery: handler 완료와 replay cursor 갱신 기록
-    Target->>Store: recovery pointer 제거
-    Target->>Recovery: activation root 삭제
+    Target->>Store: Ready commit
+    Target->>Spot: 최초 request를 queue 선두에서 실행
     Spot-->>Caller: 원래 correlation으로 reply 반환
 ```
 
@@ -403,16 +387,12 @@ queue에 request를 넣는다. 다른 target이 먼저 생성 권한을 얻었�
 
 **Target process가 `Reserve` 뒤 종료되면 startup의 complete authority scan이 이전 lifecycle의
 `Creating` authority를 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의
-reservation 해제에 넘긴다.** 해제가 확인된 뒤 activation recovery 작업이 그 reservation의
-recovery root를 삭제한다. Stored creation intent를 재개하는 범위는
-[Object lifecycle §3](09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)을 따른다.
+reservation 해제에 넘긴다.** 최초 message는 process와 함께 사라졌으므로 생성을 이어 가지 않는다.
 
-**`Ready` commit 뒤 최초 message의 완료를 기록하기 전에 process가 종료됐으면, 다시 시작한 host는 그
+**`Ready` commit 뒤 최초 message가 끝나기 전에 process가 종료됐으면, 다시 시작한 host는 그
 message를 이어받지 않는다.** Authority는
 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 조건으로 해제되고,
-다음 Instance intent message가 새 incarnation을 만든다. 같은 실행 세대이고 그 authority의 owner lease가 유효한
-동안 복원이 끊겼으면 recovery root와
-cursor로 최초 record를 먼저 복원하며, 끝나기 전에는 그 owner의 Serving gate를 열지 않는다(§4.1 11단계). Owner lease가
+다음 Instance intent message가 새 incarnation을 만든다. Owner lease가
 무효가 된 authority의 activation에는, 그 handler가 아직 돌고 있어도 새 message가 합류하지 않는다.
 
 ### 4.2 여러 node가 동시에 첫 message를 받는 경우
@@ -467,8 +447,8 @@ Spot ID로 주소를 정한 message(direct call과 Instance intent의 cold activ
 One-way call은 local outbound admission까지만 기다린다. Cold activation이 필요해도 application
 handler 실행은 기다리지 않는다. 여기서 outbound admission은 activation envelope가 선택한
 target transport에 수락된 시점이며 reservation이나 Ready commit 완료를 뜻하지 않는다. One-way call의
-activation deadline(route kind `2`·ZLIA의 deadline)은 terminal send 제출을 시작한 시각에 source MeshNode의
-기본 request timeout을 더해 한 번 계산하며, resolve 뒤에 다시 계산하지 않는다. 이 deadline은 target의 activation 작업(reservation과 recovery)에만 적용하며 caller의
+activation deadline(route kind `2`의 deadline)은 terminal send 제출을 시작한 시각에 source MeshNode의
+기본 request timeout을 더해 한 번 계산하며, resolve 뒤에 다시 계산하지 않는다. 이 deadline은 target의 activation 작업에만 적용하며 caller의
 send 대기를 끝내지 않는다 — send의 대기는 [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)을 따른다. Request는
 resolve, cold activation, 최초 message dispatch와 reply를 하나의 deadline 안에서 terminal-once로
 완료한다. Target queue admission 뒤의 failure를 current owner를 다시 찾아 몰래 다시 시도하지
@@ -538,9 +518,9 @@ Close에는 영향을 주지 않는다. Lifecycle turn을 다시 시작하지 �
 **Ready 전에 요청한 context Close는 Ready 뒤에 시작한다.** Ready 전에는 handler와 timer callback이
 실행되지 않으므로([Spot timer §1](10-spot-timer.ko.md#1-timer-generation과-cancel)) 이런 요청은 `Configure`·`OnCreateAsync`·
 `OnInitializeAsync` 안에서만 생긴다. 이 요청은 1단계의 Close 작업 하나로 lifecycle lane에 들어가 그 Spot이
-Ready가 된 뒤 시작한다. Instance Spot cold activation에서는 Ready만으로 부족하다. 첫 업무 message의 handler가
-끝나고 replay cursor 갱신이 durable해져 activation recovery pointer를 해제한 뒤에야 시작한다([§4.1](#41-절차--resolve부터-activation까지) 12단계) —
-그 전에 authority를 `Closing`으로 바꾸면 `Closing` authority에 recovery pointer가 남게 된다. 시작한 Close는
+Ready가 된 뒤 시작한다. Instance Spot cold activation에서는 Ready만으로 부족하다. 최초 message의 handler가
+끝난 뒤에야 시작한다. 그 전에 시작하면 최초 message가 다음 generation으로 넘어가고, 그 초기화가 다시 Close를
+요청하면 그 message는 끝내 실행되지 않는다. 시작한 Close는
 이 절의 membership 확인, owner·generation fence와 완료 규칙을 그대로 따른다. 미루었다고 `true`가 보장되지는
 않는다. 예를 들어 relocation target 초기화에서 요청한 Close는 member Actor가 있으면 `false`다. 요청한 callback은
 Close 완료를 기다리지 않는다 — Close는 그 callback이 끝나 Ready가 된 뒤에야 시작하므로 callback 안에서 기다리면

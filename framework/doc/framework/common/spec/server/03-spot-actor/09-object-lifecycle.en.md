@@ -95,8 +95,8 @@ current authority and requests the release. Only after an explicit `Close`, `Idl
 or another formal lifecycle operation completes authority release can the resolver produce a
 new `Missing` input.
 
-Stored creation intent resumes only an incomplete first cold-activation operation on the
-same target node and lifecycle, while that authority's owner lease is valid. It isn't used for takeover or queue recovery after a
+A cold activation continues only inside the target process that received the first message. Once that process ends or
+its owner lease becomes invalid, it isn't continued, and it isn't used for takeover or queue recovery after a
 steady `Ready` owner failure.
 
 Without this distinction, one typo builds an object. A message sent with a wrong ID would
