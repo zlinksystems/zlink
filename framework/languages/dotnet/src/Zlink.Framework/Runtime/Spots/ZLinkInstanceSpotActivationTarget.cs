@@ -513,7 +513,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             var terminal = await operationGate
                 .RunAsync(
                     operation.Target.TargetSpotId,
-                    () => ActivateBeforeDeadlineAsync(),
+                    () => ActivateEntryAsync(),
                     _ => JoinAsync()
                 )
                 .ConfigureAwait(false);
@@ -524,7 +524,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             try
             {
-                return await ActivateBeforeDeadlineAsync().ConfigureAwait(false);
+                return await ActivateEntryAsync().ConfigureAwait(false);
             }
             catch (Exception error)
                 when (error is ZLinkFrameworkException or OperationCanceledException)
@@ -534,38 +534,48 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             }
         }
 
-        async Task<Task<InstanceSpotActivationTerminal>> ActivateBeforeDeadlineAsync()
-        {
-            var remaining =
-                DateTimeOffset.FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
-                - _time.GetUtcNow();
-            using var timeout = new CancellationTokenSource(
-                remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-                _time
-            );
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                timeout.Token
-            );
-            if (remaining <= TimeSpan.Zero)
-                deadline.Cancel();
-            try
-            {
-                deadline.Token.ThrowIfCancellationRequested();
-                return await ActivateCoreAsync(operation, metadata, payload, deadline.Token)
-                    .WaitAsync(deadline.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException error)
-                when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested
+        Task<Task<InstanceSpotActivationTerminal>> ActivateEntryAsync() =>
+            operation.IsRequest
+                ? RunBeforeDeadlineAsync(
+                    deadlineToken => ActivateCoreAsync(operation, metadata, payload, deadlineToken),
+                    operation.DeadlineUnixMs,
+                    cancellationToken
                 )
-            {
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
-                    "Instance Spot activation deadline expired.",
-                    innerException: error
-                );
-            }
+                : ActivateCoreAsync(operation, metadata, payload, cancellationToken);
+    }
+
+    private async Task<Task<InstanceSpotActivationTerminal>> RunBeforeDeadlineAsync(
+        Func<CancellationToken, Task<Task<InstanceSpotActivationTerminal>>> action,
+        ulong deadlineUnixMs,
+        CancellationToken cancellationToken
+    )
+    {
+        var remaining =
+            DateTimeOffset.FromUnixTimeMilliseconds(checked((long)deadlineUnixMs))
+            - _time.GetUtcNow();
+        using var timeout = new CancellationTokenSource(
+            remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+            _time
+        );
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token
+        );
+        if (remaining <= TimeSpan.Zero)
+            deadline.Cancel();
+        try
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            return await action(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error)
+            when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Instance Spot activation deadline expired.",
+                innerException: error
+            );
         }
     }
 
@@ -610,6 +620,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             )
             .ConfigureAwait(false);
 
+        string? savedReference = null;
         if (
             read is ZLinkAuthorityReadResult.Found saved
             && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
@@ -658,66 +669,107 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         .ConfigureAwait(false);
             }
 
-            var reference =
+            savedReference =
                 saved.Snapshot.ReservedCreation?.RequestContentReference
                 ?? savedAuthority?.ActivationRecovery?.Reference;
-            if (reference is not null)
-            {
-                var root = await relocationStore
-                    .GetRelocationAsync(reference, cancellationToken)
-                    .ConfigureAwait(false);
-                if (root is not ZLinkRelocationReadResult.Found savedRoot)
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.DataLost,
-                        "Stored Instance activation is missing."
-                    );
-                var context = new ServiceWireCodec.DecodeContext(
-                    null,
-                    null,
-                    null,
-                    savedRoot.Payload.Length,
-                    savedRoot.Payload.Length
+        }
+
+        // One-way activation deadline applies only to recovery and reservation
+        // work, not to admission against an already-Ready owner (spec §5).
+        return operation.IsRequest
+            ? await ActivateColdAsync(
+                    operation,
+                    key,
+                    requestSource,
+                    savedReference,
+                    metadata,
+                    payload,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : await RunBeforeDeadlineAsync(
+                    deadlineToken =>
+                        ActivateColdAsync(
+                            operation,
+                            key,
+                            requestSource,
+                            savedReference,
+                            metadata,
+                            payload,
+                            deadlineToken
+                        ),
+                    operation.DeadlineUnixMs,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+    }
+
+    private async Task<Task<InstanceSpotActivationTerminal>> ActivateColdAsync(
+        InstanceSpotActivationOperation operation,
+        ZLinkAuthorityKey key,
+        ZLinkServiceWireCodec.RequestSourceFence requestSource,
+        string? reference,
+        ReadOnlyMemory<byte>? metadata,
+        IReadOnlyList<ReadOnlyMemory<byte>> payload,
+        CancellationToken cancellationToken
+    )
+    {
+        if (reference is not null)
+        {
+            var root = await relocationStore
+                .GetRelocationAsync(reference, cancellationToken)
+                .ConfigureAwait(false);
+            if (root is not ZLinkRelocationReadResult.Found savedRoot)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DataLost,
+                    "Stored Instance activation is missing."
                 );
-                ServiceWireCodec.InstanceActivationRecoveryV1 prior;
-                try
-                {
-                    prior = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(
-                        savedRoot.Payload.ToArray(),
-                        context
-                    );
-                }
-                catch (Exception error) when (error is IOException or ArgumentException)
-                {
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.ProtocolError,
-                        "Stored Instance activation is invalid.",
-                        innerException: error
-                    );
-                }
-                var hasMetadata = metadata is { Length: > 0 };
-                if (
-                    prior.Operation.High.Value == operation.OperationId.High
-                    && prior.Operation.Low.Value == operation.OperationId.Low
-                    && (
-                        prior.TargetMeshName.Value != operation.Target.MeshName
-                        || prior.StableType.Value != operation.Target.StableType
-                        || prior.TargetDescriptorVersion.Value != operation.Target.DescriptorVersion
-                        || prior.DeadlineUnixMs.Value != operation.DeadlineUnixMs
-                        || (prior.HasMetadata == ServiceWireCodec.Bool8.True) != hasMetadata
-                        || (
-                            hasMetadata
-                            && !ServiceWireCodec
-                                .EncodeMetadataFrame(prior.Metadata!.Value, context)
-                                .AsSpan()
-                                .SequenceEqual(metadata!.Value.Span)
-                        )
+            var context = new ServiceWireCodec.DecodeContext(
+                null,
+                null,
+                null,
+                savedRoot.Payload.Length,
+                savedRoot.Payload.Length
+            );
+            ServiceWireCodec.InstanceActivationRecoveryV1 prior;
+            try
+            {
+                prior = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(
+                    savedRoot.Payload.ToArray(),
+                    context
+                );
+            }
+            catch (Exception error) when (error is IOException or ArgumentException)
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    "Stored Instance activation is invalid.",
+                    innerException: error
+                );
+            }
+            var hasMetadata = metadata is { Length: > 0 };
+            if (
+                prior.Operation.High.Value == operation.OperationId.High
+                && prior.Operation.Low.Value == operation.OperationId.Low
+                && (
+                    prior.TargetMeshName.Value != operation.Target.MeshName
+                    || prior.StableType.Value != operation.Target.StableType
+                    || prior.TargetDescriptorVersion.Value != operation.Target.DescriptorVersion
+                    || prior.DeadlineUnixMs.Value != operation.DeadlineUnixMs
+                    || (prior.HasMetadata == ServiceWireCodec.Bool8.True) != hasMetadata
+                    || (
+                        hasMetadata
+                        && !ServiceWireCodec
+                            .EncodeMetadataFrame(prior.Metadata!.Value, context)
+                            .AsSpan()
+                            .SequenceEqual(metadata!.Value.Span)
                     )
                 )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.ProtocolError,
-                        "Instance route does not match the stored activation."
-                    );
-            }
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    "Instance route does not match the stored activation."
+                );
         }
 
         var envelope = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
