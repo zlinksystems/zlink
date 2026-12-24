@@ -1643,7 +1643,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
     }
 
     [Fact]
-    public async Task ActorCreateCompletion_AfterHandoverTimeout_ReplaysOnCurrentRoute()
+    public async Task ActorCreateCompletion_AfterHandover_AnswersOnTheRequestRouteAndReplaysOnTheCurrentRoute()
     {
         await using var runtime = await ConnectedRuntime.CreateAsync(reply =>
         {
@@ -1681,8 +1681,10 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
 
         // A duplicate/replacement Hello can race with a slow Store commit. The
         // request's captured Core reply operation remains the exact route for
-        // the terminal and must get its first submit attempt after the commit.
+        // the terminal. The first connection yielded its route but is still open,
+        // so the terminal that follows the commit reaches it.
         await runtime.HandoverAsync();
+        Assert.False(replyTask.IsCompleted);
         operationTarget.Complete(
             new ActorCreateOperationTerminal(
                 RequestResult.Ok,
@@ -1699,29 +1701,31 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             )
         );
 
-        var timeout = await Assert.ThrowsAsync<ZlinkRequestException>(() => replyTask);
-        Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, timeout.Result);
+        await AssertCreatedAsync(replyTask);
+        await AssertCreatedAsync(SendActorCreateRequestAsync(runtime.Source, operation));
 
-        var replay = SendActorCreateRequestAsync(runtime.Source, operation);
-        var parts = await replay.WaitAsync(TimeSpan.FromSeconds(2));
-        try
+        async Task AssertCreatedAsync(Task<IReadOnlyList<Message>> request)
         {
-            var reply = DecodeReply(parts, correlation);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeActorCreateReply(
-                    reply,
-                    "mesh",
-                    out var completion,
-                    out var error
-                )
-            );
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-            Assert.Equal(ActorCreateResult.Created, completion!.Result);
-            Assert.Equal("remote-actor", completion.Actor.ActorId);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
+            var parts = await request.WaitAsync(TimeSpan.FromSeconds(2));
+            try
+            {
+                var reply = DecodeReply(parts, correlation);
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeActorCreateReply(
+                        reply,
+                        "mesh",
+                        out var completion,
+                        out var error
+                    )
+                );
+                Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+                Assert.Equal(ActorCreateResult.Created, completion!.Result);
+                Assert.Equal("remote-actor", completion.Actor.ActorId);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+            }
         }
     }
 
