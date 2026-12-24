@@ -195,13 +195,11 @@ export class ZLinkSpotActorMembership {
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(async () => {
-        activation.beginActorTransfer(actor.context.actorId);
-        await activation.spot.onLeaveActor(actor);
-        activation.commitActorDeparture(actor.context.actorId);
-      })
-    );
+    await this.runDeparture(activation, async () => {
+      activation.beginActorTransfer(actor.context.actorId);
+      await activation.spot.onLeaveActor(actor);
+      activation.commitActorDeparture(actor.context.actorId);
+    });
   }
 
   async prepareActorLeaveForTransfer(
@@ -211,30 +209,22 @@ export class ZLinkSpotActorMembership {
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.spot.onLeaveActor(actor))
-    );
+    await this.runDeparture(activation, () => activation.spot.onLeaveActor(actor));
   }
 
   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.commitActorDeparture(actorId))
-    );
+    await this.runDeparture(activation, () => activation.commitActorDeparture(actorId));
   }
 
   async beginActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.beginActorTransfer(actorId))
-    );
+    await this.runDeparture(activation, () => activation.beginActorTransfer(actorId));
   }
 
   async cancelActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
     const activation = this.requireActivation(spotId);
-    await this.runLifecycleOperation(activation, () =>
-      activation.serial.execute(() => activation.cancelActorTransfer(actorId))
-    );
+    await this.runDeparture(activation, () => activation.cancelActorTransfer(actorId));
   }
 
   async notifyJoinedActorDisconnected(
@@ -251,7 +241,9 @@ export class ZLinkSpotActorMembership {
     if (joinedActor === undefined) {
       return false;
     }
-    await activation.serial.execute(() => activation.spot.onDisconnectActor?.(joinedActor));
+    await activation.serial.executeForMember(() =>
+      activation.spot.onDisconnectActor?.(joinedActor)
+    );
     return true;
   }
 
@@ -266,12 +258,28 @@ export class ZLinkSpotActorMembership {
     return activation;
   }
 
-  private async runLifecycleOperation<T>(
+  private runLifecycleOperation<T>(
     activation: ZLinkSpotActivation,
     operation: () => Promise<T> | T,
     signal?: AbortSignal
   ): Promise<T> {
-    const pending = awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal);
+    return this.awaitLifecycle(
+      activation,
+      awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal)
+    );
+  }
+
+  private runDeparture<T>(
+    activation: ZLinkSpotActivation,
+    operation: () => Promise<T> | T
+  ): Promise<T> {
+    return this.awaitLifecycle(activation, activation.serial.executeDeparture(operation));
+  }
+
+  private async awaitLifecycle<T>(
+    activation: ZLinkSpotActivation,
+    pending: Promise<T>
+  ): Promise<T> {
     return activation.serial.isCurrentTurn
       ? await activation.serial.currentTurn!.yieldFrameworkPromise(pending)
       : await pending;

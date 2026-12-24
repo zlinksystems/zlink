@@ -1,0 +1,690 @@
+diff --git b/framework/languages/node/packages/framework/src/runtime/actors/actor-handoff.ts a/framework/languages/node/packages/framework/src/runtime/actors/actor-handoff.ts
+index 297bed1893..22f0b049ed 100644
+--- b/framework/languages/node/packages/framework/src/runtime/actors/actor-handoff.ts
++++ a/framework/languages/node/packages/framework/src/runtime/actors/actor-handoff.ts
+@@ -1263,15 +1263,6 @@ export class ZLinkActorHandoffCoordinator {
+     }
+   }
+ 
+-  /** Settles once every record these Actors' Message Follow routes hold now has ended. */
+-  async whenMessageFollowSettled(actorIds: Iterable<string>): Promise<void> {
+-    const tails: Promise<void>[] = [];
+-    for (const actorId of actorIds)
+-      for (const owners of this.messageFollowRoutes.get(actorId)?.values() ?? [])
+-        for (const route of owners.values()) tails.push(route.tail);
+-    await Promise.all(tails);
+-  }
+-
+   messageFollowCount(actorId?: string): number {
+     let count = 0;
+     if (actorId === undefined) {
+diff --git b/framework/languages/node/packages/framework/src/runtime/execution/index.ts a/framework/languages/node/packages/framework/src/runtime/execution/index.ts
+index 5bd4be5d9b..f9e223177e 100644
+--- b/framework/languages/node/packages/framework/src/runtime/execution/index.ts
++++ a/framework/languages/node/packages/framework/src/runtime/execution/index.ts
+@@ -351,7 +351,6 @@ function requireClaimExecution(this: ZLinkExecutionBarrierClaim): void {
+ }
+ 
+ interface ZLinkExecutionBarrierWaiter {
+-  readonly member: boolean;
+   readonly resolve: (claim: ZLinkExecutionBarrierClaim) => void;
+   readonly reject: (reason: unknown) => void;
+ }
+@@ -364,8 +363,6 @@ interface ZLinkExecutionBarrierWaiter {
+ export class ZLinkExecutionBarrier {
+   private generation = 0n;
+   private activeClaims = 0;
+-  /** Active claims that belong to member Actors of a Spot that relocates without them. */
+-  private activeMemberClaims = 0;
+   private suspendedClaims = 0;
+   /** Claims whose turn has started and yielded at least once, until released. */
+   private yieldedTurnClaims = 0;
+@@ -376,12 +373,6 @@ export class ZLinkExecutionBarrier {
+   private captureExecutionPolicy?: () => ZLinkExecutionPolicy | undefined;
+   private captureExecutionOwner?: () => object | undefined;
+ 
+-  /**
+-   * @param relocatesMembers False for a PerActor Spot: a relocation seal moves the Spot queue only
+-   * and its member Actors keep running until each one relocates (host relocation §10.2).
+-   */
+-  constructor(private readonly relocatesMembers = true) {}
+-
+   setExecutionPolicy(
+     capture: () => ZLinkExecutionPolicy | undefined,
+     captureOwner?: () => object | undefined
+@@ -427,27 +418,19 @@ export class ZLinkExecutionBarrier {
+     return (this.currentSeal ?? this.committedSeal)?.kind === 'close';
+   }
+ 
+-  /** True after the Spot's authority left this node. */
+-  get isRelocated(): boolean {
+-    return this.committedSeal?.kind === 'relocation';
+-  }
+-
+-  enter(member = false): ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> {
+-    const seal = this.committedSeal ?? this.currentSeal;
+-    if (seal === undefined || !this.holds(seal, member)) return this.createClaim(member);
++  enter(): ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> {
+     if (this.committedSeal !== undefined) {
+       throw createExecutionBarrierAdmissionException(
+         this.committedSeal,
+         'ZLink execution barrier is committed.'
+       );
+     }
+-    return new Promise<ZLinkExecutionBarrierClaim>((resolve, reject) => {
+-      this.admissionWaiters.push({ member, resolve, reject });
+-    });
+-  }
+-
+-  private holds(seal: ZLinkExecutionBarrierSeal, member: boolean): boolean {
+-    return !member || seal.kind !== 'relocation' || this.relocatesMembers;
++    if (this.currentSeal !== undefined) {
++      return new Promise<ZLinkExecutionBarrierClaim>((resolve, reject) => {
++        this.admissionWaiters.push({ resolve, reject });
++      });
++    }
++    return this.createClaim();
+   }
+ 
+   seal(kind: ZLinkExecutionBarrierSeal['kind'] = 'relocation'): ZLinkExecutionBarrierSeal {
+@@ -512,7 +495,7 @@ export class ZLinkExecutionBarrier {
+   abort(seal: ZLinkExecutionBarrierSeal): boolean {
+     if (!this.isCurrent(seal)) return false;
+     this.currentSeal = undefined;
+-    for (const waiter of this.admissionWaiters) waiter.resolve(this.createClaim(waiter.member));
++    for (const waiter of this.admissionWaiters) waiter.resolve(this.createClaim());
+     this.admissionWaiters.length = 0;
+     return true;
+   }
+@@ -535,28 +518,22 @@ export class ZLinkExecutionBarrier {
+   }
+ 
+   private isQuiescent(seal: ZLinkExecutionBarrierSeal): boolean {
+-    const held = this.activeClaims - (this.holds(seal, true) ? 0 : this.activeMemberClaims);
+-    return held === 0 && (seal.kind !== 'close' || this.suspendedClaims === 0);
++    return this.activeClaims === 0 && (seal.kind !== 'close' || this.suspendedClaims === 0);
+   }
+ 
+   private notifyQuiescence(): void {
+     for (const waiter of [...this.quiescenceWaiters]) waiter();
+   }
+ 
+-  private countActive(member: boolean, delta: 1 | -1): void {
+-    this.activeClaims += delta;
+-    if (member) this.activeMemberClaims += delta;
+-  }
+-
+-  private createClaim(member: boolean): ZLinkExecutionBarrierClaim {
++  private createClaim(): ZLinkExecutionBarrierClaim {
+     const allowed = this.captureExecutionPolicy?.();
+     const executionOwner = this.captureExecutionOwner?.();
+-    this.countActive(member, 1);
++    this.activeClaims++;
+     let state: 'active' | 'suspended' | 'released' = 'active';
+     let yielded = false;
+     const release = () => {
+       if (state === 'released') return;
+-      if (state === 'active') this.countActive(member, -1);
++      if (state === 'active') this.activeClaims--;
+       else this.suspendedClaims--;
+       if (yielded) this.yieldedTurnClaims--;
+       state = 'released';
+@@ -577,18 +554,16 @@ export class ZLinkExecutionBarrier {
+           yielded = true;
+           this.yieldedTurnClaims++;
+         }
+-        this.countActive(member, -1);
++        this.activeClaims--;
+         this.suspendedClaims++;
+         this.notifyQuiescence();
+       },
+       resume: () => {
+         if (state !== 'suspended') return state === 'active';
+         try {
+-          const seal = this.committedSeal ?? this.currentSeal;
+           if (
+-            seal !== undefined &&
+-            this.holds(seal, member) &&
+-            (this.committedSeal !== undefined || seal.kind !== 'close')
++            this.committedSeal !== undefined ||
++            (this.currentSeal !== undefined && this.currentSeal.kind !== 'close')
+           ) {
+             release();
+             return false;
+@@ -599,7 +574,7 @@ export class ZLinkExecutionBarrier {
+         }
+         state = 'active';
+         this.suspendedClaims--;
+-        this.countActive(member, 1);
++        this.activeClaims++;
+         return true;
+       }
+     };
+diff --git b/framework/languages/node/packages/framework/src/runtime/host/index.ts a/framework/languages/node/packages/framework/src/runtime/host/index.ts
+index 1b8a9318ba..b745994094 100644
+--- b/framework/languages/node/packages/framework/src/runtime/host/index.ts
++++ a/framework/languages/node/packages/framework/src/runtime/host/index.ts
+@@ -1432,8 +1432,6 @@ export class ZLinkFrameworkRuntimeHost
+   ): ZLinkFrameworkRelocationResult {
+     this.runtimeRelocationResult = result;
+     this.runtimeDeadline = undefined;
+-    this.relocationOperation = undefined;
+-    this.relocationOperationKey = undefined;
+     this.recordRelocationResult(result);
+     this.setRuntimeState(
+       result.outcome === ZLinkFrameworkRelocationOutcome.Relocated
+diff --git b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+index 05ef3d6cf0..b12bee4ed0 100644
+--- b/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
++++ a/framework/languages/node/packages/framework/src/runtime/host/service-relocation-host-runtime.ts
+@@ -1,5 +1,4 @@
+ import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
+-import { awaitWithAbort } from '../abort';
+ import { scheduleDeadline } from '../execution/deadline-timer';
+ import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
+ import {
+@@ -2033,7 +2032,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+           }
+         }
+         try {
+-          this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
++          await this.requireSpotManager().completeRelocationSource(activation);
+         } catch (error) {
+           failures.push(error);
+         }
+@@ -2223,8 +2222,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+           count: 1
+         }
+       ],
+-      signal,
+-      targetMembership?.targetNodeRid
++      signal
+     );
+     const sessions: SourceActorSession[] = [];
+     const membershipSpotId =
+@@ -2404,7 +2402,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+           spotMessageFollowSeal,
+           followAuthorities.get(spotKey.value)
+         );
+-        this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
++        await this.requireSpotManager().completeRelocationSource(activation);
+       },
+       abortSeal: async (onCleanupError) => {
+         if (spotCapture !== undefined && !activation.abortRelocation(spotCapture)) {
+@@ -2534,20 +2532,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+         };
+       },
+       // The sealed Session identity is part of the canonical participant vector.
+-      captureApplicationState: async (signal) => {
+-        // Host relocation §7: an Actor unit moves after its current turn. A Join already runs
+-        // behind that turn, and a Spot aggregate waits at the Spot's own seal.
+-        if (prepareOwnSession && !retainSourceForActorJoin) {
+-          const turnEnded = this.requireSpotManager().executeActorTurn(
+-            state.meshName ?? meshName ?? '',
+-            state.spotId,
+-            state.actorId,
+-            () => Promise.resolve()
+-          );
+-          await awaitWithAbort(turnEnded, signal);
+-        }
+-        return await this.captureApplication(registration.relocation, state.actor!, signal);
+-      },
++      captureApplicationState: (signal) =>
++        this.captureApplication(registration.relocation, state.actor!, signal),
+       commitSeal: async (followAuthorities) => {
+         if (
+           !prepareOwnSession ||
+@@ -2556,7 +2542,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+           meshName === undefined
+         )
+           return;
+-        const sourceSpotId = state.spotId;
+         const failures: unknown[] = [];
+         try {
+           const committedAuthority = followAuthorities.get(
+@@ -2588,8 +2573,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+             this.requireActorManager().detachRelocationSource(state);
+           } else {
+             await this.requireActorManager().completeRelocationSource(state.actorId);
+-            if (sourceSpotId !== undefined)
+-              this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
+           }
+         } catch (error) {
+           failures.push(error);
+@@ -4957,9 +4940,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+     localRid: string,
+     targetApplicationVersion?: bigint,
+     requirements: readonly RelocationTargetRequirement[] = [],
+-    signal?: AbortSignal,
+-    /** The node that already took the PerActor Spot; its member Actors follow it. */
+-    requiredRid?: RoutingId
++    signal?: AbortSignal
+   ): Promise<ZLinkMeshNodeDescriptor> {
+     const descriptors = await this.options.liveDescriptors(meshName, signal);
+     const local =
+@@ -4971,7 +4952,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
+       .filter(
+         (descriptor) =>
+           !routingIdsEqual(descriptor.rid, localRid) &&
+-          (requiredRid === undefined || routingIdsEqual(descriptor.rid, requiredRid)) &&
+           descriptor.state === ZLinkFrameworkRuntimeState.Serving &&
+           descriptor.objectRole === ZLinkObjectRole.Server &&
+           descriptor.placementWeight > 0 &&
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/index.ts a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 249fa353ab..b84b9720a3 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -547,8 +547,6 @@ export class DefaultZLinkSpotManager {
+       releaseExecution: (activation) =>
+         this.options.locationLifecycle?.forgetExecution(activation.spot),
+       releaseLocation: (activation, meshName, spotId, reason) => {
+-        // The relocation target owns the authority of a relocated Spot.
+-        if (activation.isRelocated) return Promise.resolve();
+         if (activation.domain.kind === 'user') {
+           return this.locationClaim.release(
+             meshName,
+@@ -669,35 +667,9 @@ export class DefaultZLinkSpotManager {
+     await activation.nativeSpot?.dispose();
+   }
+ 
+-  /**
+-   * Host relocation §10.2: a source Spot ends once its authority moved, its last member left and
+-   * the messages held for them were forwarded. The Spot's own relocation and each member departure
+-   * call this; the call that finds the condition met closes the Spot.
+-   */
+-  completeRelocationSource(meshName: string, spotId: RoutingId): void {
+-    const activation = this.activations.resolve(meshName, spotId);
+-    if (activation === undefined || !activation.isRelocated || activation.hasMembers) return;
+-    this.options.detachedTaskRunner.runDetached('Close relocated Spot source', async () => {
+-      await this.options.actorHandoffRuntime?.whenMessageFollowSettled?.(activation.departedActors);
+-      if (this.activations.resolve(meshName, spotId) === activation)
+-        await this.closeRelocationSource(activation);
+-    });
+-  }
+-
+-  private closeRelocationSource(
+-    activation: ZLinkSpotActivation,
+-    deadline?: SpotClosingDeadline
+-  ): Promise<void> {
++  async completeRelocationSource(activation: ZLinkSpotActivation): Promise<void> {
+     this.activations.detachRelocated(activation.meshName, activation.spotId);
+-    const disposal = activation.serial.executeControlLifecycleOperation(async () => {
+-      await this.activationLifecycle.cleanupClosedActivation(
+-        activation,
+-        ZLinkSpotCloseReason.RelocationOut,
+-        deadline
+-      );
+-    });
+-    this.trackDiscardDisposal(activation.meshName, disposal);
+-    return disposal;
++    await activation.nativeSpot?.dispose();
+   }
+ 
+   async materializeInstance(
+@@ -1293,15 +1265,13 @@ export class DefaultZLinkSpotManager {
+           .activeActivations()
+           .filter((activation) => activation.meshName === meshName)
+           .map((activation) =>
+-            activation.isRelocated
+-              ? this.closeRelocationSource(activation, deadline)
+-              : this.closeWithReason(
+-                  meshName,
+-                  activation.spotId,
+-                  undefined,
+-                  ZLinkSpotCloseReason.HostShutdown,
+-                  deadline
+-                )
++            this.closeWithReason(
++              meshName,
++              activation.spotId,
++              undefined,
++              ZLinkSpotCloseReason.HostShutdown,
++              deadline
++            )
+           ),
+         // A confirmed discard already left the active list; its disposal still uses the backend.
+         // The detached task reports its failure, so the drain only waits for it.
+@@ -1813,7 +1783,6 @@ export class DefaultZLinkSpotManager {
+     signal?: AbortSignal
+   ): Promise<void> {
+     await this.actorMembership.prepareActorLeaveForTransfer(spotId, actor, signal);
+-    this.completeRelocationSource(actor.context.meshName, spotId);
+   }
+ 
+   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
+index 195378c75f..de96391e0e 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation-state.ts
+@@ -102,9 +102,7 @@ export class ZLinkSpotActivation {
+     this.serialExecutor =
+       options.serialExecutor ??
+       new ZLinkSpotSerialExecutor(this.serial, this.executionMode, options.spotId);
+-    this.executionBarrier =
+-      options.executionBarrier ??
+-      new ZLinkExecutionBarrier(this.executionMode === ZLinkUserSpotExecutionMode.SpotWide);
++    this.executionBarrier = options.executionBarrier ?? new ZLinkExecutionBarrier();
+     this.serialExecutor.setExecutionBarrier(this.executionBarrier);
+     if (typeof options.timers.setExecutionBarrier === 'function') {
+       options.timers.setExecutionBarrier(this.executionBarrier);
+@@ -303,19 +301,6 @@ export class ZLinkSpotActivation {
+     return true;
+   }
+ 
+-  /** The Spot's authority left this node; only members and message forwarding remain here. */
+-  get isRelocated(): boolean {
+-    return this.executionBarrier.isRelocated;
+-  }
+-
+-  get hasMembers(): boolean {
+-    return this.joinedActors.size > 0;
+-  }
+-
+-  get departedActors(): ReadonlySet<string> {
+-    return this.departedActorIds;
+-  }
+-
+   resolveJoinedActor(actorId: string): ZLinkActor | undefined {
+     return this.joinedActors.get(actorId);
+   }
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation.ts
+index 24f73496c1..07d8811f2a 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-activation.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-activation.ts
+@@ -346,7 +346,7 @@ export class ZLinkSpotActivationLifecycle {
+         nativeSpot,
+         metrics: this.options.metrics
+       });
+-      serialExecutor.beginPreparation();
++      serialExecutor.beginPreparation('relocation');
+       const configured = instance;
+       await serial.postBarrierTurn(() =>
+         timers.runRelocationInitialization(async () => {
+@@ -1255,7 +1255,7 @@ export class ZLinkSpotActivationLifecycle {
+     if (!state.nativeDisposed) {
+       await cleanup(
+         async () => {
+-          if (reason === ZLinkSpotCloseReason.HostShutdown || activation.isRelocated) {
++          if (reason === ZLinkSpotCloseReason.HostShutdown) {
+             await this.options.releaseActorMembers?.(locationMeshName, activation.spotId);
+           }
+           await activation.nativeSpot?.dispose();
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-admission-coordinator.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-admission-coordinator.ts
+index 9601980e54..05d05d2e67 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-admission-coordinator.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-admission-coordinator.ts
+@@ -232,7 +232,7 @@ export class ZLinkSpotActorAdmissionCoordinator {
+       membershipSpotId: activation.spotId,
+       membership: this.options.actorIngressMembership,
+       onDisconnectActor: (actor) =>
+-        activation.serial.executeForMember(() => activation.spot.onDisconnectActor?.(actor)),
++        activation.serial.execute(() => activation.spot.onDisconnectActor?.(actor)),
+       actorResponseSender: this.options.boundSessionRuntime?.sendActorResponse.bind(
+         this.options.boundSessionRuntime
+       ),
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
+index f4f1901ecc..7ee121778d 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-actor-membership.ts
+@@ -195,11 +195,13 @@ export class ZLinkSpotActorMembership {
+   ): Promise<void> {
+     throwIfAborted(signal);
+     const activation = this.requireActivation(spotId);
+-    await this.runDeparture(activation, async () => {
+-      activation.beginActorTransfer(actor.context.actorId);
+-      await activation.spot.onLeaveActor(actor);
+-      activation.commitActorDeparture(actor.context.actorId);
+-    });
++    await this.runLifecycleOperation(activation, () =>
++      activation.serial.execute(async () => {
++        activation.beginActorTransfer(actor.context.actorId);
++        await activation.spot.onLeaveActor(actor);
++        activation.commitActorDeparture(actor.context.actorId);
++      })
++    );
+   }
+ 
+   async prepareActorLeaveForTransfer(
+@@ -209,22 +211,30 @@ export class ZLinkSpotActorMembership {
+   ): Promise<void> {
+     throwIfAborted(signal);
+     const activation = this.requireActivation(spotId);
+-    await this.runDeparture(activation, () => activation.spot.onLeaveActor(actor));
++    await this.runLifecycleOperation(activation, () =>
++      activation.serial.execute(() => activation.spot.onLeaveActor(actor))
++    );
+   }
+ 
+   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
+     const activation = this.requireActivation(spotId);
+-    await this.runDeparture(activation, () => activation.commitActorDeparture(actorId));
++    await this.runLifecycleOperation(activation, () =>
++      activation.serial.execute(() => activation.commitActorDeparture(actorId))
++    );
+   }
+ 
+   async beginActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
+     const activation = this.requireActivation(spotId);
+-    await this.runDeparture(activation, () => activation.beginActorTransfer(actorId));
++    await this.runLifecycleOperation(activation, () =>
++      activation.serial.execute(() => activation.beginActorTransfer(actorId))
++    );
+   }
+ 
+   async cancelActorTransfer(spotId: RoutingId, actorId: string): Promise<void> {
+     const activation = this.requireActivation(spotId);
+-    await this.runDeparture(activation, () => activation.cancelActorTransfer(actorId));
++    await this.runLifecycleOperation(activation, () =>
++      activation.serial.execute(() => activation.cancelActorTransfer(actorId))
++    );
+   }
+ 
+   async notifyJoinedActorDisconnected(
+@@ -241,9 +251,7 @@ export class ZLinkSpotActorMembership {
+     if (joinedActor === undefined) {
+       return false;
+     }
+-    await activation.serial.executeForMember(() =>
+-      activation.spot.onDisconnectActor?.(joinedActor)
+-    );
++    await activation.serial.execute(() => activation.spot.onDisconnectActor?.(joinedActor));
+     return true;
+   }
+ 
+@@ -258,28 +266,12 @@ export class ZLinkSpotActorMembership {
+     return activation;
+   }
+ 
+-  private runLifecycleOperation<T>(
++  private async runLifecycleOperation<T>(
+     activation: ZLinkSpotActivation,
+     operation: () => Promise<T> | T,
+     signal?: AbortSignal
+   ): Promise<T> {
+-    return this.awaitLifecycle(
+-      activation,
+-      awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal)
+-    );
+-  }
+-
+-  private runDeparture<T>(
+-    activation: ZLinkSpotActivation,
+-    operation: () => Promise<T> | T
+-  ): Promise<T> {
+-    return this.awaitLifecycle(activation, activation.serial.executeDeparture(operation));
+-  }
+-
+-  private async awaitLifecycle<T>(
+-    activation: ZLinkSpotActivation,
+-    pending: Promise<T>
+-  ): Promise<T> {
++    const pending = awaitWithAbort(activation.serial.executeLifecycleOperation(operation), signal);
+     return activation.serial.isCurrentTurn
+       ? await activation.serial.currentTurn!.yieldFrameworkPromise(pending)
+       : await pending;
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-runtime-ports.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-runtime-ports.ts
+index 14ba748306..bd238bd7b9 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-runtime-ports.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-runtime-ports.ts
+@@ -126,7 +126,6 @@ export interface ZLinkSpotActorHandoffRuntime {
+   acceptsDepartedRoute?(
+     fence: import('../foundation/service-stateful-wire-codec').ServiceActorRouteFence
+   ): boolean;
+-  whenMessageFollowSettled?(actorIds: Iterable<string>): Promise<void>;
+   capture(
+     origin: ApplicationJobOrigin,
+     actorId: string,
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-executor.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-executor.ts
+index 01f565b31e..252d49666b 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-executor.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-executor.ts
+@@ -86,7 +86,7 @@ export class ZLinkSpotSerialExecutor {
+     }
+     this.executionBarrier = barrier;
+     this.spotSerial.setExecutionBarrier(barrier);
+-    for (const serial of this.actorSerials.values()) serial.setExecutionBarrier(barrier, true);
++    for (const serial of this.actorSerials.values()) serial.setExecutionBarrier(barrier);
+     for (const serial of this.timerSerials.values()) serial.setExecutionBarrier(barrier);
+   }
+ 
+@@ -94,11 +94,11 @@ export class ZLinkSpotSerialExecutor {
+     return this.preparation !== undefined;
+   }
+ 
+-  beginPreparation(): void {
++  beginPreparation(kind: 'activation' | 'relocation' = 'activation'): void {
+     if (this.preparation !== undefined || this.executionBarrier === undefined)
+       throw new Error('Activation preparation requires one unowned execution barrier.');
+     const barrier = this.executionBarrier;
+-    const seal = barrier.seal('activation');
++    const seal = barrier.seal(kind);
+     let complete!: (terminal?: () => Promise<void>) => void;
+     const terminal = new Promise<(() => Promise<void>) | undefined>((resolve) => {
+       complete = resolve;
+@@ -349,8 +349,7 @@ export class ZLinkSpotSerialExecutor {
+     let serial = this.actorSerials.get(actorId);
+     if (serial === undefined) {
+       serial = new ZLinkSpotSerialTurnExecutor(false);
+-      if (this.executionBarrier !== undefined)
+-        serial.setExecutionBarrier(this.executionBarrier, true);
++      if (this.executionBarrier !== undefined) serial.setExecutionBarrier(this.executionBarrier);
+       this.actorSerials.set(actorId, serial);
+     }
+     return serial;
+diff --git b/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-turn-executor.ts a/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-turn-executor.ts
+index 56cf8fbc51..0f30de4901 100644
+--- b/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-turn-executor.ts
++++ a/framework/languages/node/packages/framework/src/runtime/spots/spot-serial-turn-executor.ts
+@@ -45,8 +45,6 @@ export class ZLinkSpotSerialTurnExecutor {
+   private readonly scheduler: ZLinkSerialExecutionQueue;
+   private depth = 0;
+   private executionBarrier: ZLinkExecutionBarrier | undefined;
+-  /** This queue belongs to one member Actor rather than to the Spot. */
+-  private member = false;
+   // Undefined before the first segment and null when idle after execution starts.
+   private activeSegment: { readonly turn: ZLinkSpotSerialTurn } | null | undefined;
+   private lastActivityAtMs = performance.now();
+@@ -139,7 +137,7 @@ export class ZLinkSpotSerialTurnExecutor {
+     return this.activeSegment?.turn === turn && !turn.isSuspended;
+   }
+ 
+-  setExecutionBarrier(barrier: ZLinkExecutionBarrier, member = false): void {
++  setExecutionBarrier(barrier: ZLinkExecutionBarrier): void {
+     if (this.executionBarrier !== undefined && this.executionBarrier !== barrier) {
+       throw new Error('ZLink Spot serial executor already belongs to another execution barrier.');
+     }
+@@ -147,15 +145,13 @@ export class ZLinkSpotSerialTurnExecutor {
+       throw new Error('ZLink execution barrier must be attached before the first serial turn.');
+     }
+     this.executionBarrier = barrier;
+-    this.member = member;
+   }
+ 
+   /** Runs `operation` in serial order, one turn at a time. */
+   execute<T>(
+     operation: () => Promise<T> | T,
+     workOptions?: ZLinkSerialWorkOptions,
+-    replay?: (failure?: unknown) => Promise<T>,
+-    member = this.member
++    replay?: (failure?: unknown) => Promise<T>
+   ): Promise<T> {
+     if (this.isCurrentTurn) {
+       throw createInternalFrameworkException(
+@@ -163,24 +159,7 @@ export class ZLinkSpotSerialTurnExecutor {
+         'A Spot serial turn cannot implicitly execute another turn for the same owner.'
+       );
+     }
+-    return this.enqueueApplicationTurn(
+-      operation,
+-      workOptions,
+-      replay,
+-      undefined,
+-      undefined,
+-      member
+-    );
+-  }
+-
+-  /** Runs a Spot turn about one member Actor. It continues after a PerActor Spot relocated. */
+-  executeForMember<T>(operation: () => Promise<T> | T): Promise<T> {
+-    return this.execute(operation, undefined, undefined, true);
+-  }
+-
+-  /** Runs a member's departure behind the Spot's earlier membership work. */
+-  executeDeparture<T>(operation: () => Promise<T> | T): Promise<T> {
+-    return this.executeLifecycleOperation(() => this.executeForMember(operation), true);
++    return this.enqueueApplicationTurn(operation, workOptions, replay);
+   }
+ 
+   /** Reserves the ordinary Spot FIFO while target preparation still holds its gate. */
+@@ -217,7 +196,7 @@ export class ZLinkSpotSerialTurnExecutor {
+     this.lastActivityAtMs = performance.now();
+     let barrierClaim: ZLinkExecutionBarrierClaim | undefined;
+     try {
+-      const entry = this.executionBarrier?.enter(this.member);
++      const entry = this.executionBarrier?.enter();
+       barrierClaim = entry instanceof Promise ? await entry : entry;
+       const refusal = this.applicationAdmissionRefusal(replay !== undefined);
+       if (refusal !== undefined) throw refusal;
+@@ -262,7 +241,7 @@ export class ZLinkSpotSerialTurnExecutor {
+   }
+ 
+   /** Admits membership work and holds the lifecycle FIFO until its result settles. */
+-  executeLifecycleOperation<T>(operation: () => Promise<T> | T, member = this.member): Promise<T> {
++  executeLifecycleOperation<T>(operation: () => Promise<T> | T): Promise<T> {
+     const requireAdmission = (): void => {
+       if (this.lifecycleAdmissionClosed) {
+         throw ZLinkSpotSerialTurnExecutor.closingAdmissionError();
+@@ -271,7 +250,7 @@ export class ZLinkSpotSerialTurnExecutor {
+     let entry: ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> | undefined;
+     try {
+       requireAdmission();
+-      entry = this.executionBarrier?.enter(member);
++      entry = this.executionBarrier?.enter();
+     } catch (error) {
+       return Promise.reject(error);
+     }
+@@ -330,13 +309,12 @@ export class ZLinkSpotSerialTurnExecutor {
+     workOptions?: ZLinkSerialWorkOptions,
+     replay?: (failure?: unknown) => Promise<T>,
+     retainWhilePreparing = false,
+-    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>,
+-    member = this.member
++    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
+   ): Promise<T> {
+     this.lastActivityAtMs = performance.now();
+     let barrierClaim: ZLinkExecutionBarrierClaim | undefined;
+     try {
+-      const entry = this.executionBarrier?.enter(member);
++      const entry = this.executionBarrier?.enter();
+       if (
+         entry instanceof Promise &&
+         retainWhilePreparing &&
+@@ -449,7 +427,7 @@ export class ZLinkSpotSerialTurnExecutor {
+       context.release();
+       const executor = this;
+       const work = record;
+-      return Promise.resolve(executor.executionBarrier?.enter(executor.member)).then((claim) =>
++      return Promise.resolve(executor.executionBarrier?.enter()).then((claim) =>
+         executor.runTurn(work.operation, work.resolve, work.reject, claim, work.release, work)
+       );
+     }

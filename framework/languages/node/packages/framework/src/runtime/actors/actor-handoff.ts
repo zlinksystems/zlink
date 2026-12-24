@@ -1263,6 +1263,15 @@ export class ZLinkActorHandoffCoordinator {
     }
   }
 
+  /** Settles once every record these Actors' Message Follow routes hold now has ended. */
+  async whenMessageFollowSettled(actorIds: Iterable<string>): Promise<void> {
+    const tails: Promise<void>[] = [];
+    for (const actorId of actorIds)
+      for (const owners of this.messageFollowRoutes.get(actorId)?.values() ?? [])
+        for (const route of owners.values()) tails.push(route.tail);
+    await Promise.all(tails);
+  }
+
   messageFollowCount(actorId?: string): number {
     let count = 0;
     if (actorId === undefined) {
