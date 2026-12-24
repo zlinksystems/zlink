@@ -339,7 +339,7 @@ const generatedFixtures = {
   'canonical-wire-regressions-v2.json': [5, 2],
   'creation-operation-terminal-v2.json': [2, 1],
   'instance-activation-recovery-v2.json': [1, 6],
-  'protobuf-operation-boundaries-v2.json': [13, 19],
+  'protobuf-operation-boundaries-v2.json': [14, 22],
   'relocation-control-v2.json': [11, 5],
   'relocation-data-chunk-v2.json': [1, 6],
   'relocation-envelope-v2.json': [1, 6],
