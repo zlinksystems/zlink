@@ -157,6 +157,46 @@ final class ZLinkCompositeRelocationBarrierTest {
         assertTrue(barrier.commit(seal).toCompletableFuture().join().isEmpty());
     }
 
+    /** Host relocation §14: freeing retained work needs no readable record. */
+    @Test
+    void discardFreesEveryLaneAfterAFailedCapture() throws Exception {
+        var spot = new ZLinkSerialExecutionQueue();
+        var actor = new ZLinkSerialExecutionQueue();
+        var barrier = new ZLinkCompositeRelocationBarrier();
+        var seal =
+                barrier.trySeal(java.util.Map.of("spot", spot, "actor:a", actor))
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var released = new java.util.concurrent.atomic.AtomicInteger();
+        List<CompletableFuture<Void>> held = new java.util.ArrayList<>();
+        for (var lane : List.of(spot, actor))
+            held.add(
+                    lane.enqueueMessage(
+                                    "held",
+                                    ignored -> true,
+                                    () -> {
+                                        throw new IllegalStateException("record cannot be read");
+                                    },
+                                    () ->
+                                            CompletableFuture.failedFuture(
+                                                    new AssertionError("held ingress ran")),
+                                    released::incrementAndGet,
+                                    null)
+                            .toCompletableFuture());
+        var retained = barrier.retainCommit(seal).toCompletableFuture().join().orElseThrow();
+        assertTrue(retained.capture().toCompletableFuture().isCompletedExceptionally());
+
+        retained.discard().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        CompletableFuture.allOf(held.toArray(CompletableFuture[]::new)).get(3, TimeUnit.SECONDS);
+        assertEquals(2, released.get());
+        for (var lane : List.of(spot, actor)) {
+            assertTrue(lane.awaitQuiescence().toCompletableFuture().isDone());
+            assertFalse(lane.steady());
+        }
+        assertFalse(retained.abort().toCompletableFuture().join(), "freed work cannot return");
+    }
+
     @Test
     void failedLaneRollsBackEveryEarlierSeal() throws Exception {
         ManualExecutor spotExecutor = new ManualExecutor();
