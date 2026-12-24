@@ -165,32 +165,37 @@ internal sealed class ZLinkActorRuntimeState(
         });
     }
 
-    internal ZLinkActorHandlerTerminalCompletion<T> BeginHandlerActivationAsyncCompletion<T>(
+    internal Task<T> BeginHandlerActivationAsyncCompletion<T>(
+        Func<ValueTask<T>> terminalTransition
+    ) => RunState(() => BeginHandlerActivationAsyncCompletionOnLane(terminalTransition));
+
+    private Task<T> BeginHandlerActivationAsyncCompletionOnLane<T>(
         Func<ValueTask<T>> terminalTransition
     )
     {
         ArgumentNullException.ThrowIfNull(terminalTransition);
-        var requiresDispatchRelease = OwnsCurrentDispatch;
-        return RunState(() =>
-        {
-            CloseHandlerActivationCore();
-            var previous = _terminalLifecycleCompletion;
-            var barrier = previous is null
-                ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier()
-                : null;
-            Task<T> completion;
-            using (ExecutionContext.SuppressFlow())
-                completion = Task.Run(() =>
-                    CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
-                );
-            _terminalLifecycleCompletion = completion;
-            return new ZLinkActorHandlerTerminalCompletion<T>(completion, requiresDispatchRelease);
-        });
+        CloseHandlerActivationCore();
+        var previous = _terminalLifecycleCompletion;
+        var barrier = previous is null
+            ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier()
+            : null;
+        Task<T> completion;
+        using (ExecutionContext.SuppressFlow())
+            completion = Task.Run(() =>
+                CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
+            );
+        _terminalLifecycleCompletion = completion;
+        return completion;
     }
 
-    internal bool OwnsCurrentDispatch =>
+    /// <summary>This Actor's own turn that the current call runs in.</summary>
+    internal DispatchOwnership? CurrentDispatch =>
         AmbientDispatch.Value is { IsActive: true } ownership
-        && ReferenceEquals(ownership.State, this);
+        && ReferenceEquals(ownership.State, this)
+            ? ownership
+            : null;
+
+    internal bool OwnsCurrentDispatch => CurrentDispatch is not null;
 
     private async Task<T> CompleteHandlerActivationCoreAsync<T>(
         ZLinkActorSerialExecutor.BarrierReservation barrier,
@@ -269,6 +274,8 @@ internal sealed class ZLinkActorRuntimeState(
             FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
             CloseHandlerActivationCore();
             var previousTerminal = _terminalLifecycleCompletion;
+            if (_teardownAttempt is { Closing.Task.IsCompleted: false } publishing)
+                publishing.Stop(RuntimeGenerationStopped());
             var barrier = previousTerminal is null
                 ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier(discardPending: true)
                 : null;
@@ -1398,16 +1405,16 @@ internal sealed class ZLinkActorRuntimeState(
 
     public void InvalidateRuntimeGeneration() => RunState(InvalidateRuntimeGenerationCore);
 
+    private InvalidOperationException RuntimeGenerationStopped() =>
+        new($"Actor '{ActorId}' belongs to a stopped framework runtime generation.");
+
     private void InvalidateRuntimeGenerationCore()
     {
-        var failure = new InvalidOperationException(
-            $"Actor '{ActorId}' belongs to a stopped framework runtime generation."
-        );
+        var failure = RuntimeGenerationStopped();
         var teardownAttempt = _teardownAttempt;
         Handoff.AbortRuntimeGeneration(failure);
         _ = TransitionLocalInstanceCore(ZLinkActorTerminalTransition.Destroyed, null);
-        teardownAttempt?.Closing?.TrySetResult(failure);
-        teardownAttempt?.Terminal.TrySetResult(failure);
+        teardownAttempt?.Stop(failure);
     }
 
     public void RetireMigratedActorInstance(ZLinkBackendActorRef sourceActor) =>
@@ -1576,7 +1583,8 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ZLinkActorTeardownOperation BeginOrJoinTeardownAttemptOnLane(
         ZLinkBackendActorRef nativeActor,
-        bool publishClosing = false
+        bool publishClosing = false,
+        object[]? callerTurns = null
     )
     {
         // Actor model §6.8: an absent incarnation is idempotent; a replacement
@@ -1589,12 +1597,19 @@ internal sealed class ZLinkActorRuntimeState(
                 $"Actor '{ActorId}' teardown does not match the current incarnation."
             );
         if (_teardownAttempt is { } existing)
+        {
+            if (!existing.Terminal.Task.IsCompleted)
+                existing.CallerTurns.UnionWith(callerTurns ?? []);
             return new ZLinkActorTeardownOperation(
                 existing.Terminal.Task,
                 false,
                 false,
                 existing.Closing?.Task
             );
+        }
+
+        if (publishClosing && _dispatchMailbox.IsDisposed)
+            throw RuntimeGenerationStopped();
 
         var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
         if (!closingPending)
@@ -1619,6 +1634,7 @@ internal sealed class ZLinkActorRuntimeState(
         }
 
         _teardownAttempt = new TeardownAttempt(closingPending);
+        _teardownAttempt.CallerTurns.UnionWith(callerTurns ?? []);
         return new ZLinkActorTeardownOperation(
             _teardownAttempt.Terminal.Task,
             true,
@@ -1627,23 +1643,45 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    internal void FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
+    /// <summary>Registers the rest of destroy and settles acceptance (Actor model §6.8).</summary>
+    internal Task<Exception?>? FinishClosingOnLane(
+        ZLinkActorTeardownOperation operation,
+        Exception? failure,
+        Func<ValueTask<Exception?>> teardownSteps
+    )
     {
-        EnsureCurrentTeardownAttempt(operation);
+        if (_dispatchMailbox.IsDisposed || !IsCurrentTeardownAttempt(operation))
+            return null;
         var attempt = _teardownAttempt!;
-        if (failure is null)
-        {
-            FenceTeardownExecution();
-            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
-        }
-        else
+        if (failure is not null)
         {
             _destroyPhase = ZLinkActorDestroyPhase.None;
             _teardownAttempt = null;
             attempt.Terminal.TrySetResult(failure);
+            attempt.Closing!.TrySetResult(failure);
+            return null;
         }
-        attempt.Closing!.TrySetResult(failure);
+
+        if (attempt.Closing is not null)
+        {
+            FenceTeardownExecution();
+            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
+        }
+        var teardown = BeginHandlerActivationAsyncCompletionOnLane(teardownSteps);
+        attempt.Closing?.TrySetResult(null);
+        return teardown;
     }
+
+    internal ZLinkActorTeardownOperation? FindDestroyCalledFromOnLane(object[] turns) =>
+        _teardownAttempt is { Terminal.Task.IsCompleted: false } attempt
+        && attempt.CallerTurns.Overlaps(turns)
+            ? new ZLinkActorTeardownOperation(
+                attempt.Terminal.Task,
+                false,
+                false,
+                attempt.Closing?.Task
+            )
+            : null;
 
     private void FenceTeardownExecution()
     {
@@ -1658,6 +1696,15 @@ internal sealed class ZLinkActorRuntimeState(
 
         public TaskCompletionSource<Exception?>? Closing { get; } =
             closingPending ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+
+        public void Stop(Exception failure)
+        {
+            Closing?.TrySetResult(failure);
+            Terminal.TrySetResult(failure);
+        }
+
+        /// <summary>The turns of Actor model §6.8 that started or joined this destroy.</summary>
+        public HashSet<object> CallerTurns { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     public void MarkNativeDestroyed(ZLinkActorTeardownOperation operation)
@@ -1701,12 +1748,13 @@ internal sealed class ZLinkActorRuntimeState(
         return boundSession;
     }
 
+    private bool IsCurrentTeardownAttempt(ZLinkActorTeardownOperation operation) =>
+        _teardownAttempt is { } attempt
+        && ReferenceEquals(attempt.Terminal.Task, operation.Completion);
+
     private void EnsureCurrentTeardownAttempt(ZLinkActorTeardownOperation operation)
     {
-        if (
-            _teardownAttempt is null
-            || !ReferenceEquals(_teardownAttempt.Terminal.Task, operation.Completion)
-        )
+        if (!IsCurrentTeardownAttempt(operation))
             throw new InvalidOperationException(
                 $"Actor '{ActorId}' teardown operation is no longer current."
             );
@@ -2153,15 +2201,20 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    public DispatchScope EnterDispatch()
+    /// <param name="turn">
+    /// The Actor turn that this execution belongs to, when another queue runs it. That turn ends
+    /// where it began, not with this scope.
+    /// </param>
+    public DispatchScope EnterDispatch(DispatchOwnership? turn = null)
     {
         var previousAmbient = AmbientDispatch.Value;
-        var ownership = new DispatchOwnership(this);
+        var ownership = turn ?? new DispatchOwnership(this);
         AmbientDispatch.Value = ownership;
-        return new DispatchScope(previousAmbient, ownership);
+        return new DispatchScope(previousAmbient, ownership, endsTurn: turn is null);
     }
 
-    public DispatchScope EnterDeferredJoinExecution() => EnterDispatch();
+    public DispatchScope EnterDeferredJoinExecution(DispatchOwnership? turn = null) =>
+        EnterDispatch(turn);
 
     public DispatchScope EnterForwardedDispatchExecution() => EnterDispatch();
 
@@ -2215,18 +2268,25 @@ internal sealed class ZLinkActorRuntimeState(
     {
         private readonly DispatchOwnership? _previousAmbient;
         private readonly DispatchOwnership? _ownership;
+        private readonly bool _endsTurn;
 
-        internal DispatchScope(DispatchOwnership? previousAmbient, DispatchOwnership ownership)
+        internal DispatchScope(
+            DispatchOwnership? previousAmbient,
+            DispatchOwnership ownership,
+            bool endsTurn
+        )
         {
             _previousAmbient = previousAmbient;
             _ownership = ownership;
+            _endsTurn = endsTurn;
         }
 
         public void Dispose()
         {
             if (_ownership is not null)
             {
-                _ownership.Deactivate();
+                if (_endsTurn)
+                    _ownership.Deactivate();
                 AmbientDispatch.Value = _previousAmbient;
             }
         }
