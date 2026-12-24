@@ -22,12 +22,14 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 /** Observes canonical Store records and gates only the selected provider submission. */
 final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     private static final ZLinkStoreCancellation ACTIVE = () -> false;
     private final ZLinkRedisLocationStore redis;
     private final ZLinkStoreKey actorKey;
+    private final ZLinkStoreMissingCondition isolation;
     private final boolean owner;
     private final String scenario;
     private final ActorDestroyEvents events;
@@ -44,8 +46,9 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     ActorDestroyStore(ZLinkRedisLocationStore redis, HostArgs args, EventSink sink) {
         this.redis = redis;
-        actorKey = ZLinkAuthorityKeyCodec.storeKey(
-                ZLinkAuthorityKeyCodec.actor(args.require("actor-id")));
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(args.require("actor-id"));
+        actorKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        isolation = new ZLinkStoreMissingCondition(isolationKey(authorityKey));
         owner = args.mode().equals("actor-destroy-owner");
         scenario = args.require("actor-destroy-scenario");
         events = new ActorDestroyEvents(sink, args.require("actor-destroy-run-id"));
@@ -78,6 +81,10 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     void startingCreation() {
         creating = true;
+    }
+
+    void finishedCreation() {
+        creating = false;
     }
 
     void factoryStarted() {
@@ -170,8 +177,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                 return CompletableFuture.completedFuture(result);
                             }
                             Authority authority = decode(found.value());
-                            if (!authority.generation().equals(previous.generation())
-                                    || !authority.closing()) {
+                            if (!originalClosing(authority, previous)) {
                                 return CompletableFuture.completedFuture(result);
                             }
                             if (creating && createObservedClosing.compareAndSet(false, true)) {
@@ -217,7 +223,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                         "ownerDeleteCommitted"));
                     }
                     var previous = original;
-                    if (!owner && previous != null && conditioned(request, previous.leaseKey())) {
+                    if (!owner && previous != null) {
                         return release(request, cancellation, previous);
                     }
                 }
@@ -289,14 +295,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         result -> {
                             if (result instanceof ZLinkStoreWriteApplied applied) {
                                 if (event.equals("closingCommitted")) ownerClosingCommitted = true;
-                                if (event.equals("ownerDeleteCommitted")) {
+                                if (event.equals("ownerDeleteCommitted"))
                                     ownerClosingCommitted = false;
-                                    // Another process can observe Missing before Redis's reply
-                                    // reaches us.
-                                    events.emitAt(applied.storeNow(), event);
-                                } else {
-                                    events.emit(event);
-                                }
+                                // Another process can observe the commit before Redis's reply
+                                // reaches us.
+                                events.emitAt(applied.storeNow(), event);
                             }
                             return result;
                         });
@@ -332,19 +335,31 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                 && mutation.key().equals(capacity))
                         .mapToLong(mutation -> ((ZLinkStoreAdd) mutation).delta())
                         .sum();
-        boolean policy =
+        String others =
                 request.conditions().stream()
+                        .filter(condition -> !condition.equals(isolation))
                         .flatMap(condition -> condition.keys().stream())
-                        .anyMatch(
+                        .filter(
                                 key ->
                                         !key.equals(actorKey)
                                                 && !key.equals(descriptor)
                                                 && !key.equals(capacity)
-                                                && !key.equals(authority.leaseKey()));
+                                                && !key.equals(authority.leaseKey()))
+                        .map(key -> key.value().replace("\0", "\\0"))
+                        .collect(Collectors.joining(","));
         return redis.read(actorKey, cancellation)
                 .thenCombine(redis.read(authority.leaseKey(), cancellation), ReleaseReads::new)
                 .thenCompose(
                         reads -> {
+                            // Only a Delete submitted while the row is still the original Closing
+                            // is a release.
+                            if (!(reads.authority() instanceof ZLinkStoreReadFound found)) {
+                                return writeBackend(request, cancellation);
+                            }
+                            var current = decode(found.value());
+                            if (!originalClosing(current, authority)) {
+                                return writeBackend(request, cancellation);
+                            }
                             boolean invalidLease =
                                     conditioned(request, authority.leaseKey())
                                             && !leaseState(authority, reads.lease())
@@ -352,9 +367,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                             // Entry membership is carried by the exact Closing authority that is
                             // deleted.
                             boolean membership =
-                                    reads.authority() instanceof ZLinkStoreReadFound found
-                                            && found.value().version().value().equals(version)
-                                            && entryClosing(found.value(), authority);
+                                    found.value().version().value().equals(version)
+                                            && current.payload().spotKind().equals("entry");
                             if (scenario.equals("f") && invalidLease)
                                 events.emit("callerObservedClosingForRelease");
                             return writeBackend(request, cancellation)
@@ -384,19 +398,32 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                             membership,
                                                             "capacityDelta",
                                                             delta,
-                                                            "relocationPolicyCondition",
-                                                            policy);
+                                                            "isolationCondition",
+                                                            request.conditions()
+                                                                    .contains(isolation),
+                                                            "otherConditions",
+                                                            others);
                                                 }
                                                 return result;
                                             });
                         });
     }
 
-    private static boolean entryClosing(ZLinkStoreValue value, Authority original) {
-        Authority current = decode(value);
-        return current.closing()
-                && current.generation().equals(original.generation())
-                && current.payload().spotKind().equals("entry");
+    private static boolean originalClosing(Authority current, Authority original) {
+        return current.closing() && current.generation().equals(original.generation());
+    }
+
+    private static ZLinkStoreKey isolationKey(String authority) {
+        try {
+            var factory =
+                    Class.forName(
+                                    "systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityIsolation")
+                            .getDeclaredMethod("markerKey", String.class);
+            factory.setAccessible(true);
+            return (ZLinkStoreKey) factory.invoke(null, authority);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("cannot create the isolation marker key", failure);
+        }
     }
 
     private record ReleaseReads(ZLinkStoreReadResult authority, ZLinkStoreReadResult lease) {}

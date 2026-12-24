@@ -20,6 +20,11 @@ struct provider_location_repository_test_access_t
         return provider_location_repository_t::key_aggregate (suffix);
     }
 
+    static store_key_t isolation_key (const store_key_t &authority)
+    {
+        return provider_location_repository_t::isolation_key (authority);
+    }
+
     static authority_snapshot_t decode_authority (provider_location_repository_t &repository,
                                                   const store_key_t &key,
                                                   const store_found_t &row)
