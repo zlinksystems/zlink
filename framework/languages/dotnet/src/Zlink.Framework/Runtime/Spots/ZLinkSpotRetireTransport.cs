@@ -2820,15 +2820,31 @@ internal sealed record TargetStage(
     {
         if (_authorityPublication is not null)
             return;
-        _authorityPublication = publication.ToFrozenDictionary();
-        foreach (var actor in ActorStates)
-        {
-            var authority = GetPublishedActorAuthority(actor.RuntimeActorId);
-            Node.Node.SetLocalActorAuthority(
-                actor.NativeActorRef!.Value,
-                authority.AuthorityOwnerGeneration
+        var published = publication.ToFrozenDictionary();
+        var actors = ActorStates
+            .Select(actor =>
+            {
+                var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.RuntimeActorId.Value);
+                return published.TryGetValue(key, out var authority)
+                    ? (State: actor, Ref: actor.NativeActorRef!.Value, Authority: authority)
+                    : throw new ZLinkRelocationDataLostException(
+                        "Published target authority is missing from its inventory."
+                    );
+            })
+            .ToArray();
+        // The local authority admits new binds, so the binding that relocated is committed first.
+        foreach (var actor in actors)
+            actor.State.MarkRelocationSessionAuthorityCommitted(
+                Envelope.AggregateId.ToString("N"),
+                actor.Ref,
+                actor.Authority.AuthorityOwnerGeneration,
+                ZLinkMeshName.FromBoundary(TargetMeshName, nameof(TargetMeshName)),
+                TargetNodeLifecycleGeneration,
+                TargetOwnerLeaseGeneration
             );
-        }
+        _authorityPublication = published;
+        foreach (var actor in actors)
+            Node.Node.SetLocalActorAuthority(actor.Ref, actor.Authority.AuthorityOwnerGeneration);
     }
 
     internal ZLinkAuthoritySnapshot GetPublishedActorAuthority(ZLinkActorId actorId) =>

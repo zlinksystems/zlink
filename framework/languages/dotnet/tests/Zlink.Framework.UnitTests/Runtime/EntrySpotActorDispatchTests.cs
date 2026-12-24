@@ -4031,9 +4031,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 CancellationToken.None
             );
 
-            Assert.True(
-                runtime.TryGetActorBoundSessionForOutbound(actorRef.ActorId, out var bound)
-            );
+            Assert.True(runtime.TryGetActorBoundSession(actorRef.ActorId, out var bound));
             Assert.Equal(authorityGeneration, bound.AuthorityOwnerGeneration);
             Assert.Equal(51UL, bound.OwnerLeaseGeneration);
         }
@@ -17250,6 +17248,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             return spot;
         }
 
+        public Action<ZLinkBackendActorRef, ulong>? OnSetLocalActorAuthority { get; set; }
+
         public void SetLocalActorAuthority(
             ZLinkBackendActorRef actor,
             ulong authorityOwnerGeneration
@@ -17261,6 +17261,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 authorityOwnerGeneration,
                 current.Lease == 0 ? LocalOwnerLeaseGeneration : current.Lease
             );
+            OnSetLocalActorAuthority?.Invoke(actor, authorityOwnerGeneration);
         }
 
         public void SetLocalActorAuthorityFence(
