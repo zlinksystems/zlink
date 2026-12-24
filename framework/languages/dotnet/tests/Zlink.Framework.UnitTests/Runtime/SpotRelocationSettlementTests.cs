@@ -81,7 +81,8 @@ public sealed class SpotRelocationSettlementTests
     {
         await using var move = new Move(SpotKind.SpotWide, TargetWrite.Prepare)
         {
-            Deadline = TimeSpan.FromSeconds(5),
+            // Real time also runs while the test prepares the move.
+            Deadline = TimeSpan.FromSeconds(12),
         };
         await move.StartAsync();
         await move.WaitForTargetWriteAsync();
