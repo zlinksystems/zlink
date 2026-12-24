@@ -308,7 +308,7 @@ local·remote bounded resource의 오류 선택은 [Framework 오류 모델 §5]
 |---|---|
 | handler가 자기 Actor에 public request를 보내고 결과를 기다린다 | 금지. `Yield` 뒤에도 Actor queue claim을 유지하므로 제출 전에 `InvalidOperation` |
 | handler가 현재 turn을 유지하는 terminal로 자기 Spot이나 같은 gate가 필요한 대상을 기다린다 | 금지. 제출 전에 `InvalidOperation` |
-| Spot turn이 다른 gate를 쓰는 대상을 기다리고, 그 대상이 다시 이 Spot gate가 필요한 결과를 기다린다(예: Entry Spot handler가 Actor를 기다리고, 그 Actor가 같은 Entry Spot에 Actor를 만들며 기다린다) | 거부하지 않는다. 어느 호출도 자기가 쥔 gate를 직접 기다리지 않으므로 제출 전에 알 수 없다. 둘 가운데 이른 기한이 `DeadlineExceeded`로 끝낸다 |
+| handler가 현재 turn을 유지하는 terminal로 다른 gate를 쓰는 대상을 기다리고, 그 대상이 다시 이 Spot gate가 필요한 결과를 기다린다(예: Entry Spot handler가 Actor를 기다리고, 그 Actor가 같은 Entry Spot에 Actor를 만들며 기다린다) | 거부하지 않는다. 어느 호출도 자기가 쥔 gate를 직접 기다리지 않으므로 제출 전에 알 수 없다. 둘 가운데 이른 기한이 `DeadlineExceeded`로 끝낸다 |
 | 허용된 `SpotWide`·Instance 문맥에서 request 또는 Actor·Spot create/get-or-create를 `Yield`로 기다린다 | 허용. Shared gate를 반납하고 완료 뒤 queue 뒤의 새 turn에서 재개한다 |
 | runtime이 handler를 실행하려고 내부적으로 실행 문맥을 합성한다 | 허용. 새 작업의 제출이 아니다 |
 | handler가 결과를 기다리지 않고 자기 대상에 작업을 제출한다 | 허용. 대기열 뒤에 추가한다 |
