@@ -970,7 +970,8 @@ internal sealed class EntryRelocationSourceHostedService(
     IZLinkFrameworkRuntime runtime,
     TestHostEventSink sink,
     string actorId,
-    int payloadBytes
+    int payloadBytes,
+    bool relocate = true
 ) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -995,6 +996,8 @@ internal sealed class EntryRelocationSourceHostedService(
             _ => "none",
         };
         sink.Append($"entry-spot-owner-before|node={ownerBefore}");
+        if (!relocate)
+            return;
 
         // No manual PeerConnections.Connect anywhere in this mode means no
         // readiness signal to wait on before relocating -- give automatic

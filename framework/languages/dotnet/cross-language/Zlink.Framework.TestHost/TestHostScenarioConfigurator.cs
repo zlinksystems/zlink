@@ -44,6 +44,9 @@ internal static class TestHostScenarioConfigurator
             case "entry-spot-source":
                 ConfigureEntryRelocation(services, options, isSource: true);
                 return;
+            case "actor-reply-owner":
+                ConfigureEntryRelocation(services, options, isSource: true);
+                return;
             case "entry-spot-target":
                 ConfigureEntryRelocation(services, options, isSource: false);
                 return;
@@ -324,6 +327,8 @@ internal static class TestHostScenarioConfigurator
                     o.KeyPrefix = $"{keyPrefix}:relocation";
                 })
             );
+            if (options.Mode == "actor-reply-owner")
+                framework.ConfigureStreamCompression().UseLz4();
 
             var meshName =
                 options.MeshName
@@ -367,7 +372,8 @@ internal static class TestHostScenarioConfigurator
                 provider.GetRequiredService<IZLinkFrameworkRuntime>(),
                 provider.GetRequiredService<TestHostEventSink>(),
                 options.ActorId ?? "cross-lang-relocation-actor",
-                options.PayloadBytes ?? 100000
+                options.PayloadBytes ?? 100000,
+                relocate: options.Mode != "actor-reply-owner"
             ));
         }
         else
