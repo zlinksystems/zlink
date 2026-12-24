@@ -68,7 +68,6 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
@@ -5250,7 +5249,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     public void setInstanceSpotActivationValidator(
             java.util.function.Function<
                             systems.zlink.framework.runtime.internal.service
-                                    .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope,
+                                    .ZLinkInstanceActivationRequest,
                             CompletionStage<ZLinkAuthorityReadResult>>
                     validator) {
         ((ZLinkJavaRawSpotNode) spotNode()).setInstanceSpotActivationValidator(validator);
@@ -5270,58 +5269,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public void forgetInstanceIntent(ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
         ((ZLinkJavaRawSpotNode) spotNode()).forgetInstanceSpotAuthority(route);
-    }
-
-    @Override
-    public CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
-        return ((ZLinkJavaRawSpotNode) spotNode())
-                .instanceActivationRecoveryCompleted(route, committed, failure);
-    }
-
-    @Override
-    public CompletionStage<Void> recoverInstanceActivation(
-            systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec
-                            .RecoveryEnvelope
-                    envelope,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
-        ZLinkFlowContext.State activationFlow = null;
-        ZLinkDispatchErrorReporter flowReporter = dispatchErrorReporter;
-        if (!envelope.request() && flowReporter != null && flowReporter.flow().captureEnabled()) {
-            var parts =
-                    ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(
-                            ZLinkRouteMeshApplicationWire.application(
-                                    envelope.payloadDescriptor(),
-                                    envelope.payload().asReadOnlyByteBuffer()));
-            try {
-                activationFlow = captureInstanceActivationFlow(parts);
-            } finally {
-                parts.forEach(Message::close);
-            }
-        }
-        var capturedFlow = activationFlow;
-        CompletionStage<Void> recovery =
-                ((ZLinkJavaRawSpotNode) spotNode()).recoverInstanceSpot(envelope, route);
-        ZLinkDispatchErrorReporter reporter = dispatchErrorReporter;
-        if ((!envelope.request() && !ZLinkRuntimeMetrics.enabled())
-                && (reporter == null || !reporter.errorsEnabled())) return recovery;
-        return recovery.whenComplete(
-                (ignored, failure) -> {
-                    if (failure != null) {
-                        recordInstanceActivationFailure(
-                                envelope.targetSpotId(),
-                                envelope.sourceNodeRid(),
-                                failure,
-                                envelope.request(),
-                                envelope.replyRouteId(),
-                                envelope.request()
-                                        ? ZLinkDispatchErrorAction.FAIL_CALLER
-                                        : ZLinkDispatchErrorAction.DROP,
-                                capturedFlow);
-                    }
-                });
     }
 
     private void completeUserSpotCreate(
@@ -7675,12 +7622,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         var recovery =
                 header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold
-                        ? ZLinkJavaRawSpotNode.recoveryEnvelope(
-                                header,
-                                cold,
-                                metadata,
-                                descriptor,
-                                ByteString.copyFrom(inbound.payloadBuffer()))
+                        ? ZLinkJavaRawSpotNode.activationRequest(header, cold)
                         : null;
         admitInstanceSpot(
                 inbound, header, metadata, messages, contentType, recovery, activationFlow);
@@ -7789,8 +7731,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             MetadataFrame metadata,
             List<Message> messages,
             String contentType,
-            systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec
-                            .RecoveryEnvelope
+            systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest
                     recovery,
             ZLinkFlowContext.State activationFlow) {
         ZLinkTerminalWinner terminal = new ZLinkTerminalWinner();

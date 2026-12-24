@@ -624,7 +624,7 @@ final class ZLinkSerialExecutionQueueTest {
                         ignored -> CompletableFuture.completedFuture(null),
                         () -> false,
                         ignored -> false);
-        var original = new IllegalStateException("durable recovery failed");
+        var original = new IllegalStateException("Ready publication failed");
         try {
             var failed =
                     queue.completeActivationPreparation(
@@ -681,7 +681,7 @@ final class ZLinkSerialExecutionQueueTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void activationFirstRecordRunsBeforePendingTimerAndCloseWaitsForRecovery(boolean shared)
+    void activationFirstRecordRunsBeforePendingTimerAndCloseWaitsForItsTerminal(boolean shared)
             throws Exception {
         CountingExecutor executor = new CountingExecutor();
         var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
@@ -732,7 +732,7 @@ final class ZLinkSerialExecutionQueueTest {
             assertEquals(
                     List.of("first"),
                     events,
-                    "handler terminal alone must not open recovery admission");
+                    "the gate opens after the first terminal is acknowledged");
             assertFalse(close.toCompletableFuture().isDone());
             var completed =
                     queue.completeActivationPreparation(

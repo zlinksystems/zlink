@@ -1580,8 +1580,8 @@ public final class ZLinkSerialExecutionQueue {
                                 }
                                 return null;
                             })
-                    // The callback keeps its turn; publication and durable recovery are
-                    // infrastructure waits within the same lifecycle item (execution gate §7).
+                    // Ready publication and the first terminal share this lifecycle item (execution
+                    // gate §7).
                     .thenCompose(ignored -> yieldCurrent(continuation))
                     .thenCompose(
                             operation -> {

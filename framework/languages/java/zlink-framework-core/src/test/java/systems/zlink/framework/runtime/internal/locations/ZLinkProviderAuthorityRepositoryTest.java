@@ -607,10 +607,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                                     ? new byte[0]
                                     : new byte[1],
-                            kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                    ? new ZLinkObjectReservationRequest.InstanceActivationContent(
-                                            "inline:test", new byte[32], 1)
-                                    : null,
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             1,
                             owner,
@@ -2087,7 +2083,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
-    void startupReleasesPreviousLifecycleBeforeDeletingRecoveryRoot() throws Exception {
+    void startupReleasesPreviousLifecycleWithoutRelocationStore() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
@@ -2127,9 +2123,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                         key,
                                                         "room",
-                                                        "startup-root",
-                                                        new byte[32],
-                                                        4,
+                                                        new byte[0],
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 descriptor.meshName(),
                                                                 descriptor.rid()),
@@ -2145,12 +2139,47 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         .toCompletableFuture()
                                         .get())
                         .reservation();
+        var authorityKey = ZLinkAuthorityKeyCodec.storeKey(key);
+        var stored =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(authorityKey, () -> false).toCompletableFuture().join());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var record =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        mapper.readTree(stored.value().bytes());
+        var pending =
+                (com.fasterxml.jackson.databind.node.ObjectNode) record.path("pendingCreation");
+        assertEquals(1, pending.size());
+        assertTrue(pending.path("reservationId").isTextual());
+        assertEquals(
+                assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                repository.read(key, () -> false).toCompletableFuture().join())
+                        .pendingCreation()
+                        .orElseThrow()
+                        .reservationId(),
+                pending.path("reservationId").textValue());
+        for (var field :
+                List.of(
+                        "requestContentReference",
+                        "requestSha256",
+                        "requestEncodedSize",
+                        "other")) {
+            var legacy = record.deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode) legacy.path("pendingCreation"))
+                    .put(field, "legacy");
+            assertThrows(
+                    IllegalStateException.class,
+                    () ->
+                            ZLinkProviderAuthorityRepository.decode(
+                                    mapper.writeValueAsBytes(legacy)));
+        }
         descriptors.removeMeshNode(reserved.targetDescriptor(), owner).toCompletableFuture().get();
         descriptors
                 .updateMeshNode(startupDescriptor(owner, 2), ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
-        var rootExists = new java.util.concurrent.atomic.AtomicBoolean(true);
         var node =
                 (systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode)
                         java.lang.reflect.Proxy.newProxyInstance(
@@ -2168,50 +2197,24 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                             "Unexpected startup mesh operation: "
                                                                     + method.getName());
                                         });
-        var roots =
-                (ZLinkRelocationStore)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                getClass().getClassLoader(),
-                                new Class<?>[] {ZLinkRelocationStore.class},
-                                (proxy, method, args) -> {
-                                    assertEquals("delete", method.getName());
-                                    assertEquals("startup-root", args[0]);
-                                    assertInstanceOf(
-                                            ZLinkAuthorityMissing.class,
-                                            repository
-                                                    .read(key, () -> false)
-                                                    .toCompletableFuture()
-                                                    .get());
-                                    var row =
-                                            (ZLinkStoreReadFound)
-                                                    provider.read(
-                                                                    new ZLinkStoreKey(
-                                                                            "zlink:v12:capacity\0game\0"
-                                                                                    + descriptor
-                                                                                            .rid()
-                                                                                            .toHex()
-                                                                                    + "\0spots\0pending"),
-                                                                    () -> false)
-                                                            .toCompletableFuture()
-                                                            .get();
-                                    assertEquals(
-                                            "0",
-                                            new String(
-                                                    row.value().bytes(),
-                                                    java.nio.charset.StandardCharsets.UTF_8));
-                                    assertTrue(rootExists.compareAndSet(true, false));
-                                    return CompletableFuture.completedFuture(
-                                            ZLinkRelocationDeleteResult.DELETED);
-                                });
-        {
-            var runtime =
-                    new systems.zlink.framework.runtime.locations
-                            .ZLinkInstanceActivationStartupRecovery(
-                            repository, roots, Map.of("game", node));
-            assertTrue(rootExists.get());
-            runtime.start().toCompletableFuture().get();
-            assertFalse(rootExists.get());
-        }
+        var runtime =
+                new systems.zlink.framework.runtime.locations.ZLinkEndedInstanceCreationCleanup(
+                        repository, Map.of("game", node));
+        runtime.start().toCompletableFuture().get();
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                repository.read(key, () -> false).toCompletableFuture().get());
+        var row =
+                (ZLinkStoreReadFound)
+                        provider.read(
+                                        new ZLinkStoreKey(
+                                                "zlink:v12:capacity\0game\0"
+                                                        + descriptor.rid().toHex()
+                                                        + "\0spots\0pending"),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get();
+        assertEquals("0", new String(row.value().bytes(), java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static ZLinkMeshNodeDescriptor startupDescriptor(
@@ -5860,15 +5863,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                                                 .INSTANCE_SPOT
                                                                 ? new byte[0]
                                                                 : new byte[4],
-                                                        kind
-                                                                        == ZLinkPlacementObjectKind
-                                                                                .INSTANCE_SPOT
-                                                                ? new ZLinkObjectReservationRequest
-                                                                        .InstanceActivationContent(
-                                                                        "test-root",
-                                                                        new byte[32],
-                                                                        4)
-                                                                : null,
                                                         sourceDescriptor,
                                                         source.lifecycleGeneration(),
                                                         sourceOwner,

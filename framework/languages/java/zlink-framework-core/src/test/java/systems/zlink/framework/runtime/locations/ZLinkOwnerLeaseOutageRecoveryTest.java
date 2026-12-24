@@ -26,7 +26,6 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -248,35 +247,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    /** Location runtime §10: the Store applied the end of the first message, its reply was lost. */
+    /** No completion write follows Ready, even when the first application operation replies. */
     @Test
-    void instanceSpotSurvivesALostReplyToTheEndOfItsFirstMessage() throws Exception {
+    void firstInstanceOperationDoesNotWriteCompletionToTheLocationStore() throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            var lost = new AtomicInteger();
+            var writes = new AtomicInteger();
             f.calls =
-                    (host, method, arguments, call) ->
-                            !method.equals("compareExchange") || lost.get() > 0
-                                    ? call.get()
-                                    : call.get()
-                                            .thenApply(
-                                                    result -> {
-                                                        if (result
-                                                                        instanceof
-                                                                        ZLinkAuthorityStored stored
-                                                                && stored.snapshot(
-                                                                                (String)
-                                                                                        arguments[
-                                                                                                0])
-                                                                        .steadyReady()) {
-                                                            lost.incrementAndGet();
-                                                            throw new IllegalStateException(
-                                                                    "reply lost");
-                                                        }
-                                                        return result;
-                                                    });
+                    (host, method, arguments, call) -> {
+                        if (method.equals("compareExchange")
+                                && RetainedHost.key(RetainedHost.INSTANCE).equals(arguments[0])) {
+                            writes.incrementAndGet();
+                        }
+                        return call.get();
+                    };
             Reply first = f.probe(RetainedHost.INSTANCE);
             assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
-            assertEquals(1, lost.get());
+            assertEquals(0, writes.get());
         }
     }
 
@@ -368,21 +354,6 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             Reply next = get(f.start(id));
             assertEquals(1, next.handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
-        }
-    }
-
-    /** The first message is complete once the authority says so; its stored copy only expires. */
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void instanceSpotNeedsNoAnswerToTheDeleteOfItsFirstMessage(boolean refused) throws Exception {
-        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            f.payloadDelete =
-                    refused
-                            ? CompletableFuture.failedFuture(
-                                    new IllegalStateException("delete refused"))
-                            : new CompletableFuture<>();
-            Reply first = f.probe(RetainedHost.INSTANCE);
-            assertEquals(first.next(), f.probe(RetainedHost.INSTANCE));
         }
     }
 
@@ -670,29 +641,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final ZLinkLocationRuntime locations;
         final ZLinkFrameworkRuntime host;
         volatile StoreCalls calls = PASS;
-        volatile CompletableFuture<?> payloadDelete;
 
         RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
                 throws Exception {
             provider = new ZLinkProviderLocationRepository(backing, now::get, MARGIN);
             store = new LeaseStore(provider);
-            var payloads = new InMemoryRelocationStore();
-            var options =
-                    outageOptions(
-                            backing,
-                            (systems.zlink.framework.locationprovider.ZLinkRelocationStore)
-                                    Proxy.newProxyInstance(
-                                            ZLinkLocationRepository.class.getClassLoader(),
-                                            new Class<?>[] {
-                                                systems.zlink.framework.locationprovider
-                                                        .ZLinkRelocationStore.class
-                                            },
-                                            (proxy, method, arguments) ->
-                                                    payloadDelete != null
-                                                                    && method.getName()
-                                                                            .equals("delete")
-                                                            ? payloadDelete
-                                                            : invoke(payloads, method, arguments)));
+            var options = outageOptions(backing);
             var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
             if (peer != null) mesh.peerConnections().connect(peer);
             var objects = mesh.objects().server();
@@ -914,8 +868,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         ready.ownerLeaseGeneration(),
                                         spot.meshName(),
                                         spot.nodeRid(),
-                                        spot.nodeGeneration(),
-                                        java.util.Optional.empty());
+                                        spot.nodeGeneration());
             }
             // Written past this host, so no writer reports it to the record.
             assertInstanceOf(
@@ -970,8 +923,6 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 lost.addSuppressed(new IllegalStateException(describe(id)));
                 throw lost;
             }
-            // The first message of an Instance Spot is completed in the Store after its reply.
-            if (id.equals(INSTANCE)) awaitSteady(id);
             return reply;
         }
 
@@ -1487,15 +1438,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     private static DefaultZLinkFrameworkOptions outageOptions(ZLinkInMemoryLocationStore backing) {
-        return outageOptions(backing, new InMemoryRelocationStore());
-    }
-
-    private static DefaultZLinkFrameworkOptions outageOptions(
-            ZLinkInMemoryLocationStore backing,
-            systems.zlink.framework.locationprovider.ZLinkRelocationStore payloads) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(backing);
-        options.addRelocationStore(payloads);
         options.configureLocations().setStoreOutageRetention(true);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         return options;

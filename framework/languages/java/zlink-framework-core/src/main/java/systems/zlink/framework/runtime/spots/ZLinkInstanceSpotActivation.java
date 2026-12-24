@@ -511,6 +511,8 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         if (start.retryIdle()) return CompletableFuture.completedFuture(false);
         // A Close requested during preparation acquires its authority fence before this turn.
         if (registeredOwnerGeneration == -1) {
+            var rejection = host.spotHostAdmissionFailure(context.spotId());
+            if (rejection != null) return CompletableFuture.failedFuture(rejection);
             context.retainClose(expectedAuthorityOwnerGeneration(), coordinator);
         }
         return run.get()

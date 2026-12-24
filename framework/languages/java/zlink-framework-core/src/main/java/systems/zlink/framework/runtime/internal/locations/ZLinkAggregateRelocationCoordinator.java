@@ -1204,8 +1204,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                         targetOwner.leaseGeneration(),
                         targetDescriptor.meshName(),
                         targetDescriptor.rid(),
-                        targetGeneration,
-                        value.activationRecoveryState());
+                        targetGeneration);
     }
 
     private CompletionStage<Prepared> prepareAuthority(

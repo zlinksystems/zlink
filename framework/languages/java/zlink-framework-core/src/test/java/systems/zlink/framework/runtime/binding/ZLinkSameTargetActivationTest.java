@@ -14,7 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDi
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -32,6 +32,102 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 final class ZLinkSameTargetActivationTest {
+    @Test
+    void duplicateDuringInitializationUsesOnlyTheSourceIncarnationAndOperation() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room", (id, generation) -> backendSpot(generation), (type, route, spot) -> ready);
+        var scheduled = new java.util.ArrayList<Integer>();
+        var released = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            var first = submitDuringActivation(registry, "a", 1, 7, 1, scheduled, released);
+            var duplicate = submitDuringActivation(registry, "a", 1, 7, 2, scheduled, released);
+            assertTrue(duplicate.toCompletableFuture().isDone());
+            assertEquals(1, released.get());
+            var next = submitDuringActivation(registry, "a", 1, 8, 3, scheduled, released);
+            var otherGeneration =
+                    submitDuringActivation(registry, "a", 2, 7, 4, scheduled, released);
+            var otherSource = submitDuringActivation(registry, "b", 1, 7, 5, scheduled, released);
+            assertTrue(scheduled.isEmpty());
+            ready.complete(null);
+            CompletableFuture.allOf(
+                            first.toCompletableFuture(),
+                            next.toCompletableFuture(),
+                            otherGeneration.toCompletableFuture(),
+                            otherSource.toCompletableFuture())
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(java.util.List.of(1, 3, 4, 5), scheduled);
+            submitDuringActivation(registry, "a", 1, 7, 6, scheduled, released)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(java.util.List.of(1, 3, 4, 5, 6), scheduled);
+            assertEquals(6, released.get());
+        } finally {
+            registry.closeAll();
+        }
+    }
+
+    private static CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> submitDuringActivation(
+            ZLinkJavaInstanceSpotRegistry registry,
+            String source,
+            long generation,
+            long operation,
+            int payload,
+            java.util.List<Integer> scheduled,
+            java.util.concurrent.atomic.AtomicInteger released) {
+        var rid = RoutingId.from(source);
+        var message =
+                new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                        new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                                route().targetNodeRid(),
+                                1,
+                                "spot",
+                                "mesh",
+                                "room",
+                                "1",
+                                Long.MAX_VALUE),
+                        true,
+                        generation,
+                        rid,
+                        null,
+                        false,
+                        1,
+                        operation,
+                        null);
+        var received =
+                new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
+                        systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
+                                .OK,
+                        java.util.Optional.of(rid),
+                        java.util.Optional.empty(),
+                        java.util.Optional.empty(),
+                        zlink.framework.service.v1.ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                        null,
+                        java.util.List.of(
+                                systems.zlink.contracts.messaging.Message.from(
+                                        new byte[] {(byte) payload})),
+                        null,
+                        released::incrementAndGet,
+                        "application/json");
+        received.retainActivationMessage(message);
+        return registry.activate(
+                "spot",
+                "room",
+                Long.MAX_VALUE,
+                () -> CompletableFuture.completedFuture(route()),
+                (spot, admission) -> {
+                    scheduled.add(payload);
+                    admission.complete(null);
+                    received.close();
+                    return CompletableFuture.completedFuture(null);
+                },
+                1L,
+                false,
+                received);
+    }
+
     @Test
     void activationMetricsFollowTheBarrierAndExcludeReadyMessages() throws Exception {
         var ready = new CompletableFuture<Void>();
@@ -72,19 +168,10 @@ final class ZLinkSameTargetActivationTest {
 
     @Test
     void coldFactoryAndHookRunOutsideIngressLane() throws Exception {
-        assertActivationRunsOutsideIngressLane(false);
-    }
-
-    @Test
-    void recoveryFactoryAndHookRunOutsideIngressLane() throws Exception {
-        assertActivationRunsOutsideIngressLane(true);
-    }
-
-    private void assertActivationRunsOutsideIngressLane(boolean recovery) throws Exception {
         var ingressThread = Thread.currentThread();
         var factoryThread = new CompletableFuture<Thread>();
         var hookThread = new CompletableFuture<Thread>();
-        var restoreThread = new CompletableFuture<Thread>();
+        var admissionThread = new CompletableFuture<Thread>();
         var lane = new ZLinkStateLane(Runnable::run);
         try (var context = Zlink.createContext();
                 var owner = new ZLinkJavaRawMeshNode(context, "activation-thread")) {
@@ -100,29 +187,20 @@ final class ZLinkSameTargetActivationTest {
                         return CompletableFuture.completedFuture(null);
                     });
             CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activation =
-                    recovery
-                            ? registry.activate(
-                                    "spot",
-                                    "room",
-                                    route(),
-                                    Long.MAX_VALUE,
-                                    (spot, admission) -> {
-                                        restoreThread.complete(Thread.currentThread());
-                                        return CompletableFuture.completedFuture(null);
-                                    })
-                            : registry.activate(
-                                    "spot",
-                                    "room",
-                                    Long.MAX_VALUE,
-                                    () -> CompletableFuture.completedFuture(route()),
-                                    (spot, admission) -> {
-                                        restoreThread.complete(Thread.currentThread());
-                                        return CompletableFuture.completedFuture(null);
-                                    });
+                    registry.activate(
+                            "spot",
+                            "room",
+                            Long.MAX_VALUE,
+                            () -> CompletableFuture.completedFuture(route()),
+                            (spot, admission) -> {
+                                admissionThread.complete(Thread.currentThread());
+                                return CompletableFuture.completedFuture(null);
+                            });
             activation.toCompletableFuture().get(2, TimeUnit.SECONDS);
             assertNotSame(ingressThread, factoryThread.join(), "factory ran on the ingress thread");
             assertNotSame(ingressThread, hookThread.join(), "hook ran on the ingress thread");
-            assertNotSame(ingressThread, restoreThread.join(), "restore ran on the ingress thread");
+            assertNotSame(
+                    ingressThread, admissionThread.join(), "admission ran on the ingress thread");
             registry.closeAll();
         }
     }
@@ -168,7 +246,7 @@ final class ZLinkSameTargetActivationTest {
 
                         @Override
                         public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-                                ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+                                ZLinkInstanceActivationRequest envelope,
                                 ZLinkAuthorityReadResult authority) {
                             assertSame(observedAuthority, authority);
                             return CompletableFuture.completedFuture(

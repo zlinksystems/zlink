@@ -5,8 +5,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.InstanceSpotActivationHandler;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.nio.charset.StandardCharsets;
@@ -99,7 +98,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst) {
+                    enqueueFirst) {
         Objects.requireNonNull(spotId, "spotId");
         Objects.requireNonNull(route, "route");
         return activate(
@@ -107,7 +106,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                 requestedType,
                 deadlineUnixMs,
                 () -> CompletableFuture.completedFuture(route),
-                restoreFirst);
+                enqueueFirst);
     }
 
     CompletionStage<Activation> activate(
@@ -116,10 +115,10 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes) {
         return activate(
-                spotId, requestedType, route, deadlineUnixMs, restoreFirst, payloadBytes, true);
+                spotId, requestedType, route, deadlineUnixMs, enqueueFirst, payloadBytes, true);
     }
 
     CompletionStage<Activation> activate(
@@ -128,7 +127,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes,
             boolean request) {
         return activate(
@@ -136,7 +135,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                 requestedType,
                 deadlineUnixMs,
                 () -> CompletableFuture.completedFuture(route),
-                restoreFirst,
+                enqueueFirst,
                 payloadBytes,
                 request);
     }
@@ -147,8 +146,8 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst) {
-        return activate(spotId, requestedType, deadlineUnixMs, authority, restoreFirst, 0L, true);
+                    enqueueFirst) {
+        return activate(spotId, requestedType, deadlineUnixMs, authority, enqueueFirst, 0L, true);
     }
 
     CompletionStage<Activation> activate(
@@ -157,10 +156,10 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes) {
         return activate(
-                spotId, requestedType, deadlineUnixMs, authority, restoreFirst, payloadBytes, true);
+                spotId, requestedType, deadlineUnixMs, authority, enqueueFirst, payloadBytes, true);
     }
 
     CompletionStage<Activation> activate(
@@ -169,9 +168,30 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes,
             boolean request) {
+        return activate(
+                spotId,
+                requestedType,
+                deadlineUnixMs,
+                authority,
+                enqueueFirst,
+                payloadBytes,
+                request,
+                null);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            long deadlineUnixMs,
+            Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    enqueueFirst,
+            long payloadBytes,
+            boolean request,
+            systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived received) {
         Objects.requireNonNull(spotId, "spotId");
         String selected = selectType(spotId, requestedType);
         String recorded = stableTypes.putIfAbsent(spotId, selected);
@@ -184,16 +204,41 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
         ActivationOperation candidate = new ActivationOperation();
         return ingressLane
-                .runAsync(() -> activations.put(spotId, candidate))
+                .runAsync(
+                        () -> {
+                            var current = activations.get(spotId);
+                            if (current == null) {
+                                candidate.first =
+                                        received == null
+                                                ? null
+                                                : received.activationMessage().orElse(null);
+                            } else {
+                                candidate.leader = current.leader;
+                                var first = candidate.leader.first;
+                                if (first != null
+                                        && received != null
+                                        && received.activationMessage()
+                                                .filter(first::sameOperation)
+                                                .isPresent()) {
+                                    return candidate;
+                                }
+                            }
+                            activations.put(spotId, candidate);
+                            return current;
+                        })
                 .thenComposeAsync(
                         current -> {
+                            if (current == candidate) {
+                                received.close();
+                                return CompletableFuture.completedFuture(null);
+                            }
                             CompletionStage<Activation> result =
                                     activateRegistered(
                                             spotId,
                                             selected,
                                             deadlineUnixMs,
                                             authority,
-                                            restoreFirst,
+                                            enqueueFirst,
                                             candidate,
                                             current,
                                             payloadBytes,
@@ -221,7 +266,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             ActivationOperation candidate,
             ActivationOperation current,
             long payloadBytes,
@@ -258,7 +303,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                         try {
                             admission =
                                     Objects.requireNonNull(
-                                            restoreFirst.apply(
+                                            enqueueFirst.apply(
                                                     value.spot(), new CompletableFuture<>()),
                                             "Instance Spot admission returned null");
                         } catch (RuntimeException | Error refusal) {
@@ -308,7 +353,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                                                                 spot,
                                                                 deadlineUnixMs,
                                                                 (activated, admission) ->
-                                                                        restoreFirst
+                                                                        enqueueFirst
                                                                                 .apply(
                                                                                         activated,
                                                                                         admission)
@@ -325,7 +370,14 @@ final class ZLinkJavaInstanceSpotRegistry {
                                                                                                         .completeExceptionally(
                                                                                                                 failure);
                                                                                         }),
-                                                                request)
+                                                                request,
+                                                                () ->
+                                                                        admitJoined(
+                                                                                spotId,
+                                                                                candidate,
+                                                                                new Activation(
+                                                                                        selected,
+                                                                                        spot)))
                                                         .whenComplete(
                                                                 (ignored, failure) -> {
                                                                     if (failure != null)
@@ -343,6 +395,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                     .admit(start)
                     .whenComplete(
                             (value, failure) -> {
+                                candidate.first = null;
                                 if (failure == null) {
                                     candidate.complete(value);
                                 } else {
@@ -350,9 +403,27 @@ final class ZLinkJavaInstanceSpotRegistry {
                                 }
                             });
         } catch (RuntimeException | Error failure) {
+            candidate.first = null;
             candidate.completeExceptionally(failure);
         }
         return observed.thenCompose(value -> firstTerminal.thenApply(ignored -> value));
+    }
+
+    /**
+     * Take the registry tail in arrival order. Each operation completes its queue submission before
+     * publishing the Spot to the next caller, independently of its handler terminal.
+     */
+    private CompletionStage<Void> admitJoined(
+            String spotId, ActivationOperation owner, Activation ready) {
+        return ingressLane
+                .runAsync(() -> activations.get(spotId))
+                .thenCompose(
+                        tail -> {
+                            owner.complete(ready);
+                            return tail == null
+                                    ? CompletableFuture.completedFuture(null)
+                                    : tail.handle((value, failure) -> (Void) null);
+                        });
     }
 
     CompletionStage<Void> admitExisting(
@@ -369,27 +440,13 @@ final class ZLinkJavaInstanceSpotRegistry {
     }
 
     CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-            ZLinkAuthorityReadResult authority) {
+            ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {
         Registration registered = factories.get(envelope.stableType());
         InstanceSpotActivationHandler hook = registered == null ? null : registered.hook();
         if (hook == null)
             return CompletableFuture.failedFuture(
                     new IllegalStateException("Instance type is not registered"));
         return hook.reserve(envelope, authority);
-    }
-
-    CompletionStage<Void> recovered(
-            String stableType,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
-        return factories.get(stableType).hook().recovered(route, committed, failure);
-    }
-
-    CompletionStage<Void> completed(
-            String stableType, ZLinkServiceM6BWireCodec.InstanceSpotMessage message) {
-        return factories.get(stableType).hook().completed(message);
     }
 
     boolean close(String spotId, long generation) {
@@ -476,6 +533,10 @@ final class ZLinkJavaInstanceSpotRegistry {
     }
 
     private static final class ActivationOperation extends CompletableFuture<Activation> {
+        // Followers replace the registry tail to preserve arrival order. They all
+        // refer to one first operation until the owner opens the queue or fails.
+        private ActivationOperation leader = this;
+        private volatile ZLinkServiceM6BWireCodec.InstanceSpotMessage first;
         final CompletableFuture<Void> terminal = new CompletableFuture<>();
     }
 
