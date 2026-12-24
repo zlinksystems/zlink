@@ -165,7 +165,7 @@ isn't added to ClientServer or RouteMesh SS.
 Core and application-job-queue profiles use the Java public
 contract's independent enums and calculations, both defaulting to `BALANCED`. Pressure thresholds
 default to pause `80` and resume `60`; pause is an integer in `1..100`, resume is an integer in
-`0..99`, and resume must be less than pause. Manual job cap, startup CPU snapshot, and pre-bind
+`0..99`, and resume must be less than pause. The manual number of jobs, startup CPU snapshot, and pre-bind
 bounds, ordering, and overflow validation also match the Java public contract.
 
 ## Kotlin Source Signature

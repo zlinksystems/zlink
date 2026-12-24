@@ -2434,14 +2434,31 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 });
     }
 
-    private void closeBackendContext() {
+    private void stopBackendContext(boolean interruptSubmissions) {
         inCapacityStateLane(
                 () -> {
-                    coreHwmBudgetSnapshot()
-                            .ifPresent(snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
+                    if (!coreHwmContextActive.get()) return null;
+                    try {
+                        coreHwmBudgetSnapshot()
+                                .ifPresent(
+                                        snapshot -> lastCoreHwmStatus = projectCoreHwm(snapshot));
+                    } catch (RuntimeException unreadable) {
+                        // The last status is an observation; the context still has to end.
+                        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                Logger.getLogger(ZLinkFrameworkRuntime.class.getName()),
+                                java.util.logging.Level.WARNING,
+                                () -> "The last Core HWM status could not be read",
+                                unreadable);
+                    }
                     coreHwmContextActive.set(false);
+                    if (interruptSubmissions) backendContext.shutdown();
                     return null;
                 });
+    }
+
+    private void closeBackendContext() {
+        stopBackendContext(false);
         applicationJobQueue.close();
         capacityMetricRegistration.close();
         applicationJobQueuePressureMetricRegistration.close();
@@ -2555,7 +2572,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (channels() != null) {
             shutdown.deferCloseStage(
                     "channel_close",
-                    () -> channels().closeAsync(hostStop.deadline().monotonicTime()));
+                    () ->
+                            channels()
+                                    .closeAsync(
+                                            hostStop.deadline().monotonicTime(),
+                                            () -> stopBackendContext(true)));
         }
         if (locationAutoConnectHost != null) {
             shutdown.deferCloseStage("auto_connect_stop", locationAutoConnectHost::stop);

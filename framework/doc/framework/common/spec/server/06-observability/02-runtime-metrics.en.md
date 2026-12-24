@@ -138,9 +138,9 @@ don't walk queues or handlers to collect metrics.
 | `zlink.host.core_hwm.accounted` | observable | `By` | `state` | Core current or epoch-peak accounted bytes, including DEALER-ROUTER reply bytes. |
 | `zlink.host.core_hwm.completion_accounted` | observable | `By` | `state` | Current or epoch-peak accounted bytes on the ROUTER-ROUTER [Completion connection](../00-foundation/02-glossary.en.md#completion-connection). Excludes DEALER-ROUTER reply bytes. |
 | `zlink.host.core_hwm.blocked_ratio` | observable | `{ppm}` | none | Blocked ratio from the Core snapshot. |
-| `zlink.host.application_job_queue.limit` | observable | `{job}` | none | Effective maximum fixed at startup. |
-| `zlink.host.application_job_queue.jobs` | observable | `{job}` | `state` | Aggregate by `reserved|queued|in_use|peak`. |
-| `zlink.host.application_job_queue.capacity_waiters` | observable | `{waiter}` | none | Current capacity waiters. |
+| `zlink.host.application_job_queue.limit` | observable | `{job}` | none | Effective maximum fixed at startup. The `PAUSED` and `RUNNING` boundaries are calculated from it; `queued` and `in_use` can exceed it. |
+| `zlink.host.application_job_queue.jobs` | observable | `{job}` | `state` | Aggregate by `reserved|queued|in_use|peak`. `queued` is the jobs that wait for a handler to start, `reserved` is the permits secured in advance, `in_use` is their sum, and `peak` is the highest `in_use`. `queued` decides the pressure state. |
+| `zlink.host.application_job_queue.capacity_waiters` | observable | `{waiter}` | none | Waiters that currently wait for a permit because of the [limit on job memory or on the combined number](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory). |
 | `zlink.host.application_job_queue.capacity_waits` | counter | `{wait}` | none | Capacity waits in the current epoch. |
 | `zlink.host.application_job_queue.capacity_wait_duration` | counter | `s` | none | Cumulative capacity-wait duration in the current epoch. |
 | `zlink.host.application_job_queue.pressure_state` | observable | `{state}` | `state` | Observes exactly one current `running` or `paused` series with value `1`. |

@@ -80,6 +80,9 @@ class relocation_ready_spot_t final : public zlink::framework::spot_t<zlink::fra
     {
         last_outcome.store (static_cast<int> (completion.outcome), std::memory_order_release);
         completion_count.fetch_add (1, std::memory_order_acq_rel);
+        if (completion.outcome == zlink::framework::spot_relocation_ready_outcome_t::relocated)
+            (restored ? target_relocated_count : source_relocated_count)
+              .fetch_add (1, std::memory_order_acq_rel);
         co_return;
     }
 
@@ -87,7 +90,11 @@ class relocation_ready_spot_t final : public zlink::framework::spot_t<zlink::fra
       readiness_entered;
     static inline std::shared_ptr<zlink::framework::task_completion_source_t<void>>
       readiness_release;
+    // Set by the relocation adapter on the instance that the target restores.
+    bool restored = false;
     static inline std::atomic_int completion_count{0};
+    static inline std::atomic_int source_relocated_count{0};
+    static inline std::atomic_int target_relocated_count{0};
     static inline std::atomic_int last_outcome{-1};
 
   private:

@@ -290,11 +290,12 @@ save, and that's the application's job.
 
 ## 6. Which Unit Memory Accounting Uses
 
-**Only one place measures memory in bytes: Core.** Core's byte HWM bounds the frame bytes a
+**Core counts the bytes not received yet.** Core's byte HWM bounds the frame bytes a
 queue holds, and when nothing reads them they accumulate and hold the sender back.
 
-**The Framework counts items only.** A host counts the jobs waiting for a handler to start,
-and applies `PAUSED` once that number reaches 80% of its limit. There is one place per host
+**The Framework counts the number and the memory of received jobs.** A host applies `PAUSED` once the
+number of jobs waiting for a handler to start reaches its threshold, and stops receiving once their
+memory reaches its limit. There is one place per host
 that counts. Execution queues, mailboxes and the worker queue have no bound of their own — a
 second bound would count the same thing twice, and the outcome would then depend on which
 layer filled first.
