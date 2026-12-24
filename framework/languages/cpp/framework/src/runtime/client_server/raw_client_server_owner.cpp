@@ -13,6 +13,7 @@
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/shutdown_linger.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
@@ -260,41 +261,25 @@ void raw_client_server_server_t::signal_activity () noexcept
 void raw_client_server_server_t::close (
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
-    auto resources =
-      _lane
-        .run_checked ([this, deadline] {
-            _receive_flow_registration.close ();
-            _mailbox.close ();
-            // Spec 03-client-server-channel.ko.md §6 step 4:
-            // Set listener linger to remaining shutdown deadline before closing
-            // (0 if no deadline or already expired) so Core flushes submitted replies.
-            if (_router && _router->valid ()) {
-                std::chrono::milliseconds linger_ms{0};
-                if (deadline) {
-                    const auto now = std::chrono::steady_clock::now ();
-                    if (*deadline > now) {
-                        const auto remaining =
-                          std::chrono::ceil<std::chrono::milliseconds> (*deadline - now);
-                        const auto max_ms =
-                          static_cast<std::int64_t> (std::numeric_limits<int>::max ());
-                        linger_ms = std::chrono::milliseconds (
-                          std::min<std::int64_t> (remaining.count (), max_ms));
-                    }
-                }
-                try {
-                    std::lock_guard lock (*_socket_mutex);
-                    if (_router && _router->valid ())
-                        _router->options ().linger (linger_ms);
-                }
-                catch (...) {
-                }
-            }
-            // _port stays published: off-lane readers (reply, receive) read it, and
-            // the port itself rejects work once closed.
-            return std::tuple{_port, std::exchange (_monitor_poller, nullptr), std::move (_monitor),
-                              std::move (_router)};
-        })
-        .get ();
+    auto resources = _lane
+                       .run_checked ([this, deadline] {
+                           _receive_flow_registration.close ();
+                           _mailbox.close ();
+                           if (_router && _router->valid ()) {
+                               try {
+                                   std::lock_guard lock (*_socket_mutex);
+                                   if (_router && _router->valid ())
+                                       apply_shutdown_linger (*_router, deadline);
+                               }
+                               catch (...) {
+                               }
+                           }
+                           // _port stays published: off-lane readers (reply, receive) read it, and
+                           // the port itself rejects work once closed.
+                           return std::tuple{_port, std::exchange (_monitor_poller, nullptr),
+                                             std::move (_monitor), std::move (_router)};
+                       })
+                       .get ();
     std::exception_ptr failure;
     try {
         std::apply (close_client_server_resources<decltype (_port), decltype (_router)>, resources);

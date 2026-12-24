@@ -562,6 +562,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                 .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
     }
 
+    /** For a caller that waits: inside a turn of this Spot the operation joins that turn. */
     CompletionStage<Void> executeLifecycle(Supplier<CompletionStage<Void>> operation) {
         if (spotQueue.isCurrent()) {
             return ZLinkHandlerStages.fromStageSupplier(operation);
@@ -572,6 +573,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return ownsDependencyTurn ? ZLinkSerialExecutionQueue.yieldCurrent(lifecycle) : lifecycle;
     }
 
+    /** Always gives the operation a turn of its own; a caller that does not wait uses this. */
     CompletionStage<Void> requestLifecycle(Supplier<CompletionStage<Void>> operation) {
         CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
                 sharedSpotGate

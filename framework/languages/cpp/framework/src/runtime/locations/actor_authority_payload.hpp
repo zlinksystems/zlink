@@ -7,7 +7,7 @@
 #include <zlink/framework/detail/crc32c.hpp>
 
 #include "runtime/actors/actor_ref_access.hpp"
-#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
+#include <service_wire_constants.hpp>
 #include <zlink/framework/contracts/spots/spot.hpp>
 
 #include <algorithm>

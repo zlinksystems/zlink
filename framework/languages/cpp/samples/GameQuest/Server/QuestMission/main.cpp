@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <syncstream>
 #include <utility>
 #include <vector>
 
@@ -120,7 +121,7 @@ class quest_event_store_t
 
         const std::string line = std::format (
           "gamequest-mission processed player={} quest={}\n", event.player_id, rule->quest_id);
-        std::cout << line;
+        std::osyncstream (std::cout) << line << std::flush;
         auto updated = replay_unlocked (event.player_id);
         _projections[event.player_id] = updated;
         return {std::move (updated),
@@ -314,14 +315,14 @@ class player_quest_spot_t : public instance_spot_t
         const auto projection = _store.projection (_player_id);
         const std::string owner_ready_line = std::format (
           "gamequest-owner ready player={} node={}\n", _player_id, _topology.mission_name);
-        std::cout << owner_ready_line;
+        std::osyncstream (std::cout) << owner_ready_line << std::flush;
         if (!projection.empty ()) {
             const std::string replayed_line = std::format (
               "gamequest-mission replayed player={} generation={} objectGeneration={}\n",
               _player_id,
               generation,
               _context.object_generation ());
-            std::cout << replayed_line;
+            std::osyncstream (std::cout) << replayed_line << std::flush;
         }
         co_return;
     }
@@ -333,7 +334,7 @@ class player_quest_spot_t : public instance_spot_t
           "gamequest-owner closing-entered player={} objectGeneration={}\n",
           _player_id,
           _context.object_generation ());
-        std::cout << line;
+        std::osyncstream (std::cout) << line << std::flush;
         co_return;
     }
 
@@ -380,7 +381,7 @@ class player_quest_spot_t : public instance_spot_t
                   "gamequest-mission reconciled player={} quest={}\n",
                   request.player_id,
                   result.reconciled_quest_id);
-                std::cout << line;
+                std::osyncstream (std::cout) << line << std::flush;
             }
             return {std::move (result.projection)};
         }

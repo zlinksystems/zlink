@@ -570,7 +570,7 @@ Spot kind를 선택하는 인자나 Instance Spot create·get-or-create overload
 
 Create·GetOrCreate 결과는 [Spot 주소 메시징](../../../03-spot-actor/06-spot-address-messaging.ko.md)과 [Object lifecycle](../../../03-spot-actor/09-object-lifecycle.ko.md)이 정한다. .NET은 `Async(...)`를 제공하고 오류를 `InvalidOperation`, `TypeMismatch`, `DeadlineExceeded`로 표현한다.
 
-Stored creation intent의 재개는 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md)이, 운영 query 한도는 [Location runtime](../../../05-location-relocation/01-location-runtime.ko.md)이 정한다.
+Cold activation을 이어 가는 범위는 [Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.ko.md)이, 운영 query 한도는 [Location runtime](../../../05-location-relocation/01-location-runtime.ko.md)이 정한다.
 
 Cold activation 실패는 [Spot 주소 메시징](../../../03-spot-actor/06-spot-address-messaging.ko.md)이 정한다.
 

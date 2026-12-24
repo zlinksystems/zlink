@@ -55,6 +55,7 @@ build target".**
 | **Cocos** | C++ connector (Axmol adapter) | **TypeScript** connector (Cocos Creator web) |
 | **Unreal** | C++ connector (plugin) | (not applicable) |
 | **Browser web client** | — | **TypeScript** connector |
+| **React Native app** (Android, iOS) | **TypeScript** connector | (not applicable) |
 | **Desktop/server application** | `.NET` / Java / C++ connector | — |
 
 **Summarized in one rule — the moment you build for web (browser/WASM),
@@ -68,6 +69,7 @@ language can open an OS socket in a browser sandbox.
 | Game engine (common) | An engine object can't be handled off the main thread | The default of dispatch mode, which decides the receive callback's execution context, is **`Manual`**. It's explicitly pumped on the main thread (§7). |
 | Game engine (C++) | Some builds have exception/coroutine disabled | The C++ connector core is **no-exception/no-coroutine**. The public header doesn't expose `<coroutine>` |
 | **Browser · WASM** | **Can't open an OS socket** (security sandbox) | **`tcp`/`tls` unusable.** Only `ws`/`wss` are used, running on top of the platform's native WebSocket API (§3.2) |
+| **React Native** (0.80 or later, Hermes) | It has no OS socket API, only the platform WebSocket. Some web standard APIs are missing or behave differently (for example `TextDecoder` and `URL`). JavaScript timers can run late while the app is in the background | Only `ws`/`wss` are used (§3.2). **The connector and the public codecs do their own UTF-8 decoding and endpoint validation and don't require a polyfill from the application.** A late timer doesn't extend a deadline. After the app returns, the existing deadlines and the heartbeat, close, and reconnect rules of §6 apply unchanged |
 | Node.js | Not the TypeScript connector's product execution environment | Only handles the server process and browser test runner |
 
 ## 3. Transport
@@ -94,14 +96,15 @@ language can open an OS socket in a browser sandbox.
 | Environment | Available Transport |
 |---|---|
 | **Browser family** (web, Cocos web, Unity WebGL, Godot Web) | **Only `ws`, `wss`** |
+| **React Native** | **Only `ws`, `wss`** |
 | Native (`.NET`/C++/Java) | `tcp`, `tls`, `ws`, `wss` |
 
-**If the browser family receives a `tcp://`/`tls://` endpoint, it
+**If the browser family or React Native receives a `tcp://`/`tls://` endpoint, it
 fails immediately with a configuration error.** It doesn't silently
 fail at runtime. This is a platform constraint, not an implementation
 constraint.
 
-In the browser family, `ws`/`wss` are implemented with the **platform's
+In the browser family and React Native, `ws`/`wss` are implemented with the **platform's
 native WebSocket API.** Since the platform performs the handshake and
 framing, the connector doesn't implement it directly.
 
@@ -110,7 +113,7 @@ transport and doesn't use the OS or system proxy settings.** Proxy
 discovery (for example Windows WPAD auto-detection) isn't guaranteed to
 finish within the connect timeout (§6.1), and it makes the connection
 path differ between machines for the same endpoint. In the browser
-family, the platform WebSocket API decides the connection path.
+family and React Native, the platform WebSocket API decides the connection path.
 
 ## 4. Wire Contract
 
@@ -960,8 +963,8 @@ The **thirteen codes above are all of them.** An implementation neither adds nor
 drops one. A per-language document owns only how the names are spelled.
 
 One exception is stated explicitly — **`TlsValidationFailed` does not occur in a
-browser runtime**, because the browser's WebSocket API does not distinguish a TLS
-failure from an ordinary connection failure. The code stays in the set and simply
+runtime that uses the platform WebSocket API** (the browser family and React Native), because
+that API does not distinguish a TLS failure from an ordinary connection failure. The code stays in the set and simply
 goes unused there. Varying the set per runtime would split the impact table above.
 
 ### 9.2 Delivery — The Receiver Must Be Able To Read The Code
@@ -1107,13 +1110,13 @@ Because the deployment form reflects that environment's constraint.
 | **Unity (native)** | **Uses the `.NET` package above as is** (no dedicated package) | NuGet |
 | **Godot C#** | **Uses the `.NET` package above as is** | NuGet |
 | Java | `systems.zlink:zlink-stream-connector` | Maven |
-| **Browser family** (web/Cocos web/Unity WebGL/Godot Web) | `@zlink-systems/stream-connector` package root | npm |
+| **Browser family** (web/Cocos web/Unity WebGL/Godot Web), **React Native** | `@zlink-systems/stream-connector` package root | npm |
 | **Unity WebGL adapter** | `@zlink-systems/stream-connector`'s browser bundle and jslib/C# interop source | `com.zlink.stream-connector.webgl` UPM source package |
 | (common) wire layer | `@zlink-systems/stream-wire` | npm |
 
 **Deployment principle:**
 
-- **The web family shares one npm package root.** Since browser/Cocos
+- **The web family and React Native share one npm package root.** Since browser/Cocos
   web/Unity WebGL/Godot Web are all a browser runtime, packages aren't
   multiplied per target.
 - **A native engine adapter is source-distributed** (Unreal plugin,

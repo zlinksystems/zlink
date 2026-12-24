@@ -338,7 +338,7 @@ while Actor membership and the local instance are valid, and cleans up
 scope and authority after completion. A standalone Actor relocation
 doesn't close the Entry Spot, so it doesn't call this callback.
 
-[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope of stored creation intent resumption and the distinction
+[Object lifecycle §3](../../../03-spot-actor/09-object-lifecycle.en.md#3-when-to-build-a-missing-object) owns the scope in which a cold activation continues and the distinction
 from steady `Ready` owner failure.
 
 If a cold Instance factory/initialize fails, a durable public `FAILED`

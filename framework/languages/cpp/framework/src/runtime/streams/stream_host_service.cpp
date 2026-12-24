@@ -622,6 +622,11 @@ stream_host_service_t::listeners_t stream_host_service_t::listener_snapshot ()
     return with_listeners ([] (const listeners_t &listeners) { return listeners; });
 }
 
+void stream_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
+{
+    with_listeners ([&] (const listeners_t &) { _shutdown_deadline = deadline; });
+}
+
 void stream_host_service_t::seal_application_dispatch () noexcept
 {
     with_listeners ([this] (const listeners_t &) { set_admission_locked (admission_t::sealed); });
@@ -727,9 +732,11 @@ void stream_host_service_t::stop_listeners (admission_t next) noexcept
         if (thread.joinable ())
             _runtime_failures->capture ([&] { thread.join (); });
     std::erase_if (_threads, [] (auto &thread) { return !thread.joinable (); });
+    const auto deadline =
+      with_listeners ([this] (const listeners_t &) { return _shutdown_deadline; });
     std::erase_if (listeners, [&] (const auto &listener) {
         const bool resources_closed =
-          _runtime_failures->capture ([&] { listener->close_core_resources (); });
+          _runtime_failures->capture ([&] { listener->close_core_resources (deadline); });
         if (_listener_statuses)
             _runtime_failures->capture (
               [&] { _listener_statuses->remove (listener_kind_t::stream, listener->name ()); });

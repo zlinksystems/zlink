@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { destroyToTerminal } = require('../helpers/actor-destroy-terminal');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkMessage,
@@ -251,7 +252,7 @@ const cases = {
     async finish({ manager }) {
       await manager.createReservedActorResult(actorId, actorType);
       const source = manager.getState(actorId);
-      await manager.completeRelocationSource(actorId, source.nativeActorRef);
+      await manager.completeRelocationSource(source);
     }
   },
   'coordinator-transferred-actor-rollback': {
@@ -271,7 +272,7 @@ const cases = {
     expected: 'NotFound',
     async finish({ manager, statefulNode }) {
       const { actor } = await manager.createReservedActorResult(actorId, actorType);
-      await manager.destroyActor(statefulNode, 'source', actor);
+      await destroyToTerminal(manager, statefulNode, 'source', actor);
     }
   },
   'current-binding-absent': {
@@ -357,8 +358,7 @@ for (const [operation, invoke] of Object.entries(operations)) {
       }
     }
     await resolveLifecycleHandler(actor, Handler);
-    const { nativeActorRef } = manager.getState(actorId);
-    const completion = manager.completeRelocationSource(actorId, nativeActorRef);
+    const completion = manager.completeRelocationSource(manager.getState(actorId));
     try {
       await disposing;
       assert.ok(await routes.route(actorId));

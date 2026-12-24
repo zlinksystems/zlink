@@ -121,7 +121,7 @@ public final class ZLinkChannelRuntime
     private final ZLinkMonitoringBackendAdapter fanoutMonitoringBackend;
     private final LongSupplier nanoTime;
     private final ZLinkDispatchErrorReporter dispatchErrors;
-    private final ZLinkChannelDispatchReporter dispatchReporter;
+    final ZLinkChannelDispatchReporter dispatchReporter;
     final ZLinkChannelMessageDispatcher messageDispatcher;
     private final ZLinkChannelRouteDispatcher routeDispatcher;
     private final Map<String, List<String>> fanoutApplicationTopics;
@@ -672,7 +672,9 @@ public final class ZLinkChannelRuntime
                         this::requestToSpotViaRouterChannel,
                         actualNanoTime,
                         sockets.operationLane());
-        this.dispatchReporter = new ZLinkChannelDispatchReporter(dispatchErrors, codecs);
+        this.dispatchReporter =
+                new ZLinkChannelDispatchReporter(
+                        dispatchErrors, codecs, callRuntime.socketSubmissions);
         this.messageDispatcher =
                 new ZLinkChannelMessageDispatcher(
                         dispatchRegistry,
@@ -941,7 +943,8 @@ public final class ZLinkChannelRuntime
             ZLinkBackendPublisherSocket publisher = sockets.publisher(channelName);
             if (publisher == null) continue;
             try (Message payload = Message.from(record.get(1))) {
-                publisher.publish(topic, List.of(payload), SendFlags.DONT_WAIT);
+                if (!callRuntime.publish(publisher, topic, List.of(payload), SendFlags.DONT_WAIT))
+                    return;
             } catch (RuntimeException failure) {
                 LOGGER.log(
                         Level.WARNING,
@@ -1338,7 +1341,7 @@ public final class ZLinkChannelRuntime
     @Override
     public void close() {
         try {
-            closeCore(null);
+            closeCore(null, null);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new CompletionException(failure);
@@ -1359,11 +1362,16 @@ public final class ZLinkChannelRuntime
 
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
+        return closeAsync(deadline, null);
+    }
+
+    /** Runs the callback if binding submissions are still pending when the deadline expires. */
+    public CompletionStage<Void> closeAsync(long deadline, Runnable onSubmissionDeadline) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
         ZLinkTeardownExecutor.execute(
                 () -> {
                     try {
-                        closeCore(deadline);
+                        closeCore(deadline, onSubmissionDeadline);
                         completion.complete(null);
                     } catch (Throwable failure) {
                         completion.completeExceptionally(failure);
@@ -1405,7 +1413,7 @@ public final class ZLinkChannelRuntime
         return dispatchRegistry.awaitQuiescence();
     }
 
-    private void closeCore(Long deadline)
+    private void closeCore(Long deadline, Runnable onSubmissionDeadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         boolean terminatedWithinDeadline = true;
         try {
@@ -1458,10 +1466,29 @@ public final class ZLinkChannelRuntime
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
-            closeSpotRouteBridges();
-            sockets.closeAll(deadline);
-            if (ownsContext) {
-                context.close();
+            // Close sockets after all submissions inside the binding have returned.
+            var submissions =
+                    callRuntime
+                            .socketSubmissions
+                            .sealAndAwaitZero(ZLinkChannelCallRuntime.SOCKET_SUBMISSIONS)
+                            .toCompletableFuture();
+            try {
+                if (onSubmissionDeadline != null) {
+                    submissions.get(
+                            Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                }
+            } catch (TimeoutException expired) {
+                onSubmissionDeadline.run();
+            } catch (InterruptedException interrupted) {
+                onSubmissionDeadline.run();
+                throw interrupted;
+            } finally {
+                submissions.join();
+                closeSpotRouteBridges();
+                sockets.closeAll(deadline);
+                if (ownsContext) {
+                    context.close();
+                }
             }
             if (!terminatedWithinDeadline) {
                 throw new TimeoutException(

@@ -329,6 +329,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     options: ZLinkActorCreateCallOptions,
     signal?: AbortSignal
   ): Promise<ZLinkActorCreateResult> {
+    this.ensureNotDestroyedInCurrentTurn(actorId, failIfExists);
     const meshName = options.meshName ?? this.options.actorMeshNameProvider?.(actorType);
     if (meshName === undefined) {
       throw createInternalFrameworkException(
@@ -506,17 +507,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   async abortRelocationActor(actorId: string): Promise<void> {
-    await this.releaseLocalActor(this.states.get(actorId), undefined, true);
+    await this.releaseLocalActor(this.states.get(actorId), true);
   }
 
-  async completeRelocationSource(
-    actorId: string,
-    sourceActorRef?: ZLinkBackendActorRef
-  ): Promise<void> {
-    const state = this.states.get(actorId);
-    if (state === undefined) return;
-    this.detachActorStateRegistration(state);
-    await this.releaseLocalActor(state, sourceActorRef);
+  async completeRelocationSource(state: ZLinkActorRuntimeState): Promise<void> {
+    if (!this.detachActorStateRegistration(state)) return;
+    await this.releaseLocalActor(state);
   }
 
   /** Commit removes current ownership; a Join profile may still own its leave callback. */
@@ -541,13 +537,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
 
   private async releaseLocalActor(
     state: ZLinkActorRuntimeState | undefined,
-    exactNativeActorRef?: ZLinkBackendActorRef,
     authorityAbsent = false
   ): Promise<void> {
     if (state === undefined) return;
     const failures: unknown[] = [];
     try {
-      this.discardNativeRelocationSource(exactNativeActorRef ?? state.nativeActorRef);
+      this.discardNativeRelocationSource(state.nativeActorRef);
     } catch (error) {
       failures.push(error);
     }
@@ -676,7 +671,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         `Actor '${state.actorId}' has a pending membership transition.`
       );
     }
-    const self = currentZLinkActorExecution()?.actorId === state.actorId;
+    const turns = this.currentDestroyTurns(state);
     const operation = state.getOrStartDestroy(entryNodeRid, (actorRef) => {
       if (state.isJoined) {
         throw createInternalFrameworkException(
@@ -714,12 +709,47 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         actor === undefined || this.options.terminateActorActivation === undefined
           ? startActorTeardown(publishClosing, teardown)
           : this.options.terminateActorActivation(actor, publishClosing, teardown);
-      if (self) {
-        this.detachedTaskRunner.runDetached('Actor terminal cleanup', () => operation.terminal);
-      }
+      // Every caller returns at `accepted` and receives its failure. Only this task
+      // reports a failure of the steps after it.
+      this.detachedTaskRunner.runDetached('Actor terminal cleanup', async () => {
+        const [accepted, terminal] = await Promise.allSettled([
+          operation.accepted,
+          operation.terminal
+        ]);
+        if (accepted.status === 'fulfilled' && terminal.status === 'rejected') {
+          throw terminal.reason;
+        }
+      });
       return operation;
     });
-    return awaitWithAbort(self ? operation.accepted : operation.terminal, signal);
+    for (const turn of turns) operation.callerTurns.add(turn);
+    return awaitWithAbort(operation.accepted, signal);
+  }
+
+  /**
+   * The turns of Actor model §6.8 that this call runs in: the Actor's own handler turn and a
+   * Spot turn of its Entry Spot. A call can run in both, and teardown waits for both.
+   */
+  private currentDestroyTurns(state: ZLinkActorRuntimeState): readonly object[] {
+    const execution = currentZLinkActorExecution();
+    const spotTurn =
+      state.actor === undefined ? undefined : this.options.currentEntrySpotTurn?.(state.actor);
+    return [execution?.actorId === state.actorId ? execution : undefined, spotTurn].filter(
+      (turn) => turn !== undefined
+    );
+  }
+
+  /** Actor model §6.5: the turn that destroyed an Actor cannot create its ActorId again. */
+  private ensureNotDestroyedInCurrentTurn(actorId: string, failIfExists: boolean): void {
+    const state = this.states.get(actorId);
+    if (state?.isDestroying !== true) return;
+    if (!state.isDestroyCalledFrom(this.currentDestroyTurns(state))) return;
+    throw createInternalFrameworkException(
+      failIfExists
+        ? ZLinkFrameworkInternalErrorKind.ActorAlreadyExists
+        : ZLinkFrameworkInternalErrorKind.InvalidOperation,
+      `Actor '${actorId}' was destroyed in this turn and can be created again after the turn ends.`
+    );
   }
 
   async getOrCreateActor(

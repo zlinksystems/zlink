@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <syncstream>
 #include <system_error>
 #include <vector>
 
@@ -141,12 +142,11 @@ class bingo_room_spot_t : public spot_t<player_actor_t>
     task_t<void>
     on_relocation_ready_completed (const spot_relocation_ready_completion_t &completion) override
     {
-        std::cout << "bingo room relocation-ready completed room=" << _context->spot_id ()
-                  << " outcome="
-                  << (completion.outcome == spot_relocation_ready_outcome_t::relocated
-                        ? "relocated"
-                        : "continued")
-                  << '\n';
+        std::osyncstream (std::cout)
+          << "bingo room relocation-ready completed room=" << _context->spot_id () << " outcome="
+          << (completion.outcome == spot_relocation_ready_outcome_t::relocated ? "relocated"
+                                                                               : "continued")
+          << '\n';
         co_return;
     }
 
@@ -259,8 +259,9 @@ class bingo_room_spot_t : public spot_t<player_actor_t>
                 send_to_players (started, actor.actor_id);
                 actor.push (started);
             }
-            std::cout << "bingo-record fetched actor=" << record.actor_id ()
-                      << " wins=" << record.wins () << " losses=" << record.losses () << std::endl;
+            std::osyncstream (std::cout)
+              << "bingo-record fetched actor=" << record.actor_id () << " wins=" << record.wins ()
+              << " losses=" << record.losses () << std::endl;
         }
         co_return;
     }
@@ -283,13 +284,15 @@ class bingo_room_spot_t : public spot_t<player_actor_t>
                                     .request (sample_names_t::api_channel, std::move (report))
                                     .yield<report_bingo_result_res_t> ();
             const auto record = co_await report_pending;
-            std::cout << "bingo-record reported actor=" << record.actor_id ()
-                      << " wins=" << record.wins () << " losses=" << record.losses () << std::endl;
+            std::osyncstream (std::cout)
+              << "bingo-record reported actor=" << record.actor_id () << " wins=" << record.wins ()
+              << " losses=" << record.losses () << std::endl;
         }
         actors.erase (actor.actor_id);
         observers.erase (actor.actor_id);
         // Membership is tracked above; the game snapshot retains the round's players.
-        std::cout << "bingo-lifecycle room-leave actor=" << actor.actor_id << std::endl;
+        std::osyncstream (std::cout)
+          << "bingo-lifecycle room-leave actor=" << actor.actor_id << std::endl;
         if (actors.empty () && observers.empty () && !_close_timer) {
             _close_timer = _context->add_timer<bingo_room_close_timer_handler_t> (
               "bingo-room-close", std::chrono::milliseconds (1));

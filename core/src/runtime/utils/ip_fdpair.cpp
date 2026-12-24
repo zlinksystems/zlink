@@ -160,6 +160,8 @@ static int make_fdpair_tcpip (zlink::fd_t *r_, zlink::fd_t *w_)
         tune_socket (*w_);
 
         *r_ = accept (listener, NULL, NULL);
+        if (*r_ != INVALID_SOCKET)
+            zlink::make_socket_noninheritable (*r_);
     }
 
     //  Send/receive large chunk to work around TCP slow start
@@ -210,10 +212,8 @@ static int make_fdpair_tcpip (zlink::fd_t *r_, zlink::fd_t *w_)
         win_assert (brc != 0);
     }
 
-    if (*r_ != INVALID_SOCKET) {
-        zlink::make_socket_noninheritable (*r_);
+    if (*r_ != INVALID_SOCKET)
         return 0;
-    }
     //  Cleanup writer if connection failed
     if (*w_ != INVALID_SOCKET) {
         rc = closesocket (*w_);
@@ -315,6 +315,7 @@ int zlink::make_fdpair (fd_t *r_, fd_t *w_)
 
     *r_ = accept (listener, NULL, NULL);
     errno_assert (*r_ != -1);
+    make_socket_noninheritable (*r_);
 
     //  Close the listener socket, we don't need it anymore.
     rc = closesocket (listener);

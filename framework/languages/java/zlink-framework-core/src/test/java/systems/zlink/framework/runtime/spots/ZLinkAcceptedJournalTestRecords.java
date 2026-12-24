@@ -11,6 +11,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.Map;
@@ -107,6 +108,62 @@ final class ZLinkAcceptedJournalTestRecords {
                 Map.of(),
                 ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts),
                 2);
+    }
+
+    /** A record of a kind no relocation target runs. */
+    static WireRecord unsupported() {
+        WireRecord publish;
+        try (Message payload = Message.from("payload")) {
+            publish = publish("events", "orders", java.util.List.of(payload));
+        }
+        return new WireRecord(
+                publish.header().toBuilder()
+                        .setBody(
+                                ServiceWireV1.FrozenRecordBody.newBuilder()
+                                        .setCase1(
+                                                ServiceWireV1.FrozenRecordBody.Case1.newBuilder()
+                                                        .setPayloadDescriptor(
+                                                                ZLinkServiceM6AWireCodec
+                                                                        .multipartDescriptor())))
+                        .build(),
+                new byte[] {1});
+    }
+
+    /** The same record with a payload its descriptor does not describe. */
+    static WireRecord undecodable(WireRecord record) {
+        return new WireRecord(record.header(), new byte[] {1});
+    }
+
+    /** A publish as another node freezes it: a subscription, no target Spot, no reply route. */
+    static WireRecord publish(String channelName, String topic, java.util.List<Message> parts) {
+        var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
+        return new WireRecord(
+                ServiceWireV1.FrozenRecord.newBuilder()
+                        .setSource(
+                                ServiceWireV1.FrozenSourceIdentity.newBuilder()
+                                        .setCase2(
+                                                ServiceWireV1.FrozenSourceIdentity.Case2
+                                                        .newBuilder()
+                                                        .setSourceNodeRid(
+                                                                com.google.protobuf.ByteString
+                                                                        .copyFrom(
+                                                                                RoutingId.from(
+                                                                                                "journal-node")
+                                                                                        .toBytes()))
+                                                        .setSourceNodeGeneration(1)
+                                                        .setSourceOwnerId("journal-owner")
+                                                        .setSourceOwnerLeaseGeneration(1)
+                                                        .setSourceSpotId("publisher-spot")))
+                        .setBody(
+                                ServiceWireV1.FrozenRecordBody.newBuilder()
+                                        .setCase7(
+                                                ServiceWireV1.FrozenRecordBody.Case7.newBuilder()
+                                                        .setChannelName(channelName)
+                                                        .setTopic(topic)
+                                                        .setPayloadDescriptor(
+                                                                payload.descriptor())))
+                        .build(),
+                payload.payload());
     }
 
     private static WireRecord spot(

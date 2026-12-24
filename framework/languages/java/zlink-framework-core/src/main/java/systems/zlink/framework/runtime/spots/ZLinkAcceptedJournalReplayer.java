@@ -3,8 +3,11 @@ package systems.zlink.framework.runtime.spots;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.TIMER_LANE_PREFIX;
 
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.List;
 import java.util.Objects;
@@ -22,6 +25,8 @@ import java.util.function.Supplier;
  */
 final class ZLinkAcceptedJournalReplayer
         implements ZLinkUserSpotAggregateStagingOwner.JournalReplayer {
+    private static final String ACTOR_LANE_PREFIX = "actor:";
+
     private final SpotDispatch spotDispatch;
     private final ActorDispatch actorDispatch;
     private final ReplyRelay replyRelay;
@@ -31,6 +36,34 @@ final class ZLinkAcceptedJournalReplayer
         this.spotDispatch = Objects.requireNonNull(spotDispatch, "spotDispatch");
         this.actorDispatch = Objects.requireNonNull(actorDispatch, "actorDispatch");
         this.replyRelay = Objects.requireNonNull(replyRelay, "replyRelay");
+    }
+
+    /**
+     * Checks a record before the target commit with the decode its replay uses, so an accepted
+     * record cannot fail to enter its lane after the commit.
+     */
+    static void requireReplayable(String laneId, WireRecord record) {
+        if (isSpotLane(laneId)) {
+            ZLinkSpotAcceptedJournal.decode(record);
+            return;
+        }
+        var actor = ZLinkActorAcceptedJournal.decode(record);
+        if (!laneId.equals(ACTOR_LANE_PREFIX + actor.actorId())) {
+            throw new IllegalArgumentException(
+                    "accepted Actor journal lane does not match ActorId");
+        }
+    }
+
+    /** Checks a relayed record, which runs on its own lane unless one Actor moves alone. */
+    static void requireRelayReplayable(
+            ZLinkCanonicalRelocationProtocol.ObjectFence unit, WireRecord record) {
+        if (unit.objectKind() == ZLinkPlacementObjectKind.ACTOR) {
+            requireReplayable(ACTOR_LANE_PREFIX + unit.objectId(), record);
+        } else if (ZLinkServiceFrozenRecordCodec.isActorRecord(record)) {
+            ZLinkActorAcceptedJournal.decode(record);
+        } else {
+            requireReplayable(SPOT_LANE, record);
+        }
     }
 
     @Override
@@ -43,16 +76,11 @@ final class ZLinkAcceptedJournalReplayer
             return complete(
                     () -> spotDispatch.dispatch(record),
                     (reply, failure) ->
-                            replyRelay.completeSpot(record, queued.sequence(), reply, failure));
+                            relaySpotOutcome(record, queued.sequence(), reply, failure));
         }
-        if (laneId.startsWith("actor:")) {
+        if (laneId.startsWith(ACTOR_LANE_PREFIX)) {
             ZLinkActorAcceptedJournal.Record record =
                     ZLinkActorAcceptedJournal.decode(queued.payload());
-            try {
-                requireActorLane(laneId, record);
-            } catch (IllegalArgumentException failure) {
-                return CompletableFuture.failedFuture(failure);
-            }
             return relayActorOutcome(
                     record,
                     queued.sequence(),
@@ -97,14 +125,12 @@ final class ZLinkAcceptedJournalReplayer
             var record = ZLinkSpotAcceptedJournal.decode(queued.payload());
             return prepareDispatch(
                     () -> spotDispatch.dispatch(record),
-                    (reply, failure) ->
-                            replyRelay.completeSpot(record, queued.sequence(), reply, failure),
+                    (reply, failure) -> relaySpotOutcome(record, queued.sequence(), reply, failure),
                     terminal,
                     observe);
         }
-        if (laneId.startsWith("actor:")) {
+        if (laneId.startsWith(ACTOR_LANE_PREFIX)) {
             var record = ZLinkActorAcceptedJournal.decode(queued.payload());
-            requireActorLane(laneId, record);
             return prepareDispatch(
                     () -> actorDispatch.dispatch(record),
                     (reply, failure) ->
@@ -154,10 +180,15 @@ final class ZLinkAcceptedJournalReplayer
         return laneId.equals(SPOT_LANE) || laneId.startsWith(TIMER_LANE_PREFIX);
     }
 
-    private static void requireActorLane(String laneId, ZLinkActorAcceptedJournal.Record record) {
-        if (!laneId.substring("actor:".length()).equals(record.actorId()))
-            throw new IllegalArgumentException(
-                    "accepted Actor journal lane does not match ActorId");
+    /** A publish has no caller, so its outcome never enters the reply path. */
+    private CompletionStage<Void> relaySpotOutcome(
+            ZLinkSpotAcceptedJournal.Record record,
+            long sequence,
+            List<byte[]> reply,
+            Throwable failure) {
+        return record.publication() != null
+                ? CompletableFuture.completedFuture(null)
+                : replyRelay.completeSpot(record, sequence, reply, failure);
     }
 
     private CompletionStage<Void> relayActorOutcome(

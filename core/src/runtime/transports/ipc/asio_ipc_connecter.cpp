@@ -7,7 +7,6 @@
 #include "engine/asio/asio_poller.hpp"
 #include "engine/asio/asio_zmp_engine.hpp"
 #include "transports/ipc/ipc_transport.hpp"
-#include "transports/asio/asio_reconnect_interval.hpp"
 #include "transports/asio/asio_socket_lifecycle.hpp"
 #include "transports/asio/asio_timer_flag.hpp"
 #include "core/address.hpp"
@@ -78,18 +77,14 @@ zlink::asio_ipc_connecter_t::asio_ipc_connecter_t (io_thread_t *io_thread_,
                                                    bool delayed_start_) :
     own_t (io_thread_, options_),
     io_object_t (io_thread_),
-    _io_context (io_thread_->get_io_context ()),
-    _socket (_io_context),
+    _socket (io_thread_->get_io_context ()),
     _addr (addr_),
     _session (session_),
     _socket_ptr (session_->get_socket ()),
     _delayed_start (delayed_start_),
     _reconnect_timer_started (false),
     _connect_timer_started (false),
-    _connecting (false),
-    _terminating (false),
-    _linger (0),
-    _current_reconnect_ivl (-1)
+    _connecting (false)
 {
     zlink_assert (_addr);
     zlink_assert (_addr->protocol == protocol_name::ipc);
@@ -106,6 +101,7 @@ zlink::asio_ipc_connecter_t::~asio_ipc_connecter_t ()
     IPC_CONNECTER_DBG ("Destructor called, this=%p", static_cast<void *> (this));
     zlink_assert (!_reconnect_timer_started);
     zlink_assert (!_connect_timer_started);
+    zlink_assert (!_connecting);
 }
 
 void zlink::asio_ipc_connecter_t::process_plug ()
@@ -123,10 +119,10 @@ void zlink::asio_ipc_connecter_t::process_term (int linger_)
     IPC_CONNECTER_DBG ("process_term called, linger=%d, connecting=%d", linger_, _connecting);
 
     prepare_asio_connecter_termination (
-      linger_, &_terminating, &_linger, &_reconnect_timer_started, &_connect_timer_started,
-      &_connecting, [this] () { cancel_timer (reconnect_timer_id); },
+      &_reconnect_timer_started, &_connect_timer_started, _connecting,
+      [this] () { cancel_timer (reconnect_timer_id); },
       [this] () { cancel_timer (connect_timer_id); }, [this] () { close (); },
-      [this] () { _io_context.poll (); });
+      [this] () { register_term_acks (1); });
 
     own_t::process_term (linger_);
 }
@@ -139,16 +135,10 @@ void zlink::asio_ipc_connecter_t::timer_event (int id_)
           id_, reconnect_timer_id, connect_timer_id, &_reconnect_timer_started,
           &_connect_timer_started, [this] () { start_connecting (); },
           [this] () {
-              if (_connecting) {
-                  _socket_ptr->report_connection_attempt (options.connection_attempt_context (),
-                                                          false, ETIMEDOUT,
-                                                          ZLINK_CONNECTION_STAGE_TRANSPORT);
-                  boost::system::error_code ec;
-                  _socket.cancel (ec);
-                  _connecting = false;
-              }
+              //  The cancelled connect's completion schedules the retry.
+              _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
+                                                      ETIMEDOUT, ZLINK_CONNECTION_STAGE_TRANSPORT);
               close ();
-              add_reconnect_timer ();
           })) {
         zlink_assert (false);
     }
@@ -180,7 +170,7 @@ void zlink::asio_ipc_connecter_t::start_connecting ()
     _endpoint = make_ipc_endpoint (*_addr->resolved.ipc_addr);
 
     boost::system::error_code ec;
-    _socket.open (_endpoint.protocol (), ec);
+    open_asio_socket (_socket, _endpoint.protocol (), ec);
     if (ec) {
         IPC_CONNECTER_DBG ("start_connecting: socket open failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
@@ -189,6 +179,7 @@ void zlink::asio_ipc_connecter_t::start_connecting ()
         return;
     }
 
+    zlink_assert (!_connecting);
     _connecting = true;
     _socket.async_connect (_endpoint,
                            [this] (const boost::system::error_code &ec) { on_connect (ec); });
@@ -201,21 +192,16 @@ void zlink::asio_ipc_connecter_t::start_connecting ()
 
 void zlink::asio_ipc_connecter_t::on_connect (const boost::system::error_code &ec)
 {
-    _connecting = false;
-    IPC_CONNECTER_DBG ("on_connect: ec=%s, terminating=%d", ec.message ().c_str (), _terminating);
+    IPC_CONNECTER_DBG ("on_connect: ec=%s, terminating=%d", ec.message ().c_str (),
+                       is_terminating ());
 
-    if (_terminating)
+    if (!complete_asio_connect (
+          is_terminating (), _socket.is_open (), &_connecting, &_connect_timer_started,
+          [this] () { cancel_timer (connect_timer_id); }, [this] () { add_reconnect_timer (); },
+          [this] () { unregister_term_ack (); }))
         return;
 
-    cancel_asio_timer_if_started (&_connect_timer_started,
-                                  [this] () { cancel_timer (connect_timer_id); });
-
     if (ec) {
-        if (ec == boost::asio::error::operation_aborted) {
-            IPC_CONNECTER_DBG ("on_connect: operation aborted");
-            return;
-        }
-
         IPC_CONNECTER_DBG ("on_connect: connection failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
                                                 ec.value (), ZLINK_CONNECTION_STAGE_TRANSPORT);
@@ -245,17 +231,12 @@ void zlink::asio_ipc_connecter_t::add_connect_timer ()
 
 void zlink::asio_ipc_connecter_t::add_reconnect_timer ()
 {
-    const int interval = options.reconnect_ivl > 0 ? get_new_reconnect_ivl () : 0;
+    const int interval = options.reconnect_ivl > 0 ? _session->next_reconnect_ivl () : 0;
     start_asio_timer_if_positive (interval, &_reconnect_timer_started, [this] (int interval) {
         IPC_CONNECTER_DBG ("add_reconnect_timer: interval=%d", interval);
         add_timer (interval, reconnect_timer_id);
         _socket_ptr->event_connect_retried (_attempt_endpoint_pair, interval);
     });
-}
-
-int zlink::asio_ipc_connecter_t::get_new_reconnect_ivl ()
-{
-    return next_asio_reconnect_interval (options, &_current_reconnect_ivl);
 }
 
 void zlink::asio_ipc_connecter_t::create_engine (fd_t fd_, const std::string &local_address_)
