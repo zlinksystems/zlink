@@ -262,7 +262,7 @@ void room_spot_t::configure() {
 | Logical Multicast 구독 이벤트 | `spot_handler_registry_t::add_subscribe<Method>(channel_name, topic)` |
 | User Spot의 member Actor 앞 one-way packet | `spot_handler_registry_t::add_actor_send<Method>(packet_name = {})` |
 | User Spot의 member Actor 앞 request | `spot_handler_registry_t::add_actor_request<Method>(packet_name = {})` |
-| Instance Spot 앞 packet | `instance_spot_handler_registry_t::add_handler<Method>(packet_name = {})` |
+| Instance Spot 앞 packet | `spot_handler_registry_t::add_handler<Method>(packet_name = {})` |
 
 `Method`는 non-type template parameter로 넘기는 member function pointer다(`&room_spot_t::start_game`
 형태). C++에는 assembly reflection이 없으므로 handler class를 별도로 만들지 않고 Spot의 member

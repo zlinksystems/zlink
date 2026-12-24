@@ -1,11 +1,13 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import * as profile from '@zlink-systems/stream-wire/internal/json';
+import { frameworkProtobufMessageTypes } from './protobuf-payload-codec';
 
 export const FRAMEWORK_JSON_V1_PROFILE = profile.FRAMEWORK_JSON_V1_PROFILE;
 export const stringifyFrameworkJsonV1 = profile.createFrameworkJsonV1Stringifier(
   encodeNodeBase64,
-  types
+  types,
+  frameworkProtobufMessageTypes
 );
 
 function encodeNodeBase64(bytes: Uint8Array): string {
