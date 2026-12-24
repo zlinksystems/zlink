@@ -1,19 +1,11 @@
 name: Framework C++ Verify
 
-# TEMPORARY BRANCH ONLY - do not merge. On this branch the file times rebuilding Framework C++ on
-# Windows after a small edit (.github/win-timing/measure.py). It runs no test and saves no cache.
-# It keeps the name of the verification workflow because a new workflow cannot be dispatched before
-# it exists on main.
+# TEMPORARY BRANCH ONLY - do not merge. On this branch the file measures what reading the headers
+# costs in the Windows compiles of Framework C++ (.github/win-timing/headers.py). It runs no test and
+# saves no cache. It keeps the name of the verification workflow because a new workflow cannot be
+# dispatched before it exists on main.
 on:
   workflow_dispatch:
-    inputs:
-      jobs:
-        description: >-
-          JSON list of the jobs to run. A - MSBuild + sccache, B - MSBuild, B-header - MSBuild after
-          a header edit, C - Ninja + sccache.
-        required: false
-        type: string
-        default: '["A", "B", "B-header", "C"]'
 
 permissions:
   contents: read
@@ -24,22 +16,12 @@ concurrency:
 
 jobs:
   measure:
-    name: ${{ matrix.job }}
+    name: header-cost
     runs-on: windows-2022
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        job: ${{ fromJSON(inputs.jobs) }}
+    timeout-minutes: 240
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
-      SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
-      SCCACHE_CACHE_SIZE: 2G
-      SCCACHE_GHA_ENABLED: "false"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      # The server must outlive the minutes in which only links run.
-      SCCACHE_IDLE_TIMEOUT: "0"
       BUILD_PARALLEL: "4"
     steps:
       - name: Note the start time
@@ -118,65 +100,30 @@ jobs:
         shell: pwsh
         run: .\scripts\local-package\cpp\build-windows.ps1 -CorePrefix $env:ZLINK_CORE_PACKAGE_PREFIX
 
-      # The same key roots as on main, so that job A finds the compiler outputs main saved.
-      - name: Strip versioned package roots and the checkout root from sccache keys
-        shell: pwsh
-        run: |
-          $roots = @($env:GITHUB_WORKSPACE, $env:ZLINK_CORE_PACKAGE_PREFIX) +
-            @(Get-ChildItem -Directory "$env:ZLINK_LOCAL_PACKAGE_ROOT/install/*/*" | ForEach-Object FullName)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_BASEDIRS=$($roots -join ';')"
+      - name: A few sources alone, together and with a precompiled header
+        run: python .github/win-timing/headers.py samples
 
-      - name: Setup sccache
-        if: matrix.job == 'A' || matrix.job == 'C'
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.22.0
-
-      # Only MSBuild with the hook compiles with the arguments main compiled with.
-      - name: Restore the compiler outputs of main
-        if: matrix.job == 'A'
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-
-          save: 'false'
-
-      - name: Enable MSVC compiler cache
-        if: matrix.job == 'A'
-        uses: ./.github/actions/msvc-sccache
-
-      - name: Try the measurement on a small project
-        run: python .github/win-timing/measure.py selftest ${{ matrix.job }}
-
-      - name: Measure
-        run: python .github/win-timing/measure.py run ${{ matrix.job }}
-
-      - name: Tables
-        if: ${{ always() }}
-        run: python .github/win-timing/measure.py report
-
-      - name: Upload the measurements
+      - name: Upload the samples
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: win-incremental-${{ matrix.job }}
+          name: header-cost-samples
           path: |
-            ${{ runner.temp }}/win-incremental/**
-            ${{ runner.temp }}/win-incremental-selftest/**
+            ${{ runner.temp }}/header-cost/samples.json
+            ${{ runner.temp }}/header-cost/probe.txt
           retention-days: 14
           if-no-files-found: warn
 
-  tables:
-    name: All jobs in one table
-    needs: measure
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v6
+      - name: Every source once with the time report of the compiler
+        run: python .github/win-timing/headers.py all
+
+      - name: Upload the reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
         with:
-          pattern: win-incremental-*
-          path: measurements
-      - name: Tables
-        run: python3 .github/win-timing/measure.py report $(find measurements -path '*/win-incremental/rows.json' | sort)
+          name: header-cost-all
+          path: |
+            ${{ runner.temp }}/header-cost/*.gz
+            ${{ runner.temp }}/header-cost/*.txt
+          retention-days: 14
+          if-no-files-found: warn
