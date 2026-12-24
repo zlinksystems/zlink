@@ -471,6 +471,52 @@ application record의 kind 값도 새로 정한다([wire protocol §2](06-wire-p
 이 문법은 field가 있어야 하는지와 그 값의 의미를 바꾸지 않는다. 그것은 이 문서와
 [channel messaging](02-channel-messaging.ko.md)의 각 절이 정한다.
 
+<a id="reply-wait"></a>
+### 5.4 보낼 자리를 기다리는 reply
+
+Client가 앞선 reply를 아직 꺼내지 않았으면 Server의 `ROUTER`에는 그 Client로 보낼 자리가 없을 수 있다. 이 절은 그때
+reply가 어디에서 기다리고 언제 끝나는지를 정한다. Handler가 돌려준 reply와 Framework가 만든 error reply에 똑같이
+적용한다. RouteMesh의 reply는 한도가 없는 [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)으로
+가므로 기다리지 않으며, 이 절의 대상이 아니다.
+
+**Reply를 내는 호출은 자리를 기다리지 않는다.** Server는 `ROUTER`의 `ZLINK_OPT_SNDTIMEO`를 `0`으로 두고 낸다. 자리가 없으면
+reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온다.
+
+- **대기열은 Client마다 하나다.** 같은 Client로 가는 reply는 낸 순서대로 Core에 제출한다. 그 Client의 대기열이 비어 있지 않으면
+  새 reply는 바로 내지 않고 뒤에 선다. 다른 Client로 가는 reply는 서로 기다리지 않는다.
+- **순서는 여기까지다.** Reply와 다른 message, 서로 다른 Client의 reply 사이에는 순서를 약속하지 않는다. Handler가 끝나는
+  순서는 [Handler turn §2](../01-execution/02-handler-turn-and-execution-gate.ko.md#execution-gate)가 정한다.
+- **기다리는 reply는 handler의 일이 아니다.** Handler의 turn은 handler가 끝나고 reply를 encode해 넘기면 끝난다. 자리를 기다리는
+  동안 execution gate, Actor claim과 permit을 쥐지 않는다. Encode 실패는 그대로 handler turn 안의 실패다.
+- **기다리는 reply는 [job memory](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에 센다.** 그래서 꺼내 가지
+  않는 Client가 많으면 host가 새 request를 받지 않게 된다. Job의 수에는 세지 않는다.
+
+**다시 내는 때.** Server socket의 수신을 맡은 스레드(또는 루프나 lane)가, 기다리는 reply가 하나라도 있는 동안 `ZLINK_POLLOUT`이 서거나
+5ms가 지날 때마다 Client마다 맨 앞의 reply부터 낸다. 자리가 없는 Client는 그 자리에서 멈추고 다음 Client로 넘어간다.
+기다리는 reply가 없으면 이 간격을 위한 timer를 두지 않는다.
+
+간격이 필요한 이유는 `ZLINK_POLLOUT`이 socket마다 하나이고, 같은 socket의 다른 제출이 그 신호를 지울 수 있기 때문이다
+([Core ROUTER §10](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#10-result와-readiness)).
+
+**기다림이 끝나는 때.** 다음 가운데 먼저 일어난 것으로 한 번 끝난다. 자리를 기다린 시간만으로는 끝나지 않는다.
+
+| 일어난 일 | Reply | 기록 |
+|---|---|---|
+| Core가 받았다 | 보냈다 | 지금의 reply 기록 |
+| 요청이 온 연결이 끝났다 | 버린다 | `zlink.dispatch_error`, `reason=stale_target`, `action=drop` |
+| Request의 기한이 지나고 2초가 더 지났다 | 버린다 | `zlink.dispatch_error`, `reason=backpressure`, `action=drop` |
+| 종료 기한이 지났거나 강제로 종료했다([§6](#6-drain)) | 버린다 | `zlink.dispatch_error`, `reason=shutdown`, `action=drop` |
+
+Core가 Client의 최대 message 크기를 넘었다고 답하면 같은 자리에서 `Rejected` error reply로 바꿔 낸다.
+
+**Request의 기한.** Client는 request마다 `ChannelHeader.deadline`에 자기 timeout이 끝나는 UTC 시각을 적는다. Server는 이 값을
+기다리는 reply를 버릴 때만 쓴다.
+
+- Server는 request를 받은 때 남은 시간을 한 번 계산하고, 그 뒤는 monotonic clock으로 잰다.
+- 2초는 두 host의 시계가 어긋날 수 있는 만큼의 여유다. 그동안 Client는 이미 자기 timeout으로 끝났다.
+- `deadline`이 없거나 받은 때 이미 지난 값이면 기한이 없는 request로 다룬다. 시계가 많이 어긋난 host의 reply를 모두 버리지
+  않기 위해서다. 이런 reply는 표의 다른 세 사건으로 끝난다.
+
 ## 6. Drain
 
 Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이며 다음 순서로
@@ -482,6 +528,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
 3. 이미 수락한 handler와 request reply를 [deadline](../00-foundation/02-glossary.ko.md#deadline)까지 진행한다.
 4. 모든 최종 결과가 확정되면 ClientServer Server descriptor와
    [owner lease](../00-foundation/02-glossary.ko.md#owner-lease)를 해제하고 listener를 닫는다.
+   [보낼 자리를 기다리는 reply](#reply-wait)도 최종 결과가 확정되지 않은 것으로 보고, 남은 deadline까지 낸 뒤에 listener를 닫는다.
    제출했지만 아직 송신되지 않은 reply는 남은 deadline까지 송신하고, deadline이 지나면 버린다.
    Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
@@ -579,6 +626,18 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
   두 번째 terminal을 만들지 않는다.
 - Reply가 Core physical head에 도달해 completion으로 식별된 뒤에는 Application Job Queue permit을
   얻지 않지만 앞선 DATA와 Core HWM·PAUSED를 건너뛰지는 않는다.
+
+**보낼 자리를 기다리는 reply**
+
+- Client와 Server를 한 process에 두고 큰 reply를 여럿 함께 요청해도 모두 끝나고, 어떤 request도 capacity 부족으로 실패하지 않는다.
+- 한 Client가 reply를 꺼내지 않는 동안에도 다른 Client의 request와 reply가 평소처럼 끝난다. Handler를 실행하는 스레드도 막히지 않는다.
+- 꺼내지 않던 Client가 다시 꺼내면 기다리던 reply가 낸 순서대로 한 번씩 온다.
+- 꺼내지 않던 Client가 끊기거나, request의 기한에서 2초가 지나거나, 종료 기한이 지나면 기다리던 reply가 버려지고 job memory가
+  돌아온다. 버린 reply마다 기록이 하나 남는다.
+- `deadline`이 없는 request와, 받은 때 이미 지난 `deadline`을 가진 request의 reply는 기한 때문에 버려지지 않는다.
+- 서로에게 Client이자 Server인 두 host의 job memory가 모두 상한에 닿아도 기다리던 reply가 빠져나가고 두 host가 다시 request를 받는다.
+- 정상 종료는 기다리는 reply를 종료 기한까지 내보낸다.
+- 기다리는 reply가 없는 동안에는 다시 내기 위한 timer가 돌지 않는다(내부 확인 조건).
 
 ---
 
