@@ -1,9 +1,14 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Errors;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.ActorDestroyAcceptance;
 
@@ -377,6 +382,173 @@ public sealed class ActorDestroyAcceptanceTests
             await next!.WaitAsync(DestroyHost.Limit)
         );
         Assert.True(created.Actor.ObjectGeneration > target.ObjectGeneration);
+    }
+
+    [Fact]
+    public async Task Destroy_callers_share_the_accepted_result()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+
+        await Bounded(
+            host.RunInTurnAsync(
+                "own",
+                async () =>
+                {
+                    await using var scope = ZLinkBoundSessionDispatchScope.Enter(target.ActorId);
+                    while (
+                        ZLinkBoundSessionDispatchScope.TrySubmitDeferred(
+                            target.ActorId,
+                            _ => ValueTask.CompletedTask
+                        ) == ZLinkOneWaySubmitStatus.Submitted
+                    ) { }
+
+                    var owner = host.DestroyAsync("context", target);
+                    var joiner = host.DestroyAsync("context", target);
+                    await Bounded(Task.WhenAll(owner, joiner));
+                }
+            )
+        );
+        await host.WaitForDestroyEndAsync();
+        Assert.Equal("missing", await host.AuthorityAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Destroy_acceptance_and_runtime_invalidation_are_ordered(bool stopFirst)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        await host.CreateAsync(DestroyHost.Target);
+        Assert.True(host.Runtime.TryGetActorState(DestroyHost.Target, out var state));
+
+        var (closing, invalidation, registered) = await state.ExecuteLockedAsync(
+            () =>
+            {
+                var operation = state.BeginOrJoinTeardownAttemptOnLane(
+                    state.NativeActorRef!.Value,
+                    publishClosing: true
+                );
+                var stop = stopFirst
+                    ? state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask()
+                    : null;
+                var teardown = state.FinishClosingOnLane(
+                    operation,
+                    null,
+                    () =>
+                        state.BeginHandlerActivationAsyncCompletion<Exception?>(
+                            () => ValueTask.FromResult<Exception?>(null)
+                        )
+                );
+                return (
+                    operation.Closing!,
+                    stop ?? state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask(),
+                    teardown is not null
+                );
+            },
+            CancellationToken.None
+        );
+
+        await Bounded(invalidation);
+        var failure = await closing.WaitAsync(DestroyHost.Limit);
+        Assert.Equal(!stopFirst, registered);
+        if (stopFirst)
+            Assert.IsType<InvalidOperationException>(failure);
+        else
+            Assert.Null(failure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_in_the_destroy_turn_uses_the_Closing_result(bool succeeds)
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        var writeFailure = new InvalidOperationException("Injected Closing failure.");
+        var closing = host.Store.Closing = new StoreStep(succeeds ? null : writeFailure);
+        Assert.True(host.Runtime.TryGetActorState(DestroyHost.Target, out var state));
+
+        await Bounded(
+            host.RunInTurnAsync(
+                "own",
+                async () =>
+                {
+                    var destroy = host.DestroyAsync("context", target);
+                    await Bounded(closing.Started.Task);
+                    var getOrCreate = host.GetOrCreateAsync();
+                    var create = host.CreateOnlyAsync();
+                    await state.ExecuteLockedAsync(() => { }, CancellationToken.None);
+                    closing.Release.TrySetResult();
+
+                    if (succeeds)
+                    {
+                        await Bounded(destroy);
+                        Assert.Equal(
+                            ZLinkFrameworkErrorKind.InvalidOperation,
+                            (await Refused(getOrCreate)).Kind
+                        );
+                        Assert.Equal(
+                            ZLinkFrameworkErrorKind.AlreadyExists,
+                            (await Refused(create)).Kind
+                        );
+                        return;
+                    }
+
+                    Assert.Same(
+                        writeFailure,
+                        await Assert.ThrowsAsync<InvalidOperationException>(() => Bounded(destroy))
+                    );
+                    Assert.Equal(
+                        target,
+                        Assert.IsType<ZLinkActorCreateResult.Existing>(
+                            await getOrCreate.WaitAsync(DestroyHost.Limit)
+                        ).Actor
+                    );
+                    var existing = await Refused(create);
+                    Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, existing.Kind);
+                    Assert.Equal($"Actor '{DestroyHost.Target}' already exists.", existing.Message);
+                }
+            )
+        );
+    }
+
+    [Fact]
+    public async Task A_completed_destroy_does_not_retain_additional_turns()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        await host.CreateAsync(DestroyHost.Target);
+        Assert.True(host.Runtime.TryGetActorState(DestroyHost.Target, out var state));
+        var lateTurn = await state.ExecuteLockedAsync(
+            () =>
+            {
+                var nativeActor = state.NativeActorRef!.Value;
+                var operation = state.BeginOrJoinTeardownAttemptOnLane(nativeActor);
+                state.FailTeardownAttempt(
+                    operation,
+                    nativeDestroyed: false,
+                    new InvalidOperationException("Injected teardown failure."),
+                    keepTerminal: true
+                );
+                return JoinFromNewTurn(state, nativeActor);
+            },
+            CancellationToken.None
+        );
+
+        GC.Collect();
+        Assert.False(lateTurn.IsAlive);
+        GC.KeepAlive(state);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference JoinFromNewTurn(
+        ZLinkActorRuntimeState state,
+        ZLinkBackendActorRef nativeActor
+    )
+    {
+        var turn = new object();
+        state.BeginOrJoinTeardownAttemptOnLane(nativeActor, callerTurns: [turn]);
+        return new WeakReference(turn);
     }
 
     private static TheoryData<string, string> Combine(params string[] places)

@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
+@@ -1642,7 +1642,7 @@
+         Func<Task<Exception?>> startTeardown
+     )
+     {
+-        if (_dispatchMailbox.IsDisposed || !IsCurrentTeardownAttempt(operation))
++        if (!IsCurrentTeardownAttempt(operation))
+             return null;
+         var attempt = _teardownAttempt!;
+         if (attempt.Closing is null)
