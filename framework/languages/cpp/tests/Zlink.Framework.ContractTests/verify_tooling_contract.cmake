@@ -42,17 +42,30 @@ foreach(required
   endif()
 endforeach()
 
-execute_process(
-  COMMAND "${CMAKE_COMMAND}" --list-presets=all
-  WORKING_DIRECTORY "${ZLINK_FRAMEWORK_CPP_SOURCE_DIR}"
-  RESULT_VARIABLE list_result
-  OUTPUT_VARIABLE list_output
-  ERROR_VARIABLE list_error)
-if(NOT list_result EQUAL 0)
-  message(FATAL_ERROR "cmake --list-presets=all failed: ${list_error}")
+set(linux_presets linux-ninja-debug linux-ninja-release linux-ninja-vcpkg-debug)
+set(macos_presets macos-ninja-debug)
+set(windows_presets windows-msvc-debug windows-msvc-release windows-msvc-vcpkg-debug)
+if(WIN32)
+  set(host_system windows)
+elseif(APPLE)
+  set(host_system macos)
+else()
+  set(host_system linux)
 endif()
 
-foreach(section IN ITEMS configurePresets buildPresets testPresets)
+# CMake leaves presets that this system cannot use out of its list, so those are looked up in the file.
+foreach(type IN ITEMS configure build test)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --list-presets=${type}
+    WORKING_DIRECTORY "${ZLINK_FRAMEWORK_CPP_SOURCE_DIR}"
+    RESULT_VARIABLE list_result
+    OUTPUT_VARIABLE list_output
+    ERROR_VARIABLE list_error)
+  if(NOT list_result EQUAL 0)
+    message(FATAL_ERROR "cmake --list-presets=${type} failed: ${list_error}")
+  endif()
+
+  set(section "${type}Presets")
   string(JSON preset_count LENGTH "${presets_text}" "${section}")
   set(section_names)
   math(EXPR last_index "${preset_count} - 1")
@@ -62,18 +75,20 @@ foreach(section IN ITEMS configurePresets buildPresets testPresets)
       list(APPEND section_names "${preset_name}")
     endforeach()
   endif()
-  foreach(required
-      "linux-ninja-debug"
-      "linux-ninja-release"
-      "linux-ninja-vcpkg-debug"
-      "macos-ninja-debug"
-      "windows-msvc-debug"
-      "windows-msvc-release"
-      "windows-msvc-vcpkg-debug")
-    list(FIND section_names "${required}" preset_index)
-    if(preset_index EQUAL -1)
-      message(FATAL_ERROR "CMakePresets.json ${section} is missing ${required}")
-    endif()
+
+  foreach(system IN ITEMS linux macos windows)
+    foreach(required IN LISTS ${system}_presets)
+      if("${system}" STREQUAL "${host_system}")
+        if(NOT list_output MATCHES "\"${required}\"")
+          message(FATAL_ERROR "cmake --list-presets=${type} does not list ${required}")
+        endif()
+      else()
+        list(FIND section_names "${required}" preset_index)
+        if(preset_index EQUAL -1)
+          message(FATAL_ERROR "CMakePresets.json ${section} is missing ${required}")
+        endif()
+      endif()
+    endforeach()
   endforeach()
 endforeach()
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/stream_connector.hpp>
 #include "../../tests/support/cpp_source_root.hpp"
+#include "../../tests/support/refusing_loopback_port.hpp"
 #include <boost/asio.hpp>
 #include <atomic>
 #include <barrier>
@@ -42,20 +43,12 @@ int main (int argc, char **argv)
     const std::string mode = argc > 1 ? argv[1] : "closed";
     namespace sc = zlink::stream_connector;
     if (mode == "refused") {
-        boost::asio::io_context io;
-        boost::asio::ip::tcp::acceptor reservation (io);
-        reservation.open (boost::asio::ip::tcp::v4 ());
-        reservation.bind ({boost::asio::ip::address_v4::loopback (), 0});
-        reservation.listen ();
+        const zlink::framework::tests::refusing_loopback_port_t port;
         sc::connector_options_t options;
-        options.endpoint =
-          "tcp://127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
+        options.endpoint = port.endpoint ();
         options.connect_timeout = std::chrono::seconds (3);
         options.reconnect.enabled = false;
         auto connector = sc::connector_factory_t::create (options);
-        // Close the listener right before connecting so macOS and Linux both
-        // refuse immediately instead of stalling on a bound-only socket.
-        reservation.close ();
         const auto started = std::chrono::steady_clock::now ();
         const auto result = connector.connect ();
         const auto elapsed = std::chrono::steady_clock::now () - started;

@@ -586,6 +586,8 @@ TEST (EnvelopeL2Cost, SynchronousSendBorrowsNamesUntilEncodingFinishes)
         std::printf ("synchronous send %s allocations: actual=%zu reference=%zu\n",
                      long_names ? "long" : "short", allocations, baseline);
         EXPECT_EQ (allocations, baseline);
+        // The parts vector, and the content type where the library stores it outside the string.
+        EXPECT_LE (allocations, 2u);
         ASSERT_TRUE (actual);
         EXPECT_EQ ((*actual)[0].to_string (), (*expected)[0].to_string ());
         EXPECT_EQ ((*actual)[1].to_string (), "7");

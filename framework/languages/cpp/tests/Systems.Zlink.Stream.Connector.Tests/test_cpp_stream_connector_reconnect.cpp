@@ -39,6 +39,7 @@
 #include <vector>
 #include "../support/stream_connector_cases.hpp"
 
+#include "../support/refusing_loopback_port.hpp"
 #include "../support/stream_connector_wire_frames.hpp"
 #include "../support/stream_connector_typed_messages.hpp"
 #include "../support/stream_connector_callback_sync.hpp"
@@ -56,87 +57,58 @@ int verify_reconnect_and_endpoint_scheme (
   const std::string &websocket_endpoint)
 {
     boost::asio::io_context reconnect_success_io;
-    boost::asio::ip::tcp::acceptor reserved_reconnect_acceptor (reconnect_success_io);
-    reserved_reconnect_acceptor.open (boost::asio::ip::tcp::v4 ());
-    reserved_reconnect_acceptor.set_option (boost::asio::socket_base::reuse_address (true));
-    reserved_reconnect_acceptor.bind ({boost::asio::ip::make_address ("127.0.0.1"), 0});
-    reserved_reconnect_acceptor.listen ();
-    const auto reconnect_success_port = reserved_reconnect_acceptor.local_endpoint ().port ();
-    const auto reconnect_success_endpoint =
-      std::string ("tcp://127.0.0.1:") + std::to_string (reconnect_success_port);
-    std::atomic_bool reconnect_success_send_seen{false};
+    const zlink::framework::tests::refusing_loopback_port_t reconnect_success_port;
+    std::optional<boost::asio::ip::tcp::acceptor> reconnect_success_acceptor;
+    std::vector<zlink::stream_connector::connection_state_t> reconnect_success_states;
     zlink::stream_connector::connector_options_t reconnect_success_options;
-    reconnect_success_options.endpoint = reconnect_success_endpoint;
+    reconnect_success_options.endpoint = reconnect_success_port.endpoint ();
+    // The Reconnecting callback runs inside connect (), before the second attempt.
+    reconnect_success_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
     reconnect_success_options.reconnect.initial_delay = std::chrono::milliseconds (10);
     reconnect_success_options.reconnect.max_delay = std::chrono::milliseconds (10);
     reconnect_success_options.reconnect.max_attempts = 4;
     auto reconnect_success_connector =
       zlink::stream_connector::connector_factory_t::create (reconnect_success_options);
-    // Close the listener before connecting so macOS and Linux both refuse the
-    // first attempt immediately instead of stalling on a bound-only socket.
-    reserved_reconnect_acceptor.close ();
-    std::atomic_bool reconnect_success_connect_finished{false};
-    joining_thread_t reconnect_success_server_thread (
-      [reconnect_success_port, &reconnect_success_connector, &reconnect_success_connect_finished,
-       &reconnect_success_send_seen] () mutable {
-          while (!reconnect_success_connect_finished
-                 && reconnect_success_connector.state ()
-                      != zlink::stream_connector::connection_state_t::reconnecting) {
-              std::this_thread::yield ();
-          }
-          if (reconnect_success_connect_finished) {
-              return;
-          }
-          boost::asio::io_context accept_io;
-          boost::asio::ip::tcp::acceptor acceptor (accept_io);
-          acceptor.open (boost::asio::ip::tcp::v4 ());
-          acceptor.set_option (boost::asio::socket_base::reuse_address (true));
-          acceptor.bind ({boost::asio::ip::make_address ("127.0.0.1"), reconnect_success_port});
-          acceptor.listen ();
-          boost::asio::ip::tcp::socket socket (acceptor.get_executor ());
-          acceptor.accept (socket);
-          std::array<char, 512> request_buffer{};
-          boost::system::error_code error;
-          const auto read_size = socket.read_some (boost::asio::buffer (request_buffer), error);
-          if (error) {
-              return;
-          }
-          std::string frame_text (request_buffer.data (), read_size);
-          if (auto frame = try_read_server_frame (frame_text)) {
-              reconnect_success_send_seen =
-                frame->header.kind == zlink::stream_connector::message_kind_t::send
-                && frame->header.name == login_request_t::packet_name;
-          }
-      });
-    auto reconnect_success_states =
-      std::make_shared<std::vector<zlink::stream_connector::connection_state_t>> ();
     auto reconnect_success_subscription = reconnect_success_connector.on_connection_state_changed (
-      [reconnect_success_states] (
-        const zlink::stream_connector::connection_state_changed_t &state) {
-          reconnect_success_states->push_back (state.current);
+      [&] (const zlink::stream_connector::connection_state_changed_t &state) {
+          reconnect_success_states.push_back (state.current);
+          if (state.current != zlink::stream_connector::connection_state_t::reconnecting
+              || reconnect_success_acceptor) {
+              return;
+          }
+          try {
+              reconnect_success_acceptor.emplace (
+                reconnect_success_port.listen (reconnect_success_io));
+          }
+          catch (const boost::system::system_error &error) {
+              std::cerr << "reconnect listener failed: " << error.what () << '\n';
+          }
       });
     const auto reconnect_success_result = reconnect_success_connector.connect ();
-    reconnect_success_connect_finished = true;
-    while (reconnect_success_connector.pending_dispatch_count () != 0) {
-        (void) reconnect_success_connector.dispatch ();
-    }
-    if (!reconnect_success_result || !reconnect_success_connector.dispatch ()
-        || std::find (reconnect_success_states->begin (), reconnect_success_states->end (),
-                      zlink::stream_connector::connection_state_t::reconnecting)
-             == reconnect_success_states->end ()) {
-        reconnect_success_server_thread.join ();
+    if (!reconnect_success_result || !reconnect_success_acceptor
+        || reconnect_success_states
+             != std::vector{zlink::stream_connector::connection_state_t::connecting,
+                            zlink::stream_connector::connection_state_t::reconnecting,
+                            zlink::stream_connector::connection_state_t::connected}) {
+        if (reconnect_success_result.error ()) {
+            std::cerr << "reconnect failed: " << reconnect_success_result.error ()->message << '\n';
+        }
         return fail (67);
     }
     reconnect_success_connector.send (login_request_t{}).submit ();
-    const auto reconnect_success_send_deadline =
-      std::chrono::steady_clock::now () + std::chrono::seconds (2);
-    while (!reconnect_success_send_seen
-           && std::chrono::steady_clock::now () < reconnect_success_send_deadline) {
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    }
+    auto reconnect_success_socket = reconnect_success_acceptor->accept ();
+    std::array<char, 512> reconnect_success_buffer{};
+    std::size_t reconnect_success_size = 0;
+    reconnect_success_socket.async_read_some (
+      boost::asio::buffer (reconnect_success_buffer),
+      [&] (boost::system::error_code, std::size_t size) { reconnect_success_size = size; });
+    reconnect_success_io.run_for (std::chrono::seconds (2));
     reconnect_success_connector.close ();
-    reconnect_success_server_thread.join ();
-    if (!reconnect_success_send_seen) {
+    std::string reconnect_success_text (reconnect_success_buffer.data (), reconnect_success_size);
+    const auto reconnect_success_frame = try_read_server_frame (reconnect_success_text);
+    if (!reconnect_success_frame
+        || reconnect_success_frame->header.kind != zlink::stream_connector::message_kind_t::send
+        || reconnect_success_frame->header.name != login_request_t::packet_name) {
         return fail (69);
     }
 
