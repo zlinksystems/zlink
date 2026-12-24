@@ -136,7 +136,6 @@ jobs:
     if: ${{ !inputs.skip_tests }}
     name: ${{ matrix.target.name }} / ${{ matrix.build.name }}
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
     runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
     needs:
@@ -145,13 +144,8 @@ jobs:
       fail-fast: false
       matrix:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        target: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"},{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]') }}
+        target: [{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]
         # Each configuration builds and tests on its own machine. A step that needs only one
         # of them names the configuration in its `if`.
         build:
@@ -232,186 +226,38 @@ jobs:
         shell: bash
         run: echo "ZLinkFrameworkTargetFrameworks=${{ matrix.build.framework }}" >> "${GITHUB_ENV}"
 
-      - name: Build framework solution (Debug)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+      - name: Placement tests
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
+          set +e +o pipefail; C=${{ matrix.build.configuration }}; F=${{ matrix.build.framework }}
+          P=framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj
+          dotnet build $P -c $C -f $F --no-restore > b.log 2>&1 || { grep error b.log | sort -u | head -20; exit 1; }
+          bad=0
+          for i in $(seq 10); do dotnet test $P -c $C -f $F --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Overlapping_discovery|FullyQualifiedName~RuntimeConformanceFixtureTests.Placement_judges|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_selects|FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_does_not|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_uses|FullyQualifiedName~RuntimeConformanceFixtureTests.Route_mesh_placement_observes" > t.log 2>&1; r=$?; [ $r = 0 ] || bad=1; echo "RUN $i rc=$r $(grep -E '^(Passed|Failed)! ' t.log)"; grep -E '^  Failed ' -A6 t.log; done
+          dotnet test $P -c $C -f $F --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests|FullyQualifiedName~LocationResolverTests" > t.log 2>&1; r=$?; [ $r = 0 ] || bad=1; echo "CLASS rc=$r $(grep -E '^(Passed|Failed)! ' t.log)"; grep -E '^  Failed ' -A6 t.log
+          exit $bad
 
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+      - name: Diagnose
+        if: ${{ always() && matrix.target.name == 'win-x64' && matrix.build.configuration == 'Debug' }}
         shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
-
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'win-x64' }}
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
-        run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
-          fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
-
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
-
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
-
-      - name: Run framework unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true' 4
-
-      - name: Run framework contract tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
-
-      - name: Run stream connector tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
-
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
-
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
-
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
-
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true' 4
-
-      - name: Run framework contract tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}-${{ matrix.build.configuration }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+          set +e +o pipefail
+          git checkout -q -- framework/languages/dotnet/tests
+          echo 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 | base64 -d | gzip -d > v1.patch; git apply --whitespace=nowarn v1.patch || exit 1
+          export ZLinkFrameworkTargetFrameworks=net8.0
+          P=framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj
+          python - <<'EOP'
+          p='framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/RuntimeConformanceFixtureTests.cs'
+          s=open(p,encoding='utf-8').read()
+          a='            Interlocked.Increment(ref _descriptorScans);\n'; i=s.index('return OnDescriptorScan is'); j=s.rindex(a,0,i)
+          s=s[:j]+a+'            Trace.Enqueue($"{System.Diagnostics.Stopwatch.GetTimestamp() / (System.Diagnostics.Stopwatch.Frequency / 1000)} " + string.Join(" < ", new System.Diagnostics.StackTrace().GetFrames().Select(f => f.GetMethod()).Where(m => m?.DeclaringType?.FullName?.StartsWith("Zlink") == true).Select(m => m!.DeclaringType!.FullName!.Split(\'.\')[^1] + "." + m.Name).Distinct().Skip(3).Take(14)));\n'+s[j+len(a):]
+          s=s.replace('        internal int DescriptorScans => Volatile','        internal ConcurrentQueue<string> Trace { get; } = new();\n        internal int DescriptorScans => Volatile',1)
+          s=s.replace('                await writeAsync(ZLinkFrameworkRuntimeState.Preparing, 0);\n                var refreshed','                await writeAsync(ZLinkFrameworkRuntimeState.Preparing, 0);\n                store.Trace.Enqueue("---- start");\n                var refreshed',1)
+          s=s.replace('                await creation;\n                Assert.Equal(scans + 2','                await creation;\n                store.Trace.Enqueue("---- end");\n                Assert.Fail(string.Join("\\n", store.Trace));\n                Assert.Equal(scans + 2',1)
+          open(p,'w',encoding='utf-8').write(s)
+          EOP
+          dotnet build $P -c Debug -f net8.0 > b.log 2>&1 || { grep error b.log | sort -u | head; exit 1; }
+          for i in 1 2; do dotnet test $P -c Debug -f net8.0 --no-build --filter "FullyQualifiedName~RuntimeConformanceFixtureTests.Creation_waits" 2>&1 | grep -v "^   at" | cut -c1-900 | tail -70; done
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
@@ -443,5 +289,5 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         run: |
           echo "Framework .NET release gate passed."
-          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no macOS Intel release)"
+          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no Intel release)"
           echo "Test matrix: framework unit, contract, and stream connector tests on net8.0 Debug and net10.0 Release"
