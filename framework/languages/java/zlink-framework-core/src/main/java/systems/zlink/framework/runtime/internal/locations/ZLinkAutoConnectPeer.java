@@ -3,10 +3,12 @@ package systems.zlink.framework.runtime.internal.locations;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /** Internal descriptor projection consumed by the automatic-connect reconciler. */
 public record ZLinkAutoConnectPeer(
@@ -16,7 +18,7 @@ public record ZLinkAutoConnectPeer(
         ZLinkLocationRole role,
         String endpoint,
         long weight,
-        boolean draining,
+        ZLinkFrameworkRuntimeState hostState,
         long generation,
         Map<String, String> metadata,
         List<String> capabilities,
@@ -26,6 +28,10 @@ public record ZLinkAutoConnectPeer(
         ZLinkMeshNodeObjectRole objectRole,
         boolean hasRouteMeshServerChannel) {
 
+    public ZLinkAutoConnectPeer {
+        Objects.requireNonNull(hostState, "hostState");
+    }
+
     public ZLinkAutoConnectPeer(
             ZLinkAutoConnectType autoConnectType,
             String meshName,
@@ -33,7 +39,7 @@ public record ZLinkAutoConnectPeer(
             ZLinkLocationRole role,
             String endpoint,
             long weight,
-            boolean draining,
+            ZLinkFrameworkRuntimeState hostState,
             long generation,
             Map<String, String> metadata,
             List<String> capabilities,
@@ -47,7 +53,7 @@ public record ZLinkAutoConnectPeer(
                 role,
                 endpoint,
                 weight,
-                draining,
+                hostState,
                 generation,
                 metadata,
                 capabilities,
@@ -56,5 +62,9 @@ public record ZLinkAutoConnectPeer(
                 updatedAt,
                 ZLinkMeshNodeObjectRole.NONE,
                 false);
+    }
+
+    public boolean draining() {
+        return hostState != ZLinkFrameworkRuntimeState.SERVING;
     }
 }
