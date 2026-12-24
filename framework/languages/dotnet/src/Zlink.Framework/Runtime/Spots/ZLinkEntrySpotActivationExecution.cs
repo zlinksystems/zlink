@@ -37,7 +37,7 @@ internal sealed partial class ZLinkEntrySpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (ReferenceEquals(Current.Value, this))
+        if (CurrentTurn is not null)
         {
             using var _ = ZLinkSpotAmbientContext.Push(this);
             await operation(this, cancellationToken).ConfigureAwait(false);
@@ -55,7 +55,7 @@ internal sealed partial class ZLinkEntrySpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (ReferenceEquals(Current.Value, this))
+        if (CurrentTurn is not null)
         {
             using var _ = ZLinkSpotAmbientContext.Push(this);
             await operation(this, state, cancellationToken).ConfigureAwait(false);
@@ -129,7 +129,7 @@ internal sealed partial class ZLinkEntrySpotActivation
         Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
-        if (ReferenceEquals(Current.Value, this))
+        if (CurrentTurn is not null)
         {
             using var _ = ZLinkSpotAmbientContext.Push(this);
             await operation(this, cancellationToken).ConfigureAwait(false);

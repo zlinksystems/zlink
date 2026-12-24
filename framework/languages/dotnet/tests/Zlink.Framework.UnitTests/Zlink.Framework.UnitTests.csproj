@@ -59,6 +59,7 @@
         <Compile Include="Runtime/ActorDestroyTerminal.cs"/>
         <Compile Include="Runtime/ActorDestroyAcceptanceHost.cs"/>
         <Compile Include="Runtime/ActorDestroyAcceptanceTests.cs"/>
+        <Compile Include="Runtime/EntrySpotGateTests.cs"/>
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
@@ -256,6 +257,7 @@
         <Compile Include="Runtime/DescriptorOwnerLeaseSelectionTests.cs"/>
         <Compile Include="Runtime/ActorCreationEntryCandidateTests.cs"/>
         <Compile Include="Runtime/EntrySpotJoinPlacementTests.cs"/>
+        <Compile Include="Runtime/CreationDeadlineTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.cs"/>
         <Compile Include="Runtime/SpotCreationShutdownTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.RequestSubmissionFailure.cs"/>

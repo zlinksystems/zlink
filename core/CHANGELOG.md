@@ -17,6 +17,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - A STREAM send with `ZLINK_SEND_FLAGS_NONE` to a RID whose connection is gone returns `ZLINK_SUBMIT_NOT_CONNECTED` at once. Before, it waited for the whole `SNDTIMEO` and returned `ZLINK_SUBMIT_BACKPRESSURED`. A STREAM reconnect uses a new RID, so the wait could never succeed (#1023).
 - A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
 - A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
+- On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
 
 ## [1.34.1]
 

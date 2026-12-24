@@ -3268,8 +3268,9 @@ final class ZLinkStreamRuntimeIngressTest {
         try {
             ZLinkFrameworkRegistration registration = streamRegistration(options, 64 * 1024);
             queue = registration.applicationJobQueue();
+            // Only sources that cannot be paused stop at the job count, so one of them holds it.
             held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             ZLinkStreamRuntime runtime = start(stream, registration);
@@ -3303,7 +3304,9 @@ final class ZLinkStreamRuntimeIngressTest {
         ZLinkFrameworkRegistration registration = streamRegistration(options, 64 * 1024);
         ZLinkApplicationJobQueue queue = registration.applicationJobQueue();
         ZLinkApplicationJobQueue.Permit held =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         try {
             ZLinkStreamRuntime runtime = start(stream, registration);
             runtimes.add(runtime);
@@ -3312,7 +3315,7 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> queue.snapshot().capacityWaiters() == 0);
             held.close();
             try (var next =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS)) {
                 assertEquals(0, stream.successfulReceives.get());

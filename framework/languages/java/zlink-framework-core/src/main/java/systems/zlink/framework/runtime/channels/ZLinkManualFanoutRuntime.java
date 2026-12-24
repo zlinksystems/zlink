@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
@@ -33,6 +35,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -56,6 +59,13 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final Executor infrastructureExecutor;
     private final Map<String, List<String>> applicationTopics;
+    private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final Duration livenessBeaconInterval;
+    private final Duration livenessPublisherTimeout;
+    private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
+            pendingPermitAcquire = new AtomicReference<>();
+    private final AtomicReference<ZLinkApplicationJobQueue.Permit> grantedPermit =
+            new AtomicReference<>();
     private ScheduledFuture<?> tickTask;
     private volatile boolean running;
     private long lifecycleEpoch;
@@ -71,6 +81,54 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
             BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
             Map<String, List<String>> applicationTopics,
             Runnable topologySignal) {
+        this(
+                backend,
+                monitoring,
+                context,
+                scheduler,
+                infrastructureExecutor,
+                dispatch,
+                applicationTopics,
+                topologySignal,
+                null);
+    }
+
+    ZLinkManualFanoutRuntime(
+            ZLinkChannelBackendAdapter backend,
+            ZLinkMonitoringBackendAdapter monitoring,
+            ZLinkBackendContext context,
+            ScheduledExecutorService scheduler,
+            Executor infrastructureExecutor,
+            BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
+            Map<String, List<String>> applicationTopics,
+            Runnable topologySignal,
+            ZLinkApplicationJobQueue applicationJobQueue) {
+        this(
+                backend,
+                monitoring,
+                context,
+                scheduler,
+                infrastructureExecutor,
+                dispatch,
+                applicationTopics,
+                topologySignal,
+                applicationJobQueue,
+                ZLinkClassicFanoutLiveness.DEFAULT_BEACON_INTERVAL,
+                ZLinkClassicFanoutLiveness.DEFAULT_PUBLISHER_TIMEOUT);
+    }
+
+    ZLinkManualFanoutRuntime(
+            ZLinkChannelBackendAdapter backend,
+            ZLinkMonitoringBackendAdapter monitoring,
+            ZLinkBackendContext context,
+            ScheduledExecutorService scheduler,
+            Executor infrastructureExecutor,
+            BiConsumer<String, ZLinkBackendTopicMessage> dispatch,
+            Map<String, List<String>> applicationTopics,
+            Runnable topologySignal,
+            ZLinkApplicationJobQueue applicationJobQueue,
+            Duration livenessBeaconInterval,
+            Duration livenessPublisherTimeout) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.monitoring = monitoring;
         this.context = Objects.requireNonNull(context, "context");
@@ -80,6 +138,11 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
         this.applicationTopics = Map.copyOf(applicationTopics);
         this.topologySignal = Objects.requireNonNull(topologySignal, "topologySignal");
+        this.applicationJobQueue = applicationJobQueue;
+        this.livenessBeaconInterval =
+                Objects.requireNonNull(livenessBeaconInterval, "livenessBeaconInterval");
+        this.livenessPublisherTimeout =
+                Objects.requireNonNull(livenessPublisherTimeout, "livenessPublisherTimeout");
     }
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -239,7 +302,17 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
             }
             monitor = monitoring == null ? null : monitoring.openSocketMonitor(subscriber);
             connection =
-                    new Connection(channelName, endpoint, publisherId, id, subscriber, monitor);
+                    new Connection(
+                            channelName,
+                            endpoint,
+                            publisherId,
+                            id,
+                            subscriber,
+                            monitor,
+                            new ZLinkClassicFanoutLiveness(
+                                    livenessBeaconInterval,
+                                    livenessPublisherTimeout,
+                                    System.nanoTime()));
             Connection candidate = connection;
             boolean accepted =
                     inStateLane(
@@ -277,6 +350,7 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                 candidate.openingSettlement.complete(null);
                 return;
             }
+            candidate.connectCalled = true;
             try {
                 subscriber.connect(endpoint);
             } finally {
@@ -434,70 +508,129 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         int cursor = inStateLane(() -> (int) Math.floorMod(receiveCursor, ordered.size()));
         int idle = 0;
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
-        while (batch.canReceiveNext() && idle < ordered.size()) {
-            Connection connection = ordered.get(cursor);
-            cursor = (cursor + 1) % ordered.size();
-            int nextCursor = cursor;
-            inStateLane(
-                    () -> {
-                        assertAdmittedTick(token);
-                        receiveCursor = nextCursor;
-                        return null;
-                    });
-            ZLinkBackendTopicMessage received;
-            if (!isReceivable(connection, token)
-                    || !connection.subscriber.waitForReadable(Duration.ZERO)) {
-                received = null;
-            } else {
-                received = connection.subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
-            }
-            if (received == null) {
-                idle++;
-                continue;
-            }
-            idle = 0;
-            batch.record(
-                    ZLinkReceiveBatchBudget.bytesOf(
-                            received.parts(),
-                            received.applicationMetadataSize(),
-                            received.topic().getBytes(StandardCharsets.UTF_8).length));
-            List<byte[]> frames = new ArrayList<>();
-            frames.add(received.topic().getBytes(StandardCharsets.UTF_8));
-            frames.addAll(received.parts().stream().map(Message::toByteArray).toList());
-            try {
-                ZLinkClassicFanoutLiveness.ReceiveKind kind =
-                        inStateLane(
-                                () -> {
-                                    assertAdmittedTick(token);
-                                    if (connections.get(connection.connectionId) != connection
-                                            || connection.phase != ConnectionPhase.RECEIVABLE) {
-                                        received.parts().forEach(Message::close);
-                                        return null;
-                                    }
-                                    ZLinkClassicFanoutLiveness.ReceiveKind receivedKind =
-                                            connection.liveness.receive(
-                                                    connection.publisherId,
-                                                    connection.connectionId,
-                                                    frames,
-                                                    System.nanoTime());
-                                    connection.ready =
-                                            connection.liveness.isReady(connection.publisherId);
-                                    return receivedKind;
-                                });
-                if (kind == null) continue;
-                if (kind == ZLinkClassicFanoutLiveness.ReceiveKind.APPLICATION) {
-                    // Dispatch owns the received message and closes its parts
-                    // after queue admission. Do not invoke it under the
-                    // connection registry monitor.
-                    dispatch.accept(connection.channelName, received);
-                } else {
-                    received.parts().forEach(Message::close);
+        ZLinkApplicationJobQueue.Permit permit = grantedPermit.getAndSet(null);
+        long epoch = inStateLane(() -> lifecycleEpoch);
+        try {
+            while (batch.canReceiveNext() && idle < ordered.size()) {
+                if (applicationJobQueue != null && permit == null) {
+                    if (pendingPermitAcquire.get() == null) {
+                        permit =
+                                applicationJobQueue.acquireOrResume(
+                                        infrastructureExecutor,
+                                        granted -> onPermitGranted(epoch, granted),
+                                        pendingPermitAcquire,
+                                        ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+                    }
+                    if (permit == null) {
+                        // This runtime waits once for all its SUB sockets, so none of them is read.
+                        long pausedAt = System.nanoTime();
+                        ordered.forEach(
+                                connection ->
+                                        connection.liveness.pause(
+                                                connection.publisherId,
+                                                connection.connectionId,
+                                                pausedAt));
+                        break;
+                    }
                 }
-            } catch (IllegalArgumentException malformed) {
-                received.parts().forEach(Message::close);
-                replace(connection, token);
+                Connection connection = ordered.get(cursor);
+                cursor = (cursor + 1) % ordered.size();
+                int nextCursor = cursor;
+                inStateLane(
+                        () -> {
+                            assertAdmittedTick(token);
+                            receiveCursor = nextCursor;
+                            return null;
+                        });
+                ZLinkBackendTopicMessage received;
+                if (!isReceivable(connection, token)
+                        || !connection.subscriber.waitForReadable(Duration.ZERO)) {
+                    received = null;
+                } else {
+                    received = connection.subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
+                }
+                if (received == null) {
+                    connection.liveness.resumeEmpty(
+                            connection.publisherId, connection.connectionId, System.nanoTime());
+                    idle++;
+                    continue;
+                }
+                idle = 0;
+                byte[] topicBytes = received.topic().getBytes(StandardCharsets.UTF_8);
+                long bytes =
+                        ZLinkReceiveBatchBudget.bytesOf(
+                                received.parts(),
+                                received.applicationMetadataSize(),
+                                topicBytes.length);
+                batch.record(bytes);
+                List<byte[]> frames = new ArrayList<>();
+                frames.add(topicBytes);
+                frames.addAll(received.parts().stream().map(Message::toByteArray).toList());
+                try {
+                    ZLinkClassicFanoutLiveness.ReceiveKind kind =
+                            inStateLane(
+                                    () -> {
+                                        assertAdmittedTick(token);
+                                        if (connections.get(connection.connectionId) != connection
+                                                || connection.phase != ConnectionPhase.RECEIVABLE) {
+                                            received.parts().forEach(Message::close);
+                                            return null;
+                                        }
+                                        ZLinkClassicFanoutLiveness.ReceiveKind receivedKind =
+                                                connection.liveness.receive(
+                                                        connection.publisherId,
+                                                        connection.connectionId,
+                                                        frames,
+                                                        System.nanoTime());
+                                        connection.ready =
+                                                connection.liveness.isReady(connection.publisherId);
+                                        return receivedKind;
+                                    });
+                    if (kind == null) continue;
+                    if (kind == ZLinkClassicFanoutLiveness.ReceiveKind.APPLICATION) {
+                        // Dispatch owns the received message and closes its parts
+                        // after queue admission. Do not invoke it under the
+                        // connection registry monitor.
+                        if (permit != null) {
+                            ZLinkApplicationJobQueue.Permit currentPermit = permit;
+                            permit = null;
+                            currentPermit.setPayloadBytes(bytes);
+                            try (var ignored = ZLinkApplicationJobContext.enter(currentPermit)) {
+                                dispatch.accept(connection.channelName, received);
+                            } finally {
+                                currentPermit.abandonReservation();
+                            }
+                        } else {
+                            dispatch.accept(connection.channelName, received);
+                        }
+                    } else {
+                        received.parts().forEach(Message::close);
+                    }
+                } catch (IllegalArgumentException malformed) {
+                    received.parts().forEach(Message::close);
+                    replace(connection, token);
+                }
+            }
+        } finally {
+            if (permit != null) {
+                permit.abandonReservation();
             }
         }
+    }
+
+    private void onPermitGranted(long epoch, ZLinkApplicationJobQueue.Permit granted) {
+        if (granted == null) {
+            return;
+        }
+        if (!running || inStateLane(() -> lifecycleEpoch != epoch || !running)) {
+            granted.abandonReservation();
+            return;
+        }
+        ZLinkApplicationJobQueue.Permit previous = grantedPermit.getAndSet(granted);
+        if (previous != null) {
+            previous.abandonReservation();
+        }
+        signalTick(epoch);
     }
 
     private boolean isReceivable(Connection connection, CompletableFuture<Void> token) {
@@ -593,10 +726,14 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
 
     private void closeReserved(Connection connection) {
         RuntimeException failure = null;
-        try {
-            connection.subscriber.disconnect(connection.endpoint);
-        } catch (RuntimeException disconnectFailure) {
-            failure = disconnectFailure;
+        // The opening settled before this close. A socket that never connected has no endpoint
+        // to disconnect.
+        if (connection.connectCalled) {
+            try {
+                connection.subscriber.disconnect(connection.endpoint);
+            } catch (RuntimeException disconnectFailure) {
+                failure = disconnectFailure;
+            }
         }
         if (connection.monitor != null) {
             try {
@@ -697,6 +834,11 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                             return new CloseState(task, tick, openings, reservations);
                         });
         if (close.task() != null) close.task().cancel(false);
+        ZLinkApplicationJobQueue.cancelPendingAcquire(pendingPermitAcquire);
+        ZLinkApplicationJobQueue.Permit unused = grantedPermit.getAndSet(null);
+        if (unused != null) {
+            unused.abandonReservation();
+        }
         List<CompletableFuture<Void>> settlements = new ArrayList<>();
         if (close.admittedTick() != null) {
             settlements.add(close.admittedTick());
@@ -759,10 +901,11 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
         private final String connectionId;
         private final ZLinkBackendSubscriberSocket subscriber;
         private final ZLinkBackendSocketMonitor monitor;
-        private final ZLinkClassicFanoutLiveness liveness = new ZLinkClassicFanoutLiveness();
+        private final ZLinkClassicFanoutLiveness liveness;
         private final CompletableFuture<Void> openingSettlement = new CompletableFuture<>();
         private final CompletableFuture<Void> closeSettlement = new CompletableFuture<>();
         private ConnectionPhase phase = ConnectionPhase.OPENING;
+        private boolean connectCalled;
         private volatile boolean ready;
 
         private Connection(
@@ -771,13 +914,15 @@ final class ZLinkManualFanoutRuntime implements AutoCloseable {
                 RoutingId publisherId,
                 String connectionId,
                 ZLinkBackendSubscriberSocket subscriber,
-                ZLinkBackendSocketMonitor monitor) {
+                ZLinkBackendSocketMonitor monitor,
+                ZLinkClassicFanoutLiveness liveness) {
             this.channelName = channelName;
             this.endpoint = endpoint;
             this.publisherId = publisherId;
             this.connectionId = connectionId;
             this.subscriber = subscriber;
             this.monitor = monitor;
+            this.liveness = liveness;
         }
     }
 }

@@ -28,8 +28,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         StringComparer.Ordinal
     );
     private long _nextPlacementSelection;
+    private long _lastMeshRead;
 
-    private sealed record MeshObservation(IReadOnlyList<ZLinkMeshNodeDescriptor> Nodes)
+    // Read is the start order of the Store read that produced the observation.
+    private sealed record MeshObservation(long Read, IReadOnlyList<ZLinkMeshNodeDescriptor> Nodes)
     {
         internal TaskCompletionSource Changed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -79,9 +81,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         CancellationToken cancellationToken = default
     )
     {
-        var previous = await _lane
-            .RunAsync(() => _meshObservations.GetValueOrDefault(meshName))
-            .ConfigureAwait(false);
+        var read = Interlocked.Increment(ref _lastMeshRead);
         var rows = await ZLinkLocationStoreRead
             .ExecuteAsync(
                 _health,
@@ -109,10 +109,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             .RunAsync(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(previous, _meshObservations.GetValueOrDefault(meshName)))
+                var current = _meshObservations.GetValueOrDefault(meshName);
+                if (current?.Read > read)
                     return;
-                _meshObservations[meshName] = new MeshObservation(live);
-                previous?.Changed.TrySetResult();
+                _meshObservations[meshName] = new MeshObservation(read, live);
+                current?.Changed.TrySetResult();
             })
             .ConfigureAwait(false);
         return live;
@@ -123,7 +124,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkPlacementObjectKind kind,
         string stableType,
         IZLinkBackendSpotNode source,
-        IReadOnlySet<(RoutingId Rid, ulong Generation)> excluded,
+        ZLinkPlacementExclusions excluded,
         CancellationToken cancellationToken
     )
     {
@@ -137,7 +138,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             var candidates =
                 observation
                     ?.Nodes.Where(candidate =>
-                        !excluded.Contains((candidate.Rid, candidate.LifecycleGeneration))
+                        !excluded.Contains(candidate)
                         && HasPlacementCapacity(candidate, kind, stableType)
                         && _leaseTracker.HasObservedAdmissionLease(
                             new ZLinkLocationOwnerToken(
