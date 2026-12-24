@@ -1,0 +1,30 @@
+using System.Text;
+using Google.Protobuf.WellKnownTypes;
+using Xunit;
+using Zlink.HttpClient.Runtime;
+
+public sealed class JspbHttpProbe
+{
+    public sealed record Holder(ListValue Body);
+
+    [Fact]
+    public void Print()
+    {
+        var o = new StringBuilder();
+        var codec = new HttpClientCodecRegistry();
+        var message = new ListValue { Values = { Value.ForString("kept"), Value.ForNumber(7) } };
+        foreach (var (name, value) in new (string, object)[]
+        {
+            ("record field", new Holder(message)),
+            ("list", new List<ListValue> { message }),
+            ("value itself", message),
+        })
+        {
+            var (body, type) = codec.Encode(value, value.GetType());
+            var decoded = codec.Decode(body, value.GetType(), type);
+            var received = decoded switch { Holder h => h.Body.Values.Count, List<ListValue> l => l[0].Values.Count, ListValue v => v.Values.Count, _ => -1 };
+            o.AppendLine($"@@HTTP dotnet {name}: no error, {type}, body={Encoding.UTF8.GetString(body)}, sent 2 values, received {received}");
+        }
+        File.WriteAllText(Environment.GetEnvironmentVariable("JSPB_OUT")!, o.ToString());
+    }
+}
