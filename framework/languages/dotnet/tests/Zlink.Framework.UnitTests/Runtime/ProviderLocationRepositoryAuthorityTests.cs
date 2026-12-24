@@ -5256,6 +5256,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, secondDescriptor.State);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, firstDescriptor.OwnerId);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, secondDescriptor.OwnerId);
+            // The host enters Serving after both descriptors are stored.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await foreach (var observed in host.ObserveAsync(timeout.Token))
+                if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
+                    break;
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, host.Status.State);
             await hosted.StopAsync(CancellationToken.None);
         }
