@@ -83,19 +83,21 @@ public sealed partial class ZLinkMessage
         );
     }
 
-    internal static ZLinkMessage FromCanonicalActorJoinReply(
-        string contentType,
+    internal static ZLinkMessage? FromCanonicalActorJoinReply(
+        string? contentType,
         ReadOnlyMemory<byte> payload,
         IZLinkMessageCodecRegistry codecs
     )
     {
-        return new ZLinkMessage(
-            payload,
-            contentType,
-            null,
-            codecs.Snapshot(),
-            resolveSerializerByDeclaredType: true
-        );
+        return contentType is null
+            ? null
+            : new ZLinkMessage(
+                payload,
+                contentType,
+                null,
+                codecs.Snapshot(),
+                resolveSerializerByDeclaredType: true
+            );
     }
 
     internal Message ToRawMessage(IZLinkMessageCodecRegistry? codecs) =>
