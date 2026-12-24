@@ -1,5 +1,6 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -17,7 +18,8 @@ public sealed partial class BoundSessionSendIngressTests
     {
         const int permits = 1;
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, permits, 1, permits, 100, 50)
+            new(ZLinkApplicationJobQueueProfile.Balanced, permits, 1, permits, 100, 50),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(permits)
         );
         await using var fixture = await RawIngressFixture.StartAsync(queue);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
