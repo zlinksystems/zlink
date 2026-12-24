@@ -1272,6 +1272,19 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         try {
             stageEntered.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
             var attempt = fixture.target.targets.values().iterator().next();
+            // Added first, so these run after what CUTOVER and the stop add: the preparation ends
+            // only when the terminal has settled, and it still gives the answer.
+            var settled = attempt.terminal().handle((ignored, failure) -> null);
+            var preparedLast =
+                    attempt.prepared()
+                            .thenRun(
+                                    () -> {
+                                        if (sealed)
+                                            settled.orTimeout(
+                                                            30,
+                                                            java.util.concurrent.TimeUnit.SECONDS)
+                                                    .join();
+                                    });
             var prepare = attempt.prepare();
             var cutover =
                     new ZLinkCanonicalRelocationProtocol.Cutover(
@@ -1294,9 +1307,12 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             // A target that stops after CUTOVER does not discard the attempt (relocation §4.4).
             if (sealed) fixture.target.sealAcceptedTargetRelocations();
             if (succeeds) {
+                // The terminal waits for this cleanup.
+                cleanup.complete(null);
                 stageRelease.complete(null);
                 staged.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
                 earlyCutover.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
+                preparedLast.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
                 assertEquals(
                         1,
                         java.util.Collections.frequency(
