@@ -62,15 +62,6 @@ struct fanout_location_runtime_t::publisher_entry_t
     fanout_publisher_descriptor_t descriptor;
 };
 
-struct fanout_location_runtime_t::subscriber_resource_t
-{
-    std::string channel_name;
-    std::shared_ptr<raw_fanout_subscriber_t> owner;
-    std::shared_ptr<serial_execution_queue_t> dispatch_queue;
-    std::shared_ptr<std::atomic_size_t> active_dispatches =
-      std::make_shared<std::atomic_size_t> (0);
-};
-
 struct fanout_location_runtime_t::subscriber_entry_t : subscriber_resource_t
 {
     subscriber_entry_t (offload_executor_t &executor,
@@ -83,12 +74,6 @@ struct fanout_location_runtime_t::subscriber_entry_t : subscriber_resource_t
           });
     }
     std::vector<fanout_publisher_intent_t> desired;
-};
-
-struct fanout_location_runtime_t::resource_snapshot_t
-{
-    std::vector<std::shared_ptr<raw_fanout_publisher_t>> publishers;
-    std::vector<subscriber_resource_t> subscribers;
 };
 
 namespace

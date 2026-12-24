@@ -22,8 +22,13 @@ struct fanout_location_runtime_test_access_t
     static std::shared_ptr<raw_fanout_subscriber_t> subscriber (fanout_location_runtime_t &runtime,
                                                                 const std::string &channel_name)
     {
-        return runtime._lane.run ([&] { return runtime._subscribers.at (channel_name)->owner; })
-          .get ();
+        const auto resources =
+          std::atomic_load_explicit (&runtime._resources, std::memory_order_acquire);
+        for (const auto &subscriber : resources->subscribers) {
+            if (subscriber.channel_name == channel_name)
+                return subscriber.owner;
+        }
+        return nullptr;
     }
     static void run (fanout_location_runtime_t &runtime) { runtime.run (); }
     static void request_stop (fanout_location_runtime_t &runtime) { runtime.request_stop (); }

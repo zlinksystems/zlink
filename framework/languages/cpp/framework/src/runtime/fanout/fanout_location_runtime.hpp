@@ -80,8 +80,19 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     friend struct fanout_location_runtime_test_access_t;
     struct publisher_entry_t;
     struct subscriber_entry_t;
-    struct subscriber_resource_t;
-    struct resource_snapshot_t;
+    struct subscriber_resource_t
+    {
+        std::string channel_name;
+        std::shared_ptr<raw_fanout_subscriber_t> owner;
+        std::shared_ptr<serial_execution_queue_t> dispatch_queue;
+        std::shared_ptr<std::atomic_size_t> active_dispatches =
+          std::make_shared<std::atomic_size_t> (0);
+    };
+    struct resource_snapshot_t
+    {
+        std::vector<std::shared_ptr<raw_fanout_publisher_t>> publishers;
+        std::vector<subscriber_resource_t> subscribers;
+    };
 
     static bool accepted_callbacks_drained (const resource_snapshot_t &resources);
     void publish_resources_on_lane ();
