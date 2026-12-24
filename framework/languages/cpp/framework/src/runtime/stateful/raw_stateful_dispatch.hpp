@@ -196,7 +196,8 @@ class raw_stateful_dispatch_t
       const object_ref_t &owner,
       turn_record_t turn,
       std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-      const relocation_restore_identity_t *temporary = nullptr);
+      const relocation_restore_identity_t *temporary = nullptr,
+      ingress_route_t *route = nullptr);
     task_t<bool>
     complete_relocated_source_async (const object_ref_t &owner,
                                      std::uint64_t sequence,

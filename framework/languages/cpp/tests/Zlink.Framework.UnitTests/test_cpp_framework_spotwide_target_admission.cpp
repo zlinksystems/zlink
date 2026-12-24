@@ -69,6 +69,8 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
       sf::stateful_error_t::none);
 
     wire::relocation_prepare_t prepare;
+    prepare.source_node_routing_id = zlink::routing_id_t::from ("source").to_bytes ();
+    prepare.source_node_generation = 1;
     prepare.target = {descriptor.node_routing_id, descriptor.lifecycle_generation, lease->owner_id,
                       static_cast<std::uint64_t> (lease->lease_generation)};
     host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, staged,
@@ -105,7 +107,8 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
     const auto body = payload (rt::messaging::message_kind_t::request);
     const auto reply = payload (rt::messaging::message_kind_t::response);
     std::vector<std::uint64_t> replies;
-    const auto ingest = [&] (std::uint64_t operation, std::uint64_t generation) {
+    const auto ingest = [&] (std::uint64_t operation, std::uint64_t generation,
+                             const char *sender = "requester", std::uint8_t hop = 0) {
         const wire::actor_route_fence_t route{staged.key,
                                               staged.object_generation,
                                               descriptor.node_routing_id,
@@ -114,11 +117,11 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
                                               static_cast<std::uint64_t> (lease->lease_generation)};
         if (!local) {
             auto parts = zlink::framework::test::stateful_route_frames (
-              wire::actor_message_header_t{{1, operation}, 0, operation, {}, route}, body);
+              wire::actor_message_header_t{{1, operation}, hop, operation, {}, route}, body);
             auto original = mesh::service_mailbox_record_t::from_parts (
               mesh::service_mailbox_t::application_owner (host::owner_kind_t::actor, staged.key),
               mesh::service_mailbox_domain_t::application, std::move (parts),
-              zlink::routing_id_t::from ("requester").to_bytes (), operation, 1);
+              zlink::routing_id_t::from (sender).to_bytes (), operation, 1);
             auto requester = std::make_shared<fw::mesh_node_descriptor_t> ();
             requester->owner_id = "requester-owner";
             requester->lease_generation = 8;
@@ -166,13 +169,21 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
     EXPECT_EQ (objects.pending (staged, sf::turn_domain_t::application), 0u);
     ASSERT_TRUE (ingest (2, committed.authority_owner_generation));
     ASSERT_TRUE (ingest (3, committed.authority_owner_generation));
-    EXPECT_EQ (objects.pending (staged, sf::turn_domain_t::application), 2u);
+    std::vector<std::uint64_t> accepted{2, 3};
+    if (!local) {
+        // Only the move's own source relays the committed route on.
+        EXPECT_FALSE (ingest (4, committed.authority_owner_generation, "requester", 1));
+        EXPECT_FALSE (ingest (5, committed.authority_owner_generation + 1, "source", 1));
+        ASSERT_TRUE (ingest (6, committed.authority_owner_generation, "source", 1));
+        accepted.push_back (6);
+    }
+    EXPECT_EQ (objects.pending (staged, sf::turn_domain_t::application), accepted.size ());
     EXPECT_FALSE (dispatch.try_claim (staged).second);
 
     ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
                sf::stateful_error_t::none);
     ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
-    for (const auto operation : {2u, 3u}) {
+    for (const auto operation : accepted) {
         auto [error, delivery] = dispatch.try_claim (committed);
         ASSERT_EQ (error, sf::stateful_error_t::none);
         ASSERT_TRUE (delivery);

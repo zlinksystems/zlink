@@ -381,44 +381,34 @@ stateful_error_t stateful_object_runtime_t::reconcile_relocation_restore_authori
       .get ();
 }
 
-const relocated_source_t *
-stateful_object_runtime_t::relocated_source_on_lane (const object_ref_t &owner) const
+bool stateful_object_runtime_t::accepts_route (const object_record_t &record,
+                                               const ingress_route_t &route)
 {
-    stateful_error_t error = stateful_error_t::none;
-    const auto *record = find_record_locked (owner, error);
-    return record && record->relocated_source
-               && std::chrono::steady_clock::now () < record->relocated_source->follow_until
-             ? &*record->relocated_source
-             : nullptr;
+    if (route.object_generation == record.reference.object_generation
+        && route.authority_owner_generation == record.reference.authority_owner_generation)
+        return true;
+    return route.sender && record.relocated_source
+           && accepts_relocated_source (*record.relocated_source, route.object_generation,
+                                        route.authority_owner_generation, *route.sender);
 }
 
-std::optional<relocated_source_t>
-stateful_object_runtime_t::relocated_source (const object_ref_t &owner) const
+task_t<std::optional<object_ref_t>>
+stateful_object_runtime_t::resolve_route_async (object_kind_t kind,
+                                                std::string key,
+                                                std::uint64_t object_generation,
+                                                std::uint64_t authority_generation,
+                                                protocol::request_source_fence_t sender) const
 {
-    return _lane.run_sync ([&, this] () -> std::optional<relocated_source_t> {
-        const auto *source = relocated_source_on_lane (owner);
-        return source ? std::optional{*source} : std::nullopt;
+    return _lane.run_task ([this, key = object_key_t{kind, std::move (key)}, object_generation,
+                            authority_generation,
+                            sender = std::move (sender)] () -> std::optional<object_ref_t> {
+        const auto found = _objects.find (key);
+        if (found == _objects.end ()
+            || !accepts_route (found->second,
+                               {object_generation, authority_generation, &sender, std::nullopt}))
+            return std::nullopt;
+        return found->second.reference;
     });
-}
-
-task_t<bool> stateful_object_runtime_t::has_relocated_source_async (object_ref_t owner) const
-{
-    return _lane.run_task (
-      [this, owner = std::move (owner)] { return relocated_source_on_lane (owner) != nullptr; });
-}
-
-task_t<bool> stateful_object_runtime_t::accepts_relocated_source_async (
-  object_ref_t owner,
-  std::uint64_t authority_generation,
-  protocol::request_source_fence_t sender) const
-{
-    return _lane.run_task (
-      [this, owner = std::move (owner), authority_generation, sender = std::move (sender)] {
-          const auto *source = relocated_source_on_lane (owner);
-          return source
-                 && accepts_relocated_source (*source, owner.object_generation,
-                                              authority_generation, sender);
-      });
 }
 
 stateful_error_t stateful_object_runtime_t::commit_create (std::uint64_t attempt)
@@ -1291,7 +1281,8 @@ stateful_object_runtime_t::find_application_owner_on_lane (
         if (entry != _objects.end ()
             && (entry->second.restore_identity == *temporary
                 || (entry->second.state == object_state_t::ready
-                    && same_exact_ref (entry->second.reference, owner))))
+                    && same_exact_ref (entry->second.reference, owner)
+                    && (!route || accepts_route (entry->second, *route)))))
             return &entry->second;
         error = stateful_error_t::generation_stale;
         return nullptr;
@@ -1303,13 +1294,7 @@ stateful_object_runtime_t::find_application_owner_on_lane (
         // The commit replaced the generation after this ingress read its owner. The route the
         // message was sent with decides: the current generation, or this move's exact source.
         auto &record = _objects.find (key_for (owner))->second;
-        const bool current =
-          route->object_generation == record.reference.object_generation
-          && route->authority_owner_generation == record.reference.authority_owner_generation;
-        if (!current
-            && (!record.relocated_source
-                || !accepts_relocated_source (*record.relocated_source, route->object_generation,
-                                              route->authority_owner_generation, *route->sender)))
+        if (!accepts_route (record, *route))
             return nullptr;
         route->accepted_owner = record.reference;
         error = stateful_error_t::none;
