@@ -7,9 +7,16 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/pkg/v3/traceutil"
+	"go.etcd.io/etcd/server/v3/storage/wal"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/zlinksystems/zlink/framework/location-server/internal/config"
 )
@@ -129,5 +136,91 @@ func TestTheFolderRemembersTheInitialization(t *testing.T) {
 			t.Errorf("remembers %v, %v", got, err)
 		}
 		node.Close()
+	}
+}
+
+// etcd reports the listeners that we close as errors.
+func TestOnlyAnOrderlyEndLowersTheLevelOfEtcdMessages(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	node, err := Start(t.Context(), testConfig(t), zap.New(core))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.etcd.GetLogger().Info("not shown")
+	node.etcd.GetLogger().Named("part").With(zap.Int("n", 1)).Error("while running")
+	if running := logs.FilterMessage("while running").All(); len(running) != 1 || running[0].Level != zap.ErrorLevel {
+		t.Errorf("an error while running: %v", running)
+	}
+	if hidden := logs.FilterMessage("not shown").Len(); hidden != 0 {
+		t.Errorf("%d messages below a warning", hidden)
+	}
+	logs.TakeAll()
+	node.Close()
+	ending := logs.All()
+	if len(ending) == 0 {
+		t.Error("the messages of the end are lost")
+	}
+	for _, entry := range ending {
+		if entry.Level != zap.DebugLevel {
+			t.Errorf("%v: %s", entry.Level, entry.Message)
+		}
+	}
+}
+
+// etcd removes old log files, and tells those that the next start needs by their locks.
+func TestTheLogThatTheNextStartNeedsIsKept(t *testing.T) {
+	size := wal.SegmentSizeBytes
+	t.Cleanup(func() { wal.SegmentSizeBytes = size })
+	wal.SegmentSizeBytes = 1 << 20
+	// Without its log etcd ends the process, which would hide the reason.
+	log := zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel), zaptest.WrapOptions(zap.WithFatalHook(zapcore.WriteThenGoexit)))
+	cfg := testConfig(t)
+	node, err := Start(t.Context(), cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 { // One log file each. etcd keeps five files that nothing locks.
+		if _, err := node.KV().Txn(t.Context()).Then(clientv3.OpPut("record", strings.Repeat("v", 1<<20))).Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node.Close()
+	for range 2 { // etcd looks for old files at the beginning of every start.
+		if node, err = Start(t.Context(), cfg, log); err != nil {
+			t.Fatal(err)
+		}
+		node.Close()
+	}
+}
+
+// Rewriting takes long, so free space alone is no reason for it.
+func TestAStoreThatIsNotFullIsNotRewritten(t *testing.T) {
+	cfg := testConfig(t)
+	node, err := Start(t.Context(), cfg, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if _, err := node.KV().Txn(t.Context()).Then(clientv3.OpPut("rewritten", strings.Repeat("v", 1<<20))).Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := node.etcd.Server.KV().Compact(traceutil.TODO(), node.etcd.Server.KV().Rev())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-removed
+	node.etcd.Server.Backend().ForceCommit()
+	size, used := node.etcd.Server.Backend().Size(), node.etcd.Server.Backend().SizeInUse()
+	if used > size/2 {
+		t.Fatalf("%d of %d bytes are in use", used, size)
+	}
+	node.Close()
+	if node, err = Start(t.Context(), cfg, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	if got := node.etcd.Server.Backend().Size(); got < size {
+		t.Errorf("the store shrank from %d to %d bytes", size, got)
 	}
 }

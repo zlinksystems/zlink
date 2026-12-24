@@ -39,7 +39,12 @@ import (
 // These tests start the built executable and talk to it as an application does.
 var executable string
 
-func TestMain(m *testing.M) { os.Exit(runWithExecutable(m)) }
+func TestMain(m *testing.M) {
+	if runHelper() {
+		return
+	}
+	os.Exit(runWithExecutable(m))
+}
 
 func runWithExecutable(m *testing.M) int {
 	folder, err := os.MkdirTemp("", "location-server-")
@@ -96,6 +101,7 @@ func start(t *testing.T, args ...string) *server {
 	t.Helper()
 	s := &server{t: t, cmd: exec.Command(executable, args...), output: &output{}, exited: make(chan struct{})}
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
+	isolate(s.cmd)
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -447,24 +453,22 @@ func TestEveryNewStoreHasItsOwnClusterID(t *testing.T) {
 	}
 }
 
+// stop ends the server in the orderly way.
 func stop(t *testing.T, s *server, signal os.Signal) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Go cannot send Ctrl+C to one process on Windows")
-	}
-	if err := s.cmd.Process.Signal(signal); err != nil {
+	if err := interrupt(s.cmd.Process, signal); err != nil {
 		t.Fatal(err)
 	}
 	if code := s.waitExit(); code != 0 {
 		t.Errorf("%v ended it with code %d", signal, code)
 	}
+	if output := s.output.String(); strings.Contains(output, "\tERROR\t") || !strings.Contains(output, "\tINFO\tstopped") {
+		t.Errorf("an orderly end wrote:\n%s", output)
+	}
 }
 
 // Etcd spec 12: the Store time does not make up for 60 seconds in which the server was off or frozen.
 func TestAPauseIsNotMadeUpFor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no signal that freezes a process")
-	}
 	const pause = 60 * time.Second
 	for name, stopAndContinue := range map[string]func(*server, string) *server{
 		"off": func(s *server, path string) *server {
@@ -475,13 +479,12 @@ func TestAPauseIsNotMadeUpFor(t *testing.T) {
 			return s
 		},
 		"frozen": func(s *server, _ string) *server {
-			for _, signal := range []string{"-STOP", "-CONT"} {
-				if output, err := exec.Command("kill", signal, strconv.Itoa(s.cmd.Process.Pid)).CombinedOutput(); err != nil {
-					s.t.Fatalf("%v: %s", err, output)
-				}
-				if signal == "-STOP" {
-					time.Sleep(pause)
-				}
+			if err := freeze(s.cmd.Process, true); err != nil {
+				s.t.Fatal(err)
+			}
+			time.Sleep(pause)
+			if err := freeze(s.cmd.Process, false); err != nil {
+				s.t.Fatal(err)
 			}
 			return s
 		},
@@ -550,22 +553,38 @@ func TestAUsedPortEndsTheStart(t *testing.T) {
 	}
 }
 
-// Draft 6.2: the server ends with an error when etcd cannot go on. Here its disk refuses every write.
+// Draft 6.2: the server ends with an error when etcd cannot go on. Here every write to its log fails.
 func TestTheServerEndsWhenEtcdCannotWrite(t *testing.T) {
 	t.Parallel()
-	prlimit, err := exec.LookPath("prlimit")
-	if err != nil {
-		t.Skip("prlimit is needed to make writes fail")
-	}
-	address := freeAddress(t)
-	s := start(t, "--config", writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address}))
+	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
+	s := start(t, "--config", writeConfig(t, map[string]any{"data": data, "listen": address}))
 	s.waitReady()
-	if output, err := exec.Command(prlimit, "--pid", strconv.Itoa(s.cmd.Process.Pid), "--fsize=1").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, output)
-	}
+	breakWrites(t, s, data)
 	if code := s.waitExit(); code != 4 {
 		t.Errorf("ended with code %d", code)
 	}
+	if output := s.output.String(); !strings.Contains(output, "\tERROR\t") && !strings.Contains(output, "\tFATAL\t") {
+		t.Errorf("the reason was not reported:\n%s", output)
+	}
+}
+
+// fill writes records of 1 MiB until the store refuses one.
+func fill(t *testing.T, client *clientv3.Client, key func(int) string) {
+	t.Helper()
+	for i := range 100 {
+		_, err := client.Put(deadline(t), key(i), strings.Repeat("v", 1<<20))
+		if isFull(err) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("the store does not fill up")
+}
+
+func isFull(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "database space exceeded")
 }
 
 // Draft 6.2: a full store rejects writes, also that of the Store time, and the server goes on.
@@ -577,13 +596,7 @@ func TestAFullStoreDoesNotEndTheServer(t *testing.T) {
 	}))
 	s.waitReady()
 	client := connect(t, address, nil)
-	var full error
-	for i := 0; i < 40 && full == nil; i++ {
-		_, full = client.Put(deadline(t), fmt.Sprint("record", i), strings.Repeat("v", 1<<20))
-	}
-	if full == nil || !strings.Contains(full.Error(), "database space exceeded") {
-		t.Fatalf("filling the store gave %v", full)
-	}
+	fill(t, client, func(i int) string { return fmt.Sprint("record", i) })
 	for end := time.Now().Add(20 * time.Second); !strings.Contains(s.output.String(), "trying again"); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the failure to write the Store time was not reported")
@@ -591,6 +604,101 @@ func TestAFullStoreDoesNotEndTheServer(t *testing.T) {
 	}
 	if stored, err := client.Get(deadline(t), "record0", clientv3.WithCountOnly()); err != nil || stored.Count != 1 {
 		t.Errorf("reading from the full store: %v, %v", stored, err)
+	}
+}
+
+// A store that old revisions have filled accepts writes after a restart, before a client can meet it full.
+func TestAFullStoreIsWritableAfterARestart(t *testing.T) {
+	t.Parallel()
+	address := freeAddress(t)
+	path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address, "quotaBytes": 20 << 20})
+	s := start(t, "--config", path)
+	s.waitReady()
+	client := connect(t, address, nil)
+	if _, err := client.Put(deadline(t), "record", "value"); err != nil {
+		t.Fatal(err)
+	}
+	fill(t, client, func(int) string { return "rewritten" })
+	storeID, before := read(t, client, storeIDKey), storeTime(t, client)
+	s.kill()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() {
+		for {
+			attempt, done := context.WithTimeout(ctx, 5*time.Second)
+			_, err := client.Put(attempt, "after", "value")
+			done()
+			if err == nil || isFull(err) || ctx.Err() != nil {
+				first <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	t.Cleanup(cancel)
+	s = start(t, "--config", path)
+	s.waitReady()
+	if err := <-first; err != nil {
+		t.Errorf("the first answer after the restart: %v", err)
+	}
+	if !strings.Contains(s.output.String(), "accepts writes again") {
+		t.Error("freeing the space was not reported")
+	}
+	if got := read(t, client, "record"); got != "value" {
+		t.Errorf("the record became %q", got)
+	}
+	if got := read(t, client, "rewritten"); got != strings.Repeat("v", 1<<20) {
+		t.Errorf("the rewritten record has %d bytes", len(got))
+	}
+	if got := read(t, client, storeIDKey); got != storeID {
+		t.Error("the Store ID changed")
+	}
+	if got := storeTime(t, client); got < before {
+		t.Errorf("the Store time went back by %d ms", before-got)
+	}
+	waitForLaterStoreTime(t, client, before)
+	s.kill()
+
+	s = start(t, "--config", path)
+	s.waitReady()
+	if strings.Contains(s.output.String(), "freeing space") {
+		t.Error("a store that is not full was rewritten")
+	}
+}
+
+// Records that do not fit keep the store full, readable and running until quotaBytes is increased.
+func TestAStoreWithTooManyRecordsStaysFull(t *testing.T) {
+	t.Parallel()
+	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
+	startWith := func(quotaBytes int) *server {
+		s := start(t, "--config", writeConfig(t, map[string]any{"data": data, "listen": address, "quotaBytes": quotaBytes}))
+		s.waitReady()
+		return s
+	}
+	s := startWith(20 << 20)
+	client := connect(t, address, nil)
+	fill(t, client, func(i int) string { return fmt.Sprint("record", i) })
+	s.kill()
+
+	s = startWith(10 << 20)
+	if output := s.output.String(); strings.Count(output, "increase quotaBytes") != 1 || strings.Contains(output, "accepts writes again") {
+		t.Errorf("a store that stays full wrote:\n%s", output)
+	}
+	if _, err := client.Put(deadline(t), "after", "value"); !isFull(err) {
+		t.Errorf("writing to the full store: %v", err)
+	}
+	if got := read(t, client, "record0"); len(got) != 1<<20 {
+		t.Errorf("the record has %d bytes", len(got))
+	}
+	s.kill()
+
+	startWith(40 << 20)
+	if _, err := client.Put(deadline(t), "after", "value"); err != nil {
+		t.Errorf("writing after quotaBytes was increased: %v", err)
+	}
+	if got := read(t, client, "record0"); len(got) != 1<<20 {
+		t.Errorf("the record has %d bytes", len(got))
 	}
 }
 

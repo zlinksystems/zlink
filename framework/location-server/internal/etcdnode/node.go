@@ -1,5 +1,5 @@
 // Package etcdnode runs the embedded etcd: it owns the lock of the data folder, the fixed etcd settings,
-// the start until reads and writes work, and the shutdown.
+// the start until reads and writes work, the space of a full store, and the shutdown.
 package etcdnode
 
 import (
@@ -7,17 +7,26 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"sync/atomic"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/client/pkg/v3/fileutil"
 	"go.etcd.io/etcd/client/pkg/v3/transport"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/auth"
 	"go.etcd.io/etcd/server/v3/embed"
+	"go.etcd.io/etcd/server/v3/etcdserver"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/v3client"
+	"go.etcd.io/etcd/server/v3/storage/mvcc"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"google.golang.org/grpc"
 
 	"github.com/zlinksystems/zlink/framework/location-server/internal/config"
 )
@@ -43,22 +52,26 @@ var ErrInUse = errors.New("the data folder is in use by another server")
 // Node is a running etcd together with the lock of its data folder.
 type Node struct {
 	folder string
-	etcd   *embed.Etcd
-	lock   *fileutil.LockedFile
+	etcd   *server
+	lock   io.Closer
 }
 
 // Start opens the data folder and returns once etcd reads and writes.
 func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, error) {
+	_, missing := os.Stat(cfg.Data)
 	if err := os.MkdirAll(cfg.Data, fileutil.PrivateDirMode); err != nil {
 		return nil, err
 	}
-	// etcd's own file locks make a second process wait, so this lock has to come first.
-	lock, err := fileutil.TryLockFile(filepath.Join(cfg.Data, lockFile), os.O_WRONLY|os.O_CREATE, fileutil.PrivateFileMode)
-	if errors.Is(err, fileutil.ErrLocked) {
-		return nil, ErrInUse
+	// Windows may refuse to open the parent of a folder it let us create.
+	if errors.Is(missing, os.ErrNotExist) && runtime.GOOS != "windows" {
+		if err := syncFolder(filepath.Dir(cfg.Data)); err != nil {
+			return nil, err
+		}
 	}
+	// etcd's own file locks make a second process wait, so this lock has to come first.
+	lock, err := tryLock(filepath.Join(cfg.Data, lockFile))
 	if err != nil {
-		return nil, fmt.Errorf("lock the data folder: %w", err)
+		return nil, err
 	}
 	etcd, err := openStore(ctx, cfg, log)
 	if err != nil {
@@ -69,7 +82,7 @@ func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, erro
 }
 
 // openStore opens the store of the data folder for clients and creates it first if there is none.
-func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*embed.Etcd, error) {
+func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*server, error) {
 	folder := filepath.Join(cfg.Data, etcdFolder)
 	if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
 		err = createStore(ctx, folder, cfg, log)
@@ -79,7 +92,7 @@ func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*embed.
 	} else if err != nil {
 		return nil, err
 	}
-	etcd := settings(folder, cfg, log)
+	etcd := settings(folder, cfg)
 	// The store exists by now. If its content is gone, this makes the start fail instead of beginning an empty one.
 	etcd.ClusterState = embed.ClusterStateFlagExisting
 	client := url.URL{Scheme: "http", Host: cfg.Listen.String()}
@@ -94,7 +107,7 @@ func openStore(ctx context.Context, cfg config.Config, log *zap.Logger) (*embed.
 	}
 	etcd.ListenClientUrls = []url.URL{client}
 	etcd.AdvertiseClientUrls = []url.URL{client}
-	return open(ctx, etcd)
+	return open(ctx, etcd, log)
 }
 
 // createStore makes a store that has committed its first write appear at folder in one step.
@@ -105,7 +118,7 @@ func createStore(ctx context.Context, folder string, cfg config.Config, log *zap
 	if err := os.RemoveAll(unfinished); err != nil {
 		return err
 	}
-	etcd, err := open(ctx, settings(unfinished, cfg, log))
+	etcd, err := open(ctx, settings(unfinished, cfg), log)
 	if err != nil {
 		return err
 	}
@@ -126,25 +139,110 @@ func syncFolder(folder string) error {
 	return fileutil.Fsync(opened)
 }
 
-// open returns once etcd has committed a write.
-func open(ctx context.Context, settings *embed.Config) (*embed.Etcd, error) {
-	etcd, err := embed.StartEtcd(settings)
+// server is a running etcd whose messages about its own orderly shutdown are not shown as errors.
+type server struct {
+	*embed.Etcd
+	stopping *atomic.Bool
+}
+
+// Close stops accepting requests, waits for those being served and closes etcd.
+func (s *server) Close() {
+	s.stopping.Store(true)
+	s.Etcd.Close()
+}
+
+// open returns once etcd has committed a write and has freed the space of a full store.
+func open(ctx context.Context, settings *embed.Config, log *zap.Logger) (*server, error) {
+	stopping := new(atomic.Bool)
+	settings.LogLevel = zap.WarnLevel.String()
+	settings.ZapLoggerBuilder = embed.NewZapLoggerBuilder(log.Named("etcd").WithOptions(
+		zap.WrapCore(func(core zapcore.Core) zapcore.Core { return etcdLog{core, stopping} }),
+		zap.IncreaseLevel(zap.WarnLevel)))
+	// etcd calls this when it is ready and before it answers the first client.
+	prepared := make(chan struct{})
+	settings.ServiceRegister = func(*grpc.Server) { <-prepared }
+
+	running, err := embed.StartEtcd(settings)
 	if err != nil {
 		return nil, err
 	}
+	etcd := &server{running, stopping}
 	select {
 	case <-etcd.Server.ReadyNotify():
+		if err := freeSpace(ctx, etcd.Server, settings.QuotaBackendBytes, log); err != nil && ctx.Err() == nil {
+			log.Error("the store is full and rejects every write", zap.Error(err))
+		}
+		close(prepared)
 		return etcd, nil
 	case err = <-etcd.Err():
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
+	close(prepared)
 	etcd.Close()
 	return nil, err
 }
 
+// freeSpace makes a full store writable again if its records fit. From the first write that does not
+// fit, etcd refuses all of them until its alarm is switched off, however much space is free by then.
+// Without that alarm it does nothing, because rewriting the file takes long.
+func freeSpace(ctx context.Context, etcd *etcdserver.EtcdServer, quotaBytes int64, log *zap.Logger) error {
+	alarms := etcd.Alarms()
+	full := slices.IndexFunc(alarms, func(a *etcdserverpb.AlarmMember) bool {
+		return a.Alarm == etcdserverpb.AlarmType_NOSPACE
+	})
+	if full < 0 {
+		return nil
+	}
+	before := etcd.Backend().Size()
+	log.Info("the store is full, freeing space", zap.Int64("bytes", before), zap.Int64("quotaBytes", quotaBytes))
+	// Only a scan that began before this start could still read an old revision.
+	_, err := etcd.Compact(ctx, &etcdserverpb.CompactionRequest{Revision: etcd.KV().Rev(), Physical: true})
+	if err != nil && !errors.Is(err, mvcc.ErrCompacted) {
+		return fmt.Errorf("remove old revisions: %w", err)
+	}
+	if err := etcd.Defragment(); err != nil {
+		return fmt.Errorf("rewrite the store without free space: %w", err)
+	}
+	after := etcd.Backend().Size()
+	if after >= quotaBytes {
+		return fmt.Errorf("its records take %d bytes and quotaBytes is %d: increase quotaBytes", after, quotaBytes)
+	}
+	if _, err := etcd.Alarm(ctx, &etcdserverpb.AlarmRequest{
+		Action:   etcdserverpb.AlarmRequest_DEACTIVATE,
+		MemberID: alarms[full].MemberID,
+		Alarm:    etcdserverpb.AlarmType_NOSPACE,
+	}); err != nil {
+		return fmt.Errorf("switch the alarm off: %w", err)
+	}
+	log.Info("the store accepts writes again", zap.Int64("bytes", after), zap.Int64("quotaBytes", quotaBytes))
+	return nil
+}
+
+// etcdLog passes on what etcd logs. While we stop etcd it reports its closed listeners as errors, so
+// from then on its warnings and errors are debug messages.
+type etcdLog struct {
+	zapcore.Core
+	stopping *atomic.Bool
+}
+
+func (l etcdLog) With(fields []zapcore.Field) zapcore.Core {
+	return etcdLog{l.Core.With(fields), l.stopping}
+}
+
+func (l etcdLog) Check(entry zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	return checked.AddCore(entry, l)
+}
+
+func (l etcdLog) Write(entry zapcore.Entry, fields []zapcore.Field) error {
+	if l.stopping.Load() && entry.Level <= zap.ErrorLevel {
+		entry.Level = zap.DebugLevel
+	}
+	return l.Core.Write(entry, fields)
+}
+
 // settings returns the settings of a server that listens nowhere.
-func settings(folder string, cfg config.Config, log *zap.Logger) *embed.Config {
+func settings(folder string, cfg config.Config) *embed.Config {
 	etcd := embed.NewConfig()
 	etcd.Name = memberName
 	etcd.Dir = folder
@@ -169,8 +267,6 @@ func settings(folder string, cfg config.Config, log *zap.Logger) *embed.Config {
 
 	// embed leaves this at 0, which logs every request as slow. The etcd command sets the same value.
 	etcd.WarningUnaryRequestDuration = embed.DefaultWarningUnaryRequestDuration
-	etcd.LogLevel = zap.WarnLevel.String()
-	etcd.ZapLoggerBuilder = embed.NewZapLoggerBuilder(log.Named("etcd").WithOptions(zap.IncreaseLevel(zap.WarnLevel)))
 	return etcd
 }
 
@@ -208,7 +304,7 @@ func (n *Node) SetInitialized() error {
 	return syncFolder(n.folder)
 }
 
-// Close stops accepting requests, waits for those being served, closes etcd and releases the folder.
+// Close closes etcd and releases the folder.
 func (n *Node) Close() {
 	n.etcd.Close()
 	n.lock.Close()
