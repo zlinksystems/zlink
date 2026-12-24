@@ -80,7 +80,7 @@ interface ChannelRuntimeDisposeWork {
   readonly channelLoops: readonly ZLinkChannelReceiveLoop[];
   readonly subscriberLoops: readonly ZLinkSubscriberReceiveLoop[];
   readonly manualTransitions: readonly Promise<void>[];
-  readonly routeLoops: readonly { stop(): Promise<void> }[];
+  readonly routeLoops: readonly { stop(signal?: AbortSignal): Promise<void> }[];
   readonly clientServerLocation?: ZLinkClientServerLocationRuntime;
   readonly fanoutLocation?: ZLinkFanoutLocationRuntime;
   readonly spotRouteBridges: readonly ZLinkBackendSpotRouteBridge[];
@@ -106,7 +106,7 @@ export class ZLinkChannelRuntimeLifecycle {
   private readonly subscriberReceiveLoops: ZLinkSubscriberReceiveLoop[] = [];
   readonly manualFanoutSubscribers = new Map<string, ManualFanoutSubscriberState>();
   private readonly manualFanoutSubscriberOwners = new Set<object>();
-  private readonly routeReceiveLoops: Array<{ stop(): Promise<void> }> = [];
+  private readonly routeReceiveLoops: Array<{ stop(signal?: AbortSignal): Promise<void> }> = [];
   private readonly meshChannelDispatchers = new Map<string, ZLinkChannelRequestDispatcher>();
   private readonly meshRouteDispatchers = new Map<string, ZLinkRoutePacketDispatcher>();
   private nextManualFanoutIndex = 0;
@@ -448,12 +448,13 @@ export class ZLinkChannelRuntimeLifecycle {
     signal?: AbortSignal,
     listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
   ): Promise<void> {
-    const work = await this.lane.run(() => this.beginDisposeCore());
+    const altSignal = process.env.DREP_ALT === 'signal' ? signal : undefined;
+    const work = await this.lane.run(() => this.beginDisposeCore(altSignal));
     const transportStopped = await startOutsideStateLane(() =>
       Promise.allSettled([
-        ...work.channelLoops.map((loop) => loop.stop()),
-        ...work.subscriberLoops.map((loop) => loop.stop()),
-        ...work.routeLoops.map((loop) => loop.stop()),
+        ...work.channelLoops.map((loop) => loop.stop(altSignal)),
+        ...work.subscriberLoops.map((loop) => loop.stop(altSignal)),
+        ...work.routeLoops.map((loop) => loop.stop(altSignal)),
         ...work.manualTransitions
       ])
     );
@@ -500,7 +501,7 @@ export class ZLinkChannelRuntimeLifecycle {
     });
   }
 
-  private beginDisposeCore(): ChannelRuntimeDisposeWork {
+  private beginDisposeCore(altSignal?: AbortSignal): ChannelRuntimeDisposeWork {
     const channelLoops = [...this.channelReceiveLoops];
     const manualStates = [...this.manualFanoutSubscribers.values()];
     for (const state of manualStates) state.desired = false;
@@ -516,7 +517,7 @@ export class ZLinkChannelRuntimeLifecycle {
       (loop) => !manualLoops.has(loop)
     );
     const manualTransitions = manualStates.map((state) =>
-      this.drainManualFanoutSubscriberCore(state)
+      this.drainManualFanoutSubscriberCore(state, altSignal)
     );
     const routeLoops = [...this.routeReceiveLoops];
     const clientServerLocation = this.clientServerLocation;
@@ -855,7 +856,8 @@ export class ZLinkChannelRuntimeLifecycle {
 
   private async closeManualFanoutSubscriber(
     state: ManualFanoutSubscriberState,
-    expectedToken?: symbol
+    expectedToken?: symbol,
+    altSignal?: AbortSignal
   ): Promise<void> {
     const active = await this.lane.run(() =>
       this.beginCloseManualFanoutSubscriberCore(state, expectedToken)
@@ -863,7 +865,7 @@ export class ZLinkChannelRuntimeLifecycle {
     if (active === undefined) return;
     const errors: unknown[] = [];
     try {
-      await startOutsideStateLane(() => active.loop.stop());
+      await startOutsideStateLane(() => active.loop.stop(altSignal));
     } catch (error) {
       errors.push(error);
     }
@@ -906,10 +908,13 @@ export class ZLinkChannelRuntimeLifecycle {
     state.stopping = undefined;
   }
 
-  private drainManualFanoutSubscriberCore(state: ManualFanoutSubscriberState): Promise<void> {
+  private drainManualFanoutSubscriberCore(
+    state: ManualFanoutSubscriberState,
+    altSignal?: AbortSignal
+  ): Promise<void> {
     state.transition = state.transition.then(
-      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state)),
-      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state))
+      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state, undefined, altSignal)),
+      () => startOutsideStateLane(() => this.closeManualFanoutSubscriber(state, undefined, altSignal))
     );
     return state.transition;
   }
