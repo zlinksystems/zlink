@@ -192,7 +192,7 @@ class SharedIngressRecordState {
   }
 
   acquirePermit(signal: AbortSignal): Promise<ApplicationJobPermitPort> {
-    return this.queue.acquire(signal, this.origin);
+    return this.queue.acquire(signal, this.origin, false);
   }
 
   createJob(
