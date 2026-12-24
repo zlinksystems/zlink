@@ -7,6 +7,7 @@ const telemetryLogger = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
 
 const {
   ApplicationJobQueue,
+  jobMemoryLimit,
   nodeEffectiveProcessorCount,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
@@ -479,6 +480,9 @@ test('application job queue pressure transitions use permits in use and reset on
   });
   const permits = [];
   for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  assert.equal(queue.snapshot().pressureState, 'running');
+  assert.deepEqual(states, []);
+  for (const permit of permits) permit.markApplicationQueued();
   assert.equal(queue.snapshot().pressureState, 'paused');
   assert.deepEqual(states, [{ state: 'paused', sequence: 1n }]);
 
@@ -531,6 +535,7 @@ test('one application job queue controller owns channel and raw receive-flow tar
   assert.deepEqual(states, ['channel:running', 'raw:running']);
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued();
   assert.deepEqual(states, ['channel:running', 'raw:running', 'channel:paused', 'raw:paused']);
 
   queue.unregisterReceiveFlowTarget(channel);
@@ -564,6 +569,7 @@ test('receive-flow target may unregister reentrantly during a queue transition',
   });
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued();
   permit.releaseAfterInternalProcessing();
   assert.deepEqual(states, ['running', 'paused']);
 });
@@ -825,3 +831,60 @@ test('detached exact-target turn retains its ingress permit until callback start
 // Provider bootstrap is test setup; message handling itself never waits for it.
 test.beforeEach(async () => telemetry.observed());
 test.after(() => telemetry.close());
+
+test('queued payload blocks supply at the memory boundary until handler entry', async () => {
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 3n }, () => 1n),
+    undefined,
+    undefined,
+    undefined,
+    4100
+  );
+  const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(2);
+  const pending = queue.acquire(undefined, 'remote');
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  permit.releaseBeforeHandler();
+  const next = await pending;
+  next.releaseAfterInternalProcessing();
+  assert.equal(queue.snapshot().capacityWaiters, 0n);
+});
+
+test('job memory uses five percent of known Core memory with byte floor and ceiling', () => {
+  const ceiling = 512 * 1024 * 1024;
+  assert.equal(jobMemoryLimit(), ceiling);
+  assert.equal(jobMemoryLimit(0n), ceiling);
+  assert.equal(jobMemoryLimit(19n), 1);
+  assert.equal(jobMemoryLimit(123459n), 6172);
+  assert.equal(jobMemoryLimit(64n * 1024n ** 3n), ceiling);
+});
+
+test('oldest eligible supply waiter passes a count-blocked head without displacing it', async () => {
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 2n }, () => 1n),
+    undefined,
+    undefined,
+    undefined,
+    4096
+  );
+  const held = await queue.acquire(undefined, 'remote');
+  const queued = await queue.acquire(undefined, 'remote');
+  const extra = await queue.acquire(undefined, 'local', false);
+  queued.markApplicationQueued();
+  const head = queue.acquire(undefined, 'remote');
+  const first = queue.acquire(undefined, 'local', false);
+  const second = queue.acquire(undefined, 'remote', false);
+  assert.equal(queue.snapshot().capacityWaiters, 3n);
+  queued.releaseBeforeHandler();
+  const a = await first;
+  const b = await second;
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  a.releaseAfterInternalProcessing();
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  b.releaseAfterInternalProcessing();
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  extra.releaseAfterInternalProcessing();
+  assert.equal(queue.snapshot().capacityWaiters, 0n);
+  (await head).releaseAfterInternalProcessing();
+  held.releaseAfterInternalProcessing();
+});
