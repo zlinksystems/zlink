@@ -2832,6 +2832,118 @@ for (const sessionHost of ['node', 'gateway'])
       });
     }
 
+for (const operation of ['request', 'return', 'create', 'stop']) {
+  test(
+    `Actor relocation follows location runtime section 10: ${operation}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t);
+      const source = await hosts.start('source');
+      await hosts.createActor(source, 'entry');
+      const target = await hosts.start('target');
+      await hosts.connect(source, target);
+      const before = await hosts.countActor(source, 'entry');
+      const sourceState = source.host.actorManager.getState('entry');
+      const resolver = source.host.actorClientLocationResolver;
+      const sourceRoute = await resolver.resolveDirectActorRoute('entry');
+      assert.equal(sourceRoute.kind, 'ready');
+      const relocation = source.host.serviceRelocation;
+      const settle = relocation.settleSourceAuthority.bind(relocation);
+      const observedCommit = deferred();
+      const release = deferred();
+      const observation = t.mock.method(relocation, 'settleSourceAuthority', async (...args) => {
+        const result = await settle(...args);
+        assert.equal(typeof result, 'object');
+        observedCommit.resolve();
+        await release.promise;
+        return 'lost';
+      });
+      const retire = relocation.relocateStandaloneActor(
+        sourceState.meshName,
+        sourceState,
+        undefined,
+        undefined,
+        t.signal
+      );
+      const settled = assert.rejects(retire, { name: 'ServiceRelocationAuthorityError' });
+      const client = source.app.get(nest.ZLINK_ACTOR_CLIENT);
+      const request = () => client.requestToActor('entry', {}).packetName('Count').submit();
+      let heldRequest;
+
+      try {
+        await Promise.race([observedCommit.promise, settled]);
+        if (operation === 'request') {
+          const staleRoute = t.mock.method(
+            resolver,
+            'resolveDirectActorRoute',
+            async () => sourceRoute
+          );
+          const capture = source.host.actorHandoff.capture.bind(source.host.actorHandoff);
+          const admitted = deferred();
+          const captureRequest = t.mock.method(source.host.actorHandoff, 'capture', (...args) => {
+            const result = capture(...args);
+            if (args[1] === 'entry' && args[3] === true) admitted.resolve(result !== undefined);
+            return result;
+          });
+          heldRequest = request().catch((error) => error);
+          try {
+            assert.equal(await Promise.race([admitted.promise, heldRequest]), true);
+          } finally {
+            captureRequest.mock.restore();
+            staleRoute.mock.restore();
+          }
+        }
+      } finally {
+        release.resolve();
+        await settled;
+        observation.mock.restore();
+      }
+
+      if (operation === 'request' || operation === 'create') {
+        const targetActors = target.app.get(nest.ZLINK_ACTOR_MANAGER);
+        const ref = await targetActors.find('entry');
+        assert.ok(ref);
+        assert.equal(await targetActors.destroy(ref, t.signal), true);
+        const key = encodeAuthorityKey('actor', 'entry');
+        assert.equal((await hosts.repository.readAuthority(key)).kind, 'missing');
+      }
+
+      if (operation === 'request') {
+        assert.equal((await heldRequest).kind, internal.ZLinkFrameworkErrorKind.Unavailable);
+        assert.equal(source.host.actorHandoff.capture('local', 'entry', [], true), undefined);
+        await assert.rejects(request(), { kind: internal.ZLinkFrameworkErrorKind.NotFound });
+      } else if (operation === 'return') {
+        const state = target.host.actorManager.getState('entry');
+        await target.host.serviceRelocation.relocateStandaloneActor(
+          state.meshName,
+          state,
+          undefined,
+          undefined,
+          t.signal
+        );
+        assert.notEqual((await hosts.countActor(source, 'entry')).object, before.object);
+        assert.notEqual(source.host.actorManager.getState('entry'), sourceState);
+      } else if (operation === 'create') {
+        await hosts.createActor(source, 'entry');
+        assert.notEqual((await hosts.countActor(source, 'entry')).object, before.object);
+        assert.notEqual(source.host.actorManager.getState('entry'), sourceState);
+      } else {
+        const results = await Promise.all(
+          [source, target].map(({ host }) => host.shutdown({ deadlineMs: 3_000 }))
+        );
+        assert.deepEqual(
+          results.map(({ outcome }) => outcome),
+          [
+            internal.ZLinkFrameworkTerminationOutcome.Stopped,
+            internal.ZLinkFrameworkTerminationOutcome.Stopped
+          ]
+        );
+        assert.equal(sourceState.isMoving, false);
+      }
+    }
+  );
+}
+
 for (const release of ['answered', 'unanswered']) {
   const name = `recovery replaces an expired token after a relocation whose ${release} release was stored`;
   test(name, { timeout: 15_000 }, async (t) => {
