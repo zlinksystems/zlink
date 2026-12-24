@@ -613,7 +613,8 @@ the next round.
 round.** A reply that is being submitted is not replaced. The result of a submission always comes first, and the deadline is
 looked at only when the result is missing room. So a reply whose 2 seconds have already passed is still submitted once, and
 enters the queue as its replacement when there is no room. One that could not be submitted because another reply waits ahead of
-it enters as its replacement directly.
+it has its deadline checked as it enters: it enters as its replacement when the 2 seconds have already passed, and unchanged
+otherwise.
 
 For a reply whose deadline passed, `backpressure` means that it could not be submitted in time for lack of room. The
 Client's request has usually ended by then, so this late reply is discarded there.
