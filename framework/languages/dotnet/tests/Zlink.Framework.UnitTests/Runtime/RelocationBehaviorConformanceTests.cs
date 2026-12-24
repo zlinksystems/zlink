@@ -4753,7 +4753,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
         bool registerCaptureInstanceSpot = false,
-        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null
+        Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null,
+        Action<IServiceProvider>? beforeStart = null
     )
     {
         var services = new ServiceCollection();
@@ -4909,6 +4910,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             .Single(static service => service is ZLinkFrameworkHostedService);
         try
         {
+            beforeStart?.Invoke(provider);
             await hosted.StartAsync(CancellationToken.None);
             if (fixedRidTime is not null)
             {
