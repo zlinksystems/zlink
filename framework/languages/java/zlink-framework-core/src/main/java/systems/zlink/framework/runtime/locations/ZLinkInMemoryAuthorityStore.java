@@ -519,9 +519,7 @@ final class ZLinkInMemoryAuthorityStore {
             }
             if (current.allocation.objectKind() != ZLinkPlacementObjectKind.ACTOR) {
                 var spot = authority.decodedAuthority().spot();
-                if (!discarded
-                        && (spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY
-                                || spot.activationRecoveryState().isPresent())) {
+                if (!discarded && spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY) {
                     throw new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "Ended Spot authority is not reclaimable");

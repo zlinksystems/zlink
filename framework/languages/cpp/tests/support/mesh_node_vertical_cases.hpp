@@ -21,6 +21,7 @@ void verify_local_host_lifecycle_uses_runtime_owner ();
 void verify_observation_starts_with_weight_changed_before_subscription ();
 void verify_snapshot_peer_changes ();
 void verify_snapshot_location_order ();
+void verify_snapshot_peer_host_state ();
 void verify_snapshot_activation_counts ();
 void verify_public_runtime_surface ();
 void verify_unchanged_snapshot_allocations ();
