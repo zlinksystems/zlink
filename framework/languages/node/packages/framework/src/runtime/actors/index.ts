@@ -677,7 +677,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         `Actor '${state.actorId}' has a pending membership transition.`
       );
     }
-    const turn = this.currentDestroyTurn(state);
+    const turns = this.currentDestroyTurns(state);
     const operation = state.getOrStartDestroy(entryNodeRid, (actorRef) => {
       if (state.isJoined) {
         throw createInternalFrameworkException(
@@ -728,25 +728,28 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       });
       return operation;
     });
-    if (turn !== undefined) operation.callerTurns.add(turn);
+    for (const turn of turns) operation.callerTurns.add(turn);
     return awaitWithAbort(operation.accepted, signal);
   }
 
   /**
-   * The current turn when it is one of the two turns of Actor model §6.8: the Actor's own
-   * handler turn or a Spot turn of its Entry Spot.
+   * The turns of Actor model §6.8 that this call runs in: the Actor's own handler turn and a
+   * Spot turn of its Entry Spot. A call can run in both, and teardown waits for both.
    */
-  private currentDestroyTurn(state: ZLinkActorRuntimeState): object | undefined {
+  private currentDestroyTurns(state: ZLinkActorRuntimeState): readonly object[] {
     const execution = currentZLinkActorExecution();
-    if (execution?.actorId === state.actorId) return execution;
-    return state.actor === undefined ? undefined : this.options.currentEntrySpotTurn?.(state.actor);
+    const spotTurn =
+      state.actor === undefined ? undefined : this.options.currentEntrySpotTurn?.(state.actor);
+    return [execution?.actorId === state.actorId ? execution : undefined, spotTurn].filter(
+      (turn) => turn !== undefined
+    );
   }
 
   /** Actor model §6.5: the turn that destroyed an Actor cannot create its ActorId again. */
   private ensureNotDestroyedInCurrentTurn(actorId: string, failIfExists: boolean): void {
     const state = this.states.get(actorId);
     if (state?.isDestroying !== true) return;
-    if (!state.isDestroyCalledFrom(this.currentDestroyTurn(state))) return;
+    if (!state.isDestroyCalledFrom(this.currentDestroyTurns(state))) return;
     throw createInternalFrameworkException(
       failIfExists
         ? ZLinkFrameworkInternalErrorKind.ActorAlreadyExists

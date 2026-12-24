@@ -325,9 +325,9 @@ export class ZLinkActorRuntimeState {
     return this.destroyTask !== undefined;
   }
 
-  /** True while the destroy that this turn started or joined is running. */
-  isDestroyCalledFrom(turn: object | undefined): boolean {
-    return turn !== undefined && this.destroyTask?.callerTurns.has(turn) === true;
+  /** True while a destroy that one of these turns started or joined is running. */
+  isDestroyCalledFrom(turns: readonly object[]): boolean {
+    return turns.some((turn) => this.destroyTask?.callerTurns.has(turn) === true);
   }
 
   get isSteadyReady(): boolean {
