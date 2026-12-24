@@ -1,0 +1,21 @@
+--- a/framework/languages/cpp/framework/src/runtime/timers/timer_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/timers/timer_runtime.cpp
+@@ -367,18 +367,6 @@ void timer_runtime_t::post_fire_count (
+     };
+     const auto queue_name = "spot-timer:" + state->name;
+     runtime::serial_work_options_t options;
+-    // The timer keeps its due count, so a sealed Spot returns only the claim (relocation flow
+-    // §4.2). A relocation that keeps the Spot here submits the count again.
+-    options.withdraw = [state, queued = std::weak_ptr (admission)] {
+-        const auto admission = queued.lock ();
+-        timer_callback_admission_t claimed;
+-        std::lock_guard lock (state->mutex);
+-        if (!admission || !state->pending_fire
+-            || state->pending_fire->lock ().get () != admission.get ())
+-            return;
+-        claimed.context = std::move (admission->context);
+-        state->pending_fire.reset ();
+-    };
+     const bool posted =
+       admitted
+       && (queue

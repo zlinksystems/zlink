@@ -1,0 +1,20 @@
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+@@ -1662,15 +1662,8 @@
+           framework_error_kind_t::internal_failure);
+     }
+     // A rejected original is answered once from the record this ingress still owns.
+-    if (taken && failure && !taken->source_routing_id.empty () && taken->correlation) {
+-        try {
+-            (void) _transport->reply_failure (*taken, failure->terminal_result,
+-                                              failure->failure_code);
+-        }
+-        catch (...) {
+-            _options.mesh.runtime_failures->report (std::current_exception ());
+-        }
+-    }
++    if (taken && failure && !taken->source_routing_id.empty () && taken->correlation)
++        (void) _transport->reply_failure (*taken, failure->terminal_result, failure->failure_code);
+     if (credit)
+         (void) credit ();
+ }

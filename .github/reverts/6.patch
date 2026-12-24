@@ -1,0 +1,14 @@
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
+@@ -69,9 +69,9 @@ bool requires_location_owner_state (const mesh::service_mailbox_record_t &record
+ 
+ // Work that a relocation took and returned to this owner was accepted before, so its record
+ // already owns its admission when it is claimed again.
+-bool returned_by_relocation (const host::receive_record_t &record)
++bool returned_by_relocation (const host::receive_record_t &)
+ {
+-    return record.application_record && record.application_record->admission.durable ();
++    return false;
+ }
+ 
+ } // namespace

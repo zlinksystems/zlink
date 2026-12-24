@@ -1,0 +1,19 @@
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
+@@ -592,10 +592,12 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
+             co_await node->start (
+               [registration] (const stateful::object_ref_t &participant)
+                 -> task_t<std::shared_ptr<runtime::serial_execution_queue_t>> {
+-                  const detail::spot_node_runtime_t spots (registration->spot_state);
+-                  return participant.kind == stateful::object_kind_t::actor
+-                           ? spots.actor_relocation_queue (participant.key)
+-                           : spots.spot_execution_queue (participant.key);
++                  if (participant.kind == stateful::object_kind_t::actor)
++                      return task_t<std::shared_ptr<runtime::serial_execution_queue_t>> (
++                        result_t<std::shared_ptr<runtime::serial_execution_queue_t>>::success (
++                          nullptr));
++                  return detail::spot_node_runtime_t (registration->spot_state)
++                    .spot_execution_queue (participant.key);
+               },
+               [registration] (std::string key, std::optional<protocol::spot_route_fence_t> route) {
+                   return detail::spot_node_runtime_t (registration->spot_state)

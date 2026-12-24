@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_handlers.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_handlers.cpp
+@@ -451,7 +451,6 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
+         }
+         if (application_record)
+             work_options.application_record = application_record;
+-        work_options.relocatable = relocatable;
+         auto dispatch_flow = runtime::flow_context_t::current ();
+         auto trace_serial_queue = coordinator ? coordinator->spot_queue () : state->serial_queue;
+         std::function<bool (std::string, runtime::serial_execution_queue_t::async_work_t,
