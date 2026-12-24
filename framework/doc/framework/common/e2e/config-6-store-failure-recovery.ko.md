@@ -7,8 +7,8 @@
 Location Store는 service와 stateful object의 current 위치를 제공하고, Relocation Store는 Instance Spot
 cold activation 기록과 relocation 뒤 완료되는 pending request의 terminal 기록을 보존한다. Actor·Spot의
 state handoff payload는 source에서 target으로 직접 전송되며 Relocation Store를 경유하지 않는다. Store가
-잠시 응답하지 않아도 이미 ready인 transport connection을 즉시 끊지는 않는다. 반면 stateful owner는
-마지막으로 확인한 owner lease deadline을 넘긴 뒤 신규 message를 계속 받아서는 안 된다.
+잠시 응답하지 않아도 이미 ready인 transport connection을 즉시 끊지는 않는다. 이미 실행 중인 Actor·Spot도
+Store가 멈춘 것만으로는 멈추지 않는다. Owner가 실행을 멈추는 것은 실행권을 잃은 것을 확인했거나 혼자 떨어져 나갔을 때다.
 
 이 config는 Store 중단·지연·복구와 provider crash를 실제 process로 만들고 public status, operation result와
 application handler evidence를 확인한다. E2E client가 descriptor, owner lease, authority row와 relocation
@@ -123,14 +123,14 @@ Failure grace를 넘긴 뒤에는 Store에서 검증할 수 없는 신규 provid
 
 우선순위: `P0`
 
-Store가 멈추면 누구도 owner를 바꿀 수 없으므로, 실행 중인 Actor·Spot은 Store가 돌아올 때까지 시간 제한 없이 처리한다. 새로 만드는
-것만 실패한다.
+Store가 멈추면 누구도 owner를 바꿀 수 없으므로, 실행 중인 Actor·Spot은 Store가 돌아올 때까지 시간 제한 없이 처리한다. 새로
+만들거나, 위치를 처음 찾거나, 새 relocation을 시작하는 것처럼 Store가 필요한 작업만 실패한다.
 
 **검증 질문:** Owner lease TTL과 owner isolation timeout을 모두 넘긴 Store 장애 중에도 실행 중인 Instance Spot의 request와 timer가
 계속되고, 새 객체 생성만 `Unavailable`인가.
 
 - 시작 조건: Consumer와 provider connection은 ready이고 provider에 active Instance Spot과 periodic timer가
-  있다.
+  있다. `RouteCacheMaxAge`는 기본값이고, consumer는 중지 전에 이 Instance Spot에 request를 보내 성공한 적이 있다.
 - 절차: Store를 중지하고 owner isolation timeout보다 길게 기다린다. 같은 Instance Spot에 request를 보내고 timer application evidence를
   읽는다. 처음 쓰는 ID로 새 Actor 생성을 요청한다. Store를 다시 시작한 뒤 같은 생성을 다시 요청한다.
 - 검증: 중지 중에도 request는 같은 instance에서 성공하고 timer callback evidence가 계속 증가한다. 새 Actor 생성은 `Unavailable`로 끝나고
@@ -270,7 +270,7 @@ Store가 멈춘 동안에는 Store 시각도 멈추므로 lease가 만료되지 
 - 시작 조건: A와 B가 ready다.
 - 절차: Store를 TTL보다 길게 중지하고 그 사이 B를 강제 종료한다. Store를 재시작하고 consumer status가
   수렴할 때까지 A requests를 보낸다.
-- 검증: A requests는 가능한 구간에서 계속 성공하고 복구 뒤 ready target은 A 하나다. B를 replacement로
+- 검증: A로 가는 requests는 중지 중에도 계속 성공하고 복구 뒤 ready target은 A 하나다. B를 replacement로
   자동 생성하거나 이전 route로 보내지 않는다.
 - 세부 동작: [실행권 판정과 재참여](../spec/server/05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)와
   [정상 처리 순서](../spec/server/05-location-relocation/01-location-runtime.ko.md)를 검증한다.

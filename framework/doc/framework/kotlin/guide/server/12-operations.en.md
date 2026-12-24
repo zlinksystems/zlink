@@ -439,14 +439,14 @@ port as readiness.
 Deployment should confirm the previous server's normal termination result before starting its
 replacement. After forced termination, start a new process once the previous owner lease has expired.
 The default owner lease TTL is 30 seconds and can be configured. After first observing the previous
-lease invalid, the restarted node waits Location runtime §6.1's `3·margin` (default example: 15 seconds)
+lease invalid, the restarted node waits Location runtime §6.1's release wait (35 seconds by default)
 and reclaims the same RID. The host start call finishes while runtime remains `Preparing` during the
-wait. Restart after normal shutdown uses the same wait
+wait. The node doesn't wait if the previous process shut down normally or if this is the first start
 ([MeshNode §3.3](../../../common/spec/server/03-spot-actor/03-mesh-node.en.md#33-fixed-rid)).
 Starting while the previous lease remains valid after forced termination ends with a startup
-error; supervisor restarts can succeed only after lease expiry. That lifecycle then waits another
-`3·margin` (default example: 15 seconds). With defaults and normal clocks, termination to `Serving`
-usually takes 40–45 seconds; observation delays or restarts can postpone it
+error; supervisor restarts can succeed only after lease expiry. That lifecycle then waits again
+until the release wait (35 seconds by default) passes. With defaults and normal clocks, termination
+to `Serving` usually takes 60–65 seconds; observation delays or restarts can postpone it
 ([Location runtime §6.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas)).
 Framework does not retry a valid-lease conflict or select another RoutingId within the same startup
 operation. Also check that two processes are not using the same fixed RoutingId concurrently.

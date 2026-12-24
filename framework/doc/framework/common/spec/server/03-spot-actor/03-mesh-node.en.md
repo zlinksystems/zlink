@@ -89,18 +89,26 @@ fixed RID can be used in manual topology and in
 object role. Setting a fixed RID and an automatic RID prefix together is a startup configuration
 error.
 
-A restarting Fixed RID node records `t0` on its own local monotonic clock when it first
-observes the previous lifecycle's lease invalid by Store exact read (`Missing`, a different
-token, or an expired record with `ExpiresAt ≤ StoreNow`). The wait follows
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas):
-`3·margin` (default example: 15 seconds). The host start call finishes as in Location runtime §5's
-startup without a lease, while the host remains `Preparing`. Reclaim the same RID at the first
-claim opportunity on the renew-interval schedule after `t0 + 3·margin`; submit no claim before
-then. Restart after normal shutdown uses the same wait. A first start with no previous lifecycle
-uses it too: the Store can't tell a first start from a restart after the Store was cleared, so the
-moment `Missing` is first observed becomes `t0`. If the lease is still valid, apply the
-existing `Conflict` rule. A restart that loses the observation time observes again and restarts
-the entire wait. No mesh query or existing connection is required, and no new RID is issued.
+If a MeshNode descriptor with the same fixed RID remains in the Store, the new host exact-reads the
+owner lease of the previous lifecycle that the descriptor points to. If that lease is valid, apply the
+existing `Conflict` rule. If it is invalid (`Missing`, a different token, or an expired record with
+`ExpiresAt ≤ StoreNow`), the host waits until the release wait (35 seconds by default) of
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) passes. It then
+reclaims the same RID at the first claim opportunity on the renew-interval schedule, and submits no
+claim before then. If the descriptor names this process's current node lifecycle generation, it is the
+process's own descriptor and the host does not wait ([Location runtime
+§5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)). During the
+wait, the host start call finishes as in Location runtime §5's startup without
+a lease, and the host remains `Preparing`.
+
+**If there is no descriptor with the same RID, the host doesn't wait.** Either the host is starting for
+the first time, or the previous lifecycle shut down normally and deleted its descriptor. This is the
+same as having no wait to create an object whose authority is `Missing`. After the Store is cleared,
+there is no descriptor either, so the host doesn't wait. The operator stops every host that used the
+Store before clearing it.
+
+A restart that loses the observation observes again and restarts the entire wait. No mesh query or
+existing connection is required, and no new RID is issued.
 After reclaim, follow §6's descriptor publication, bind, and admission sequence.
 
 ## 4. Object Role and the Features That Can Be Registered

@@ -28,8 +28,8 @@ The following documents own what this document doesn't define.
 | Content | Owning document |
 |---|---|
 | Common results and size limits of the three operations (exact read, conditional atomic batch, snapshot scan) | [Location Store SPI §2~§6](02-location-store.en.md#2-responsibilities-of-the-public-spi) |
-| Owner lease, execution rights, retention and release wait | [Location runtime §5~§6](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage) |
-| Operational limits on Store clock error and host suspend | The clock and suspend operational limits in [Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) |
+| Owner lease, execution right and release wait | [Location runtime §5~§6](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) |
+| Operational limits on Store clock error | The clock operational limits in [Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) |
 
 The Framework passes this provider the same keys and bytes as any other provider, and Framework
 behavior doesn't depend on the provider kind. The official extension of each language (C++,
@@ -69,10 +69,10 @@ the operator's responsibility.
   no writes resumed afterward, qualifies. Use any other snapshot only for investigation and data
   extraction. `--bump-revision` raises only etcd's internal revision and doesn't restore counter or
   authority values, so it doesn't replace this condition.
-- **When restoring, use an `--initial-cluster-token` that has never been used, and confirm that the
-  restored cluster's cluster ID differs from the previous cluster's.** etcd derives the cluster ID
-  from the member configuration and the token, so restoring with the same inputs can produce the
-  same ID again. The property in §3.4 that versions don't match another cluster's versions depends
+- **When restoring, or when emptying and creating again, use an `--initial-cluster-token` that has
+  never been used, and confirm that the new cluster's cluster ID differs from the previous
+  cluster's.** etcd derives the cluster ID from the member configuration and the token, so creating
+  a cluster with the same inputs can produce the same ID again. The property in §3.4 that versions don't match another cluster's versions depends
   on this procedure. While restoring, block access to the previous cluster and its writers.
 - **The provider connects only to the configured cluster endpoints and uses only linearizable
   reads.** A serializable read returns the connected member's local state, so a member separated
@@ -175,11 +175,10 @@ synchronization tool, and the default correction limits of the operating system 
 larger (for example, chrony's default maximum slew rate is larger than 0.05%). The operator
 configures and confirms that the rate of the Location server hosts, combining the time
 correction limit and hardware clock error, is at most 1.0005. A
-lease expires by Store time while the owner measures its
-execution deadline with its own local monotonic clock, so if Store time runs faster than real time,
-the lease can expire before the owner's deadline and another owner can release an object that is
-still running. Conversely, if Store time runs slowly or stops, the lease only expires late and
-executions don't overlap.
+lease expires by Store time, while an owner that is left alone measures when to close new work with
+its own local monotonic clock. So if Store time runs faster than real time, another owner can release
+an object that is still running before that owner closes. Conversely, if Store time runs slowly or
+stops, the lease only expires late and executions don't overlap.
 
 So Store time doesn't copy the host's wall clock value. The Location server adds only the
 elapsed time it measured itself, and no more than 1 second at a time. Even if all Location
@@ -195,25 +194,25 @@ use up the allowance in the formula below.
 [Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) requires the sum of
 the amount the Store clock jumps forward and the difference in progress of node local monotonic
 clocks to stay within the fencing margin. The longest interval involved in deciding one lease is
-the retention limit `TTL + 2·margin` plus the release wait `3·margin`, that is `TTL + 5·margin`. A
-domain that uses this provider must satisfy the following for every owner lease TTL.
+the time from the old owner's last successful renewal to the release by another host, that is
+`owner isolation timeout + margin`. A domain that uses this provider must satisfy the following.
 
 ```text
-(ρ − 1) × (TTL + 5·margin) + 1 s + D ≤ margin
+(ρ − 1) × (owner isolation timeout + margin) + 1 s + D ≤ margin
 // ρ : upper bound on the local monotonic rate of Location server hosts (1.0005)
 // D : difference in local monotonic progress between owner and releaser nodes over that interval
 ```
 
-With the default settings (TTL 30 s, margin 5 s), the first two terms add up to about 1.03 s, so
-`D` may be up to 3.9 s. The Framework checks this formula at startup with `D` as 0
-([Location runtime §5](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage)).
+With the default settings (owner isolation timeout 60 s, margin 5 s), the first two terms add up to
+about 1.03 s, so `D` may be up to 3.9 s. The Framework checks this formula at startup with `D` as 0
+([Location runtime §5](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)).
 The operator confirms the part that comes from a `D` above 0. For example, startup fails with a TTL of
 7 days and a margin of 5 s, because the first term alone exceeds 300 s.
 
 **If Store time stops, leases don't expire.** Even when the Location server keeps handling reads and
-writes, if only the updates of Store time stop, the lease of a dead owner doesn't expire meanwhile, so the
-release wait, re-creation on another node, and relocation cleanup that depends on expiry don't
-start. Executions don't overlap; only availability drops. Successful reads and writes aren't
+writes, if only the updates of Store time stop, the lease of a dead owner doesn't expire meanwhile and the
+release wait doesn't advance, so re-creation on another node and relocation cleanup that depends on
+expiry don't start. Executions don't overlap; only availability drops. Successful reads and writes aren't
 evidence that Store time is advancing, so the operator monitors that the Store time key is updated.
 
 ### 4.2 Update Procedure of the Location Server

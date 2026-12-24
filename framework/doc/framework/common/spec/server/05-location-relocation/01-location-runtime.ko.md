@@ -1003,6 +1003,7 @@ MeshNode lifecycle 재시작에서 바뀌지 않을 수 있기 때문이다. Rec
 - Authority record 자체가 `Missing`이다. 해제할 record가 없으므로 §7의 생성 절차를 그대로 따른다.
 - 아래의 target lifecycle이 끝난 reservation 해제다. 기존 조건만 검사한다.
 - 이 process가 스스로 폐기를 기록한 객체의 정리다([§5.1](#51-실행권을-판정하고-다시-참여한다)).
+- 이 process의 현재 node 실행 세대를 가리키는 descriptor를 새 `OwnerId`로 바꾸는 것이다(§5.1).
 
 ```text
 해제 대기 = owner isolation timeout + owner lease fencing margin - owner lease TTL
@@ -2085,8 +2086,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 다른 Store ID의 소식은 확인한 Store 시각에 반영하지 않고, 그 peer를 상대로 세지 않는다. 늦게 온 소식, 중복된 소식, 끊긴 연결에서 온
   소식은 확인한 Store 시각을 낮추지 않고, 지금 값보다 크면 높인다.
 - 같은 token의 갱신이 성공하면 객체 authority를 하나씩 읽지 않고 이어 간다. 닫은 까닭이 모두 없어지면 보류한 작업을 한 번 실행한다.
-- 멈췄다 깨어난 host의 갱신이 성공하고 상대 하나가 연결을 유지하면, 새 ID의 ACK를 받은 때와 처음 닫은 뒤 15초가 지난 때 가운데 먼저 온
-  때의 직전까지 보류한 작업의 실행 횟수는 0이고 그때 한 번 실행한다.
+- 멈췄다 깨어난 host에 상대 하나가 연결을 유지하고 다른 닫은 까닭이 없으면, 보류한 작업은 다음 두 때 가운데 먼저 온 때에 한 번 실행되고
+  그 전에는 실행 횟수가 0이다: 갱신이 끝나고 새 ID의 ACK도 받은 때, 처음 닫은 뒤 15초가 지난 때. ACK가 갱신보다 먼저 와도 갱신이 끝날
+  때까지 실행하지 않는다.
 - Lease의 `ExpiresAt`을 읽은 위치 entry는, `RouteCacheMaxAge`가 지나고 재조회가 통신 실패여도 그 route로 보낸다. 같은 Store ID의 소식으로
   `ExpiresAt`에 닿은 Store 시각을 확인하면 entry를 제거하고 그 route로 보내지 않는다. 그 소식이 이미 끊긴 연결에서 왔어도 같다.
 - Store가 멈춘 동안에도 ready인 ClientServer·RouteMesh target은 select-one의 후보로 남는다.
@@ -2209,8 +2211,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 
 **위치 cache와 완료 결과**
 
-- `Missing`, `Creating`과 Store 오류는 위치 cache에 남지 않는다. Cache는 owner의 새 작업
-  허용 시각을 넘지 않는다. 이전 owner를 통한 전달은 최대 8번이며 보관량에는 상한이 없다
+- `Missing`, `Creating`과 Store 오류는 위치 cache에 남지 않는다. Store에 닿는 동안에는
+  `RouteCacheMaxAge`가 지난 entry를 다시 읽지 않고 쓰지 않으며, 확인한 Store 시각이 그 owner lease의 `ExpiresAt`에 닿은
+  entry는 어느 때든 쓰지 않는다. 이전 owner를 통한 전달은 최대 8번이며 보관량에는 상한이 없다
   (§7.3).
 - 완료 결과 row는 target commit batch에서 수락 request마다 하나씩 생기고, 결과 CAS는 request마다 한 번만 성공하며,
   전달 확인은 원 requester 응답 또는 source lease 종료로만 바뀐다. 다른 terminal 상태로의 두 번째 전이와 writer lease가

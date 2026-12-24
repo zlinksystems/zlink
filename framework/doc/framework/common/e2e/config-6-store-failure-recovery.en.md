@@ -8,9 +8,9 @@ The Location Store provides the current location of services and stateful object
 Relocation Store preserves the Instance Spot cold-activation record and the terminal record of a
 pending request that completes after relocation. An Actor/Spot state-handoff payload is transferred
 directly from source to target and does not pass through the Relocation Store. If the Store stops
-responding briefly, an already-ready transport connection is not immediately dropped. On the other
-hand, a stateful owner must not keep accepting new messages once it passes the last-confirmed owner
-lease deadline.
+responding briefly, an already-ready transport connection is not immediately dropped. Actors and
+Spots that are already running do not stop just because the Store stops either. An owner stops running
+them when it confirms that it has lost the execution right, or when it has been cut off on its own.
 
 This config builds Store outages, delays, recovery, and provider crashes as real processes, and
 confirms public status, operation results, and application handler evidence. The E2E client does not
@@ -21,7 +21,7 @@ directly read or interpret descriptors, owner leases, authority rows, or relocat
 - Normal baseline and polling-based automatic discovery
 - Retaining existing connections during a Store outage and holding off new topology changes
 - Excluding a stale provider and replacing it after the owner lease expires
-- Recovery from short and long Store outages
+- Continued execution of running Actors and Spots during a Store outage, and recovery
 - Isolation of application processing that has nothing to do with a slow Store response
 - The Relocation Store's remaining responsibilities and failure boundary, long-running relocation, and owner replacement
 - Public operational query pagination and capacity results
@@ -108,7 +108,7 @@ Store is down?
 - Verification: Requests over the existing connection keep receiving replies. Status may provide a
   formal degraded reason, but it does not immediately remove a ready transport for a Store error
   alone.
-- Detailed behavior: verifies the fail-static boundary in [Location Runtime §4](../spec/server/05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).
+- Detailed behavior: verifies the fail-static boundary in [Location Runtime §4](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).
 
 #### SF-B2 Distinguish Existing Connections From New Discovery Past The Failure Grace
 
@@ -126,27 +126,32 @@ new provider is not added to targets?
   going to A.
 - Verification: A's requests succeed, and B is not added as a ready target in public status. B enters
   the current target set only after the Store recovers.
-- Detailed behavior: verifies [Location Runtime §4](../spec/server/05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).
+- Detailed behavior: verifies [Location Runtime §4](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).
 
-#### SF-B3 The Discovery Grace Does Not Extend A Stateful Owner's Lease
+#### SF-B3 A Store Outage Alone Does Not Stop Running Objects
 
 Priority: `P0`
 
-The grace that keeps a discovery connection alive and the lease that lets an Actor/Spot owner accept
-new work are separate policies.
+When the Store stops, no one can change an owner, so running Actors and Spots keep processing with no
+time limit until the Store comes back. Only work that needs the Store fails, such as creating something
+new, looking up a location for the first time, or starting a new relocation.
 
-**Verification question:** Are new Instance Spot requests rejected past the owner lease deadline even
-while the transport is kept?
+**Verification question:** During a Store outage longer than both the owner lease TTL and the owner
+isolation timeout, do the requests and timer of a running Instance Spot continue, while only the
+creation of a new object ends in `Unavailable`?
 
-- Starting condition: The consumer-provider connection is ready, the provider has an active Instance
-  Spot and a periodic timer, and the failure grace is longer than the owner lease TTL.
-- Procedure: The owner lease deadline is passed while the Store stays stopped. A request is sent to
-  the same Instance Spot, and the timer's application evidence is read.
-- Verification: The RouteMesh peer can have normal transport liveness, but the new stateful request
-  ends in `ShuttingDown`. The timer callback evidence also does not increase past the
-  lease deadline.
+- Starting condition: The consumer-provider connection is ready, and the provider has an active
+  Instance Spot and a periodic timer. `RouteCacheMaxAge` is the default, and before the Store is
+  stopped the consumer has already sent a request to this Instance Spot and succeeded.
+- Procedure: The Store is stopped, and the runner waits longer than the owner isolation timeout. A
+  request is sent to the same Instance Spot, and the timer's application evidence is read. Creation of
+  a new Actor is requested with an ID used for the first time. After the Store is restarted, the same
+  creation is requested again.
+- Verification: While the Store is stopped, the request still succeeds on the same instance, and the
+  timer callback evidence keeps increasing. The new Actor creation ends in `Unavailable`, and succeeds
+  after recovery. The Instance Spot is still the same instance after recovery.
 - Detailed behavior: verifies [Object Routing And Creation Recovery](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#4-object-routing-and-creation-recovery)
-  and [Store Failure](../spec/server/05-location-relocation/06-failure-failover-policy.en.md#7-store-failure).
+  and [Execution Right During A Store Outage](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).
 
 ### Track C — Distinguish A Stale Provider From Its Lifecycle
 
@@ -274,15 +279,15 @@ outage?
   kept running until status recovers to ready.
 - Verification: Every request receives one terminal result each, and the current provider set stays
   A and B. There is no unnecessary re-registration call in application evidence.
-- Detailed behavior: verifies [Blocking A Previous Owner's New Work When The Store Connection Drops](../spec/server/05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).
+- Detailed behavior: verifies [Execution Right And New Work During A Store Outage](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).
 
-#### SF-D2 Keep Only The Re-Registered Provider After A Long Outage
+#### SF-D2 Keep Only The Live Provider After A Long Outage
 
 Priority: `P0`
 
-If the Store outage is longer than the lease TTL, every previous lease expires. The recovered runtime
-re-publishes its own current lifecycle, and a provider that crashed during the outage must be
-excluded from the target set.
+While the Store is stopped, Store time also stops, so leases do not expire. After recovery, a live
+provider renews the same lease and continues as it is. The lease of a provider that crashed during the
+outage must expire, and that provider must leave the target set.
 
 **Verification question:** After a long-outage recovery, does the still-running A stay while only the
 crashed B is excluded?
@@ -290,9 +295,9 @@ crashed B is excluded?
 - Starting condition: A and B are ready.
 - Procedure: The Store is stopped for longer than the TTL, and B is force-terminated during that
   time. The Store is restarted, and A's requests are sent until consumer status converges.
-- Verification: A's requests keep succeeding in the periods it can, and after recovery there is one
-  ready target, A. B is not auto-created as a replacement or sent to along the old route.
-- Detailed behavior: verifies [The Store-Connection Fence](../spec/server/05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops)
+- Verification: Requests to A keep succeeding while the Store is stopped too, and after recovery there
+  is one ready target, A. B is not auto-created as a replacement or sent to along the old route.
+- Detailed behavior: verifies [Deciding The Execution Right And Rejoining](../spec/server/05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)
   and [Normal Processing Order](../spec/server/05-location-relocation/01-location-runtime.en.md).
 
 #### SF-D3 Public Status Converges As Ready → Degraded → Ready

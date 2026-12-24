@@ -307,7 +307,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 3 | `reject` | infrastructure | none | — | `send` | Rejects admission |
 | 4 | `update` | infrastructure | none | — | `send` | Updates the admitted descriptor revision |
 | 5 | `livenessProbe` | infrastructure | none | — | `send` | Confirms the current connection's round trip |
-| 6 | `livenessAck` | infrastructure | none | — | `send` | Responds to the same probe ID |
+| 6 | `livenessAck` | infrastructure | none | — | `send` | Responds to the same probe ID. Store time that the sending host received directly from the Store, and the Store ID ([Transport liveness §3](05-transport-liveness.en.md)) |
 | 16 | `nodeSend` | application | required | allowed | `send` | Node one-way |
 | 17 | `nodeRequest` | application | required | allowed | `request` | Node request |
 | 18 | `channelSend` | application | required | — | `send` | Channel one-way (RouteMesh connections only) |

@@ -26,7 +26,7 @@ etcd cluster에서 투표권을 갖고 기록을 확인하는 member를 voter라
 |---|---|
 | 세 operation(exact read, conditional atomic batch, snapshot scan)의 공통 결과와 크기 한도 | [Location Store SPI §2~§6](02-location-store.ko.md#2-공개-spi의-책임) |
 | Owner lease, 실행권과 해제 대기 | [Location runtime §5~§6](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용) |
-| Store 시계 오차와 host suspend의 운영 한계 | [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)의 시계·suspend 운영 한계 |
+| Store 시계 오차의 운영 한계 | [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)의 시계 운영 한계 |
 
 Framework는 이 provider에도 다른 provider와 같은 key와 bytes를 넘기며, Framework의 동작은 provider
 종류에 따라 달라지지 않는다. 각 언어(C++, .NET, Java, Node.js)의 공식 extension이 이 provider를

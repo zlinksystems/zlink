@@ -250,11 +250,10 @@ The caller doesn't specify the following values as an Actor message target.
 
 - `Missing`, `Creating`, and Store failure results aren't stored in a negative
   cache.
-- The positive cache holding the current Ready location is also used only
-  within the current owner lease's local admission deadline and the public
-  `RouteCacheMaxAge`.
+- The lifetime of the positive cache holding the current Ready location follows
+  [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner).
 - The positive cache is invalidated immediately on confirming a larger
-  StoreVersion, a stale result, or a Store recovery event.
+  StoreVersion or a stale result.
 - `ObjectGeneration` isn't a target-match condition for an Actor direct
   message.
 - If, after resolve, an Actor is destroyed by the same owner and re-created
