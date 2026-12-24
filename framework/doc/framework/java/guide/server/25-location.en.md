@@ -58,14 +58,14 @@ Choose **Redis** or **Redis with etcd**. Register each of the two Stores once wi
 
 | Plugin | Location Store | Relocation Store | Use when |
 | --- | --- | --- | --- |
-| Redis | Redis | Redis (same server) | Deployments meeting the [Redis durability condition](../../../common/spec/server/05-location-relocation/02-location-store-redis.en.md#1-scope-and-audience). |
+| Redis | Redis | Redis (same server) | Deployments meeting the [Redis durability condition](../../../common/spec/server/05-location-relocation/02-location-store.en.md#1-scope-and-audience). |
 | Redis with etcd | etcd (3 voters) | Redis | Deployments needing automatic failover. |
 
 Run the registration code in the server's Framework configuration callback. Place `using`, `import` and `#include` declarations at file scope. Processes share the Location prefix or etcd namespace; the two Redis Stores use distinct key prefixes.
 
 #### Redis
 
-Production Redis must meet the [durability condition that successful changes never roll back](../../../common/spec/server/05-location-relocation/02-location-store-redis.en.md#1-scope-and-audience). Both Stores use the same Redis server.
+Production Redis must meet the [durability condition that successful changes never roll back](../../../common/spec/server/05-location-relocation/02-location-store.en.md#1-scope-and-audience). Both Stores use the same Redis server.
 
 Use the same version as Framework core. Kotlin installs the same Java packages.
 

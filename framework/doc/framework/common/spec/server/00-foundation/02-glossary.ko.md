@@ -240,12 +240,6 @@ RouteMesh에 참여하여 message를 보내거나 받는 runtime node다. Object
 | 공개 구성 | Descriptor, host owner lease, Spot·Actor location, durable authority, placement reservation과 generation counter를 관리한다. |
 | 수명 | Host마다 하나의 provider instance를 등록한다. Ephemeral descriptor와 durable authority는 서로 다른 수명 규칙을 사용한다. |
 
-<a id="relocation-store"></a>
-### Relocation Store
-
-Payload를 opaque bytes로 보관하는 provider의 옛 등록 표면이다. Framework는 여기에 아무것도 저장하지 않고 등록을
-요구하지 않는다([Location runtime §2](../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-
 <a id="object-role"></a>
 ### Object Client와 Object Server role
 
@@ -326,7 +320,7 @@ generation의 lifecycle·relocation control이 새 incarnation의 상태를 바�
 | 형태 | 증가하는 generation 값 |
 | .NET 표기 | `ulong` |
 | 공개 구성 | `1..long.MaxValue` 범위의 정수 하나다. JSON에서는 decimal string으로 표현한다. |
-| 생성·관리 | Location Store provider가 그 Actor·Spot ID의 counter로 발급한다([Location Store §8](../05-location-relocation/02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급)). 서로 다른 ID의 값은 비교하지 않는다. |
+| 생성·관리 | Location Store provider가 그 Actor·Spot ID의 counter로 발급한다([Location Store §8](../05-location-relocation/02-location-store.ko.md#8-generation-counter)). 서로 다른 ID의 값은 비교하지 않는다. |
 | 수명 | 같은 logical incarnation 동안 유지된다. Same-node Join, cross-node relocation과 `RecreateOnRelocation`에서도 바꾸지 않는다. Logical incarnation을 종료한 뒤 새 object를 만들 때 새 값을 발급한다. 최대값 뒤에는 값을 처음으로 되돌리지 않고 `GenerationExhausted`로 실패한다. |
 
 <a id="owner"></a>

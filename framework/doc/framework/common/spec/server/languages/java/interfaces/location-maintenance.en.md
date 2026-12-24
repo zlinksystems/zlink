@@ -1,7 +1,7 @@
 # Java Location/Relocation Public Interface
 
 [Java per-language interface list](README.en.md) · [Common Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Common Redis Provider](../../../05-location-relocation/02-location-store-redis.en.md)
+[Common Redis Provider](../../../05-location-relocation/02-location-store.en.md)
 
 This document only defines the Java public contract an application and
 provider plugin author need to know. Authority, owner lease,

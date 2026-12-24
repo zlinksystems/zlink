@@ -1,7 +1,7 @@
 # .NET Location·Relocation provider 공개 인터페이스
 
 [.NET 언어별 interface 목차](README.ko.md) · [Location runtime](../../../05-location-relocation/01-location-runtime.ko.md) ·
-[Location Store provider](../../../05-location-relocation/02-location-store-redis.ko.md) ·
+[Location Store provider](../../../05-location-relocation/02-location-store.ko.md) ·
 [Relocation Store provider](../../../05-location-relocation/03-relocation-store-redis.ko.md)
 
 ## 1. 범위

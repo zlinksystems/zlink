@@ -15,10 +15,8 @@ title: "Official etcd Location Store Provider"
 
 The [Location Store](../00-foundation/02-glossary.en.md#location-store), the store that several nodes
 use together to confirm the current owner and state, must not lose successful mutations after a
-failover ([Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience)). Redis and
-Valkey with asynchronous replication can lose writes that already returned success when the
-primary changes, so a deployment that also handles failover automatically doesn't meet this
-requirement.
+failover ([Location Store SPI §1](02-location-store.en.md#1-scope-and-audience)). A store
+with asynchronous replication can lose writes that already returned success when the primary changes.
 
 A member of an etcd cluster that votes and confirms records is called a voter. etcd returns
 success for a write only after a majority of voters confirm the record. As long as a majority of
@@ -29,9 +27,9 @@ The following documents own what this document doesn't define.
 
 | Content | Owning document |
 |---|---|
-| Common results and size limits of the three operations (exact read, conditional atomic batch, snapshot scan) | [Location Store SPI §2~§6](02-location-store-redis.en.md#2-responsibilities-of-the-public-spi) |
+| Common results and size limits of the three operations (exact read, conditional atomic batch, snapshot scan) | [Location Store SPI §2~§6](02-location-store.en.md#2-responsibilities-of-the-public-spi) |
 | Owner lease, execution rights, retention and release wait | [Location runtime §5~§6](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage) |
-| Operational limits on Store clock error and host suspend | The clock and suspend operational limits in [Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience) |
+| Operational limits on Store clock error and host suspend | The clock and suspend operational limits in [Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) |
 
 The Framework passes this provider the same keys and bytes as any other provider, and Framework
 behavior doesn't depend on the provider kind. The official extension of each language (C++,
@@ -86,9 +84,7 @@ the operator's responsibility.
 ## 3. Storage Format
 
 The format in this section is a MUST-level contract that providers in different languages must
-follow to read each other's records in the same cluster. The Redis provider's key layout and
-record format ([§8~§9](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance))
-don't apply to this provider. Keys and value bytes passed by the Framework are stored as-is; the
+follow to read each other's records in the same cluster. Keys and value bytes passed by the Framework are stored as-is; the
 provider doesn't interpret or change them.
 
 ### 3.1 Key Layout
@@ -188,7 +184,7 @@ elapsed time it measured itself, and no more than a fixed amount at a time. Even
 maintenance processes stop and restart, or one process pauses for a long time after reading and
 then writes, Store time doesn't jump forward at once.
 
-[Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience) requires the sum of
+[Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) requires the sum of
 the amount the Store clock jumps forward and the difference in progress of node local monotonic
 clocks to stay within the fencing margin. The longest interval involved in deciding one lease is
 the retention limit `TTL + 2·margin` plus the release wait `3·margin`, that is `TTL + 5·margin`. A
@@ -375,7 +371,7 @@ sequenceDiagram
    request limit. If this read fails because of compaction, step 1 is performed again.
 2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload read in step 1
    is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
-   Then decide by the definitions in [SPI §4](02-location-store-redis.en.md#4-conditional-atomic-batch)
+   Then decide by the definitions in [SPI §4](02-location-store.en.md#4-conditional-atomic-batch)
    at `c`.
    - `Missing` is true if there is no metadata or `expiresAtMs ≤ c`.
    - `Version` is true if not expired and the version built from the read metadata equals the
@@ -423,7 +419,7 @@ Store time update interval.
 
 If the operation timeout or cancellation is reached while performing it again, end with a Store
 failure. If the result of a sent transaction wasn't received, whether it committed is unknown, and
-[SPI §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors) applies.
+[SPI §6](02-location-store.en.md#6-cancellation-result-loss-and-errors) applies.
 
 ## 7. Snapshot Scan
 
@@ -431,7 +427,7 @@ On the first page, the provider reads the Store time key in one linearizable rea
 and fixes the response's revision as `R` and the Store time as `c0`. This `(R, c0)` is the
 snapshot. Every page, including the first, reads metadata keys and payload keys at revision `R`,
 returns `StoreNow = c0`, and also decides expiry by `c0`
-([SPI §5](02-location-store-redis.en.md#5-size-bounded-snapshot-scan)).
+([SPI §5](02-location-store.en.md#5-size-bounded-snapshot-scan)).
 
 - Metadata keys are read in order from the prefix range, at most 1,000 at a time. Keys with
   `expiresAtMs ≤ c0` are skipped. The items to put in the page are chosen first by the metadata's
@@ -471,7 +467,7 @@ reads and commits.
 
 ### 9.1 SPI Limits and etcd Request Size
 
-The provider doesn't lower the limits in [SPI §3~§5](02-location-store-redis.en.md#3-key-value-version-and-clock)
+The provider doesn't lower the limits in [SPI §3~§5](02-location-store.en.md#3-key-value-version-and-clock)
 (1 MiB value, batch of 2,048 unique keys and encoded 4 MiB, page of 1,000 items and 4 MiB). In etcd
 requests, one Framework key appears in a metadata read and comparison, a metadata write, and a
 payload write. For the largest SPI batch, the read transaction for the decision has at most 2,049
@@ -499,7 +495,7 @@ batch is processed.
 
 | Situation | Provider result |
 |---|---|
-| A majority of voters can't be reached, leader election in progress, request timeout | Store failure. If the result of a sent write wasn't received, whether it committed is unknown ([SPI §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors)) |
+| A majority of voters can't be reached, leader election in progress, request timeout | Store failure. If the result of a sent write wasn't received, whether it committed is unknown ([SPI §6](02-location-store.en.md#6-cancellation-result-loss-and-errors)) |
 | etcd returns an error for a write, including `NOSPACE` | Store failure. etcd can return an error after applying the write, so it isn't assumed unapplied; whether it committed is treated as unknown. |
 | No Store time key, damaged storage format (§3.1, §3.2) | Store failure |
 | Compaction during a scan, snapshot validity exceeded, cursor from another cluster | `Expired` |
@@ -569,7 +565,7 @@ Confirm the following using only the public surface — the return values of the
 operations of the four language etcd providers, the key and value bytes stored in etcd in the §3
 format, and running, stopping, and the initialization command of the Store maintenance process.
 Each item leads to one test. Every provider-common item in
-[SPI §10](02-location-store-redis.en.md#10-verification-requirements) must also pass with this
+[SPI §9](02-location-store.en.md#9-verification-requirements) must also pass with this
 provider.
 
 **Cross-language format**

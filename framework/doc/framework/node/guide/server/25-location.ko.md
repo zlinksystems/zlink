@@ -58,14 +58,14 @@ factory가 하나라도 있는 node에만 요구된다. Instance Spot factory가
 
 | Plugin | Location Store | Relocation Store | 사용 조건 |
 | --- | --- | --- | --- |
-| Redis | Redis | Redis (같은 server) | [Redis 내구성 조건](../../../common/spec/server/05-location-relocation/02-location-store-redis.ko.md#1-범위와-독자)을 충족하는 배포. |
+| Redis | Redis | Redis (같은 server) | [Redis 내구성 조건](../../../common/spec/server/05-location-relocation/02-location-store.ko.md#1-범위와-독자)을 충족하는 배포. |
 | Redis with etcd | etcd (3 voters) | Redis | 자동 장애 전환이 필요한 배포. |
 
 아래 코드는 server의 Framework 설정 callback 안에서 실행한다. `using`·`import`·`#include`는 파일 맨 위에 둔다. 각 process는 같은 Location prefix 또는 etcd namespace를 공유하고, Redis의 두 Store는 서로 다른 key prefix를 사용한다.
 
 #### Redis
 
-운영 환경에서는 [성공한 변경이 되돌아가지 않는 Redis 내구성 조건](../../../common/spec/server/05-location-relocation/02-location-store-redis.ko.md#1-범위와-독자)을 충족해야 한다. 두 Store를 같은 Redis server에 둔다.
+운영 환경에서는 [성공한 변경이 되돌아가지 않는 Redis 내구성 조건](../../../common/spec/server/05-location-relocation/02-location-store.ko.md#1-범위와-독자)을 충족해야 한다. 두 Store를 같은 Redis server에 둔다.
 
 ```sh
 npm install @zlink-systems/framework-locations-redis

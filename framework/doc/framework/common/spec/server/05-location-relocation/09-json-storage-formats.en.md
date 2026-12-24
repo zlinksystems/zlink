@@ -4,7 +4,7 @@ title: "JSON Storage Formats"
 
 # JSON Storage Formats
 
-[Location·Relocation Topic Table of Contents](README.en.md) · [Spec Table of Contents](../README.en.md) · [Previous: 08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md)
+[Location·Relocation Topic Table of Contents](README.en.md) · [Spec Table of Contents](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md)
 
 > **What this chapter answers** — which of the long-lived values in the Location Store
 > were not moved to protobuf, and which section owns each format: the Location Store authority key format, an index
@@ -17,7 +17,7 @@ title: "JSON Storage Formats"
 > [07. Service Wire Protobuf Schema](../02-channel-transport/07-service-wire-schema.en.md).
 >
 > **Related contracts** — [01. Location Runtime](01-location-runtime.en.md) ·
-> [02. Location Store (Redis)](02-location-store-redis.en.md) ·
+> [02. Location Store](02-location-store.en.md) ·
 > [06. Service Wire Protocol](../02-channel-transport/06-wire-protocol.en.md)
 
 | Section | Covers |
@@ -67,9 +67,9 @@ directly by the matching sections of [06](../02-channel-transport/06-wire-protoc
 
 ## 3. Values Whose Format Did Not Change
 
-After the service wire moved to protobuf, the following values keep their format. Values left in a Location Store provider (Redis, etcd,
-PostgreSQL) outlive a deployment, so a same-version deployment alone cannot change them, and no path converts an older format by reading it
-([02. Location Store (Redis) §10](02-location-store-redis.en.md#10-verification-requirements)).
+After the service wire moved to protobuf, the following values keep their format. Values left in a Location Store
+outlive a deployment, so a same-version deployment alone cannot change them, and no path converts an older format by reading it
+([02. Location Store §8](02-location-store.en.md#8-generation-counters)).
 
 - **Location Store records and Authority records.** Canonical JSON. `recordVersion` is a field inside the JSON, so it is not used to tell formats
   apart ([01. Location Runtime](01-location-runtime.en.md)). The `pendingCreation` of an authority record (`object-creation-intent`) is not a
@@ -83,7 +83,7 @@ PostgreSQL) outlive a deployment, so a same-version deployment alone cannot chan
 - **The participant ID rule.** The participant inventory is the participants sorted by the UTF-8 bytes of the canonical authority key in ascending order and
   numbered from 0 (`index`), and the participant ID of saved work is `index + 1`. Saved-work entries are sorted and unique by `(participantId, order)`.
 - **Store values that became protobuf are outside this chapter.** The format of a value such as `creation-operation-terminal-v2` is owned by
-  [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope). The `ZLAU` envelope carried by the `payload` field of an authority record (`authority-payload-v1`, unchanged) is owned by [Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record). This chapter treats `payload` as opaque bytes.
+  [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope). The `ZLAU` envelope carried by the `payload` field of an authority record (`authority-payload-v1`, unchanged) is owned by [Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record). This chapter treats `payload` as opaque bytes.
 
 ## 4. Machine-Readable Literals
 
@@ -92,4 +92,4 @@ owning clauses of [§2](#2-storage-formats-and-owning-sections) in a form a mach
 
 ---
 
-[Location·Relocation Topic Table of Contents](README.en.md) · [Spec Table of Contents](../README.en.md) · [Previous: 08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md)
+[Location·Relocation Topic Table of Contents](README.en.md) · [Spec Table of Contents](../README.en.md) · [Previous: 07. Location Store (etcd)](07-location-store-etcd.en.md)

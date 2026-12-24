@@ -4,7 +4,7 @@ title: "Location Runtime"
 
 # Location Runtime
 
-[Location And Relocation Topic Table Of Contents](README.en.md) · [Spec Table Of Contents](../README.en.md) · [Next: 02. Location Store (Redis)](02-location-store-redis.en.md)
+[Location And Relocation Topic Table Of Contents](README.en.md) · [Spec Table Of Contents](../README.en.md) · [Next: 02. Location Store](02-location-store.en.md)
 
 > Defines how the Framework finds an application object's current location and moves it to another node.
 
@@ -31,7 +31,7 @@ target that receives the first message keeps it in memory, and the source sends 
 to the target directly.
 
 The SPI a store implementer must follow is defined by the
-[Location Store provider](02-location-store-redis.en.md) document. This document explains the order
+[Location Store provider](02-location-store.en.md) document. This document explains the order
 in which the Framework uses the Location Store and the state it must keep on failure.
 
 ### 1.1 Results the Framework Guarantees
@@ -134,18 +134,14 @@ for the MeshNode itself is called the
 classic fanout publisher publishes is the
 [fanout publisher descriptor](../00-foundation/02-glossary.en.md#fanout-publisher-descriptor).
 
-**The Redis key/byte representation of the MeshNode descriptor, owner lease, ClientServer
-descriptor, fanout publisher descriptor, and authority record isn't a provider's free
-internal choice in this contract — it's the public contract the
-[Location Store provider's official Redis implementation](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance)
-defines.** Because runtimes in different languages must read and write the same logical
-record, a different provider implementation per language must still produce the same
-Redis key and the same byte representation for interop to hold. §3.4 summarizes this
-format. Language-private secondary indexes a provider adds aren't part of this public contract.
+**The keys and values of the MeshNode descriptor, owner lease, ClientServer descriptor, fanout publisher descriptor, and
+authority record aren't an internal choice each language can make differently — they're a public contract.** Because runtimes in
+different languages must read and write the same logical record, the Framework in every language passes the same key and the same
+bytes to the provider. §3.4 defines this format. Language-private secondary indexes a provider adds aren't part of this public
+contract.
 
-Beyond this public contract, a Redis provider can internally use Lua scripts or change
-detection features. The Framework doesn't convert to a Redis implementation and call these
-features directly. So a different database provider can also implement the same Location Store
+The Framework doesn't convert a provider to a specific implementation to call features outside the SPI.
+So a different database provider can also implement the same Location Store
 SPI and the record format §3.4 summarizes.
 
 The location-lookup and readiness APIs an application uses aren't Store implementation
@@ -254,7 +250,7 @@ services.AddZLinkFramework(options =>
 ### 2.1 Provider Package Principles
 
 The operation list of the Location Store SPI is
-defined by [02](02-location-store-redis.en.md#2-responsibilities-of-the-public-spi). The provider
+defined by [02](02-location-store.en.md#2-responsibilities-of-the-public-spi). The provider
 package boundary is as follows.
 
 - **The SPI types and interfaces are owned by a provider abstraction package or module
@@ -265,7 +261,7 @@ package boundary is as follows.
   a provider that satisfies the SPI without pulling in the Framework's entire Actor/Spot
   implementation.
 - Public methods or DTOs specific to descriptor, authority, reservation, capacity,
-  aggregate, lease, or change-stamp aren't added to the SPI. Redis commands, key layout,
+  aggregate, lease, or change-stamp aren't added to the SPI. The store's commands, key layout,
   scripts, and private record encoding aren't exposed on the SPI either — this boundary
   is what makes §1.2's "the provider doesn't interpret meaning" hold.
 
@@ -297,7 +293,7 @@ succeed, and it doesn't change the Store record or counter.
 
 Renewing an owner lease preserves its SPI value bytes while updating its expiry and provider
 version. When a Store batch checks a host's eligibility without mutating that owner lease, the
-Framework uses a [`Value` condition](02-location-store-redis.en.md#4-conditional-atomic-batch)
+Framework uses a [`Value` condition](02-location-store.en.md#4-conditional-atomic-batch)
 for each lease checked, whether source or target, with the canonical SPI value bytes of that
 host run as the expected value.
 
@@ -373,17 +369,13 @@ conditioned on the first-read `StoreVersion`. If the record
 doesn't exist, only the time the Store read is returned. A temporary `StoreVersion` or
 generation isn't created for a nonexistent record.
 
-### 3.4 How Different Languages Read and Write the Same Redis Record
+### 3.4 How Different Languages Read and Write the Same Record
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and creation request record (§7) must be written to
-Redis through the same storage scheme regardless of language, so a runtime in one language can read a
-record another language wrote. This storage scheme is defined by the
-[Location Store provider's official Redis implementation](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance),
-which the Framework calls an "opaque record." For each record, the Framework builds a
-fixed string that is byte-for-byte identical across languages (the "logical key
-preimage") and uses the lowercase hex
-representation of its SHA-256 hash as the last segment of the Redis key. The name that
+descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and creation request record (§7) must be written with the
+same key and value regardless of language, so a runtime in one language can read a record another language wrote. The Framework
+calls this an "opaque record." The key of each record is a string that is byte-for-byte fixed (the "logical key preimage"), and
+the Framework passes it to the provider as is. The name that
 identifies which Channel a message goes to, referenced by the ClientServer server
 descriptor's and fanout publisher descriptor's key, is called a
 [ChannelName](../00-foundation/02-glossary.en.md#channelname).
@@ -441,10 +433,8 @@ always match (written in two places, but CAS treats the whole record as one opaq
 string, so there's no intermediate state where the two copies diverge). A
 provider-internal storage-row version counter some implementations manage internally (for
 example, one some implementations put inside the descriptor under the name `generation`)
-isn't added to this canonical JSON again, because the opaque record's own cmsgpack
-`version` member ([02 §8](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance))
-already fills that role — keeping a store version in two places would require redefining
-which one is authoritative.
+isn't added to this canonical JSON. The `StoreVersion` that the provider returns already fills that role, and keeping a store
+version in two places would require redefining which one is authoritative.
 
 **MeshNode descriptor** — derived from
 [the glossary](../00-foundation/02-glossary.en.md#meshnode-descriptor)'s `ZLinkMeshNodeDescriptor`.
@@ -505,13 +495,12 @@ minus `weight`.
 | `updatedAtEpochMs` | The time recorded in the Store at update. |
 
 **The authority record** (§3.2, §3.3) is stored as one opaque-record row addressed by one
-logical key in all four languages. `objectGeneration` is issued from a Store-wide
-monotonic sequence, which also guarantees per-identity monotonicity; this sequence's
-counter keys and issuance contract are defined by
-[02 §8](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance).
+logical key in all four languages. `objectGeneration` is issued from a
+counter that exists once per ID; its key and issuance contract are defined by
+[02 §8](02-location-store.en.md#8-generation-counters).
 
 The encoded size of the whole authority record value (the canonical JSON below, including the base64 `payload`) must
-not exceed the Location Store value limit ([02 §3](02-location-store-redis.en.md#3-key-value-version-and-clock), 1 MiB).
+not exceed the Location Store value limit ([02 §3](02-location-store.en.md#3-key-value-version-and-clock), 1 MiB).
 Framework decides this in one place from the encoded size before writing the record; if it is over, it writes nothing
 to the Store and rejects that create or save request as a caller error (the language's standard argument error,
 [error model §3](../00-foundation/07-framework-error-model.en.md#3-errors-checkable-before-the-call)). There is no
@@ -574,7 +563,7 @@ fixture that verifies the opaque record's key derivation and value byte represen
 
 A §3.4 `DataLost` record is deleted only through the following steps. They serve two purposes: a broken record must not make its ID unusable forever, and while it is being removed an old and a new owner must never run the same ID at once. There is no operator tool, CLI, or operations HTTP endpoint for this (user decision 2026-12-15, #129).
 
-1. **Isolate.** A Framework that confirms `DataLost` creates an isolation marker for that ID only if the record still has the raw version obtained from the provider raw read and the ID has no marker yet; both conditions are checked in one batch. A marker carries an isolation generation unique to `(object kind, ID, broken raw version)`. Another caller that sees the same raw version uses the existing isolation generation instead of creating a marker. The authority bytes stay unchanged while isolated. `DataLost` and isolation apply only to a record whose provider exact read succeeded and returned its bytes and raw version. When a provider reports damage to its own storage format or a transport failure as a Store failure (an unknown `formatTag` or a one-sided key in [etcd §3.2](07-location-store-etcd.en.md#32-metadata-format), an out-of-range expiry in [PostgreSQL](08-location-store-postgresql.en.md), and so on), that is not `DataLost`; it is not isolated and is handled by [§10](#10-when-a-store-response-isnt-received).
+1. **Isolate.** A Framework that confirms `DataLost` creates an isolation marker for that ID only if the record still has the raw version obtained from the provider raw read and the ID has no marker yet; both conditions are checked in one batch. A marker carries an isolation generation unique to `(object kind, ID, broken raw version)`. Another caller that sees the same raw version uses the existing isolation generation instead of creating a marker. The authority bytes stay unchanged while isolated. `DataLost` and isolation apply only to a record whose provider exact read succeeded and returned its bytes and raw version. When a provider reports damage to its own storage format or a transport failure as a Store failure (an unknown `formatTag` or a one-sided key in [etcd §3.2](07-location-store-etcd.en.md#32-metadata-format), an out-of-range expiry, and so on), that is not `DataLost`; it is not isolated and is handled by [§10](#10-when-a-store-response-isnt-received).
 2. **Close execution rights.** For an isolated ID, every host permanently closes local admission tied to the ID's earlier incarnation and, through the existing gate, clears queued work and timers that have not started and completions that arrive late. Lookup, confirming creation or recovery, token rebinding, and settling or rolling back a relocation never bypass the isolation. An incarnation once closed is never reopened, and the same rule applies to retained rejoin in [§5.1](#51-retention-and-rejoining-after-a-short-outage) and to the startup of a new host.
 3. **Record that each host let go.** A batch that changes the set of isolation markers also changes the domain's isolation revision. Owner lease claim and renew read the isolation revision **before the scan**, read the isolation list to the end, finish step 2, and then record a `(isolation generation, broken raw version, OwnerId, LeaseGeneration)` acknowledgment. The conditional write of claim and renew also checks that the isolation revision it read is unchanged. If the scan and acknowledgment of this round cannot be shown, that renew does not extend the deadline. An isolation revision conflict is not a loss of ownership; the host confirms it with an exact read and scans again. An acknowledgment that already exists is not written again. If the new acknowledgments together with the claim or renew write exceed the provider batch limit, the host first writes the acknowledgments in several batches, each conditioned on the same isolation revision, and then commits the claim or renew batch under that revision condition — these are acknowledgments by the same lease generation at the same revision, so this equals one batch. If not every acknowledgment is written, that renew does not extend the deadline.
 4. **Delete.** Let `q` be the Store time at which the isolation marker committed. Marker bytes are fixed before the write, so the isolation batch writes `isolatedAtStoreMs` as `null` and then fills in the Store time returned by the commit response, conditioned on the marker's raw version. If the response was lost, `q` is the Store time of the first exact read of that marker (later than the real commit, so conservative). While `isolatedAtStoreMs` is `null`, step 3 acknowledgments proceed but nothing is deleted. The earliest deletion time is `q + renew interval + owner lease TTL`: by then every owner lease generation alive at `q` has either renewed with the step 3 acknowledgment or expired. A generation already expired before `q` has its admission closed under §5 and is not a holder, so no inventory of past generations is stored. A generation alive at `q` that expires before its first scan stops, without a renew, at the §5 admission limit (a margin ahead of expiry) before `q + owner lease TTL`; so if a complete scan after that time, reading the isolation list to the end, finds that every live lease left an acknowledgment, no separate invalidity observation or `3·margin` is proved for each such old token. After that time, the record is deleted only when every owner lease that could own the ID has left the step 3 acknowledgment, or, for a token that left none, when its invalidity was first observed as in [§6.1](#61-read-and-cas), `3·margin` has passed, and the final batch checks the invalidity again. The final batch checks the same isolation generation and raw version together with the index, admission space, membership, and relocation cleanup conditions, and commits the authority deletion and the end of the marker in that same batch. Only after that does creating the ID take the ordinary `Missing` path. The step-4 decision and final batch are separate work from claim and renew: the outcome of claim and renew is decided by steps 1–3 alone, and a Store error, delay or parse failure in step 4 does not count as a claim or renew failure; it is logged and retried at the next heartbeat. A cleanup input (the admission space charge and its target node, membership, relocation state) is used only when it is settled in one of these ways: (a) the canonical JSON is readable and the damage is only in `payload` (the `ZLAU` envelope), so the values of JSON fields that decode and validate on their own are used; or (b) even with unreadable JSON, both permanent generation counters of the ID (the `ObjectGeneration` and `AuthorityOwnerGeneration` issuing counters) are `Missing`, so the ID was never allocated and is deleted with no charge, and the final batch also checks that both counters are `Missing`. Admission space is a per-node total, so in any other case no charge is guessed and subtracted. If a cleanup input cannot be settled this way, or the outcome is unknown, the isolation stays (the Framework keeps surfacing that ID and Store key in logs and monitoring) and is re-checked through [§10](#10-when-a-store-response-isnt-received).
@@ -602,8 +591,7 @@ that host. Section 4.1 defines the criteria.
 | One descriptor | Stored size at most 1 MiB. The registered-type list and state-adapter-support list are each at most 1,024 entries. |
 
 The Framework checks the change number before and after reading the list. It only uses
-the whole page when the two numbers match. The provider doesn't build the whole list in
-Lua memory at once, or expose a Redis `SCAN` cursor to the Framework.
+the whole page when the two numbers match. The provider doesn't expose a store-specific cursor to the Framework.
 
 **A publisher's `RENEW` that carries the same Revision already stored is a harmless
 no-op.** The Store reports it as ignored/stale and doesn't re-store the descriptor. A
@@ -1097,13 +1085,13 @@ Blocking new turns does not guarantee completion of an already started callback.
 that runs longer than the margin and crosses `T` has the same limitation. This pause/resume
 limitation also remains with lease/fencing in Orleans and Akka; the final defense is the Store CAS
 check of token, generation, and version. Exclusivity of application side effects outside the Store
-is not guaranteed. [Location Store §1](02-location-store-redis.en.md#1-scope-and-audience) owns clock
+is not guaranteed. [Location Store §1](02-location-store.en.md#1-scope-and-audience) owns clock
 and suspend operational limits.
 
 While the Store is unreachable, a host must not start a new relocation even before its local
 admission deadline. In-flight relocations follow the failure table in
 [Relocation flow §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation).
-[Location Store §1](02-location-store-redis.en.md#1-scope-and-audience) owns the operational
+[Location Store §1](02-location-store.en.md#1-scope-and-audience) owns the operational
 continuity requirement; §6.1 owns release authorization.
 
 ## 6. Reading and Changing the Current Location Record
@@ -1174,7 +1162,7 @@ Release time is at least last successful renewal request start + old owner's TTL
 which is no earlier than the old owner's discard bound: last successful renewal request start +
 `T = TTL + 2·margin`. The default margin example is 5 seconds. This is not a comparison of
 absolute values from different clocks; it applies within
-[Location Store §1](02-location-store-redis.en.md#1-scope-and-audience)'s clock-progress and suspend
+[Location Store §1](02-location-store.en.md#1-scope-and-audience)'s clock-progress and suspend
 limits. Observing a different token also assumes the old token's normal TTL lifetime and Store
 continuity; operations must not advance release by forcibly replacing or deleting tokens.
 
@@ -1194,7 +1182,7 @@ returns the pending capacity without the eligibility that created the reservatio
 checks, as conditions together, the authority `StoreVersion` as first read, the state of the owner
 lease record as read (version or absent), the state of the descriptor record as read, and the
 capacity record. Capacity is the counter
-keys of [Location Store §4.1](02-location-store-redis.en.md), which a reservation always creates, so a release whose
+keys of [Location Store §4.1](02-location-store.en.md), which a reservation always creates, so a release whose
 key is absent means Store data corruption (once the v11 capacity records have been moved to counter keys). There's one capacity record per
 Mesh name and RID, and it carries over when the MeshNode lifecycle changes — it counts every
 unreleased allocation and isn't reset when the descriptor is published again. Releasing a previous
@@ -1313,7 +1301,7 @@ resubmitting the same call, is `InvalidOperation`.
 The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
 stored in the Location Store's creation request record. The creation request record stores the request bytes as they are, not JSON
 (the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
-[§3.4](#34-how-different-languages-read-and-write-the-same-redis-record) with the logical key preimage
+[§3.4](#34-how-different-languages-read-and-write-the-same-record) with the logical key preimage
 `creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
 different rule from the `{prefix}` notation of the §8.3 aggregate keys. The reservation batch writes the creation request
 record under a `Missing` condition: if the key already exists, the whole batch is a `Conflict` and nothing is written.
@@ -1808,7 +1796,7 @@ This section defines the keys and body formats of the aggregate record, the part
 `SpotWide` User Spot move of §8.1) leaves in the Location Store. All four runtimes write the
 same bytes under the same keys and read records the others wrote. The Location Store provider
 treats these records as opaque bytes and doesn't interpret them
-([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).
+([02 §4](02-location-store.en.md#4-conditional-atomic-batch)).
 
 **Keys.** `{prefix}` is the same provider storage namespace prefix as for the authority record.
 `aggregateId` is a lowercase canonical UUID (8-4-4-4-12), and `aggregateGeneration`, `index`,
@@ -1886,7 +1874,7 @@ canonical authority key in ascending order and numbers them (`index`) from 0. A 
 participant ID is `index + 1` (the participant ID rule in [09. JSON Storage Formats §3](09-json-storage-formats.en.md#3-values-whose-format-did-not-change)). A level-0 page (leaf)
 holds entries, and a page at level 1 or above holds references to pages one level below. One page
 holds at most 1,024 entries or references and at most 1 MiB encoded
-([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).
+([02 §4](02-location-store.en.md#4-conditional-atomic-batch)).
 
 Pages are split from the stored bytes alone, so the same inventory gives the same pages and check
 values whichever language wrote it. The size of one entry varies with its authority key (at most 776
@@ -2096,7 +2084,7 @@ the Store again. Peer admission does not wait to read this descriptor from the S
 Everything up to `<relocationId>/` is one relocation's prefix, and the prefix snapshot scan uses it including the trailing `/`.
 Integers are decimal with no sign and no leading zeros, `nodeRid` is the RoutingId raw bytes in lowercase hex, and `operationId`
 is the 32-character lowercase hex used by the §3.4 creation terminal key. The value is an [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
-canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key; an integer value not in this form is `DataLost`.
+canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store](02-location-store.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key; an integer value not in this form is `DataLost`.
 
 | Field | Meaning |
 |---|---|
@@ -2191,7 +2179,7 @@ applies to the Location Store CAS performed by the target. Cutover and Session r
 update are one-way, so the target sends no completion reply to the source, and the
 source doesn't update the Location Store on the target's behalf. The return values
 and input limits of provider functions are defined by
-[Location Store](02-location-store-redis.en.md).
+[Location Store](02-location-store.en.md).
 
 On a transient error or indeterminate response, the target resubmits its original `NewOwner` CAS (the §8.1 whole-unit batch for `SpotWide`) with the same expected source fence, `RelocationId`, and expected `StoreVersion`. The target sets no deadline or separate timeout on this resubmission. Resubmission ends on confirmed target commit with that `RelocationId`, a definitive `Conflict` that excludes this target commit, a confirmed source `Preserve`, or target lease expiry before commit confirmation. Confirmed target commit opens target dispatch; every other end discards staging. Dispatch stays closed until target commit is confirmed.
 
@@ -2562,9 +2550,8 @@ store record golden fixture. Each item maps to one test.
   snapshot's connection-intent changes.
 - Per-language implementations of the MeshNode descriptor, owner lease, ClientServer
   server descriptor, fanout publisher descriptor, and authority record build the same
-  Redis key from the same logical key preimage, and produce the same canonical JSON
-  value. The authority's `objectGeneration` is observed as a value issued from the
-  Store-wide monotonic sequence.
+  key and the same canonical JSON value. The authority's `objectGeneration` is observed as a value issued from the
+  counter of that ID.
 - Each language verifies with a conformance test that directly consumes the
   key-derivation vectors and value byte vectors the store record golden fixture defines,
   and fails explicitly on an unrecognized `recordVersion`.
@@ -2574,4 +2561,4 @@ Permit, queue, timer, Session handoff, and host final-result verification are de
 
 ---
 
-[Location And Relocation Topic Table Of Contents](README.en.md) · [Spec Table Of Contents](../README.en.md) · [Next: 02. Location Store (Redis)](02-location-store-redis.en.md)
+[Location And Relocation Topic Table Of Contents](README.en.md) · [Spec Table Of Contents](../README.en.md) · [Next: 02. Location Store](02-location-store.en.md)

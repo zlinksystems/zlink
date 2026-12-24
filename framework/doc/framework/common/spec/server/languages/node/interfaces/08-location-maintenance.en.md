@@ -2,7 +2,7 @@
 
 [Node.js public interface table of contents](README.en.md) ·
 [Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Redis Location Store](../../../05-location-relocation/02-location-store-redis.en.md)
+[Redis Location Store](../../../05-location-relocation/02-location-store.en.md)
 
 This document fixes the minimal public SPI an external provider
 implements and the public declaration of the official Redis extension.
@@ -157,8 +157,8 @@ a different result, after the Promise settles.
 does it apply every mutation as one atomic commit. If even one condition
 is false, both mutation and version increase are 0, and it returns
 `conflict`. The condition kinds, the capacity counter operations (`sumAtMost`,
-`add`), and the `corrupt` result follow [Location Store §4](../../../05-location-relocation/02-location-store-redis.en.md#4-conditional-atomic-batch)
-and [§4.1](../../../05-location-relocation/02-location-store-redis.en.md#41-capacity-counters). The conflict result doesn't carry domain state or the
+`add`), and the `corrupt` result follow [Location Store §4](../../../05-location-relocation/02-location-store.en.md#4-conditional-atomic-batch)
+and [§4.1](../../../05-location-relocation/02-location-store.en.md#41-capacity-counters). The conflict result doesn't carry domain state or the
 current value — the framework does a direct read of the needed key.
 
 One write request allows at most 2,048 unique keys combining conditions

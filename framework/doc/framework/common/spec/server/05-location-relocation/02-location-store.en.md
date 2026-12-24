@@ -1,14 +1,13 @@
 ---
-title: "Location Store Provider SPI and the Official Redis Implementation"
+title: "Location Store Provider SPI"
 ---
 
-# Location Store Provider SPI and the Official Redis Implementation
+# Location Store Provider SPI
 
-[Location And Relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 01. Location Runtime](01-location-runtime.en.md) · [Next: 03. Relocation Store (Redis)](03-relocation-store-redis.en.md)
+[Location And Relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 01. Location Runtime](01-location-runtime.en.md) · [Next: 04. Relocation Flow](04-relocation-flow.en.md)
 
-> Defines the public SPI a provider must follow (conditional
-> commit, page-bounded snapshot), and the key/byte format the official Redis
-> implementation must follow for cross-language interoperability.
+> Defines the public SPI a provider must follow (conditional commit, page-bounded snapshot), and the keys
+> and values of the generation counters the Framework issues through this SPI.
 
 ## 1. Scope and Audience
 
@@ -30,33 +29,18 @@ document doesn't repeat that behavior.
 The application doesn't call this SPI's operations directly. Only a provider
 package implements the SPI, and the framework uses the registered instance.
 
-**This document carries two layers of contract together.** §2~§6 are the SPI
-contract every provider implementing a Location Store — including a
-non-Redis provider — must satisfy; if the code disagrees, the code is fixed.
-§8~§9 are the implementation contract that fixes the Redis key layout and
-data type the official Redis provider itself uses. Within §8~§9, the part
-that Redis providers in different languages must be able to read from each
-other — the counter-issuance key, and the opaque storage format for the seven
-records — is a **MUST-level public contract**, and if the code disagrees, the
-code is fixed; a non-Redis provider doesn't need to follow this part. The
-storage format of the official etcd provider is owned by
-[07. Location Store (etcd)](07-location-store-etcd.en.md), and that of the official PostgreSQL provider by
-[08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md). The
-rest — implementation detail the Redis provider chooses internally, such as
-Lua script splitting or connection management — is called out explicitly at
-the end of §9, and that part is updated in the document, not the code, if the
-implementation changes.
+**§2~§6 are the SPI contract every provider implementing a Location Store must satisfy, and §8 is the contract of the
+counters the Framework keeps through this SPI.** If the code disagrees, the code is fixed. The storage format that lets
+providers in different languages share one store is owned by that provider's document. The storage format of the official etcd
+provider is in [07. Location Store (etcd)](07-location-store-etcd.en.md).
 
-**Operational requirement: the Location Store must not roll back.** AOF, synchronous replication,
-or equivalent measures must preserve successful mutations and generation-counter continuity
-across failover, pricing-plan changes, and Store node replacement. Configuration names alone
+**Operational requirement: the Location Store must not roll back.** Successful mutations and generation-counter
+continuity must be preserved across failover and Store node replacement. Configuration names alone
 do not establish this guarantee. Operators must ensure that recovery or promotion loses no
 successful writes and fences writes from the previous primary. Restoring the same namespace
-from a backup that lacks writes made after the last successful mutation is also a rollback. A
-Redis or Valkey deployment that combines asynchronous replication with automatic promotion
-doesn't meet this requirement. The official providers that meet it are defined by
-[07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft), and
-[08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md), replicated synchronously. On detected rollback, the
+from a backup that lacks writes made after the last successful mutation is also a rollback. A store that
+combines asynchronous replication with automatic promotion doesn't meet this requirement. The only official provider is
+[07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft). On detected rollback, the
 Framework discards all local objects without retention and rejoins empty
 ([Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)).
 A node detects rollback only when an observation of an issuing counter's current value,
@@ -99,8 +83,8 @@ The provider abstraction package boundary that the SPI type and interface
 follow is defined by
 [Location Runtime §2.1](01-location-runtime.en.md#21-provider-package-principles).
 Per-descriptor, per-authority, per-reservation, per-capacity, per-aggregate,
-per-lease, and per-change-stamp public methods or DTOs aren't added. Redis
-commands, key layout, scripts, and private record encoding also aren't
+per-lease, and per-change-stamp public methods or DTOs aren't added. The store's
+commands, key layout, and private record encoding also aren't
 exposed in the public SPI.
 
 The following .NET excerpt shows the minimal shape of the common SPI. The
@@ -129,7 +113,7 @@ The formal shape in other languages follows the
 [Kotlin](../languages/kotlin/interfaces/location-maintenance.en.md),
 [Node.js](../languages/node/interfaces/08-location-maintenance.en.md), and
 [C++](../languages/cpp/interfaces/07-location-store.en.md) per-language interfaces.
-Registration examples for both Stores are kept only in
+The registration example is kept only in
 [Location Runtime §2](01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework).
 
 ## 3. Key, Value, Version, and Clock
@@ -207,12 +191,12 @@ Spot total, per Spot kind and type) and state (`active`, `pending`). A reservati
 **Only the reservation checks the limit.** A commit or a relocation move transfers space already
 reserved, so it does not fail if the limit was lowered in between.
 
-The logical key of a capacity counter is `zlink:v12:capacity <mesh> <rid> <dimension> <state>`.
+The logical key of a capacity counter is `zlink:v12:capacity\0<mesh>\0<rid>\0<dimension>\0<state>`.
 `<mesh>` is the MeshName's UTF-8 bytes, `<rid>` is the lowercase `routingIdHex` used by the descriptor key,
 and `<state>` is `active` or `pending`. `<dimension>` is `actors`, `spots`, or
-`spot-type <objectKind> <stableType>`, where `<objectKind>` is the allocation's `userSpot` or
+`spot-type\0<objectKind>\0<stableType>`, where `<objectKind>` is the allocation's `userSpot` or
 `instanceSpot` ([Location runtime §3.3](01-location-runtime.en.md)) and `<stableType>` is its UTF-8 bytes.
-All four languages and the [§8.1](#81-converting-from-v11-to-v12) conversion use this one key.
+All four languages use this one key.
 
 The following bounds apply to a batch.
 
@@ -260,9 +244,7 @@ re-reads from the first page. Since a scan item is only a recovery candidate,
 it's re-checked with an exact read and expected-version condition before
 mutation.
 
-Cursor encoding, snapshot retention structure, and whether Redis `SCAN` is
-used are provider implementation details — whatever the Redis provider
-chooses is irrelevant to this contract (§9).
+Cursor encoding and the snapshot retention structure are provider implementation details.
 
 ## 6. Cancellation, Result Loss, and Errors
 
@@ -276,7 +258,7 @@ An input bound violation, and a caller error specifying the same key twice
 within conditions or mutations, are per-language argument validation errors.
 `Missing`, `Conflict`, and `Expired` are normal closed results. A
 provider-specific failure must be classifiable by the framework as a Store
-failure, but Redis command, key layout, or script information isn't exposed
+failure, but information about the store's commands or key layout isn't exposed
 in the application public API.
 
 Input bytes must not change until the async operation finishes. If the
@@ -296,31 +278,12 @@ ownership follow
 In a configuration where the framework owns instance lifetime, it's disposed
 exactly once after every runtime and background operation using the Store, and
 every provider call that Shutdown handed to a lifetime keeper, finishes. If a handed-over
-call remains, the last lifetime keeper takes over that disposal. Preventing duplicate disposal when several Stores share a physical
-connection is the provider implementation's responsibility.
+call remains, the last lifetime keeper takes over that disposal.
 
-This registration condition is an SPI contract independent of provider kind.
-From here on, this document defines the key and data type the official
-Redis provider actually uses to satisfy that contract.
+## 8. Generation Counters
 
-## 8. Official Redis Provider — Counter Issuance
-
-The official Redis extension package provides a `RedisLocationStore`
-implementation matching each language's naming convention. Public options
-are limited to the connection, key namespace, and operation timeout needed
-to build the instance. The operation timeout defaults to 5 seconds in every language.
-
-**The Redis key and data type described from this section through §9 are
-not an internal implementation choice left to the provider — they are a
-MUST-level public contract that lets official Redis providers in different
-languages read the same record.** If the code disagrees, the code is fixed.
-This contract applies only to the official Redis extension package; a
-non-Redis provider, or a provider that uses Redis but isn't the official
-extension, only needs to satisfy the SPI in §2~§6 and doesn't need to follow
-this key format.
-
-The following logical keys form one cross-language contract; they are not
-provider versions or Redis implementation counters. Each counter issues an
+The following logical keys form one cross-language contract. The Framework creates them and reads and writes them through the
+SPI; they are neither provider versions nor internal counters of the store. Each counter issues an
 [OwnerLeaseGeneration](../00-foundation/02-glossary.en.md#owner-lease-generation)
 value, which distinguishes the host process lifecycle the current owner
 belongs to, an
@@ -333,7 +296,7 @@ the same object incarnation.
 
 | Logical key | Issued value |
 |---|---|
-| `zlink:v11:owner-counter` | `OwnerLeaseGeneration` (unchanged) |
+| `zlink:v11:owner-counter` | `OwnerLeaseGeneration` |
 | `zlink:v12:object-counter\0<kind>\0<id>` | `ObjectGeneration` of that Actor or Spot ID |
 | `zlink:v12:authority-owner-counter\0<kind>\0<id>` | `AuthorityOwnerGeneration` of that Actor or Spot ID |
 
@@ -347,172 +310,30 @@ condition.
   expiry. A caller's ActorRef or SpotRef has no lifetime bound ([Location runtime §7.1](01-location-runtime.en.md)),
   so if the row disappeared and the same ID received a lower value again, an old ref's control could
   reach the new incarnation. Storage grows with the number of IDs issued.
-- **Transition floor:** when the row is absent, the next value is not `1` but the value of
-  `zlink:v12:generation-floor` (a bare decimal). The key is written once and never changed, so no value
-  issued before the transition is issued again for the same ID. A new Store writes `1`; [§8.1](#81-converting-from-v11-to-v12)
-  owns initializing it from a v11 Store.
+- **Starting value:** when the row is absent, the next value is the value of `zlink:v12:generation-floor` (a bare decimal). Whoever
+  initializes the Store writes this key once, and it does not change after that. When this key is absent, it counts as `1`.
 - **Relocation:** an aggregate relocation issues one value per participant from that ID's
   `authority-owner-counter`. It does not hand out a global contiguous range.
 
 Each value is bare UTF-8 canonical decimal: no sign, leading zero, JSON
 envelope, or `recordVersion`. A missing row means the next value is `1`
-for `owner-counter` and the transition floor below for a per-ID counter;
+for `owner-counter` and the starting value above for a per-ID counter;
 issuing `v` CAS-puts `v + 1`. Block issue of `n` is used only for
 `owner-counter`: it issues `v..v+n-1` and puts `v+n`. The valid stored counter range is `1..2^63-1`; `0` is never stored or
 issued. A row storing `2^63-1` is exhausted and returns the typed
 `GenerationExhausted` result without changing either record or counter.
 Therefore, the maximum issued value is `2^63-2`.
 
-Per-ID counters follow the same rule: they are issued in the same batch as that ID's record.
-**The counter mutation must be in the same conditional write batch as the
-record it gates (one `EVAL`).** The provider mapping
-`{prefix}:{zlink-location-v3}:opaque:{sha256hex(logicalKey)}` gives every
-logical counter the same `{zlink-location-v3}` hash slot automatically.
-Counter logical keys remain outside the `authority\0` and descriptor
+**The counter mutation must be in the same conditional write batch as the record it gates.** Per-ID counters follow the same rule:
+they are issued in the same batch as that ID's record. Counter logical keys remain outside the `authority\0` and descriptor
 scan-preimage prefixes.
 
-**Operational clean break:** flush once per Store the physical opaque keys
-computed as SHA-256 of these retired logical literals:
-`zlink:v11:counter:object`, `zlink:v11:counter:authority-owner`,
-`zlink:v11:authority:object-generation-counter`,
-`zlink:v11:authority:owner-generation-counter`, and
-`zlink:v11:authority-generations`. Recompute each physical key from its
-literal with the mapping above; do not guess it from a record or scan
-prefix.
+The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use.
 
-### 8.1 Converting from v11 to v12
+## 9. Verification Requirements
 
-Per-ID counters (§8) and capacity counter keys ([§4.1](#41-capacity-counters)) can't coexist with the
-v11 Store format. Every node sharing one Location Store uses the same format — stop all v11 nodes
-before starting v12 nodes; nodes of the two formats never write the same Store at the same time.
-
-The conversion is complete when the `zlink:v12:format` key (value `converted`) exists. Without that
-key, a v12 node runs the following procedure in step 2 of
-[MeshNode §6](../03-spot-actor/03-mesh-node.en.md#6-registration-and-startup-order), before any
-initialization or recovery that uses the Location Store (Entry Spot issuance, startup release,
-reservation, commit, or release). Every write in the procedure is a [§4](#4-conditional-atomic-batch)
-conditional batch; if any condition is false, none of the batch applies. Running it from several
-nodes at once, or rerunning it after an interruption, gives the same result.
-
-0. If an unfinished v11 aggregate (an in-flight relocation record) remains, finish it with the v11 procedure
-   before converting. If a record that can't be finished remains, don't convert; stop with a startup
-   configuration error. Because every v11 node has stopped, the v11 staging retention (24 hours after
-   staging) doesn't apply. Abort Staging and Prepared aggregates (for Prepared, return the target v11 capacity
-   record's pending count in the same batch), and finish participant and inventory cleanup for Committed and
-   Aborted aggregates before deleting their root. If any aggregate's target owner lease is still live, a v11 node
-   may still be writing; change nothing and stop with a startup configuration error (starting again after that
-   lease expires proceeds).
-1. If `zlink:v12:generation-floor` is absent, Put the larger of `zlink:v11:object-counter` and
-   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition.
-2. For each remaining v11 MeshNode capacity record, one batch Puts its active and pending values into
-   the §4.1 counter keys and Deletes the old record. Its conditions are `Value` on the old record (the
-   bytes read) and `Missing` on every target counter key. On `Conflict` or a lost response, read that
-   record and its counter keys again and decide as follows. If the old record is gone, this batch or another
-   node's batch moved it, so the record is done. If the old record's bytes changed, retry with the new bytes.
-   If the old record's bytes are unchanged and any target counter key exists, no writer can repair the state,
-   because a normal batch changes both together. The node doesn't retry and stops with a startup
-   configuration error. A counter whose value is `0` isn't Put (an absent key is `0`). Such a key isn't a "target counter key": the `Missing` conditions, the check for remaining counter keys and the §4 key limit count only the keys this batch Puts. The RID part of the old
-   record's key is decoded to bytes and compared with both the raw RID bytes and the rendered string of each
-   current descriptor: when exactly one descriptor matches, it maps to that RID's `routingIdHex`; when none
-   does, to the `routingIdHex` of those bytes parsed literally as a RoutingId. The old record value is read in
-   both the nested form and the flat form (fields named per dimension and state, such as `actorsActive`). If
-   two or more match, or
-   one batch would exceed the §4 key bound, the record isn't moved and startup stops with a configuration error.
-3. When a scan finds no old capacity record left, Put `zlink:v12:format` under a `Missing` condition.
-
-Until `zlink:v12:format` exists, no v12 node reserves, commits, or releases, so ordinary capacity changes
-never touch a record that is being converted. The conversion isn't rolled back; going back to v11 uses a
-new Store.
-
-## 9. The Official Redis Provider — Opaque Storage Format
-
-A [MeshNode](../00-foundation/02-glossary.en.md#meshnode) — a runtime node that
-sends or receives messages — publishes a
-[MeshNode descriptor](../00-foundation/02-glossary.en.md#meshnode-descriptor)
-for automatic discovery so other nodes can find its identity and connection
-information. That descriptor, an owner lease, a ClientServer server descriptor,
-a fanout publisher descriptor, an authority record, a creation request record, and a creation terminal
-must use the same opaque record representation regardless of language —
-otherwise a record one language writes can't be read by another. These seven
-records **must** follow
-this storage scheme.
-
-The Redis key is `{prefix}:{zlink-location-v3}:opaque:{sha256hex(preimage)}`,
-where `{prefix}` is the key namespace the provider specifies at registration
-and `preimage` is the per-record logical key preimage defined by
-[Location Runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record)
-(note — this `sha256hex(preimage)` uses different input than §8's
-`sha256hex(logicalKey)`: the counter hashes the short literal logical key
-as-is, while these seven records hash a preimage string built per record).
-
-The braces around `{zlink-location-v3}` are a Redis Cluster hashtag —
-because `Put` changes the record, sequence counter, and index together in
-one script (§4), the whole domain must be pinned to a single hash slot for
-that multi-key `EVAL` to stay atomic under Cluster; without the braces,
-Cluster could scatter the keys across different slots and break that
-atomicity.
-
-The data structure is a Redis `ZSET`; each `Put` appends to the log with the
-provider's monotonically increasing `INCR` counter as the score — the member
-with the highest score is the current value. The member value is a cmsgpack
-array holding `{originalKey, rawBytes(value), version, expiresAtMs,
-tombstone}`, prefixed with a 1-byte format tag `0x01`. `rawBytes` carries the
-original bytes as-is, without re-encoding to base64. The provider fails
-explicitly on an unrecognized format tag rather than guessing how to read
-the value.
-
-`cmsgpack` means the standard MessagePack encoding Redis's Lua `cmsgpack`
-library produces, and the array's five members use these MessagePack types —
-pinned explicitly because a generic encoder's defaults (for example a `bin`
-family for byte strings) don't match Lua `cmsgpack`'s output byte-for-byte.
-
-| Member | MessagePack type |
-|---|---|
-| `originalKey` | `str` family (fixstr/str8/str16/str32 by length) — never `bin` |
-| `rawBytes` | `str` family, same rule — Lua strings carry raw bytes without a separate binary type |
-| `version` | `str` family — an opaque `StoreVersion` string, not a number |
-| `expiresAtMs` | unsigned `int` family (positive fixint/uint8/uint16/uint32/uint64 by magnitude); `0` means no expiry |
-| `tombstone` | `bool` (`0xc2` false / `0xc3` true) |
-
-The outer array itself uses the `array` family (fixarray for 5 elements).
-
-There's no backward-compatible path that reads state already stored in Redis
-under the old key/value format and converts it to the new opaque record. A
-deployment upgrading to this format is a **clean break** — existing Redis
-state must be drained or its loss accepted, and a mix of format tags or
-`recordVersion` values fails explicitly instead of silently picking one to
-read.
-
-The Location Store, and the
-[Relocation Store](../00-foundation/02-glossary.en.md#relocation-store) that
-keeps the activation envelope needed for cold activation and the reply
-payload returned after relocation completes as opaque bytes, can use
-different key namespaces on the same Redis deployment, or be physically
-separated. Correctness doesn't
-depend on connection sharing or a cross-store Redis transaction.
-
-**This is the end of the MUST-level public contract.** Outside these seven
-records and their opaque record representation, the following items are
-implementation details the Redis provider chooses freely, and aren't part
-of the public contract — if the document disagrees with the code, the
-document is updated to match the code.
-
-- Lua script and transaction-splitting method
-- Connection lease, retry, and snapshot cursor implementation
-- Change stamp and polling optimization
-
-The Redis provider must also support §4's generic atomic batch and §5's
-snapshot scan as-is. It doesn't expose an authority DTO or change-stamp
-capability interface.
-
-## 10. Verification Requirements
-
-The following requirements are verified solely through the public surface:
-the return values of the Location Store SPI's three operations and the
-key/value bytes that the official Redis provider verifies with the store
-record golden fixture. Each item maps to one test.
-
-**SPI (Common to Every Provider)**
+The following requirements are verified solely through the public surface: the return values of the Location Store SPI's three
+operations. Each item maps to one test.
 
 - An exact read returns bytes, version, optional expiry, and `StoreNow` as one
   observation.
@@ -536,27 +357,9 @@ record golden fixture. Each item maps to one test.
   1,000-item/4 MiB bound.
 - After cancellation or result loss, whether it committed can be
   reconstructed via an exact read and version.
-- The Redis provider's public declaration has no authority/reservation/
-  aggregate DTO, script, or key-layout type.
-- The Location Store and Relocation Store can each be registered and used
-  on the same Redis or on separate Redis configurations.
-
-**Official Redis Provider's Key/Byte Format**
-
-- The seven records of §9 are verified by a conformance test that consumes
-  the store record golden fixture's
-  (`framework/runtime/wire/golden/store-record-v1.json`) key-derivation
-  vectors (preimage → SHA-256 → full key string) as-is; the five records
-  with a canonical JSON value also consume its value byte vectors (including
-  tombstone and expired variants). The service wire `.proto` and the [durable envelope](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)
-  (`creation-operation-terminal-v2`) own the creation terminal's value byte format. A creation request record's value is the request bytes as-is ([Location runtime §7](01-location-runtime.en.md)).
-- An unrecognized format tag or `recordVersion` fails explicitly, and
-  there's no backward-compatible path that reads the old key/value format
-  and converts it to the new opaque record.
-- Starting a v12 node against a Store that still holds a v11 MeshNode capacity record and already holds one
-  of that record's target counter keys ends startup with a configuration error, and leaves the old record
-  and the counter key unchanged.
+- The provider's public declaration has no authority/reservation/aggregate DTO or key-layout type.
+- In a Store without `zlink:v12:generation-floor`, the `ObjectGeneration` of the first object is `1`. With it, it is that value.
 
 ---
 
-[Location And Relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 01. Location Runtime](01-location-runtime.en.md) · [Next: 03. Relocation Store (Redis)](03-relocation-store-redis.en.md)
+[Location And Relocation topic index](README.en.md) · [Spec index](../README.en.md) · [Previous: 01. Location Runtime](01-location-runtime.en.md) · [Next: 04. Relocation Flow](04-relocation-flow.en.md)

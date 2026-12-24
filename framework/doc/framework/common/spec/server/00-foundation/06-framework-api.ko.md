@@ -671,12 +671,9 @@ Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet
 
 자동 discovery에 참여하는 classic fanout publisher, endpoint 없는 fanout subscriber와 Object Client·Server
 role을 사용하는 host는 location store를 명시적으로 등록한다. 공식 production store는 별도 package로
-제공하는 Redis extension이다. Application은
-Redis store instance를 만들고 root의 일반 location store 등록 API에 전달한다. 전용 Redis 등록 함수는
-제공하지 않는다.
-
-Redis connection과 key prefix는 store instance를 만들 때 설정한다. 자세한 계약은
-[Redis location store](../05-location-relocation/02-location-store-redis.ko.md)가 소유한다. Process-local in-memory store는
+제공하는 [etcd provider](../05-location-relocation/07-location-store-etcd.ko.md) 하나다. Application은 store instance를
+만들고 root의 일반 location store 등록 API에 전달한다. 접속 주소와 namespace는 store instance를 만들 때 설정한다.
+Process-local in-memory store는
 한 process 안의 contract test에서만 사용할 수 있다.
 
 Object role이 `None`이고 manual peer만 사용하는 host는 store 없이 MeshNode를 구성할 수 있다.
@@ -685,10 +682,9 @@ message를 저장하는 다른 Store는 없다. 모든 factory가 `DisableReloca
 
 Location provider가 owner·relocation authority compare-exchange, generic placement reservation·aggregate commit과
 store clock capability를 제공하지 않으면 socket bind 전에 startup
-configuration error로 실패한다. Redis 구현을 직접 등록하는 전용 API는 제공하지
-않는다. Store interface와 이동별 사용 조건은 [40 Location runtime](../05-location-relocation/01-location-runtime.ko.md)이 소유한다.
+configuration error로 실패한다. Store interface와 이동별 사용 조건은 [40 Location runtime](../05-location-relocation/01-location-runtime.ko.md)이 소유한다.
 
-Actor·Spot별 Store와 Redis 전용 registration operation은 public contract에 포함하지 않는다.
+Actor·Spot별 Store는 public contract에 포함하지 않는다.
 
 ## 14. Classic fanout 등록
 

@@ -4,7 +4,7 @@ title: "Actor와 Spot relocation 전체 흐름"
 
 # Actor와 Spot relocation 전체 흐름
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 02. Location Store](02-location-store.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
 
 > **이 문서가 정의하는 것** — Actor나, node가 바뀌어도 같은 주소로 계속 message를 받는 논리
 > instance인 [Spot](../00-foundation/02-glossary.ko.md#spot) 하나를 source node에서 target
@@ -771,4 +771,4 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 
 ---
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 02. Location Store](02-location-store.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)

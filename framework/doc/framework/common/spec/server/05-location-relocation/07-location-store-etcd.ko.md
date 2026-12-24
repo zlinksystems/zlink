@@ -13,9 +13,8 @@ title: "공식 etcd Location Store provider"
 
 현재 owner와 상태를 여러 node가 함께 확인하는 저장소인
 [Location Store](../00-foundation/02-glossary.ko.md#location-store)는 장애 전환 뒤에도 성공한 변경을
-잃지 않아야 한다([Location Store SPI §1](02-location-store-redis.ko.md#1-범위와-독자)). 비동기 복제를
-쓰는 Redis·Valkey는 primary가 바뀔 때 이미 성공을 반환한 쓰기를 잃을 수 있어, 장애 전환까지
-자동으로 처리하는 구성에서는 이 요구를 만족하지 못한다.
+잃지 않아야 한다([Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)). 비동기 복제를
+쓰는 저장소는 primary가 바뀔 때 이미 성공을 반환한 쓰기를 잃을 수 있다.
 
 etcd cluster에서 투표권을 갖고 기록을 확인하는 member를 voter라고 한다. etcd는 voter 과반수가 기록을
 확인한 뒤에만 쓰기 성공을 반환한다. 따라서 voter 과반수가 정상 동작하는 동안 leader가 바뀌어도 성공한
@@ -25,9 +24,9 @@ etcd cluster에서 투표권을 갖고 기록을 확인하는 member를 voter라
 
 | 내용 | 소유 문서 |
 |---|---|
-| 세 operation(exact read, conditional atomic batch, snapshot scan)의 공통 결과와 크기 한도 | [Location Store SPI §2~§6](02-location-store-redis.ko.md#2-공개-spi의-책임) |
+| 세 operation(exact read, conditional atomic batch, snapshot scan)의 공통 결과와 크기 한도 | [Location Store SPI §2~§6](02-location-store.ko.md#2-공개-spi의-책임) |
 | Owner lease, 실행권, 보존과 해제 대기 | [Location runtime §5~§6](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용) |
-| Store 시계 오차와 host suspend의 운영 한계 | [Location Store SPI §1](02-location-store-redis.ko.md#1-범위와-독자)의 시계·suspend 운영 한계 |
+| Store 시계 오차와 host suspend의 운영 한계 | [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)의 시계·suspend 운영 한계 |
 
 Framework는 이 provider에도 다른 provider와 같은 key와 bytes를 넘기며, Framework의 동작은 provider
 종류에 따라 달라지지 않는다. 각 언어(C++, .NET, Java, Node.js)의 공식 extension이 이 provider를
@@ -75,8 +74,7 @@ provider는 이 요구를 검사하지 않으며, 지키는 책임은 운영자�
 ## 3. 저장 형식
 
 이 절의 형식은 서로 다른 언어의 provider가 같은 cluster에서 서로의 record를 읽기 위해 따라야 하는
-MUST-level 계약이다. Redis provider의 key 배치·record 형식([§8~§9](02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급))은
-이 provider에 적용하지 않는다. Framework가 넘긴 key와 value bytes는 그대로 저장하며 provider가
+MUST-level 계약이다. Framework가 넘긴 key와 value bytes는 그대로 저장하며 provider가
 해석하거나 바꾸지 않는다.
 
 ### 3.1 Key 배치
@@ -163,7 +161,7 @@ owner의 기한보다 먼저 만료되어 다른 owner가 아직 실행 중인 �
 시간만큼만, 그리고 한 번에 정해진 양 이하로만 값을 더한다. Store 관리 process가 모두 멈췄다가 다시
 시작하거나, 한 process가 읽은 뒤 오래 멈췄다가 기록해도 Store 시각은 한 번에 앞으로 뛰지 않는다.
 
-[Location Store SPI §1](02-location-store-redis.ko.md#1-범위와-독자)은 Store 시계가 앞으로 뛰는 양과
+[Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)은 Store 시계가 앞으로 뛰는 양과
 node local monotonic의 진행 차이를 합한 오차가 fencing margin 안에 있도록 요구한다. Lease 하나의 판정에
 관여하는 가장 긴 구간은 보존 한도 `TTL + 2·margin`에 해제 대기 `3·margin`을 더한 `TTL + 5·margin`이다.
 이 provider를 쓰는 domain은 owner lease TTL마다 다음을 만족해야 한다.
@@ -331,7 +329,7 @@ sequenceDiagram
    한도를 넘지 않는다. 이 읽기가 compaction으로 실패하면 1단계부터 다시 수행한다.
 2. **Condition 판정.** 읽은 metadata의 `formatTag`가 알 수 없는 값이거나, 1단계에서 읽은 payload가 없거나
    길이·`mod_revision`이 metadata와 다르면 Store failure로 끝낸다. 그다음
-   [SPI §4](02-location-store-redis.ko.md#4-conditional-atomic-batch)의 정의를 `c` 기준으로 판정한다.
+   [SPI §4](02-location-store.ko.md#4-conditional-atomic-batch)의 정의를 `c` 기준으로 판정한다.
    - `Missing`은 metadata가 없거나 `expiresAtMs ≤ c`일 때 참이다.
    - `Version`은 만료되지 않았고 읽은 metadata로 만든 version이 기대값과 같을 때 참이다.
    - `Value`는 만료되지 않았고 payload bytes가 기대 bytes와 같을 때 참이다. `payloadLength`가 기대
@@ -369,14 +367,14 @@ sequenceDiagram
 
 다시 수행하는 동안 operation timeout이나 cancellation에 도달하면 Store failure로 끝낸다. 보낸
 transaction의 결과를 받지 못한 경우에는 commit 여부가 불명확하며
-[SPI §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)을 따른다.
+[SPI §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)을 따른다.
 
 ## 7. Snapshot scan
 
 첫 page에서 provider는 linearizable read-only transaction 하나로 Store 시각 key를 읽고, 그 응답의
 revision을 `R`, Store 시각을 `c0`로 고정한다. 이 `(R, c0)`가 snapshot이다. 첫 page를 포함한 모든 page는
 metadata key와 payload key를 revision `R`로 읽고, `StoreNow = c0`를 반환하며 만료 판정도 `c0`로
-한다([SPI §5](02-location-store-redis.ko.md#5-크기를-제한한-snapshot-scan)).
+한다([SPI §5](02-location-store.ko.md#5-크기를-제한한-snapshot-scan)).
 
 - Metadata key는 prefix 범위에서 한 번에 최대 1,000개씩 순서대로 읽는다. `expiresAtMs ≤ c0`인 key는
   건너뛴다. Metadata의 `payloadLength`로 page에 넣을 item을 먼저 고르고 그 payload만 읽는다. 읽은
@@ -408,7 +406,7 @@ metadata key와 payload key를 revision `R`로 읽고, `StoreNow = c0`를 반환
 
 ### 9.1 SPI 한도와 etcd 요청 크기
 
-Provider는 [SPI §3~§5](02-location-store-redis.ko.md#3-key-value-version과-clock)의 한도(value 1 MiB,
+Provider는 [SPI §3~§5](02-location-store.ko.md#3-key-value-version과-clock)의 한도(value 1 MiB,
 batch 2,048 unique key·encoded 4 MiB, page 1,000 item·4 MiB)를 낮추지 않는다. etcd 요청에서는 Framework
 key 하나가 metadata 읽기·비교, metadata 쓰기와 payload 쓰기에 나온다. 가장 큰 SPI batch에서 판정을 위한
 읽기 transaction은 읽기 최대 2,049개(Store 시각 1개, metadata 2,048개), 이어지는 payload 읽기는 최대
@@ -433,7 +431,7 @@ lease 갱신이 renew timeout(기본 3초) 안에 끝나는지 §12의 시험으
 
 | 상황 | Provider 결과 |
 |---|---|
-| Voter 과반수에 닿지 않음, leader 선출 중, 요청 timeout | Store failure. 보낸 쓰기의 결과를 받지 못했으면 commit 여부 불명([SPI §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)) |
+| Voter 과반수에 닿지 않음, leader 선출 중, 요청 timeout | Store failure. 보낸 쓰기의 결과를 받지 못했으면 commit 여부 불명([SPI §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)) |
 | `NOSPACE`를 포함해 etcd가 쓰기에 오류를 반환 | Store failure. etcd는 오류를 반환하면서 쓰기를 적용했을 수 있으므로 미적용으로 추정하지 않고 commit 여부 불명으로 처리한다. |
 | Store 시각 key 없음, 저장 형식 손상(§3.1, §3.2) | Store failure |
 | Scan 중 compaction, snapshot 유효 시간 초과, 다른 cluster의 cursor | `Expired` |
@@ -496,7 +494,7 @@ http와 https endpoint를 섞은 목록, http endpoint에 준 `tls`, 비어 있�
 
 공개 표면 — 네 언어 etcd provider의 SPI 세 operation 반환값, §3 형식으로 etcd에 저장된 key·value
 bytes와 Store 관리 process의 실행·중지·초기화 명령 — 만으로 다음을 확인한다. 각 항목은 test 하나로
-이어진다. [SPI §10](02-location-store-redis.ko.md#10-검증-요구)의 모든 provider 공통 항목도 이 provider로
+이어진다. [SPI §9](02-location-store.ko.md#9-검증-요구)의 모든 provider 공통 항목도 이 provider로
 통과해야 한다.
 
 **언어 간 형식**

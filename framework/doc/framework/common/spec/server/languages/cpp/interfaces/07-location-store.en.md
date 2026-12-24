@@ -2,7 +2,7 @@
 
 [C++ per-language interface table of contents](README.en.md) ·
 [Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Redis Location Store](../../../05-location-relocation/02-location-store-redis.en.md)
+[Redis Location Store](../../../05-location-relocation/02-location-store.en.md)
 
 This document fixes the minimal public SPI an external provider
 implements, the location option and operational query an application
@@ -216,7 +216,7 @@ does it apply every mutation as one atomic commit. If even one
 condition is false, both mutation and version increase are 0, and it
 returns `store_write_conflict_t`. The condition kinds, the capacity counter operations
 (`store_sum_at_most_condition_t`, `store_add_t`), and `store_write_corrupt_t`
-follow [Location Store §4](../../../05-location-relocation/02-location-store-redis.en.md#4-conditional-atomic-batch) and [§4.1](../../../05-location-relocation/02-location-store-redis.en.md#41-capacity-counters). The conflict result doesn't carry domain
+follow [Location Store §4](../../../05-location-relocation/02-location-store.en.md#4-conditional-atomic-batch) and [§4.1](../../../05-location-relocation/02-location-store.en.md#41-capacity-counters). The conflict result doesn't carry domain
 state or the current value — the Framework does a direct read of the
 needed key.
 

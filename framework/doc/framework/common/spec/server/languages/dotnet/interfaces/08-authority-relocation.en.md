@@ -1,7 +1,7 @@
 # .NET Location/Relocation Provider Public Interface
 
 [.NET per-language interface table of contents](README.en.md) · [Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Location Store Provider](../../../05-location-relocation/02-location-store-redis.en.md) ·
+[Location Store Provider](../../../05-location-relocation/02-location-store.en.md) ·
 [Relocation Store Provider](../../../05-location-relocation/03-relocation-store-redis.en.md)
 
 ## 1. Scope
