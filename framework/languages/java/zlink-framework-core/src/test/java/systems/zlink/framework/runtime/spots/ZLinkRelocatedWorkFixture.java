@@ -42,9 +42,10 @@ final class ZLinkRelocatedWorkFixture {
         return stage.toCompletableFuture().get(WAIT.toSeconds(), TimeUnit.SECONDS);
     }
 
+    /** Waits for the startup before it renews: a renewal without a lease claims one itself. */
     static void serve(ZLinkFrameworkRuntime host) throws Exception {
-        await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host));
         await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(host));
+        await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host));
         ZLinkHostServing.await(host);
     }
 
