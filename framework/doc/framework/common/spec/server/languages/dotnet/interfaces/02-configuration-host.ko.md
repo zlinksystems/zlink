@@ -92,7 +92,11 @@ provider를 사용하는 예다. Application은 같은 public interface를 구�
 services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
- new ZLinkEtcdLocationStore(o => o.Endpoints.Add("http://127.0.0.1:2379"))); // Opaque location record의 atomic batch를 제공한다.
+ new ZLinkEtcdLocationStore(o => // Opaque location record의 atomic batch를 제공한다.
+ {
+ o.Endpoints.Add("http://127.0.0.1:2379");
+ o.Namespace = "zlink";
+ }));
 });
 ```
 

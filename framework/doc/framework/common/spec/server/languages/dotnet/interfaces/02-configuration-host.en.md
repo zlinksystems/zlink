@@ -107,7 +107,11 @@ public interface.
 services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
- new ZLinkEtcdLocationStore(o => o.Endpoints.Add("http://127.0.0.1:2379"))); // provides atomic batch on opaque location records.
+ new ZLinkEtcdLocationStore(o => // provides atomic batch on opaque location records.
+ {
+ o.Endpoints.Add("http://127.0.0.1:2379");
+ o.Namespace = "zlink";
+ }));
 });
 ```
 
