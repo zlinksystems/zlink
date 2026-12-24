@@ -994,7 +994,7 @@ void test_owner_held_complete_record_uses_one_empty_pipe_exception ()
     close_sync_socket (owner_handle);
 }
 
-void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
+void test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read ()
 {
     void *owner_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
     zlink::socket_base_t *socket = as_socket_handle (owner_handle).socket;
@@ -1027,14 +1027,34 @@ void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
         TEST_ASSERT_SUCCESS_ERRNO (received.init ());
         TEST_ASSERT_TRUE (pipes[1]->read (&received));
         TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        // Only this record is left, so its middle and final parts may exceed the HWM.
         zlink::msg_t middle;
         TEST_ASSERT_SUCCESS_ERRNO (middle.init_size (1024));
         middle.set_flags (zlink::msg_t::more);
-        TEST_ASSERT_FALSE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
-        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
-        TEST_ASSERT_SUCCESS_ERRNO (middle.close ());
-        pipes[0]->rollback ();
-        pipes[0]->flush ();
+        TEST_ASSERT_TRUE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (middle.init ());
+        zlink::msg_t last;
+        TEST_ASSERT_SUCCESS_ERRNO (last.init_size (1024));
+        TEST_ASSERT_TRUE (
+          pipes[0]->write_and_flush (&last, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (last.init ());
+
+        // The next record waits until this one is read.
+        zlink::msg_t next;
+        TEST_ASSERT_SUCCESS_ERRNO (next.init_size (1));
+        zlink::pipe_message_admission_t admission = zlink::pipe_message_admission_ready;
+        TEST_ASSERT_FALSE (
+          pipes[0]->write_and_flush (&next, &admission, zlink::pipe_write_complete_record));
+        TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_hwm_full, admission);
+        TEST_ASSERT_SUCCESS_ERRNO (next.close ());
+        const size_t sizes[] = {6, 1024, 1024};
+        for (size_t i = 0; i < 3; ++i) {
+            TEST_ASSERT_SUCCESS_ERRNO (received.init ());
+            TEST_ASSERT_TRUE (pipes[1]->read (&received));
+            TEST_ASSERT_EQUAL_UINT64 (sizes[i], received.size ());
+            TEST_ASSERT_EQUAL_INT (i != 2, (received.flags () & zlink::msg_t::more) != 0);
+            TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        }
         TEST_ASSERT_FALSE (pipes[1]->check_read ());
     }
     pipes[0]->terminate (false);
@@ -2892,7 +2912,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_empty_pipe_incomplete_multipart_stops_at_max_message_size);
     RUN_TEST (test_empty_pipe_oversize_exception_applies_only_to_complete_message);
     RUN_TEST (test_owner_held_complete_record_uses_one_empty_pipe_exception);
-    RUN_TEST (test_complete_record_empty_eligibility_is_fixed_before_first_frame);
+    RUN_TEST (test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read);
     RUN_TEST (test_drained_pipe_oversize_multipart_uses_fresh_peer_credit);
     RUN_TEST (test_physical_queue_snapshot_accounts_multipart_once);
     RUN_TEST (test_physical_queue_deferred_shrink_applies_on_drain);
